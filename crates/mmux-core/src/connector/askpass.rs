@@ -137,6 +137,10 @@ struct Shared {
     pending: Mutex<Option<Secret>>,
     /// One prompt at a time.
     serial: tokio::sync::Mutex<()>,
+    /// The user is being asked right now (the sign-in timeout doesn't run meanwhile).
+    asking: AtomicBool,
+    /// Sign-in gave up: an open prompt is withdrawn (it would hold `serial` forever).
+    give_up: tokio::sync::Notify,
     stats: Stats,
 }
 
@@ -192,6 +196,8 @@ impl Askpass {
             cancelled: AtomicBool::new(false),
             pending: Mutex::new(None),
             serial: tokio::sync::Mutex::new(()),
+            asking: AtomicBool::new(false),
+            give_up: tokio::sync::Notify::new(),
             stats: Stats::default(),
         });
         let w = Arc::downgrade(&sh);
@@ -251,6 +257,17 @@ impl Askpass {
     }
 
     pub fn stats(&self) -> &Stats { &self.sh.stats }
+
+    /// A prompt is open and waiting for the user.
+    pub fn asking(&self) -> bool { self.sh.asking.load(Ordering::SeqCst) }
+
+    /// Sign-in failed or timed out: withdraw an open prompt (its ssh is gone) and
+    /// answer ssh's further requests in this connect with nothing, so a later ssh
+    /// (the probe) fails fast instead of waiting on a prompt nobody can see.
+    pub fn give_up(&self) {
+        self.sh.cancelled.store(true, Ordering::SeqCst);
+        self.sh.give_up.notify_waiters();
+    }
 }
 
 async fn serve(sh: Arc<Shared>, s: tokio::net::UnixStream) {
@@ -293,12 +310,21 @@ async fn answer(sh: &Shared, prompt: &str) -> Option<Secret> {
         }
     }
     let ui = ui?;
+    // registered before the check: a give_up between the two is not missed
+    let given_up = sh.give_up.notified();
+    tokio::pin!(given_up);
     if sh.cancelled.load(Ordering::SeqCst) {
         return None;
     }
     sh.stats.prompts.fetch_add(1, Ordering::SeqCst);
     let p = UiPrompt { id: "askpass".into(), text: prompt.trim_end().to_owned(), secret: is_secret(prompt), remember: password && sh.store.is_some() };
-    let Some((text, remember)) = ui.prompt_secret(&p).await else {
+    sh.asking.store(true, Ordering::SeqCst);
+    let r = tokio::select! {
+        r = ui.prompt_secret(&p) => r,
+        _ = &mut given_up => None,
+    };
+    sh.asking.store(false, Ordering::SeqCst);
+    let Some((text, remember)) = r else {
         sh.cancelled.store(true, Ordering::SeqCst);
         return None;
     };
@@ -467,6 +493,49 @@ mod tests {
         assert!(!last.secret && !last.remember);
         drop(ap);
         assert!(!sock.exists(), "socket removed");
+    }
+
+    /// Never answers (a person who hasn't typed yet).
+    struct Waits;
+    #[async_trait]
+    impl PromptUi for Waits {
+        fn step(&self, _: &str, _: StepState) {}
+        async fn prompt(&self, _: &UiPrompt) -> Option<String> { std::future::pending().await }
+        async fn prompt_secret(&self, _: &UiPrompt) -> Option<(String, bool)> { std::future::pending().await }
+        async fn open_url(&self, _: &str) {}
+        fn notify(&self, _: &str) {}
+        async fn run_interactive(&self, _: &str, _: &BTreeMap<String, String>) -> io::Result<i32> { Ok(1) }
+    }
+
+    /// First-run dry run: sign-in timed out while the sheet waited, and the open
+    /// prompt kept the serial lock, so the probe's password request hung unseen.
+    /// `asking` is visible while the prompt is open; `give_up` withdraws it and
+    /// later requests in the connect get nothing at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn give_up_withdraws_an_open_prompt() {
+        let ap = Askpass::start("omarchy", "dev@omarchy", None).unwrap();
+        ap.set_ui(&(Arc::new(Waits) as Ui));
+        ap.begin_connect();
+        assert!(!ap.asking());
+        let s2 = ap.sock().to_owned();
+        let master = tokio::task::spawn_blocking(move || ask_blocking(s2, "dev@omarchy's password: "));
+        for _ in 0..200 {
+            if ap.asking() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(ap.asking(), "the prompt is open");
+        ap.give_up();
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), master).await.unwrap().unwrap(), None);
+        assert!(!ap.asking());
+        // the probe's ssh asks next: answered (with nothing) at once, no hidden wait
+        let s2 = ap.sock().to_owned();
+        let probe = tokio::task::spawn_blocking(move || ask_blocking(s2, "dev@omarchy's password: "));
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), probe).await.unwrap().unwrap(), None);
+        // the next connect asks again
+        ap.begin_connect();
+        assert!(!ap.sh.cancelled.load(Ordering::SeqCst));
     }
 
     /// The `mmux askpass` client prints the answer for ssh; exit 1 on cancel.
