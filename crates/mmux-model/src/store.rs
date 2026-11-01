@@ -2737,21 +2737,45 @@ impl AppState {
                 icon: palette_icon(&s).into(),
                 search: s,
             });
-            if c.to_string() == "split right" && self.hosts.values().filter(|h| h.state == ConnState::Connected).count() > 1 {
+            let spawn = c.to_string();
+            if HOST_CHOOSERS.contains(&spawn.as_str()) && self.hosts.values().filter(|h| h.state == ConnState::Connected).count() > 1 {
                 choose.push(Candidate {
                     kind: ItemKind::Command,
                     title: format!("{} on…", c.title()),
                     subtitle: "choose a machine".into(),
                     binding: None,
                     host: None,
-                    action: PaletteAction::ChooseHost { command: "split right".into() },
+                    action: PaletteAction::ChooseHost { command: spawn.clone() },
                     history_key: None,
-                    icon: palette_icon("split right").into(),
+                    icon: palette_icon(&spawn).into(),
                     search: String::new(),
                 });
             }
         }
         out.extend(choose);
+        // a query word naming a machine (`omarchy`, `new session oma`) offers
+        // "New session / Split right / Split down on omarchy"
+        let words: Vec<String> = self.palette.query.split_whitespace().filter(|w| w.len() >= 2).map(|w| w.to_lowercase()).collect();
+        for h in self.hosts_in_order().into_iter().filter(|h| h.state == ConnState::Connected) {
+            if !words.iter().any(|w| h.name.to_lowercase().starts_with(w.as_str())) {
+                continue;
+            }
+            for cmd in HOST_SPAWNS {
+                let title = command::parse(cmd).map(|c| c.title()).unwrap_or_else(|_| cmd.to_string());
+                let run = format!("{cmd} --host {}", h.name);
+                out.push(Candidate {
+                    kind: ItemKind::Command,
+                    title: format!("{title} on {}", h.name),
+                    subtitle: self.host_label(h).0,
+                    binding: None,
+                    host: Some(h.name.clone()),
+                    action: PaletteAction::Run { commands: vec![run.clone()] },
+                    history_key: Some(run.clone()),
+                    icon: palette_icon(cmd).into(),
+                    search: format!("{title} {} {run}", h.name),
+                });
+            }
+        }
         let mut pane_wts = BTreeSet::new();
         for p in self.all_panes() {
             let info = self.panes.get(&p).cloned().unwrap_or_default();
@@ -2889,6 +2913,7 @@ impl AppState {
             items.retain(|it| {
                 it.c.kind != ItemKind::Command
                     || it.c.binding.is_some()
+                    || it.c.host.is_some()
                     || matches!(it.c.action, PaletteAction::ChooseHost { .. })
                     || it.c.title.to_lowercase().starts_with(&q)
                     || it.c.search.starts_with(&q)
@@ -3517,6 +3542,11 @@ fn picker_icon(kind: &str) -> &'static str {
         _ => "·",
     }
 }
+
+/// Commands that start a shell and take `--host`: the palette offers them per machine.
+const HOST_SPAWNS: [&str; 3] = ["session new", "split right", "split down"];
+/// Of those, the ones with a "… on…" machine-chooser row (mock: split right only).
+const HOST_CHOOSERS: [&str; 2] = ["session new", "split right"];
 
 /// Palette row icon for a command string (mock: `⫿` split right, `⊟` split down).
 fn palette_icon(cmd: &str) -> &'static str {
