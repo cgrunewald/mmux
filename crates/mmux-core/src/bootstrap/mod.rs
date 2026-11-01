@@ -83,12 +83,22 @@ impl BootstrapOpts {
     }
 }
 
-/// `$MMUX_DIST`, else `<workspace>/target/dist`.
+/// `$MMUX_DIST`, else the app bundle's `Contents/Resources/dist`, else `<workspace>/target/dist` (dev builds).
 pub fn dist_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("MMUX_DIST") {
         return PathBuf::from(p);
     }
+    if let Some(d) = bundle_resource("dist").filter(|d| d.is_dir()) {
+        return d;
+    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dist")
+}
+
+/// `<App>.app/Contents/Resources/<name>` when running from a macOS app bundle (exe in `Contents/MacOS`).
+pub fn bundle_resource(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let macos = exe.parent()?;
+    (macos.file_name()? == "MacOS").then(|| macos.parent().map(|c| c.join("Resources").join(name)))?
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

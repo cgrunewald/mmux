@@ -18,6 +18,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/mmux"
 cp app/Resources/Info.plist "$APP/Contents/Info.plist"
+[[ -f app/Resources/mmux.icns ]] && cp app/Resources/mmux.icns "$APP/Contents/Resources/mmux.icns"
 # Rust ctl client next to the app binary (used by --drive for non-JSON lines), if built.
 for c in target/release/mmux-ctl target/debug/mmux-ctl; do
   if [[ -x "$c" ]]; then cp "$c" "$APP/Contents/MacOS/mmux-ctl"; break; fi
