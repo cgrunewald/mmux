@@ -44,7 +44,7 @@ drops, sleeps, daemon upgrades and reboots.
 
 ## Install
 
-**The app.** Download `mmux-<version>.dmg` from the releases, open it and drag mmux to Applications.
+**The app.** Download `mmux-<version>.dmg` from [Releases](https://github.com/cgrunewald/mmux/releases/latest) (current: 0.1.0 preview, not yet notarized: right-click → Open on first launch), open it and drag mmux to Applications.
 Requires macOS 14 or later on Apple Silicon.
 
 <p align="center"><img src="docs/screenshots/dmg.png" width="600" alt="mmux installer window"></p>
