@@ -202,6 +202,10 @@ impl SshConnector {
         let step = SIGN_IN_STEP;
         ui.step(step, StepState::Running);
         let r = self.start_master(ap).await;
+        if r.is_err() {
+            // its ssh is gone: no prompt may stay open (or answer a later ssh) in this connect
+            ap.give_up();
+        }
         ui.step(step, if r.is_ok() { StepState::Ok } else { StepState::Failed });
         r
     }
@@ -231,9 +235,16 @@ impl SshConnector {
             let _ = err.read_to_string(&mut s);
             s
         });
-        let t0 = Instant::now();
+        // AUTH_TIMEOUT is for a hung ssh, not a person typing: time with a prompt open doesn't count
+        let mut waited = Duration::ZERO;
+        let mut last = Instant::now();
         let mut n = 0u32;
         loop {
+            let now = Instant::now();
+            if !ap.asking() {
+                waited += now - last;
+            }
+            last = now;
             if let Ok(Some(st)) = child.try_wait() {
                 // ControlPersist: ssh forks the master into the background and exits 0
                 if st.success() && self.master_alive().await {
@@ -249,7 +260,7 @@ impl SshConnector {
                 ap.auth_ok();
                 return Ok(());
             }
-            if t0.elapsed() > AUTH_TIMEOUT {
+            if waited > AUTH_TIMEOUT {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(Failure::new("auth", "ssh authentication timed out"));
