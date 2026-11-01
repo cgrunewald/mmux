@@ -956,14 +956,19 @@ impl Inner {
                         })
                         .await
                     {
-                        Ok(s) => i.apply(Intent::SessionUpdate {
-                            session: SessionInfo {
-                                host_id,
-                                id: s.id,
-                                name,
-                                ..Default::default()
-                            },
-                        }),
+                        Ok(s) => {
+                            i.apply(Intent::SessionUpdate {
+                                session: SessionInfo {
+                                    host_id,
+                                    id: s.id,
+                                    name: name.clone(),
+                                    ..Default::default()
+                                },
+                            });
+                            // a new session opens right away (a shell pane), like clicking its row;
+                            // by id: several sessions can share the default name
+                            crate::services::session_attach(&i, host_id, s.id.to_string());
+                        }
                         Err(e) => i.toast(format!("session new: {e}"), "error"),
                     }
                 });
@@ -1622,6 +1627,17 @@ impl Inner {
             if m.kind == MouseKind::Down && !pv.focused {
                 self.apply(Intent::Focus { pane: pref });
             }
+            // focus follows mouse: hovering a pane focuses it, unless a popover or sheet is open
+            // (Swift sends a move only when the pointer enters a pane other than the focused one)
+            if m.kind == MouseKind::Move && !pv.focused && !m.synthetic {
+                let ok = {
+                    let s = self.st.lock().unwrap();
+                    s.app.active.config.ui.focus_follows_mouse && !s.app.palette.open && s.app.picker.is_none() && s.app.connect.is_none()
+                };
+                if ok {
+                    self.apply(Intent::Focus { pane: pref });
+                }
+            }
             if pv.term_rect.contains(m.x, m.y) {
                 self.pane_mouse(pref, pv.term_rect, m);
             }
@@ -2013,6 +2029,11 @@ impl Inner {
             self.apply(Intent::Command {
                 text: format!("tab {n}"),
             });
+        } else if id == "insp.add" {
+            // "+": the resource picker (same as ⌃S o)
+            self.apply(Intent::Command { text: "inspector picker".into() });
+        } else if id == "insp.collapse" || id == "insp.expand" {
+            self.apply(Intent::Command { text: "inspector toggle".into() });
         } else if id.starts_with("insp.tab:") {
             let idx = self
                 .st

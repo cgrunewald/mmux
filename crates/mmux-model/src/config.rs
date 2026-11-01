@@ -225,6 +225,7 @@ pub struct UiConfig {
     pub sidebar_position: SidebarPosition,
     pub toast: ToastDelivery,
     pub gaps: f64,
+    /// Moving the pointer onto a pane focuses it (keyboard input goes there). Default on.
     pub focus_follows_mouse: bool,
     pub inspector_visible: bool,
     pub sidebar_visible: bool,
@@ -274,7 +275,7 @@ impl Default for UiConfig {
             sidebar_position: SidebarPosition::Left,
             toast: ToastDelivery::App,
             gaps: 0.0,
-            focus_follows_mouse: false,
+            focus_follows_mouse: true,
             inspector_visible: true,
             sidebar_visible: true,
             auto_connect: true,

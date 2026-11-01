@@ -284,3 +284,13 @@ RUST R3 DONE
   native field; ⌃ chords and other ⌘ chords stay bindings (ctl.rs field_key + unit test). VM j-r3form fails=0.
 - Plugin segmented control FIXED (orchestrator): segment rule moved into core (PluginField::segments, D11) and each value
   is an element `<field id>=<n>` (role segment, state selected). VM j-regress2 fails=0 (was 1). ui-test 44/44.
+
+
+## Superseded (2026-12-01, first-run tutorial dry run)
+
+- **m9** (empty inspector, above): the inspector now shows only while its workspace has tabs; with none it takes
+  no room. `⌃S i` / `›` collapses it to a 28 pt rail (`‹` + count). design.html §2 and §11 updated.
+- **N14** (`insp.add`): "+" now does what the plan always said, open the resource picker (it had an element id but
+  no click handler). Collapse/expand are `insp.collapse` / `insp.expand`.
+- New: `session new` opens the session (attach, like M11's row click); `ui.focus_follows_mouse` defaults on and is
+  implemented; an unnamed workspace reads "Workspace 1" instead of "1 1".
