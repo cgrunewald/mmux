@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 
-use mmux_vt::{Cell, CursorStyle, Frame, Key as VKey, KeyAction, KeyEvent as VKeyEvent, Mods as VMods, MouseAction, MouseButton, MouseEvent as VMouse, Rgb, Terminal, UnderlineKind, Wide};
+use mmux_vt::{
+    Cell, CursorStyle, Frame, Key as VKey, KeyAction, KeyEvent as VKeyEvent, Mods as VMods,
+    MouseAction, MouseButton, MouseEvent as VMouse, Rgb, Terminal, UnderlineKind, Wide,
+};
 
 use crate::types::*;
 
@@ -34,7 +37,19 @@ pub struct PaneTerm {
 impl PaneTerm {
     pub fn new(cols: u16, rows: u16) -> Self {
         let term = Terminal::new(cols.max(1), rows.max(1), SCROLLBACK).expect("terminal");
-        PaneTerm { term, seq: 0, dirty: true, want_full: true, bells: 0, title_changed: false, cell_px: (8.0, 16.0), defaults: None, sel: None, selecting: false, ansi: None }
+        PaneTerm {
+            term,
+            seq: 0,
+            dirty: true,
+            want_full: true,
+            bells: 0,
+            title_changed: false,
+            cell_px: (8.0, 16.0),
+            defaults: None,
+            sel: None,
+            selecting: false,
+            ansi: None,
+        }
     }
 
     pub fn feed(&mut self, b: &[u8]) {
@@ -69,7 +84,12 @@ impl PaneTerm {
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
         let (w, h) = self.cell_px;
-        let _ = self.term.resize_px(cols.max(1), rows.max(1), w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+        let _ = self.term.resize_px(
+            cols.max(1),
+            rows.max(1),
+            w.round().max(1.0) as u32,
+            h.round().max(1.0) as u32,
+        );
         self.dirty = true;
         self.want_full = true;
     }
@@ -78,12 +98,21 @@ impl PaneTerm {
     /// Like [`Self::frame`], but default fg/bg come from the app theme (`#fg`, `#bg`):
     /// libghostty-vt's built-in defaults are dark, which hides default text on light
     /// themes (UX-1 C5). A theme change re-sends a full frame.
-    pub fn frame_themed(&mut self, pane: &str, defaults: Option<(String, String)>) -> Option<PaneFrame> {
+    pub fn frame_themed(
+        &mut self,
+        pane: &str,
+        defaults: Option<(String, String)>,
+    ) -> Option<PaneFrame> {
         self.frame_themed_ansi(pane, defaults, None)
     }
 
     /// [`Self::frame_themed`] + the theme's ANSI palette (V1).
-    pub fn frame_themed_ansi(&mut self, pane: &str, defaults: Option<(String, String)>, ansi: Option<[[u8; 3]; 16]>) -> Option<PaneFrame> {
+    pub fn frame_themed_ansi(
+        &mut self,
+        pane: &str,
+        defaults: Option<(String, String)>,
+        ansi: Option<[[u8; 3]; 16]>,
+    ) -> Option<PaneFrame> {
         if ansi.is_some() {
             self.set_ansi(ansi);
         }
@@ -107,7 +136,11 @@ impl PaneTerm {
         if a == b {
             return None;
         }
-        let (s, e) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
+        let (s, e) = if (a.1, a.0) <= (b.1, b.0) {
+            (a, b)
+        } else {
+            (b, a)
+        };
         Some(SelectionView { start: s, end: e })
     }
 
@@ -157,10 +190,24 @@ impl PaneTerm {
         let rows: Vec<&str> = text.split('\n').collect();
         let mut out = Vec::new();
         for y in s.start.1..=s.end.1 {
-            let line: Vec<char> = rows.get(y as usize).map(|r| r.chars().collect()).unwrap_or_default();
-            let from = if y == s.start.1 { s.start.0 as usize } else { 0 };
-            let to = if y == s.end.1 { (s.end.0 as usize + 1).min(line.len()) } else { line.len() };
-            let seg: String = line.get(from.min(line.len())..to.max(from).min(line.len())).map(|c| c.iter().collect()).unwrap_or_default();
+            let line: Vec<char> = rows
+                .get(y as usize)
+                .map(|r| r.chars().collect())
+                .unwrap_or_default();
+            let from = if y == s.start.1 {
+                s.start.0 as usize
+            } else {
+                0
+            };
+            let to = if y == s.end.1 {
+                (s.end.0 as usize + 1).min(line.len())
+            } else {
+                line.len()
+            };
+            let seg: String = line
+                .get(from.min(line.len())..to.max(from).min(line.len()))
+                .map(|c| c.iter().collect())
+                .unwrap_or_default();
             out.push(seg.trim_end().to_string());
         }
         Some(out.join("\n"))
@@ -172,9 +219,15 @@ impl PaneTerm {
         }
         let full = std::mem::take(&mut self.want_full);
         self.dirty = false;
-        let f = if full { self.term.render_full() } else { self.term.render() };
+        let f = if full {
+            self.term.render_full()
+        } else {
+            self.term.render()
+        };
         self.seq += 1;
-        let title = std::mem::take(&mut self.title_changed).then(|| self.term.title()).flatten();
+        let title = std::mem::take(&mut self.title_changed)
+            .then(|| self.term.title())
+            .flatten();
         let bells = std::mem::take(&mut self.bells);
         Some(convert(pane, self.seq, &f, title, bells))
     }
@@ -184,7 +237,8 @@ impl PaneTerm {
         if scrollback == 0 {
             self.term.text(mmux_vt::TextRange::Viewport)
         } else {
-            self.term.text(mmux_vt::TextRange::Scrollback { last_n: scrollback })
+            self.term
+                .text(mmux_vt::TextRange::Scrollback { last_n: scrollback })
         }
     }
 }
@@ -196,7 +250,16 @@ fn hex(c: Rgb) -> String {
 fn style_of(c: &Cell) -> CellStyle {
     use style_flags::*;
     let mut flags = 0;
-    for (on, b) in [(c.bold, BOLD), (c.faint, FAINT), (c.italic, ITALIC), (c.strikethrough, STRIKE), (c.overline, OVERLINE), (c.inverse, INVERSE), (c.invisible, INVISIBLE), (c.blink, BLINK)] {
+    for (on, b) in [
+        (c.bold, BOLD),
+        (c.faint, FAINT),
+        (c.italic, ITALIC),
+        (c.strikethrough, STRIKE),
+        (c.overline, OVERLINE),
+        (c.inverse, INVERSE),
+        (c.invisible, INVISIBLE),
+        (c.blink, BLINK),
+    ] {
         if on {
             flags |= b;
         }
@@ -242,8 +305,19 @@ pub fn convert(pane: &str, seq: u64, f: &Frame, title: Option<String>, bells: u3
                 continue;
             }
             let wide = c.wide == Wide::Wide;
-            let t = if c.text.is_empty() { " " } else { c.text.as_str() };
-            push(&mut runs, here, if wide { 2 } else { 1 }, t, sid(style_of(c)), wide);
+            let t = if c.text.is_empty() {
+                " "
+            } else {
+                c.text.as_str()
+            };
+            push(
+                &mut runs,
+                here,
+                if wide { 2 } else { 1 },
+                t,
+                sid(style_of(c)),
+                wide,
+            );
         }
         lines.push(RowView { y: r.y, runs });
     }
@@ -288,7 +362,13 @@ fn push(runs: &mut Vec<Run>, x: u16, w: u16, t: &str, s: u32, wide: bool) {
             return;
         }
     }
-    runs.push(Run { x, w, t: t.to_string(), s, wide });
+    runs.push(Run {
+        x,
+        w,
+        t: t.to_string(),
+        s,
+        wide,
+    });
 }
 
 // ------------------------------------------------------------------ keys
@@ -424,16 +504,38 @@ pub fn vt_key(k: &KeyInput) -> VKeyEvent {
     } else {
         KeyAction::Press
     };
-    let printable = |s: &str| !s.is_empty() && !s.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f);
-    let text = k.text.clone().filter(|t| printable(t)).or_else(|| (k.mods & (1 | 8) == 0 && printable(&k.chars)).then(|| k.chars.clone()));
+    let printable =
+        |s: &str| !s.is_empty() && !s.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f);
+    let text = k
+        .text
+        .clone()
+        .filter(|t| printable(t))
+        .or_else(|| (k.mods & (1 | 8) == 0 && printable(&k.chars)).then(|| k.chars.clone()));
     ev.text = text;
-    ev.unshifted_codepoint = k.chars.chars().next().filter(|c| !c.is_control()).map(|c| c.to_ascii_lowercase());
+    ev.unshifted_codepoint = k
+        .chars
+        .chars()
+        .next()
+        .filter(|c| !c.is_control())
+        .map(|c| c.to_ascii_lowercase());
     ev
 }
 
 /// Mouse event in pane pixels.
-pub fn vt_mouse(action: MouseAction, button: Option<MouseButton>, mods: u8, px: f32, py: f32) -> VMouse {
-    VMouse { action, button, mods: vmods(mods), x: px, y: py }
+pub fn vt_mouse(
+    action: MouseAction,
+    button: Option<MouseButton>,
+    mods: u8,
+    px: f32,
+    py: f32,
+) -> VMouse {
+    VMouse {
+        action,
+        button,
+        mods: vmods(mods),
+        x: px,
+        y: py,
+    }
 }
 
 /// Key event for a chord typed by `ctl keys` that passes through to a pane.
@@ -449,17 +551,33 @@ fn apply_palette(term: &Terminal, ansi: Option<[[u8; 3]; 16]>) {
         match ansi {
             Some(a) => {
                 let mut pal: [ffi::GhosttyColorRgb; 256] = std::mem::zeroed();
-                let rc = ffi::ghostty_terminal_get(raw, ffi::GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT, pal.as_mut_ptr() as *mut std::ffi::c_void);
+                let rc = ffi::ghostty_terminal_get(
+                    raw,
+                    ffi::GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT,
+                    pal.as_mut_ptr() as *mut std::ffi::c_void,
+                );
                 if rc != ffi::GHOSTTY_SUCCESS {
                     return;
                 }
                 for (i, c) in a.iter().enumerate() {
-                    pal[i] = ffi::GhosttyColorRgb { r: c[0], g: c[1], b: c[2] };
+                    pal[i] = ffi::GhosttyColorRgb {
+                        r: c[0],
+                        g: c[1],
+                        b: c[2],
+                    };
                 }
-                ffi::ghostty_terminal_set(raw, ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, pal.as_ptr() as *const std::ffi::c_void);
+                ffi::ghostty_terminal_set(
+                    raw,
+                    ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
+                    pal.as_ptr() as *const std::ffi::c_void,
+                );
             }
             None => {
-                ffi::ghostty_terminal_set(raw, ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, std::ptr::null());
+                ffi::ghostty_terminal_set(
+                    raw,
+                    ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
+                    std::ptr::null(),
+                );
             }
         }
     }
@@ -485,13 +603,20 @@ pub fn link_token(line: &str, x: usize) -> Option<String> {
     }
     let mut tok: String = chars[a..=b].iter().collect();
     // a URL may start mid-token (`url=http://…`, `(http://…)`)
-    if let Some(i) = ["http://", "https://", "file://"].iter().filter_map(|p| tok.find(p)).min() {
+    if let Some(i) = ["http://", "https://", "file://"]
+        .iter()
+        .filter_map(|p| tok.find(p))
+        .min()
+    {
         tok = tok[i..].to_string();
     }
     let tok = tok.trim_start_matches(['(', '[', '{', '<', '"', '\'', '`']);
-    let mut tok = tok.trim_end_matches([')', ']', '}', '>', '"', '\'', '`', ',', ';', '.', '!', '?']).to_string();
+    let mut tok = tok
+        .trim_end_matches([')', ']', '}', '>', '"', '\'', '`', ',', ';', '.', '!', '?'])
+        .to_string();
     let lower = tok.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://") {
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")
+    {
         return (tok.len() > 8).then_some(tok);
     }
     if tok.contains("://") {
@@ -505,7 +630,12 @@ pub fn link_token(line: &str, x: usize) -> Option<String> {
             }
         }
     }
-    let ext = std::path::Path::new(&tok).extension().and_then(|e| e.to_str()).is_some_and(|e| !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    let ext = std::path::Path::new(&tok)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric())
+        });
     let looks = tok.contains('/') || ext;
     (looks && !tok.is_empty() && tok != "/" && !tok.contains(':')).then_some(tok)
 }
@@ -516,15 +646,33 @@ mod link_tests {
 
     #[test]
     fn tokens_under_the_cursor() {
-        let l = "wrote out/report.html (12 KB) — see http://localhost:5173/app, or src/main.rs:12:5.";
-        let at = |needle: &str| link_token(l, l.chars().position(|_| true).map(|_| l[..l.find(needle).unwrap()].chars().count() + 1).unwrap());
+        let l =
+            "wrote out/report.html (12 KB) — see http://localhost:5173/app, or src/main.rs:12:5.";
+        let at = |needle: &str| {
+            link_token(
+                l,
+                l.chars()
+                    .position(|_| true)
+                    .map(|_| l[..l.find(needle).unwrap()].chars().count() + 1)
+                    .unwrap(),
+            )
+        };
         assert_eq!(at("out/report.html").as_deref(), Some("out/report.html"));
-        assert_eq!(at("http://localhost").as_deref(), Some("http://localhost:5173/app"));
+        assert_eq!(
+            at("http://localhost").as_deref(),
+            Some("http://localhost:5173/app")
+        );
         assert_eq!(at("src/main.rs").as_deref(), Some("src/main.rs"));
         assert_eq!(at("(12").as_deref(), None, "not a path");
         assert_eq!(at("wrote"), None);
-        assert_eq!(link_token("open \"~/notes.md\" now", 7).as_deref(), Some("~/notes.md"));
-        assert_eq!(link_token("url=https://example.com/x", 2).as_deref(), Some("https://example.com/x"));
+        assert_eq!(
+            link_token("open \"~/notes.md\" now", 7).as_deref(),
+            Some("~/notes.md")
+        );
+        assert_eq!(
+            link_token("url=https://example.com/x", 2).as_deref(),
+            Some("https://example.com/x")
+        );
         assert_eq!(link_token("Cargo.toml", 0).as_deref(), Some("Cargo.toml"));
         assert_eq!(link_token("12:30:01 done", 1), None);
         assert_eq!(link_token("ssh://host/x", 2), None);

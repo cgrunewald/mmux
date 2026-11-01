@@ -38,7 +38,10 @@ fn metric(name: &str, v: impl std::fmt::Display) {
 }
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn pct(v: &mut [f64], p: f64) -> f64 {
@@ -47,7 +50,10 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
 }
 
 fn env_u64(k: &str, d: u64) -> u64 {
-    std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+    std::env::var(k)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(d)
 }
 
 /// User+system CPU seconds of this process.
@@ -60,7 +66,10 @@ fn self_cpu() -> f64 {
 
 /// CPU seconds of another process (ps `time` = user+sys, centiseconds).
 fn pid_cpu(pid: u32) -> f64 {
-    let out = Command::new("ps").args(["-o", "time=", "-p", &pid.to_string()]).output().unwrap();
+    let out = Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     // [[dd-]hh:]mm:ss.cc
     let mut secs = 0.0;
@@ -79,21 +88,34 @@ struct Daemon {
 
 impl Daemon {
     fn start() -> Daemon {
-        let bin = std::env::var_os("MMUX_BENCH_MMUXD").map(PathBuf::from).unwrap_or_else(|| {
-            let r = root().join("target/release/mmuxd");
-            if r.exists() {
-                r
-            } else {
-                root().join("target/debug/mmuxd")
-            }
-        });
-        assert!(bin.exists(), "build mmuxd first: cargo build --release -p mmuxd");
+        let bin = std::env::var_os("MMUX_BENCH_MMUXD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let r = root().join("target/release/mmuxd");
+                if r.exists() {
+                    r
+                } else {
+                    root().join("target/debug/mmuxd")
+                }
+            });
+        assert!(
+            bin.exists(),
+            "build mmuxd first: cargo build --release -p mmuxd"
+        );
         println!("mmuxd: {}", bin.display());
-        let dir = tempfile::Builder::new().prefix("mxb").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("mxb")
+            .tempdir_in("/tmp")
+            .unwrap();
         let sock = dir.path().join("d.sock");
         let mut cmd = Command::new(&bin);
         for (k, _) in std::env::vars() {
-            if k.starts_with("HERDR") || k == "TMUX" || k == "TMUX_PANE" || k.starts_with("ZELLIJ") || k == "TERM_PROGRAM" {
+            if k.starts_with("HERDR")
+                || k == "TMUX"
+                || k == "TMUX_PANE"
+                || k.starts_with("ZELLIJ")
+                || k == "TERM_PROGRAM"
+            {
                 cmd.env_remove(k);
             }
         }
@@ -123,7 +145,10 @@ impl Daemon {
         self.child.id()
     }
     fn connector(&self) -> DynConnector {
-        Arc::new(LocalConnector { socket: Some(self.sock()), mmuxd: None })
+        Arc::new(LocalConnector {
+            socket: Some(self.sock()),
+            mmuxd: None,
+        })
     }
 }
 
@@ -144,11 +169,24 @@ impl Drop for Daemon {
 
 async fn connect(d: &Daemon) -> HostConn {
     let ui: Ui = Arc::new(ScriptedUi::default());
-    HostConn::connect("bench", d.connector(), ui, ConnectOpts { client_name: "mmux-bench".into(), ..Default::default() }).await.unwrap()
+    HostConn::connect(
+        "bench",
+        d.connector(),
+        ui,
+        ConnectOpts {
+            client_name: "mmux-bench".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
 }
 
 fn rt() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap()
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
 }
 
 fn sh(s: &str) -> Option<Vec<String>> {
@@ -160,7 +198,14 @@ fn sh(s: &str) -> Option<Vec<String>> {
 fn live_cfg(dir: &Path) -> PathBuf {
     let cfg = dir.join("cfg");
     std::fs::create_dir_all(&cfg).unwrap();
-    std::fs::write(cfg.join("config.toml"), format!("[hosts.{:?}]\nconnect = \"local\"\n", mmux_ffi::hosts::local_name())).unwrap();
+    std::fs::write(
+        cfg.join("config.toml"),
+        format!(
+            "[hosts.{:?}]\nconnect = \"local\"\n",
+            mmux_ffi::hosts::local_name()
+        ),
+    )
+    .unwrap();
     cfg
 }
 
@@ -186,11 +231,18 @@ fn s3_a1_raw_c_callback_throughput() {
         let t = Instant::now();
         for _ in 0..total / chunk {
             let cb: extern "C" fn(*mut c_void, *const u8, usize) = black_box(on_bytes);
-            cb(black_box(&cnt as *const _ as *mut c_void), black_box(buf.as_ptr()), black_box(buf.len()));
+            cb(
+                black_box(&cnt as *const _ as *mut c_void),
+                black_box(buf.as_ptr()),
+                black_box(buf.len()),
+            );
         }
         let el = t.elapsed().as_secs_f64();
         assert_eq!(cnt.load(Ordering::Relaxed) as usize, total / chunk * chunk);
-        metric(&format!("s3.a1.raw_callback_{}k_MB_s", chunk / 1024), format!("{:.0}", total as f64 / 1e6 / el));
+        metric(
+            &format!("s3.a1.raw_callback_{}k_MB_s", chunk / 1024),
+            format!("{:.0}", total as f64 / 1e6 / el),
+        );
     }
     // CString per call (what CObserver does with frame JSON)
     let s = "y".repeat(16 * 1024);
@@ -199,10 +251,17 @@ fn s3_a1_raw_c_callback_throughput() {
     let n = 64 * 1024;
     for _ in 0..n {
         let c = CString::new(s.as_str()).unwrap();
-        on_bytes(&cnt as *const _ as *mut c_void, c.as_ptr() as *const u8, s.len());
+        on_bytes(
+            &cnt as *const _ as *mut c_void,
+            c.as_ptr() as *const u8,
+            s.len(),
+        );
     }
     let el = t.elapsed().as_secs_f64();
-    metric("s3.a1.cstring_callback_16k_MB_s", format!("{:.0}", (n * s.len()) as f64 / 1e6 / el));
+    metric(
+        "s3.a1.cstring_callback_16k_MB_s",
+        format!("{:.0}", (n * s.len()) as f64 / 1e6 / el),
+    );
 }
 
 // ------------------------------------------------------------------ a2
@@ -214,7 +273,12 @@ struct FrameSink {
     marker: &'static [u8],
 }
 
-static SINK: FrameSink = FrameSink { frames: AtomicU64::new(0), json_bytes: AtomicU64::new(0), done: AtomicBool::new(false), marker: b"BENCHEND" };
+static SINK: FrameSink = FrameSink {
+    frames: AtomicU64::new(0),
+    json_bytes: AtomicU64::new(0),
+    done: AtomicBool::new(false),
+    marker: b"BENCHEND",
+};
 
 extern "C" fn a2_state(_: *mut c_void, _: *const c_char) {}
 extern "C" fn a2_frame(_: *mut c_void, _p: *const c_char, j: *const c_char) {
@@ -254,12 +318,20 @@ fn s3_a2_pty_bytes_through_core_c_abi() {
     // printable payload, 120-col lines (plain text, the common `cat log` case)
     let st = Command::new("/bin/sh")
         .arg("-c")
-        .arg(format!("head -c {} /dev/urandom | base64 -b 119 > {}", mib * 1024 * 1024 * 3 / 4, f.display()))
+        .arg(format!(
+            "head -c {} /dev/urandom | base64 -b 119 > {}",
+            mib * 1024 * 1024 * 3 / 4,
+            f.display()
+        ))
         .status()
         .unwrap();
     assert!(st.success());
     let size = std::fs::metadata(&f).unwrap().len();
-    let lines = std::fs::read(&f).unwrap().iter().filter(|b| **b == b'\n').count() as u64;
+    let lines = std::fs::read(&f)
+        .unwrap()
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count() as u64;
     let pty_bytes = size + lines; // onlcr: \n → \r\n
 
     let cfg = tempfile::tempdir().unwrap();
@@ -282,17 +354,32 @@ fn s3_a2_pty_bytes_through_core_c_abi() {
         assert!(!c.is_null(), "{}", take(err));
         mmux_core_viewport(c, 1, 1400.0, 900.0, 7.5, 18.0, 2.0);
         let t = Instant::now();
-        while state(c, "hosts").as_object().is_none_or(|h| !h.values().any(|v| v["state"] == "connected")) {
-            assert!(t.elapsed() < Duration::from_secs(15), "local host never connected: {}", state(c, "hosts"));
+        while state(c, "hosts")
+            .as_object()
+            .is_none_or(|h| !h.values().any(|v| v["state"] == "connected"))
+        {
+            assert!(
+                t.elapsed() < Duration::from_secs(15),
+                "local host never connected: {}",
+                state(c, "hosts")
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let cpu0 = self_cpu();
         let dcpu0 = pid_cpu(d.pid());
-        let cmd = CString::new(format!("pane new --cmd 'sleep 0.5; cat {}; echo BENCH\"\"END; sleep 30'", f.display())).unwrap();
+        let cmd = CString::new(format!(
+            "pane new --cmd 'sleep 0.5; cat {}; echo BENCH\"\"END; sleep 30'",
+            f.display()
+        ))
+        .unwrap();
         assert_eq!(mmux_core_command(c, cmd.as_ptr()), MMUX_OK);
         let t0 = Instant::now();
         while !SINK.done.load(Ordering::SeqCst) {
-            assert!(t0.elapsed() < Duration::from_secs(600), "no end marker; frames={}", SINK.frames.load(Ordering::Relaxed));
+            assert!(
+                t0.elapsed() < Duration::from_secs(600),
+                "no end marker; frames={}",
+                SINK.frames.load(Ordering::Relaxed)
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         let el = t0.elapsed().as_secs_f64() - 0.5;
@@ -300,10 +387,22 @@ fn s3_a2_pty_bytes_through_core_c_abi() {
         let dcpu = pid_cpu(d.pid()) - dcpu0;
         metric("s3.a2.pty_bytes", pty_bytes);
         metric("s3.a2.elapsed_s", format!("{el:.2}"));
-        metric("s3.a2.throughput_MB_s", format!("{:.1}", pty_bytes as f64 / 1e6 / el));
+        metric(
+            "s3.a2.throughput_MB_s",
+            format!("{:.1}", pty_bytes as f64 / 1e6 / el),
+        );
         metric("s3.a2.frames", SINK.frames.load(Ordering::Relaxed));
-        metric("s3.a2.frames_per_s", format!("{:.0}", SINK.frames.load(Ordering::Relaxed) as f64 / el));
-        metric("s3.a2.frame_json_MB", format!("{:.1}", SINK.json_bytes.load(Ordering::Relaxed) as f64 / 1e6));
+        metric(
+            "s3.a2.frames_per_s",
+            format!("{:.0}", SINK.frames.load(Ordering::Relaxed) as f64 / el),
+        );
+        metric(
+            "s3.a2.frame_json_MB",
+            format!(
+                "{:.1}",
+                SINK.json_bytes.load(Ordering::Relaxed) as f64 / 1e6
+            ),
+        );
         metric("s3.a2.core_process_cpu_s", format!("{cpu:.2}"));
         metric("s3.a2.mmuxd_cpu_s", format!("{dcpu:.2}"));
         mmux_core_shutdown(c);
@@ -324,14 +423,45 @@ impl Observer for Quiet {
 }
 
 // letters + their kVK_ANSI_* keycodes
-const KEYS: &[(char, u16)] = &[('a', 0), ('s', 1), ('d', 2), ('f', 3), ('h', 4), ('g', 5), ('z', 6), ('x', 7), ('c', 8), ('v', 9), ('b', 11), ('q', 12), ('w', 13), ('e', 14), ('r', 15), ('y', 16), ('t', 17)];
+const KEYS: &[(char, u16)] = &[
+    ('a', 0),
+    ('s', 1),
+    ('d', 2),
+    ('f', 3),
+    ('h', 4),
+    ('g', 5),
+    ('z', 6),
+    ('x', 7),
+    ('c', 8),
+    ('v', 9),
+    ('b', 11),
+    ('q', 12),
+    ('w', 13),
+    ('e', 14),
+    ('r', 15),
+    ('y', 16),
+    ('t', 17),
+];
 
 fn key(ch: char, code: u16) -> KeyInput {
-    KeyInput { keycode: code, chars: ch.to_string(), text: Some(ch.to_string()), mods: 0, is_repeat: false, is_release: false, synthetic: false }
+    KeyInput {
+        keycode: code,
+        chars: ch.to_string(),
+        text: Some(ch.to_string()),
+        mods: 0,
+        is_repeat: false,
+        is_release: false,
+        synthetic: false,
+    }
 }
 
 fn last_line(t: &str) -> String {
-    t.lines().map(str::trim_end).filter(|l| !l.is_empty()).last().unwrap_or("").to_string()
+    t.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .last()
+        .unwrap_or("")
+        .to_string()
 }
 
 /// `n` keystrokes into the focused pane through Core::key_event; latency until the echo
@@ -342,7 +472,15 @@ fn key_probe(c: &Core, pane: &str, n: usize, gap: Duration) -> Vec<f64> {
     for i in 0..n {
         if line.len() >= 40 {
             // new line: Enter (key 36, \r)
-            c.key_event(&KeyInput { keycode: 36, chars: "\r".into(), text: Some("\r".into()), mods: 0, is_repeat: false, is_release: false, synthetic: false });
+            c.key_event(&KeyInput {
+                keycode: 36,
+                chars: "\r".into(),
+                text: Some("\r".into()),
+                mods: 0,
+                is_repeat: false,
+                is_release: false,
+                synthetic: false,
+            });
             line.clear();
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -355,7 +493,11 @@ fn key_probe(c: &Core, pane: &str, n: usize, gap: Duration) -> Vec<f64> {
             if last_line(&txt).ends_with(&line) {
                 break;
             }
-            assert!(t.elapsed() < Duration::from_secs(5), "no echo for {line:?}: {:?}", last_line(&txt));
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "no echo for {line:?}: {:?}",
+                last_line(&txt)
+            );
             std::thread::yield_now();
         }
         lat.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -368,7 +510,10 @@ fn wait_focused(c: &Core) -> String {
     let t = Instant::now();
     loop {
         if let Ok(s) = c.state_json(Some("focused_pane")) {
-            if let Some(p) = serde_json::from_str::<serde_json::Value>(&s).ok().and_then(|v| v.as_str().map(String::from)) {
+            if let Some(p) = serde_json::from_str::<serde_json::Value>(&s)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+            {
                 if c.pane_text(&p, 0).is_some() {
                     return p;
                 }
@@ -387,7 +532,17 @@ fn s3_b_key_event_round_trip() {
     if env_u64("BENCH_B_FIXTURE", 1) == 1 {
         let dir = tempfile::tempdir().unwrap();
         let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/three-hosts.json");
-        let c = Core::new(dir.path().join("cfg"), dir.path().join("data"), CoreMode::Fixture { path: fx.display().to_string(), ctl_socket: None, ctl: false }, Arc::new(Quiet)).unwrap();
+        let c = Core::new(
+            dir.path().join("cfg"),
+            dir.path().join("data"),
+            CoreMode::Fixture {
+                path: fx.display().to_string(),
+                ctl_socket: None,
+                ctl: false,
+            },
+            Arc::new(Quiet),
+        )
+        .unwrap();
         c.viewport(1, 1400.0, 900.0, 7.5, 18.0, 2.0);
         // a fresh fake-shell pane on the local fixture host
         c.command("pane new");
@@ -406,10 +561,24 @@ fn s3_b_key_event_round_trip() {
         let d = Daemon::start();
         std::env::set_var("MMUX_SOCKET", d.sock());
         let dir = tempfile::tempdir().unwrap();
-        let c = Core::new(live_cfg(dir.path()), dir.path().join("data"), CoreMode::Live { ctl_socket: None, ctl: false, connect: true }, Arc::new(Quiet)).unwrap();
+        let c = Core::new(
+            live_cfg(dir.path()),
+            dir.path().join("data"),
+            CoreMode::Live {
+                ctl_socket: None,
+                ctl: false,
+                connect: true,
+            },
+            Arc::new(Quiet),
+        )
+        .unwrap();
         c.viewport(1, 1400.0, 900.0, 7.5, 18.0, 2.0);
         let t = Instant::now();
-        while !c.state_json(Some("hosts")).unwrap_or_default().contains("connected") {
+        while !c
+            .state_json(Some("hosts"))
+            .unwrap_or_default()
+            .contains("connected")
+        {
             assert!(t.elapsed() < Duration::from_secs(15));
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -438,16 +607,33 @@ fn h3_c_100_idle_panes_cpu() {
     let rt = rt();
     let (hc, panes) = rt.block_on(async {
         let hc = connect(&d).await;
-        let s = hc.call::<mmux_proto::methods::m::SessionCreate>(&SessionCreateParams { name: "idle".into(), worktree: None, cwd: None }).await.unwrap();
+        let s = hc
+            .call::<mmux_proto::methods::m::SessionCreate>(&SessionCreateParams {
+                name: "idle".into(),
+                worktree: None,
+                cwd: None,
+            })
+            .await
+            .unwrap();
         let mut panes = Vec::new();
         for _ in 0..100 {
-            let p = PaneSpawnParams { session: s.id, kind: PaneKind::Shell, argv: None, cwd: None, env: None, size: Size { cols: 80, rows: 24 }, private: false };
+            let p = PaneSpawnParams {
+                session: s.id,
+                kind: PaneKind::Shell,
+                argv: None,
+                cwd: None,
+                env: None,
+                size: Size { cols: 80, rows: 24 },
+                private: false,
+            };
             panes.push(hc.spawn(&p).await.unwrap());
         }
         // drain prompts in the background like a client would
         let mut drains = Vec::new();
         for (_p, mut ap) in panes.drain(..) {
-            drains.push(tokio::spawn(async move { while ap.recv().await.is_some() {} }));
+            drains.push(tokio::spawn(
+                async move { while ap.recv().await.is_some() {} },
+            ));
         }
         (hc, drains)
     });
@@ -459,7 +645,10 @@ fn h3_c_100_idle_panes_cpu() {
     metric("h3.c.panes", 100);
     metric("h3.c.window_s", format!("{el:.1}"));
     metric("h3.c.mmuxd_cpu_pct", format!("{:.2}", dd / el * 100.0));
-    metric("h3.c.hostconn_client_cpu_pct", format!("{:.2}", cc / el * 100.0));
+    metric(
+        "h3.c.hostconn_client_cpu_pct",
+        format!("{:.2}", cc / el * 100.0),
+    );
     for p in panes {
         p.abort();
     }
@@ -472,10 +661,24 @@ fn h3_c_100_idle_panes_cpu() {
     }
     std::env::set_var("MMUX_SOCKET", d.sock());
     let dir = tempfile::tempdir().unwrap();
-    let c = Core::new(live_cfg(dir.path()), dir.path().join("data"), CoreMode::Live { ctl_socket: None, ctl: false, connect: true }, Arc::new(Quiet)).unwrap();
+    let c = Core::new(
+        live_cfg(dir.path()),
+        dir.path().join("data"),
+        CoreMode::Live {
+            ctl_socket: None,
+            ctl: false,
+            connect: true,
+        },
+        Arc::new(Quiet),
+    )
+    .unwrap();
     c.viewport(1, 1400.0, 900.0, 7.5, 18.0, 2.0);
     let t = Instant::now();
-    while !c.state_json(Some("hosts")).unwrap_or_default().contains("connected") {
+    while !c
+        .state_json(Some("hosts"))
+        .unwrap_or_default()
+        .contains("connected")
+    {
         assert!(t.elapsed() < Duration::from_secs(15));
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -499,7 +702,10 @@ fn h3_c_100_idle_panes_cpu() {
     let (dd, cc) = (pid_cpu(d.pid()) - d0, self_cpu() - c0);
     metric("h3.c.core_panes", c.with_state(|s| s.panes.len()));
     metric("h3.c.core.mmuxd_cpu_pct", format!("{:.2}", dd / el * 100.0));
-    metric("h3.c.core_process_cpu_pct", format!("{:.2}", cc / el * 100.0));
+    metric(
+        "h3.c.core_process_cpu_pct",
+        format!("{:.2}", cc / el * 100.0),
+    );
     c.shutdown();
     std::env::remove_var("MMUX_SOCKET");
 }
@@ -518,9 +724,27 @@ fn h3_d_cat_1gib_throughput() {
     let rt = rt();
     rt.block_on(async {
         let hc = connect(&d).await;
-        let s = hc.call::<mmux_proto::methods::m::SessionCreate>(&SessionCreateParams { name: "cat".into(), worktree: None, cwd: None }).await.unwrap();
+        let s = hc
+            .call::<mmux_proto::methods::m::SessionCreate>(&SessionCreateParams {
+                name: "cat".into(),
+                worktree: None,
+                cwd: None,
+            })
+            .await
+            .unwrap();
         let script = format!("sleep 0.3; yes $(printf '%0100d' 0) | head -c {total}; sleep 5");
-        let p = PaneSpawnParams { session: s.id, kind: PaneKind::Command, argv: sh(&script), cwd: None, env: None, size: Size { cols: 200, rows: 50 }, private: false };
+        let p = PaneSpawnParams {
+            session: s.id,
+            kind: PaneKind::Command,
+            argv: sh(&script),
+            cwd: None,
+            env: None,
+            size: Size {
+                cols: 200,
+                rows: 50,
+            },
+            private: false,
+        };
         let (d0, c0) = (pid_cpu(d.pid()), self_cpu());
         let (_pane, mut ap) = hc.spawn(&p).await.unwrap();
         let mut got = 0u64;
@@ -547,14 +771,16 @@ fn h3_d_cat_1gib_throughput() {
         metric("h3.d.bytes_received", got);
         metric("h3.d.resets", resets);
         metric("h3.d.elapsed_s", format!("{el:.2}"));
-        metric("h3.d.throughput_MB_s", format!("{:.1}", got as f64 / 1e6 / el));
+        metric(
+            "h3.d.throughput_MB_s",
+            format!("{:.1}", got as f64 / 1e6 / el),
+        );
         metric("h3.d.mmuxd_cpu_s", format!("{:.2}", pid_cpu(d.pid()) - d0));
         metric("h3.d.client_cpu_s", format!("{:.2}", self_cpu() - c0));
         metric("h3.d.bytes_skipped_by_resync", expect.saturating_sub(got));
         hc.close();
     });
 }
-
 
 // ------------------------------------------------------------------ e
 
@@ -564,22 +790,55 @@ fn h3_d_cat_1gib_throughput() {
 #[ignore = "bench (docker)"]
 fn h3_e_ssh_atlas_keystroke_and_throughput() {
     let st = root().join("e2e/.state");
-    assert!(st.join("ssh_config").exists(), "docker harness not up: scripts/e2e-up.sh");
+    assert!(
+        st.join("ssh_config").exists(),
+        "docker harness not up: scripts/e2e-up.sh"
+    );
     let cfg = format!(
         "[hosts.atlas]\nssh_args = [\"-F\", \"{}\", \"-o\", \"ConnectTimeout=3\"]\n",
         st.join("ssh_config").display()
     );
-    let reg = mmux_core::connector::Registry::new(mmux_core::connector::config::Config::parse(&cfg).unwrap());
+    let reg = mmux_core::connector::Registry::new(
+        mmux_core::connector::config::Config::parse(&cfg).unwrap(),
+    );
     let n = env_u64("BENCH_E_N", 200) as usize;
     let mib = env_u64("BENCH_E_MIB", 200);
     rt().block_on(async {
         let host = reg.host("atlas");
         let ui: Ui = Arc::new(ScriptedUi::default());
         // bootstrap installs target/dist's mmuxd (hash embedded at build time: rebuild after dist.sh)
-        let hc = HostConn::connect("atlas", reg.connector_for(&host).unwrap(), ui, ConnectOpts { client_name: "mmux-bench".into(), ..Default::default() }).await.unwrap();
-        let s = hc.call::<mmux_proto::methods::m::SessionCreate>(&SessionCreateParams { name: "bench".into(), worktree: None, cwd: None }).await.unwrap();
-        let p = |argv, cols, rows| PaneSpawnParams { session: s.id, kind: PaneKind::Command, argv, cwd: None, env: None, size: Size { cols, rows }, private: false };
-        let (_e, mut echo) = hc.spawn(&p(sh("stty raw -echo; exec cat"), 80, 24)).await.unwrap();
+        let hc = HostConn::connect(
+            "atlas",
+            reg.connector_for(&host).unwrap(),
+            ui,
+            ConnectOpts {
+                client_name: "mmux-bench".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let s = hc
+            .call::<mmux_proto::methods::m::SessionCreate>(&SessionCreateParams {
+                name: "bench".into(),
+                worktree: None,
+                cwd: None,
+            })
+            .await
+            .unwrap();
+        let p = |argv, cols, rows| PaneSpawnParams {
+            session: s.id,
+            kind: PaneKind::Command,
+            argv,
+            cwd: None,
+            env: None,
+            size: Size { cols, rows },
+            private: false,
+        };
+        let (_e, mut echo) = hc
+            .spawn(&p(sh("stty raw -echo; exec cat"), 80, 24))
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
         async fn probe(echo: &mut mmux_core::conn::AttachedPane, n: usize) -> Vec<f64> {
             let mut lat = Vec::new();
@@ -606,7 +865,8 @@ fn h3_e_ssh_atlas_keystroke_and_throughput() {
         let (_f, mut flood) = hc.spawn(&p(sh(&script), 200, 50)).await.unwrap();
         let reader = tokio::spawn(async move {
             let (mut got, mut t0, mut last) = (0u64, None, Instant::now());
-            while let Ok(Some(o)) = tokio::time::timeout(Duration::from_secs(6), flood.recv()).await {
+            while let Ok(Some(o)) = tokio::time::timeout(Duration::from_secs(6), flood.recv()).await
+            {
                 if let PaneOutput::Data { bytes, .. } = o {
                     t0.get_or_insert_with(Instant::now);
                     got += bytes.len() as u64;
@@ -622,15 +882,34 @@ fn h3_e_ssh_atlas_keystroke_and_throughput() {
         let mut loaded = probe(&mut echo, n / 2).await;
         let (got, el) = reader.await.unwrap();
         metric("h3.e.echo_idle_n", idle.len());
-        metric("h3.e.echo_idle_p50_ms", format!("{:.2}", pct(&mut idle, 0.5)));
-        metric("h3.e.echo_idle_p99_ms", format!("{:.2}", pct(&mut idle, 0.99)));
+        metric(
+            "h3.e.echo_idle_p50_ms",
+            format!("{:.2}", pct(&mut idle, 0.5)),
+        );
+        metric(
+            "h3.e.echo_idle_p99_ms",
+            format!("{:.2}", pct(&mut idle, 0.99)),
+        );
         metric("h3.e.echo_loaded_n", loaded.len());
-        metric("h3.e.echo_loaded_p50_ms", format!("{:.2}", pct(&mut loaded, 0.5)));
-        metric("h3.e.echo_loaded_p99_ms", format!("{:.2}", pct(&mut loaded, 0.99)));
+        metric(
+            "h3.e.echo_loaded_p50_ms",
+            format!("{:.2}", pct(&mut loaded, 0.5)),
+        );
+        metric(
+            "h3.e.echo_loaded_p99_ms",
+            format!("{:.2}", pct(&mut loaded, 0.99)),
+        );
         metric("h3.e.ssh_bytes_received", got);
-        metric("h3.e.ssh_throughput_MB_s", format!("{:.1}", got as f64 / 1e6 / el));
+        metric(
+            "h3.e.ssh_throughput_MB_s",
+            format!("{:.1}", got as f64 / 1e6 / el),
+        );
         metric("h3.e.ssh_bytes_lost_to_resync", expect.saturating_sub(got));
-        let _ = hc.call::<mmux_proto::methods::m::SessionKill>(&mmux_proto::methods::SessionRef { session: s.id }).await;
+        let _ = hc
+            .call::<mmux_proto::methods::m::SessionKill>(&mmux_proto::methods::SessionRef {
+                session: s.id,
+            })
+            .await;
         hc.close();
     });
 }

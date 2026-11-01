@@ -14,15 +14,30 @@ use mmux_ffi::CoreMode;
 use serde_json::Value;
 
 fn label(h: &H, name: &str) -> Option<String> {
-    h.core.with_state(|s| s.view().sidebar.hosts.iter().find(|r| r.name == name).map(|r| r.label.clone()))
+    h.core.with_state(|s| {
+        s.view()
+            .sidebar
+            .hosts
+            .iter()
+            .find(|r| r.name == name)
+            .map(|r| r.label.clone())
+    })
 }
 
 fn attempts(h: &H, name: &str) -> usize {
-    h.core.recent_events().iter().filter(|e| e["type"] == "autoconnect" && e["host"] == name && e.get("attempt").is_some()).count()
+    h.core
+        .recent_events()
+        .iter()
+        .filter(|e| e["type"] == "autoconnect" && e["host"] == name && e.get("attempt").is_some())
+        .count()
 }
 
 fn host_events(h: &H, name: &str) -> Vec<Value> {
-    h.core.recent_events().into_iter().filter(|e| e["type"] == "host" && e["host"] == name).collect()
+    h.core
+        .recent_events()
+        .into_iter()
+        .filter(|e| e["type"] == "host" && e["host"] == name)
+        .collect()
 }
 
 #[test]
@@ -89,59 +104,148 @@ exec = "exit 255"
     )
     .unwrap();
     std::env::set_var("MMUX_CONFIG", cfg.join("config.toml"));
-    let h = start(CoreMode::Live { ctl_socket: None, ctl: false, connect: true }, dir);
+    let h = start(
+        CoreMode::Live {
+            ctl_socket: None,
+            ctl: false,
+            connect: true,
+        },
+        dir,
+    );
 
     // dead: Failed at launch, then retried at 1 s, 2 s, 2 s … without a click
-    until("dead scheduled", Duration::from_secs(10), || label(&h, "dead").is_some_and(|l| l.starts_with("retrying in")));
-    let sheet = |h: &H| h.core.recent_events().iter().filter(|e| e["type"] == "connector" && e["host"] == "dead").count();
+    until("dead scheduled", Duration::from_secs(10), || {
+        label(&h, "dead").is_some_and(|l| l.starts_with("retrying in"))
+    });
+    let sheet = |h: &H| {
+        h.core
+            .recent_events()
+            .iter()
+            .filter(|e| e["type"] == "connector" && e["host"] == "dead")
+            .count()
+    };
     let n0 = sheet(&h);
     assert!(n0 > 0, "the launch connect shows its steps");
-    until("3 automatic attempts", Duration::from_secs(15), || attempts(&h, "dead") >= 3);
-    assert!(host_events(&h, "dead").iter().any(|e| e["auto"] == true && e["state"] == "failed"), "automatic attempt ran");
+    until("3 automatic attempts", Duration::from_secs(15), || {
+        attempts(&h, "dead") >= 3
+    });
+    assert!(
+        host_events(&h, "dead")
+            .iter()
+            .any(|e| e["auto"] == true && e["state"] == "failed"),
+        "automatic attempt ran"
+    );
     // quiet: an automatic attempt never opens the connect sheet
-    assert_eq!(sheet(&h), n0, "automatic attempts post no connect-sheet steps");
+    assert_eq!(
+        sheet(&h),
+        n0,
+        "automatic attempts post no connect-sheet steps"
+    );
 
     // pwlike: the automatic attempt would have to ask → quiet failure, row "Sign in", no more retries
-    until("pwlike needs the user", Duration::from_secs(10), || label(&h, "pwlike").as_deref() == Some("Sign in"));
-    assert!(h.core.recent_events().iter().any(|e| e["type"] == "autoconnect" && e["host"] == "pwlike" && e["skip"] == "needs_user"));
+    until("pwlike needs the user", Duration::from_secs(10), || {
+        label(&h, "pwlike").as_deref() == Some("Sign in")
+    });
+    assert!(h
+        .core
+        .recent_events()
+        .iter()
+        .any(|e| e["type"] == "autoconnect" && e["host"] == "pwlike" && e["skip"] == "needs_user"));
     let n = attempts(&h, "pwlike");
     assert_eq!(n, 1);
-    assert!(h.core.with_state(|s| s.connect.as_ref().map(|c| c.prompt.is_none()).unwrap_or(true)), "no sheet prompt from an automatic attempt");
+    assert!(
+        h.core.with_state(|s| s
+            .connect
+            .as_ref()
+            .map(|c| c.prompt.is_none())
+            .unwrap_or(true)),
+        "no sheet prompt from an automatic attempt"
+    );
 
     // manual: shown, not connected, not retried
     assert_eq!(label(&h, "manual").as_deref(), Some("click to connect"));
     assert_eq!(attempts(&h, "manual"), 0);
-    assert!(host_events(&h, "manual").iter().all(|e| e["state"] == "disconnected"), "{:?}", host_events(&h, "manual"));
+    assert!(
+        host_events(&h, "manual")
+            .iter()
+            .all(|e| e["state"] == "disconnected"),
+        "{:?}",
+        host_events(&h, "manual")
+    );
 
     // interactive connector: failed at launch (user-initiated), never retried automatically
-    until("vpnbox failed", Duration::from_secs(10), || host_events(&h, "vpnbox").iter().any(|e| e["state"] == "failed"));
+    until("vpnbox failed", Duration::from_secs(10), || {
+        host_events(&h, "vpnbox")
+            .iter()
+            .any(|e| e["state"] == "failed")
+    });
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(attempts(&h, "vpnbox"), 0);
-    assert!(!label(&h, "vpnbox").unwrap().starts_with("retrying"), "{:?}", label(&h, "vpnbox"));
+    assert!(
+        !label(&h, "vpnbox").unwrap().starts_with("retrying"),
+        "{:?}",
+        label(&h, "vpnbox")
+    );
 
     // slow cadence (hot reload): the next automatic attempt is a minute away
     let text = std::fs::read_to_string(cfg.join("config.toml")).unwrap();
-    std::fs::write(cfg.join("config.toml"), text.replace("auto_connect_retry = 1\nauto_connect_max = 2", "auto_connect_retry = 30\nauto_connect_max = 60")).unwrap();
-    until("cadence reloaded", Duration::from_secs(10), || h.core.with_state(|s| s.active.config.ui.auto_connect_retry) == 30);
+    std::fs::write(
+        cfg.join("config.toml"),
+        text.replace(
+            "auto_connect_retry = 1\nauto_connect_max = 2",
+            "auto_connect_retry = 30\nauto_connect_max = 60",
+        ),
+    )
+    .unwrap();
+    until("cadence reloaded", Duration::from_secs(10), || {
+        h.core.with_state(|s| s.active.config.ui.auto_connect_retry) == 30
+    });
     let n = attempts(&h, "dead");
-    until("one more attempt", Duration::from_secs(10), || attempts(&h, "dead") > n);
-    until("its failure", Duration::from_secs(10), || label(&h, "dead").is_some_and(|l| l.ends_with('m')));
+    until("one more attempt", Duration::from_secs(10), || {
+        attempts(&h, "dead") > n
+    });
+    until("its failure", Duration::from_secs(10), || {
+        label(&h, "dead").is_some_and(|l| l.ends_with('m'))
+    });
     assert_eq!(label(&h, "dead").as_deref(), Some("retrying in 1m"));
     // wake: an immediate retry, once past min_gap (5 s) since the last attempt
     std::thread::sleep(Duration::from_millis(5200));
     let before = attempts(&h, "dead");
     h.core.command("system wake");
-    until("wake retry", Duration::from_millis(900), || attempts(&h, "dead") > before);
-    assert!(h.core.recent_events().iter().any(|e| e["type"] == "autoconnect" && e["nudge"] == "wake"));
-    assert_eq!(attempts(&h, "pwlike"), 1, "a wake does not retry a host that needs a sign-in");
+    until("wake retry", Duration::from_millis(900), || {
+        attempts(&h, "dead") > before
+    });
+    assert!(h
+        .core
+        .recent_events()
+        .iter()
+        .any(|e| e["type"] == "autoconnect" && e["nudge"] == "wake"));
+    assert_eq!(
+        attempts(&h, "pwlike"),
+        1,
+        "a wake does not retry a host that needs a sign-in"
+    );
     assert_eq!(label(&h, "pwlike").as_deref(), Some("Sign in"));
 
     // click on the manual host connects it (by hand), which still fails here
     h.core.click("sidebar.host:manual", 1);
-    until("manual tried", Duration::from_secs(10), || host_events(&h, "manual").iter().any(|e| e["state"] == "failed"));
-    assert_eq!(attempts(&h, "manual"), 0, "a click is not an automatic retry");
+    until("manual tried", Duration::from_secs(10), || {
+        host_events(&h, "manual")
+            .iter()
+            .any(|e| e["state"] == "failed")
+    });
+    assert_eq!(
+        attempts(&h, "manual"),
+        0,
+        "a click is not an automatic retry"
+    );
     // (the row reads "connecting…" while the failed sheet is up; the note stays)
     let id = mmux_ffi::core::host_id_for("manual");
-    assert_eq!(h.core.with_state(|s| s.host_retry.get(&id).cloned()).as_deref(), Some("click to connect"));
+    assert_eq!(
+        h.core
+            .with_state(|s| s.host_retry.get(&id).cloned())
+            .as_deref(),
+        Some("click to connect")
+    );
     h.core.shutdown();
 }

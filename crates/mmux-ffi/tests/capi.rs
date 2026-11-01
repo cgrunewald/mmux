@@ -47,7 +47,10 @@ fn c_abi_lifecycle_and_calls() {
     let cfg = CString::new(dir.path().join("cfg").display().to_string()).unwrap();
     let data = CString::new(dir.path().join("data").display().to_string()).unwrap();
     unsafe {
-        assert!(CStr::from_ptr(mmux_core_version()).to_str().unwrap().contains("ffi 1"));
+        assert!(CStr::from_ptr(mmux_core_version())
+            .to_str()
+            .unwrap()
+            .contains("ffi 1"));
         // bad mode → NULL + error, observer released
         let mut err: *mut c_char = std::ptr::null_mut();
         let bad = CString::new("{\"mode\":\"nope\"}").unwrap();
@@ -56,35 +59,76 @@ fn c_abi_lifecycle_and_calls() {
         assert!(take(err).contains("bad mode_json"));
         assert_eq!(RELEASED.load(Ordering::SeqCst), 1);
 
-        let mode = CString::new(format!("{{\"mode\":\"fixture\",\"path\":\"{}\",\"ctl\":false}}", fixture_path().display())).unwrap();
+        let mode = CString::new(format!(
+            "{{\"mode\":\"fixture\",\"path\":\"{}\",\"ctl\":false}}",
+            fixture_path().display()
+        ))
+        .unwrap();
         let c = mmux_core_new(cfg.as_ptr(), data.as_ptr(), mode.as_ptr(), obs(), &mut err);
         assert!(!c.is_null());
-        assert!(STATES.load(Ordering::SeqCst) >= 1, "first on_state before new returns");
+        assert!(
+            STATES.load(Ordering::SeqCst) >= 1,
+            "first on_state before new returns"
+        );
         assert!(LAST.lock().unwrap().contains("\"seq\""));
 
         mmux_core_viewport(c, 1, 1400.0, 820.0, 7.5, 18.0, 2.0);
         let intent = CString::new("{\"intent\":\"command\",\"text\":\"workspace 2\"}").unwrap();
         assert_eq!(mmux_core_dispatch(c, intent.as_ptr(), &mut err), MMUX_OK);
         let bad = CString::new("{\"intent\":\"nope\"}").unwrap();
-        assert_eq!(mmux_core_dispatch(c, bad.as_ptr(), &mut err), MMUX_ERR_INVALID_ARG);
+        assert_eq!(
+            mmux_core_dispatch(c, bad.as_ptr(), &mut err),
+            MMUX_ERR_INVALID_ARG
+        );
         assert!(take(err).contains("bad intent"));
         let cmd = CString::new("workspace 1").unwrap();
         assert_eq!(mmux_core_command(c, cmd.as_ptr()), MMUX_OK);
 
         // ⌃S → pending
         let chars = CString::new("s").unwrap();
-        let k = MmuxKeyEvent { keycode: 1, chars: chars.as_ptr(), text: std::ptr::null(), mods: 1, is_repeat: false, is_release: false, synthetic: false };
+        let k = MmuxKeyEvent {
+            keycode: 1,
+            chars: chars.as_ptr(),
+            text: std::ptr::null(),
+            mods: 1,
+            is_repeat: false,
+            is_release: false,
+            synthetic: false,
+        };
         assert_eq!(mmux_core_key_event(c, &k), 2);
         let esc = CString::new("\u{1b}").unwrap();
-        let k = MmuxKeyEvent { keycode: 53, chars: esc.as_ptr(), text: std::ptr::null(), mods: 0, is_repeat: false, is_release: false, synthetic: false };
+        let k = MmuxKeyEvent {
+            keycode: 53,
+            chars: esc.as_ptr(),
+            text: std::ptr::null(),
+            mods: 0,
+            is_repeat: false,
+            is_release: false,
+            synthetic: false,
+        };
         assert_eq!(mmux_core_key_event(c, &k), 0);
 
-        let m = MmuxMouseEvent { window: 1, x: 600.0, y: 200.0, kind: 0, button: 1, mods: 0, click_count: 1, dx: 0.0, dy: 0.0, precise: false, synthetic: false, element: std::ptr::null() };
+        let m = MmuxMouseEvent {
+            window: 1,
+            x: 600.0,
+            y: 200.0,
+            kind: 0,
+            button: 1,
+            mods: 0,
+            click_count: 1,
+            dx: 0.0,
+            dy: 0.0,
+            precise: false,
+            synthetic: false,
+            element: std::ptr::null(),
+        };
         assert_eq!(mmux_core_mouse_event(c, &m), MMUX_OK);
         let m = MmuxMouseEvent { kind: 99, ..m };
         assert_eq!(mmux_core_mouse_event(c, &m), MMUX_ERR_INVALID_ARG);
 
-        let frames = CString::new("[{\"id\":\"insp.tab:doc\",\"rect\":{\"x\":1,\"y\":2,\"w\":3,\"h\":4}}]").unwrap();
+        let frames =
+            CString::new("[{\"id\":\"insp.tab:doc\",\"rect\":{\"x\":1,\"y\":2,\"w\":3,\"h\":4}}]")
+                .unwrap();
         assert_eq!(mmux_core_frames(c, 1, frames.as_ptr()), MMUX_OK);
         let tree = take(mmux_core_tree_json(c, 1));
         assert!(tree.contains("\"x\":1.0") || tree.contains("\"x\":1"));
@@ -99,18 +143,37 @@ fn c_abi_lifecycle_and_calls() {
 
         // mmux:// scheme: fixture page → 200; other connected-host paths → 404 until FETCH; unknown host → 502
         let u = CString::new("mmux://forge/~/src/mmux/docs/design.html").unwrap();
-        let mut body = MmuxBytes { ptr: std::ptr::null_mut(), len: 0, cap: 0 };
+        let mut body = MmuxBytes {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
         let mut mime: *mut c_char = std::ptr::null_mut();
-        assert_eq!(mmux_core_scheme_fetch(c, u.as_ptr(), &mut body, &mut mime), 200);
+        assert_eq!(
+            mmux_core_scheme_fetch(c, u.as_ptr(), &mut body, &mut mime),
+            200
+        );
         assert_eq!(take(mime), "text/html");
         mmux_bytes_free(body);
         let sel = CString::new("forge/1").unwrap();
         assert!(mmux_core_selection_text(c, sel.as_ptr()).is_null());
-        for (url, want) in [("mmux://forge/~/src/mmux/docs/other.html", 404), ("mmux://nowhere/x", 502), ("http://x", 400)] {
+        for (url, want) in [
+            ("mmux://forge/~/src/mmux/docs/other.html", 404),
+            ("mmux://nowhere/x", 502),
+            ("http://x", 400),
+        ] {
             let u = CString::new(url).unwrap();
-            let mut body = MmuxBytes { ptr: std::ptr::null_mut(), len: 0, cap: 0 };
+            let mut body = MmuxBytes {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
             let mut mime: *mut c_char = std::ptr::null_mut();
-            assert_eq!(mmux_core_scheme_fetch(c, u.as_ptr(), &mut body, &mut mime), want, "{url}");
+            assert_eq!(
+                mmux_core_scheme_fetch(c, u.as_ptr(), &mut body, &mut mime),
+                want,
+                "{url}"
+            );
             assert_eq!(take(mime), "text/plain");
             assert!(body.len > 0);
             mmux_bytes_free(body);
@@ -121,7 +184,11 @@ fn c_abi_lifecycle_and_calls() {
         mmux_core_shutdown(c);
         assert_eq!(mmux_core_command(c, cmd.as_ptr()), MMUX_ERR_SHUTDOWN);
         mmux_core_free(c);
-        assert_eq!(RELEASED.load(Ordering::SeqCst), 2, "release exactly once per core");
+        assert_eq!(
+            RELEASED.load(Ordering::SeqCst),
+            2,
+            "release exactly once per core"
+        );
     }
 }
 
@@ -130,8 +197,19 @@ fn mmux_ctl_binary_talks_to_the_app() {
     let h = fixture();
     let bin = env!("CARGO_BIN_EXE_mmux-ctl");
     let run = |args: &[&str]| {
-        let o = std::process::Command::new(bin).arg("--socket").arg(h.sock()).arg("--agent").arg("claude").args(args).output().unwrap();
-        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+        let o = std::process::Command::new(bin)
+            .arg("--socket")
+            .arg(h.sock())
+            .arg("--agent")
+            .arg("claude")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).to_string(),
+            String::from_utf8_lossy(&o.stderr).to_string(),
+        )
     };
     let (code, out, _) = run(&["state", "--path", "current_workspace"]);
     assert_eq!((code, out.trim()), (0, "\"1\""));
@@ -163,9 +241,20 @@ fn mmux_ctl_binary_talks_to_the_app() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("\"ok\":false"));
     // call: raw JSON from stdin
-    let mut ch = std::process::Command::new(bin).arg("--socket").arg(h.sock()).arg("call").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut ch = std::process::Command::new(bin)
+        .arg("--socket")
+        .arg(h.sock())
+        .arg("call")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     use std::io::Write;
-    ch.stdin.take().unwrap().write_all(br#"{"cmd":"say","args":{"text":"hi"}}"#).unwrap();
+    ch.stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"cmd":"say","args":{"text":"hi"}}"#)
+        .unwrap();
     let o = ch.wait_with_output().unwrap();
     assert!(o.status.success());
     assert_eq!(view(&h)["status"]["say"], "hi");

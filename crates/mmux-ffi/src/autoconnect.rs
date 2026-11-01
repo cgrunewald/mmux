@@ -100,7 +100,14 @@ fn eligible(i: &Inner, name: &str, local: bool) -> bool {
 /// A connector's sheet is waiting for the user on this host.
 fn sheet_waiting(i: &Inner, name: &str) -> bool {
     let id = host_id_for(name);
-    i.prompts.lock().unwrap().contains_key(&id) || i.st.lock().unwrap().app.connect.as_ref().is_some_and(|c| c.host_id == id && c.prompt.is_some())
+    i.prompts.lock().unwrap().contains_key(&id)
+        || i.st
+            .lock()
+            .unwrap()
+            .app
+            .connect
+            .as_ref()
+            .is_some_and(|c| c.host_id == id && c.prompt.is_some())
 }
 
 fn set_note(i: &Arc<Inner>, name: &str, label: Option<String>) {
@@ -145,7 +152,9 @@ pub fn on_state(i: &Arc<Inner>, name: &str, local: bool, state: ConnState) {
 }
 
 /// The user connects a host by hand: it may need them again (prompts allowed).
-pub fn user_connect(i: &Inner, name: &str) { i.auto.needs_user.lock().unwrap().remove(name); }
+pub fn user_connect(i: &Inner, name: &str) {
+    i.auto.needs_user.lock().unwrap().remove(name);
+}
 
 /// An automatic attempt needed the user: stop retrying until they connect it.
 pub fn needs_user(i: &Arc<Inner>, name: &str) {
@@ -169,7 +178,10 @@ fn refresh_note(i: &Arc<Inner>, name: &str) {
 fn cadence(i: &Inner) -> (Duration, Duration) {
     let s = i.st.lock().unwrap();
     let u = &s.app.active.config.ui;
-    (Duration::from_secs(u.auto_connect_retry), Duration::from_secs(u.auto_connect_max))
+    (
+        Duration::from_secs(u.auto_connect_retry),
+        Duration::from_secs(u.auto_connect_max),
+    )
 }
 
 /// The retry driver (one per core, live mode).

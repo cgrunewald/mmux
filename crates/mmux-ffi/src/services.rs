@@ -19,9 +19,9 @@ use mmux_core::conn::ChanMsg;
 use mmux_model::layout::PaneRef;
 use mmux_model::layoutsync::{adopt_remote, SessionLayout, SyncNode};
 use mmux_model::store::{Intent, PaneInfo, Placement, ResourceBody};
-use mmux_proto::methods::PaneOpenResult;
 use mmux_proto::frame::FrameKind;
 use mmux_proto::ids::{HostId, PaneId, ResourceId, SessionId, WorktreeId};
+use mmux_proto::methods::PaneOpenResult;
 use mmux_proto::methods::*;
 use mmux_proto::model::{DiffScope, HunkId, PaneKind, ResourceKind, Size, Worktree};
 use mmux_proto::stream::FetchMsg;
@@ -69,7 +69,10 @@ pub struct Svc {
 
 impl Svc {
     pub fn new() -> Svc {
-        Svc { writer: ulid::Ulid::new().to_string(), ..Default::default() }
+        Svc {
+            writer: ulid::Ulid::new().to_string(),
+            ..Default::default()
+        }
     }
 }
 
@@ -90,29 +93,63 @@ fn from_pv(v: &mmux_proto::Value) -> Value {
 
 /// Wall clock ms (LWW timestamps are compared across machines).
 pub fn wall_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 // ------------------------------------------------------------------ worktrees
 
 /// Resolve a diff uri (a worktree id, or a worktree path) to the daemon's worktree.
-pub async fn resolve_worktree(i: &Arc<Inner>, h: &HostHandle, uri: &str) -> Result<Worktree, String> {
-    if let Some(w) = i.svc.worktrees.lock().unwrap().get(&(h.id, uri.to_string())) {
+pub async fn resolve_worktree(
+    i: &Arc<Inner>,
+    h: &HostHandle,
+    uri: &str,
+) -> Result<Worktree, String> {
+    if let Some(w) = i
+        .svc
+        .worktrees
+        .lock()
+        .unwrap()
+        .get(&(h.id, uri.to_string()))
+    {
         return Ok(w.clone());
     }
     let as_id = uri.parse::<WorktreeId>().ok();
-    let repos = h.conn.call::<m::RepoList>(&Empty {}).await.map(|r| r.repos).unwrap_or_default();
+    let repos = h
+        .conn
+        .call::<m::RepoList>(&Empty {})
+        .await
+        .map(|r| r.repos)
+        .unwrap_or_default();
     for r in repos {
-        let Ok(l) = h.conn.call::<m::WorktreeList>(&WorktreeListParams { repo: r.id }).await else { continue };
+        let Ok(l) = h
+            .conn
+            .call::<m::WorktreeList>(&WorktreeListParams { repo: r.id })
+            .await
+        else {
+            continue;
+        };
         for w in l.worktrees {
-            if Some(w.id) == as_id || w.path == uri || w.path.trim_end_matches('/') == uri.trim_end_matches('/') {
-                i.svc.worktrees.lock().unwrap().insert((h.id, uri.to_string()), w.clone());
+            if Some(w.id) == as_id
+                || w.path == uri
+                || w.path.trim_end_matches('/') == uri.trim_end_matches('/')
+            {
+                i.svc
+                    .worktrees
+                    .lock()
+                    .unwrap()
+                    .insert((h.id, uri.to_string()), w.clone());
                 return Ok(w);
             }
         }
     }
     match as_id {
-        Some(id) => Ok(Worktree { id, ..Default::default() }),
+        Some(id) => Ok(Worktree {
+            id,
+            ..Default::default()
+        }),
         None => Err(format!("no worktree at {uri}")),
     }
 }
@@ -121,7 +158,11 @@ pub async fn resolve_worktree(i: &Arc<Inner>, h: &HostHandle, uri: &str) -> Resu
 
 pub fn open_resource(i: &Arc<Inner>, host_id: HostId, kind: String, uri: String) {
     let k = key(host_id, &kind, &uri);
-    i.svc.open.lock().unwrap().insert(k, (host_id, kind.clone(), uri.clone(), None));
+    i.svc
+        .open
+        .lock()
+        .unwrap()
+        .insert(k, (host_id, kind.clone(), uri.clone(), None));
     let i2 = i.clone();
     i.spawn(async move {
         let Some(h) = i2.host(&host_id) else { return };
@@ -131,14 +172,24 @@ pub fn open_resource(i: &Arc<Inner>, host_id: HostId, kind: String, uri: String)
 
 pub fn close_resource(i: &Arc<Inner>, host_id: HostId, kind: String, uri: String) {
     let k = key(host_id, &kind, &uri);
-    let Some((_, _, _, rid)) = i.svc.open.lock().unwrap().remove(&k) else { return };
+    let Some((_, _, _, rid)) = i.svc.open.lock().unwrap().remove(&k) else {
+        return;
+    };
     if kind == "page" {
-        i.svc.pages.lock().unwrap().retain(|p| !(p.host_id == host_id && Some(p.resource) == rid));
+        i.svc
+            .pages
+            .lock()
+            .unwrap()
+            .retain(|p| !(p.host_id == host_id && Some(p.resource) == rid));
     }
     if kind == "url" {
         // last url tab for this (host, port) closed → stop its forwarder
         if let Some((port, _)) = mmux_core::conn::loopback_target(&uri) {
-            let still = i.svc.open.lock().unwrap().values().any(|(h, k, u, _)| *h == host_id && k == "url" && mmux_core::conn::loopback_target(u).is_some_and(|(p, _)| p == port));
+            let still = i.svc.open.lock().unwrap().values().any(|(h, k, u, _)| {
+                *h == host_id
+                    && k == "url"
+                    && mmux_core::conn::loopback_target(u).is_some_and(|(p, _)| p == port)
+            });
             if !still {
                 if let Some(f) = i.svc.fwds.lock().unwrap().remove(&(host_id, port)) {
                     f.close();
@@ -148,20 +199,34 @@ pub fn close_resource(i: &Arc<Inner>, host_id: HostId, kind: String, uri: String
     }
     if let (Some(rid), Some(h)) = (rid, i.host(&host_id)) {
         i.spawn(async move {
-            let _ = h.conn.call::<m::ResourceClose>(&ResourceRef { id: rid }).await;
+            let _ = h
+                .conn
+                .call::<m::ResourceClose>(&ResourceRef { id: rid })
+                .await;
         });
     }
 }
 
 fn loaded(i: &Arc<Inner>, host_id: HostId, kind: &str, uri: &str, body: ResourceBody) {
-    i.apply(Intent::ResourceLoaded { host_id, kind: kind.into(), uri: uri.into(), body });
+    i.apply(Intent::ResourceLoaded {
+        host_id,
+        kind: kind.into(),
+        uri: uri.into(),
+        body,
+    });
 }
 
 /// Errors replace the body only when nothing was loaded before (fixture content and
 /// the last good diff survive a transient failure).
 fn failed(i: &Arc<Inner>, host_id: HostId, kind: &str, uri: &str, message: String) {
     let k = key(host_id, kind, uri);
-    let have = i.st.lock().unwrap().app.contents.get(&k).is_some_and(|b| !matches!(b, ResourceBody::Loading | ResourceBody::Error { .. }));
+    let have =
+        i.st.lock()
+            .unwrap()
+            .app
+            .contents
+            .get(&k)
+            .is_some_and(|b| !matches!(b, ResourceBody::Loading | ResourceBody::Error { .. }));
     if !have {
         loaded(i, host_id, kind, uri, ResourceBody::Error { message });
     }
@@ -178,33 +243,97 @@ pub async fn load_resource(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri:
             Err(e) => failed(i, h.id, kind, uri, e),
         },
         "file" | "log" => {
-            let rk = if kind == "file" { ResourceKind::File } else { ResourceKind::Log };
-            match h.conn.call::<m::ResourceOpen>(&ResourceOpenParams { kind: rk, uri: uri.into() }).await {
+            let rk = if kind == "file" {
+                ResourceKind::File
+            } else {
+                ResourceKind::Log
+            };
+            match h
+                .conn
+                .call::<m::ResourceOpen>(&ResourceOpenParams {
+                    kind: rk,
+                    uri: uri.into(),
+                })
+                .await
+            {
                 Ok(r) => {
                     if let Some(e) = i.svc.open.lock().unwrap().get_mut(&key(h.id, kind, uri)) {
                         e.3 = Some(r.id);
                     }
                     match r.content {
-                        ResourceContent::Inline { mime, bytes } => {
-                            loaded(i, h.id, kind, uri, ResourceBody::Text { mime, text: String::from_utf8_lossy(&bytes).into_owned() })
+                        ResourceContent::Inline { mime, bytes } => loaded(
+                            i,
+                            h.id,
+                            kind,
+                            uri,
+                            ResourceBody::Text {
+                                mime,
+                                text: String::from_utf8_lossy(&bytes).into_owned(),
+                            },
+                        ),
+                        ResourceContent::Stream { channel, .. } => {
+                            follow_log(i, h, kind, uri, channel).await
                         }
-                        ResourceContent::Stream { channel, .. } => follow_log(i, h, kind, uri, channel).await,
-                        ResourceContent::Diff(d) => loaded(i, h.id, kind, uri, ResourceBody::Diff { diff: d, branch: None, staged: false, stats: Default::default() }),
+                        ResourceContent::Diff(d) => loaded(
+                            i,
+                            h.id,
+                            kind,
+                            uri,
+                            ResourceBody::Diff {
+                                diff: d,
+                                branch: None,
+                                staged: false,
+                                stats: Default::default(),
+                            },
+                        ),
                     }
                 }
                 Err(e) => failed(i, h.id, kind, uri, e.to_string()),
             }
         }
-        "url" if uri.starts_with("http://") || uri.starts_with("https://") => match forward_url(i, h, uri).await {
-            Ok(url) => loaded(i, h.id, kind, uri, ResourceBody::Page { url, rev: 0 }),
-            Err(e) => failed(i, h.id, kind, uri, e),
-        },
-        "pr" if uri.starts_with("http://") || uri.starts_with("https://") => loaded(i, h.id, kind, uri, ResourceBody::Page { url: uri.into(), rev: 0 }),
+        "url" if uri.starts_with("http://") || uri.starts_with("https://") => {
+            match forward_url(i, h, uri).await {
+                Ok(url) => loaded(i, h.id, kind, uri, ResourceBody::Page { url, rev: 0 }),
+                Err(e) => failed(i, h.id, kind, uri, e),
+            }
+        }
+        "pr" if uri.starts_with("http://") || uri.starts_with("https://") => loaded(
+            i,
+            h.id,
+            kind,
+            uri,
+            ResourceBody::Page {
+                url: uri.into(),
+                rev: 0,
+            },
+        ),
         // M9: `gh:pr/14` — the host renders the PR (markdown) through resource.open
-        "pr" => match h.conn.call::<m::ResourceOpen>(&ResourceOpenParams { kind: ResourceKind::Pr, uri: uri.into() }).await {
+        "pr" => match h
+            .conn
+            .call::<m::ResourceOpen>(&ResourceOpenParams {
+                kind: ResourceKind::Pr,
+                uri: uri.into(),
+            })
+            .await
+        {
             Ok(r) => match r.content {
-                ResourceContent::Inline { mime, bytes } => loaded(i, h.id, kind, uri, ResourceBody::Text { mime, text: String::from_utf8_lossy(&bytes).into_owned() }),
-                _ => failed(i, h.id, kind, uri, "this host can't show pull requests inline".into()),
+                ResourceContent::Inline { mime, bytes } => loaded(
+                    i,
+                    h.id,
+                    kind,
+                    uri,
+                    ResourceBody::Text {
+                        mime,
+                        text: String::from_utf8_lossy(&bytes).into_owned(),
+                    },
+                ),
+                _ => failed(
+                    i,
+                    h.id,
+                    kind,
+                    uri,
+                    "this host can't show pull requests inline".into(),
+                ),
             },
             Err(e) => failed(i, h.id, kind, uri, e.to_string()),
         },
@@ -217,21 +346,36 @@ pub async fn load_resource(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri:
 /// remote host go through a [`mmux_core::conn::PortForward`] (`http://127.0.0.1:<local>/…`);
 /// internet URLs and URLs of the local host (or fixture hosts) load directly.
 pub async fn forward_url(i: &Arc<Inner>, h: &Arc<HostHandle>, uri: &str) -> Result<String, String> {
-    let Some((port, path)) = mmux_core::conn::loopback_target(uri).filter(|_| !h.local && h.fake.is_none()) else {
+    let Some((port, path)) =
+        mmux_core::conn::loopback_target(uri).filter(|_| !h.local && h.fake.is_none())
+    else {
         return Ok(uri.to_string());
     };
-    let existing = i.svc.fwds.lock().unwrap().get(&(h.id, port)).filter(|f| f.is_open()).cloned();
+    let existing = i
+        .svc
+        .fwds
+        .lock()
+        .unwrap()
+        .get(&(h.id, port))
+        .filter(|f| f.is_open())
+        .cloned();
     let f = match existing {
         Some(f) => f,
         None => {
-            let f = mmux_core::conn::PortForward::start(h.conn.clone(), port).await.map_err(|e| format!("can't listen on 127.0.0.1: {e}"))?;
+            let f = mmux_core::conn::PortForward::start(h.conn.clone(), port)
+                .await
+                .map_err(|e| format!("can't listen on 127.0.0.1: {e}"))?;
             i.svc.fwds.lock().unwrap().insert((h.id, port), f.clone());
             i.emit_event(json!({"type": "portfwd", "host": h.name, "remote_port": port, "local_port": f.local_port()}));
             f
         }
     };
     let url = f.url(&path);
-    Ok(if uri.to_ascii_lowercase().starts_with("https://") { url.replacen("http://", "https://", 1) } else { url })
+    Ok(if uri.to_ascii_lowercase().starts_with("https://") {
+        url.replacen("http://", "https://", 1)
+    } else {
+        url
+    })
 }
 
 /// `pane.open` from a pane on `h` (R-OPEN: `mmux open`, OSC 1337;MmuxOpen, ⌘-click):
@@ -244,36 +388,97 @@ pub fn on_pane_open(i: &Arc<Inner>, h: &Arc<HostHandle>, x: PaneOpenResult) {
         _ => return,
     };
     let shown = mmux_model::store::display_uri(kind, &x.uri);
-    let short = if kind == "url" { shown } else { x.uri.rsplit('/').next().unwrap_or(&x.uri).to_string() };
+    let short = if kind == "url" {
+        shown
+    } else {
+        x.uri.rsplit('/').next().unwrap_or(&x.uri).to_string()
+    };
     i.toast_pub(format!("{} · opening {short}", h.name), "info");
-    i.apply(Intent::InspectorOpen { host_id: h.id, kind: kind.into(), uri: x.uri.clone(), title: None });
+    i.apply(Intent::InspectorOpen {
+        host_id: h.id,
+        kind: kind.into(),
+        uri: x.uri.clone(),
+        title: None,
+    });
     i.emit_event(json!({"type": "pane_open", "host": h.name, "pane": x.pane, "kind": kind, "uri": x.uri, "source": x.source}));
 }
 
 /// `resource.changed{id}` (R-OPEN live reload): page tabs served by that page's
 /// directory channel reload (rev bump); inline file tabs take the new text.
-pub fn on_resource_changed(i: &Arc<Inner>, h: &Arc<HostHandle>, id: ResourceId, content: Option<ResourceContent>) {
-    let root = i.svc.pages.lock().unwrap().iter().find(|p| p.host_id == h.id && p.resource == id).map(|p| p.root.clone());
-    let open: Vec<OpenRes> = i.svc.open.lock().unwrap().values().filter(|(hid, ..)| *hid == h.id).cloned().collect();
+pub fn on_resource_changed(
+    i: &Arc<Inner>,
+    h: &Arc<HostHandle>,
+    id: ResourceId,
+    content: Option<ResourceContent>,
+) {
+    let root = i
+        .svc
+        .pages
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|p| p.host_id == h.id && p.resource == id)
+        .map(|p| p.root.clone());
+    let open: Vec<OpenRes> = i
+        .svc
+        .open
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|(hid, ..)| *hid == h.id)
+        .cloned()
+        .collect();
     for (_, kind, uri, rid) in open {
         if kind == "page" && root.as_deref().is_some_and(|r| parent(&uri) == r) {
-            let cur = i.st.lock().unwrap().app.contents.get(&key(h.id, "page", &uri)).cloned();
+            let cur =
+                i.st.lock()
+                    .unwrap()
+                    .app
+                    .contents
+                    .get(&key(h.id, "page", &uri))
+                    .cloned();
             if let Some(ResourceBody::Page { url, rev }) = cur {
-                loaded(i, h.id, "page", &uri, ResourceBody::Page { url, rev: rev.wrapping_add(1) });
+                loaded(
+                    i,
+                    h.id,
+                    "page",
+                    &uri,
+                    ResourceBody::Page {
+                        url,
+                        rev: rev.wrapping_add(1),
+                    },
+                );
                 i.emit_event(json!({"type": "resource_reloaded", "host": h.name, "kind": "page", "uri": uri, "rev": rev.wrapping_add(1)}));
             }
         } else if kind == "file" && rid == Some(id) {
             if let Some(ResourceContent::Inline { mime, bytes }) = &content {
-                loaded(i, h.id, "file", &uri, ResourceBody::Text { mime: mime.clone(), text: String::from_utf8_lossy(bytes).into_owned() });
+                loaded(
+                    i,
+                    h.id,
+                    "file",
+                    &uri,
+                    ResourceBody::Text {
+                        mime: mime.clone(),
+                        text: String::from_utf8_lossy(bytes).into_owned(),
+                    },
+                );
             }
         }
     }
 }
 
 /// DATA stream (log follow): keep the last 256 KiB as text.
-async fn follow_log(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri: &str, channel: mmux_proto::ChannelId) {
+async fn follow_log(
+    i: &Arc<Inner>,
+    h: &Arc<HostHandle>,
+    kind: &str,
+    uri: &str,
+    channel: mmux_proto::ChannelId,
+) {
     let Some(c) = h.conn.client() else { return };
-    let Ok(mut ch) = c.open_channel(channel).await else { return };
+    let Ok(mut ch) = c.open_channel(channel).await else {
+        return;
+    };
     let mut buf: Vec<u8> = Vec::new();
     while let Some(m) = ch.recv().await {
         match m {
@@ -282,11 +487,26 @@ async fn follow_log(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri: &str, 
                 if buf.len() > 256 * 1024 {
                     buf.drain(..buf.len() - 256 * 1024);
                 }
-                if !i.svc.open.lock().unwrap().contains_key(&key(h.id, kind, uri)) {
+                if !i
+                    .svc
+                    .open
+                    .lock()
+                    .unwrap()
+                    .contains_key(&key(h.id, kind, uri))
+                {
                     c.retire_channel(channel);
                     return;
                 }
-                loaded(i, h.id, kind, uri, ResourceBody::Text { mime: "text/plain".into(), text: String::from_utf8_lossy(&buf).into_owned() });
+                loaded(
+                    i,
+                    h.id,
+                    kind,
+                    uri,
+                    ResourceBody::Text {
+                        mime: "text/plain".into(),
+                        text: String::from_utf8_lossy(&buf).into_owned(),
+                    },
+                );
             }
             ChanMsg::Close(_) | ChanMsg::Lost(_) => return,
             _ => {}
@@ -307,7 +527,15 @@ pub async fn load_diff(i: &Arc<Inner>, h: &Arc<HostHandle>, uri: &str) {
             let mut out = GitDiffResult::default();
             let mut cursor = None;
             for _ in 0..64 {
-                let r = h.conn.call::<m::GitDiff>(&GitDiffParams { worktree: wt.id, scope, cursor: cursor.clone(), ..Default::default() }).await?;
+                let r = h
+                    .conn
+                    .call::<m::GitDiff>(&GitDiffParams {
+                        worktree: wt.id,
+                        scope,
+                        cursor: cursor.clone(),
+                        ..Default::default()
+                    })
+                    .await?;
                 out.files.extend(r.files);
                 cursor = r.next_cursor;
                 if cursor.is_none() {
@@ -331,14 +559,40 @@ pub async fn load_diff(i: &Arc<Inner>, h: &Arc<HostHandle>, uri: &str) {
     };
     let branch = wt.branch.clone().or_else(|| {
         let s = i.st.lock().unwrap();
-        s.app.panes.values().find(|p| p.worktree.as_deref() == Some(uri)).and_then(|p| p.branch.clone())
+        s.app
+            .panes
+            .values()
+            .find(|p| p.worktree.as_deref() == Some(uri))
+            .and_then(|p| p.branch.clone())
     });
     if let Some(e) = i.svc.open.lock().unwrap().get_mut(&key(h.id, "diff", uri)) {
         e.3 = None;
     }
-    i.svc.worktrees.lock().unwrap().insert((h.id, uri.to_string()), wt.clone());
-    let stats = i.svc.diff_stats.lock().unwrap().get(&(h.id, uri.to_string())).cloned().unwrap_or_default();
-    loaded(i, h.id, "diff", uri, ResourceBody::Diff { diff, branch, staged, stats });
+    i.svc
+        .worktrees
+        .lock()
+        .unwrap()
+        .insert((h.id, uri.to_string()), wt.clone());
+    let stats = i
+        .svc
+        .diff_stats
+        .lock()
+        .unwrap()
+        .get(&(h.id, uri.to_string()))
+        .cloned()
+        .unwrap_or_default();
+    loaded(
+        i,
+        h.id,
+        "diff",
+        uri,
+        ResourceBody::Diff {
+            diff,
+            branch,
+            staged,
+            stats,
+        },
+    );
     i.emit_event(json!({"type": "resource_loaded", "host": h.name, "kind": "diff", "uri": uri, "worktree": wt.id.to_string()}));
 }
 
@@ -352,20 +606,32 @@ pub fn on_git_changed(i: &Arc<Inner>, h: &Arc<HostHandle>, worktree: WorktreeId)
             .unwrap()
             .values()
             .filter(|(hid, kind, uri, _)| {
-                *hid == h.id && kind == "diff" && (uri.parse::<WorktreeId>().ok() == Some(worktree) || wts.get(&(h.id, uri.clone())).is_some_and(|w| w.id == worktree))
+                *hid == h.id
+                    && kind == "diff"
+                    && (uri.parse::<WorktreeId>().ok() == Some(worktree)
+                        || wts
+                            .get(&(h.id, uri.clone()))
+                            .is_some_and(|w| w.id == worktree))
             })
             .map(|x| x.2.clone())
             .collect()
     };
     for uri in uris {
         let (i, h) = (i.clone(), h.clone());
-        i.clone().spawn(async move { load_diff(&i, &h, &uri).await });
+        i.clone()
+            .spawn(async move { load_diff(&i, &h, &uri).await });
     }
 }
 
 async fn load_plugin_view(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri: &str) {
     let Some((plugin, view)) = mmux_model::pluginview::split_kind(kind) else {
-        return failed(i, h.id, kind, uri, "plugin view kind is plugin:<plugin>.<view>".into());
+        return failed(
+            i,
+            h.id,
+            kind,
+            uri,
+            "plugin view kind is plugin:<plugin>.<view>".into(),
+        );
     };
     let context = {
         let s = i.st.lock().unwrap();
@@ -376,7 +642,15 @@ async fn load_plugin_view(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri: 
         }
         c
     };
-    match h.conn.call::<m::PluginView>(&PluginViewParams { plugin, view, context: jv(&context) }).await {
+    match h
+        .conn
+        .call::<m::PluginView>(&PluginViewParams {
+            plugin,
+            view,
+            context: jv(&context),
+        })
+        .await
+    {
         Ok(v) => {
             let mut content = from_pv(&v.content);
             if content.get("kind").is_none() {
@@ -396,41 +670,92 @@ async fn load_plugin_view(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri: 
 /// `plugin.view_updated{plugin, view}` → reload open tabs of that view.
 pub fn on_view_updated(i: &Arc<Inner>, h: &Arc<HostHandle>, view: &str) {
     let kind = format!("plugin:{view}");
-    let uris: Vec<String> = i.svc.open.lock().unwrap().values().filter(|(hid, k, ..)| *hid == h.id && *k == kind).map(|x| x.2.clone()).collect();
+    let uris: Vec<String> = i
+        .svc
+        .open
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|(hid, k, ..)| *hid == h.id && *k == kind)
+        .map(|x| x.2.clone())
+        .collect();
     for uri in uris {
         let (i, h, kind) = (i.clone(), h.clone(), kind.clone());
-        i.clone().spawn(async move { load_plugin_view(&i, &h, &kind, &uri).await });
+        i.clone()
+            .spawn(async move { load_plugin_view(&i, &h, &kind, &uri).await });
     }
 }
 
 // ------------------------------------------------------------------ pages / mmux://
 
 fn parent(p: &str) -> String {
-    p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default()
+    p.rsplit_once('/')
+        .map(|(d, _)| d.to_string())
+        .unwrap_or_default()
 }
 
 /// Open (or reuse) the FETCH channel serving `page`'s directory.
-async fn open_page(i: &Arc<Inner>, h: &Arc<HostHandle>, page: &str) -> Result<Arc<PageChan>, String> {
+async fn open_page(
+    i: &Arc<Inner>,
+    h: &Arc<HostHandle>,
+    page: &str,
+) -> Result<Arc<PageChan>, String> {
     let root = parent(page);
-    if let Some(p) = i.svc.pages.lock().unwrap().iter().find(|p| p.host_id == h.id && p.root == root) {
+    if let Some(p) = i
+        .svc
+        .pages
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|p| p.host_id == h.id && p.root == root)
+    {
         return Ok(p.clone());
     }
-    let r = h.conn.call::<m::ResourceOpen>(&ResourceOpenParams { kind: ResourceKind::Page, uri: page.into() }).await.map_err(|e| e.to_string())?;
-    let ResourceContent::Stream { channel, kind: StreamKind::Fetch } = r.content else {
+    let r = h
+        .conn
+        .call::<m::ResourceOpen>(&ResourceOpenParams {
+            kind: ResourceKind::Page,
+            uri: page.into(),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    let ResourceContent::Stream {
+        channel,
+        kind: StreamKind::Fetch,
+    } = r.content
+    else {
         return Err("daemon didn't open a FETCH stream for the page".into());
     };
     if let Some(e) = i.svc.open.lock().unwrap().get_mut(&key(h.id, "page", page)) {
         e.3 = Some(r.id);
     }
     let client = h.conn.client().ok_or("host not connected")?;
-    let mut ch = client.open_channel(channel).await.map_err(|e| e.to_string())?;
+    let mut ch = client
+        .open_channel(channel)
+        .await
+        .map_err(|e| e.to_string())?;
     let waiters: Arc<Mutex<HashMap<u32, mpsc::UnboundedSender<_>>>> = Arc::default();
-    let pc = Arc::new(PageChan { host_id: h.id, root, channel, client, resource: r.id, next: AtomicU32::new(1), waiters: waiters.clone() });
+    let pc = Arc::new(PageChan {
+        host_id: h.id,
+        root,
+        channel,
+        client,
+        resource: r.id,
+        next: AtomicU32::new(1),
+        waiters: waiters.clone(),
+    });
     i.spawn(async move {
         while let Some(m) = ch.recv().await {
             match m {
                 ChanMsg::Frame(f) if f.kind == FrameKind::Fetch => {
-                    if let Ok(FetchMsg::Response { req, status, mime, body, more }) = f.fetch_msg() {
+                    if let Ok(FetchMsg::Response {
+                        req,
+                        status,
+                        mime,
+                        body,
+                        more,
+                    }) = f.fetch_msg()
+                    {
                         let w = waiters.lock().unwrap().get(&req).cloned();
                         if let Some(w) = w {
                             let _ = w.send((status, mime, body, more));
@@ -454,13 +779,24 @@ async fn page_get(pc: &PageChan, rel: &str) -> Result<(u16, String, Vec<u8>), St
     let req = pc.next.fetch_add(1, Ordering::SeqCst);
     let (tx, mut rx) = mpsc::unbounded_channel();
     pc.waiters.lock().unwrap().insert(req, tx);
-    let f = mmux_proto::frame::Frame::fetch(pc.channel, &FetchMsg::Request { req, path: rel.into() }).map_err(|e| e.to_string())?;
+    let f = mmux_proto::frame::Frame::fetch(
+        pc.channel,
+        &FetchMsg::Request {
+            req,
+            path: rel.into(),
+        },
+    )
+    .map_err(|e| e.to_string())?;
     pc.client.send_frame(f).await.map_err(|e| e.to_string())?;
     let mut body = Vec::new();
     let mut st = (502u16, None);
     loop {
-        let r = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.map_err(|_| "FETCH timeout".to_string())?;
-        let Some((status, mime, b, more)) = r else { return Err("FETCH channel closed".into()) };
+        let r = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .map_err(|_| "FETCH timeout".to_string())?;
+        let Some((status, mime, b, more)) = r else {
+            return Err("FETCH channel closed".into());
+        };
         st = (status, mime.or(st.1));
         body.extend(b);
         if !more {
@@ -472,7 +808,11 @@ async fn page_get(pc: &PageChan, rel: &str) -> Result<(u16, String, Vec<u8>), St
 
 /// `mmux://<host>/<path>` → bytes over FETCH (blocking; called off the main thread).
 pub fn scheme_fetch(i: &Arc<Inner>, host: &str, path: &str) -> SchemeResponse {
-    let not = |status: i32, msg: String| SchemeResponse { status, mime: "text/plain".into(), body: msg.into_bytes() };
+    let not = |status: i32, msg: String| SchemeResponse {
+        status,
+        mime: "text/plain".into(),
+        body: msg.into_bytes(),
+    };
     let Some(h) = ({
         let s = i.st.lock().unwrap();
         s.app.host_by_name(host)
@@ -481,13 +821,24 @@ pub fn scheme_fetch(i: &Arc<Inner>, host: &str, path: &str) -> SchemeResponse {
         return not(502, format!("host {host} is not connected"));
     };
     // `/~/x` → `~/x`
-    let path = if path.starts_with("/~") { path[1..].to_string() } else { path.to_string() };
+    let path = if path.starts_with("/~") {
+        path[1..].to_string()
+    } else {
+        path.to_string()
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     let i2 = i.clone();
     let path2 = path.clone();
     i.rt.spawn(async move {
         let path = path2;
-        let existing = i2.svc.pages.lock().unwrap().iter().find(|p| p.host_id == h.id && path.starts_with(&format!("{}/", p.root))).cloned();
+        let existing = i2
+            .svc
+            .pages
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| p.host_id == h.id && path.starts_with(&format!("{}/", p.root)))
+            .cloned();
         let pc = match existing {
             Some(p) => Ok(p),
             None => open_page(&i2, &h, &path).await,
@@ -503,8 +854,16 @@ pub fn scheme_fetch(i: &Arc<Inner>, host: &str, path: &str) -> SchemeResponse {
     });
     match rx.recv_timeout(Duration::from_secs(15)) {
         Ok(Ok((status, mime, body))) => {
-            let mime = if mime.is_empty() { crate::scheme::mime_for(&path).to_string() } else { mime };
-            SchemeResponse { status: status as i32, mime, body }
+            let mime = if mime.is_empty() {
+                crate::scheme::mime_for(&path).to_string()
+            } else {
+                mime
+            };
+            SchemeResponse {
+                status: status as i32,
+                mime,
+                body,
+            }
         }
         Ok(Err(e)) => not(502, e),
         Err(_) => not(504, "FETCH timed out".into()),
@@ -513,7 +872,14 @@ pub fn scheme_fetch(i: &Arc<Inner>, host: &str, path: &str) -> SchemeResponse {
 
 // ------------------------------------------------------------------ git actions
 
-pub fn git_apply(i: &Arc<Inner>, host_id: HostId, uri: String, op: String, paths: Vec<String>, hunks: Vec<String>) {
+pub fn git_apply(
+    i: &Arc<Inner>,
+    host_id: HostId,
+    uri: String,
+    op: String,
+    paths: Vec<String>,
+    hunks: Vec<String>,
+) {
     let i2 = i.clone();
     i.spawn(async move {
         let Some(h) = i2.host(&host_id) else { return i2.toast_pub(format!("git {op}: host not connected"), "error") };
@@ -562,17 +928,43 @@ pub fn nvim_open(i: &Arc<Inner>, host_id: HostId, uri: String, path: String, lin
 }
 
 /// Attach a daemon pane the app doesn't show yet (nvim panes, synced layouts).
-pub async fn ensure_attached(i: &Arc<Inner>, h: &Arc<HostHandle>, pref: PaneRef, kind: PaneKind, wt: Option<WorktreeId>) -> bool {
+pub async fn ensure_attached(
+    i: &Arc<Inner>,
+    h: &Arc<HostHandle>,
+    pref: PaneRef,
+    kind: PaneKind,
+    wt: Option<WorktreeId>,
+) -> bool {
     if i.pane(&pref).is_some() {
         return true;
     }
-    let (c, r) = i.st.lock().unwrap().app.sizes.get(&pref).copied().unwrap_or((80, 24));
-    match tokio::time::timeout(Duration::from_secs(10), h.conn.attach(pref.pane_id, Some(Size { cols: c, rows: r }))).await {
+    let (c, r) =
+        i.st.lock()
+            .unwrap()
+            .app
+            .sizes
+            .get(&pref)
+            .copied()
+            .unwrap_or((80, 24));
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        h.conn.attach(pref.pane_id, Some(Size { cols: c, rows: r })),
+    )
+    .await
+    {
         Ok(Ok(ap)) => {
             i.attach_pane(pref, c, r, ap);
             let have = i.st.lock().unwrap().app.panes.contains_key(&pref);
             if !have {
-                i.apply(Intent::PaneUpdate { pane: pref, info: PaneInfo { pane: Some(pref), kind, worktree: wt.map(|w| w.to_string()), ..Default::default() } });
+                i.apply(Intent::PaneUpdate {
+                    pane: pref,
+                    info: PaneInfo {
+                        pane: Some(pref),
+                        kind,
+                        worktree: wt.map(|w| w.to_string()),
+                        ..Default::default()
+                    },
+                });
             }
             true
         }
@@ -582,7 +974,14 @@ pub async fn ensure_attached(i: &Arc<Inner>, h: &Arc<HostHandle>, pref: PaneRef,
 
 // ------------------------------------------------------------------ plugins
 
-pub fn plugin_call(i: &Arc<Inner>, host_id: Option<HostId>, plugin: String, command: String, args: Value, context: Value) {
+pub fn plugin_call(
+    i: &Arc<Inner>,
+    host_id: Option<HostId>,
+    plugin: String,
+    command: String,
+    args: Value,
+    context: Value,
+) {
     let i2 = i.clone();
     i.spawn(async move {
         let h = host_id.and_then(|h| i2.host(&h)).or_else(|| i2.hosts.lock().unwrap().values().find(|h| h.local).cloned());
@@ -600,15 +999,34 @@ pub fn plugin_call(i: &Arc<Inner>, host_id: Option<HostId>, plugin: String, comm
 /// `[repos."<path>"] worktree_root` for a repo (paths compared with `~` expanded).
 pub fn worktree_root(cfg: &mmux_model::config::Config, repo_path: &str) -> Option<String> {
     let home = std::env::var("HOME").unwrap_or_default();
-    let exp = |p: &str| if let Some(r) = p.strip_prefix("~/") { format!("{home}/{r}") } else { p.to_string() };
+    let exp = |p: &str| {
+        if let Some(r) = p.strip_prefix("~/") {
+            format!("{home}/{r}")
+        } else {
+            p.to_string()
+        }
+    };
     let rp = exp(repo_path);
-    cfg.repos.iter().find(|(k, _)| exp(k).trim_end_matches('/') == rp.trim_end_matches('/')).and_then(|(_, r)| r.worktree_root.clone())
+    cfg.repos
+        .iter()
+        .find(|(k, _)| exp(k).trim_end_matches('/') == rp.trim_end_matches('/'))
+        .and_then(|(_, r)| r.worktree_root.clone())
 }
 
-pub fn worktree_new(i: &Arc<Inner>, host_id: HostId, cwd: String, branch: Option<String>, base: Option<String>, prompt: bool) {
+pub fn worktree_new(
+    i: &Arc<Inner>,
+    host_id: HostId,
+    cwd: String,
+    branch: Option<String>,
+    base: Option<String>,
+    prompt: bool,
+) {
     let Some(branch) = branch else {
         if prompt {
-            i.effect(mmux_model::store::Effect::PromptText { title: "Branch for the new worktree".into(), command: "worktree new --branch".into() });
+            i.effect(mmux_model::store::Effect::PromptText {
+                title: "Branch for the new worktree".into(),
+                command: "worktree new --branch".into(),
+            });
         } else {
             i.toast_pub("worktree new: --branch is required".into(), "error");
         }
@@ -678,12 +1096,28 @@ pub async fn sync_layouts(i: &Arc<Inner>) {
         if h.fake.is_none() && !h.local && h.conn.client().is_none() {
             continue;
         }
-        let l = SessionLayout::new(&node, &name, Some(focused.pane_id), wall_ms(), &i.svc.writer);
-        let same = i.svc.layouts.lock().unwrap().get(&(host_id, sid)).is_some_and(|o| o.same_shape(&l));
+        let l = SessionLayout::new(
+            &node,
+            &name,
+            Some(focused.pane_id),
+            wall_ms(),
+            &i.svc.writer,
+        );
+        let same = i
+            .svc
+            .layouts
+            .lock()
+            .unwrap()
+            .get(&(host_id, sid))
+            .is_some_and(|o| o.same_shape(&l));
         if same {
             continue;
         }
-        i.svc.layouts.lock().unwrap().insert((host_id, sid), l.clone());
+        i.svc
+            .layouts
+            .lock()
+            .unwrap()
+            .insert((host_id, sid), l.clone());
         match h.conn.call::<m::LayoutPut>(&LayoutPutParams { session: sid, blob: l.encode() }).await {
             Ok(_) => i.emit_event(json!({"type": "layout_put", "host": h.name, "session": sid.to_string(), "updated_ms": l.updated_ms})),
             Err(e) => tracing::debug!("layout.put: {e}"),
@@ -694,13 +1128,19 @@ pub async fn sync_layouts(i: &Arc<Inner>) {
 /// A session's layout arrived (session.changed from another client): adopt it if it
 /// wins LWW and this app shows that session.
 pub async fn on_remote_layout(i: &Arc<Inner>, h: &Arc<HostHandle>, s: &mmux_proto::model::Session) {
-    let Some(remote) = s.layout_blob.as_deref().and_then(SessionLayout::decode) else { return };
+    let Some(remote) = s.layout_blob.as_deref().and_then(SessionLayout::decode) else {
+        return;
+    };
     if remote.writer == i.svc.writer {
         return;
     }
     let shown = {
         let st = i.st.lock().unwrap();
-        st.app.session_tabs().iter().any(|t| t.0 == h.id && t.1 == s.id) || st.app.synced_tabs.values().any(|v| *v == (h.id, s.id))
+        st.app
+            .session_tabs()
+            .iter()
+            .any(|t| t.0 == h.id && t.1 == s.id)
+            || st.app.synced_tabs.values().any(|v| *v == (h.id, s.id))
     };
     if !shown {
         return;
@@ -712,19 +1152,37 @@ pub async fn on_remote_layout(i: &Arc<Inner>, h: &Arc<HostHandle>, s: &mmux_prot
     adopt(i, h, s.id, remote, &s.panes).await;
 }
 
-async fn adopt(i: &Arc<Inner>, h: &Arc<HostHandle>, sid: SessionId, l: SessionLayout, alive: &[PaneId]) {
-    let Some(node) = l.root.to_node(h.id, Some(alive)) else { return };
+async fn adopt(
+    i: &Arc<Inner>,
+    h: &Arc<HostHandle>,
+    sid: SessionId,
+    l: SessionLayout,
+    alive: &[PaneId],
+) {
+    let Some(node) = l.root.to_node(h.id, Some(alive)) else {
+        return;
+    };
     let mut attached = vec![];
     for p in node.leaves() {
         if ensure_attached(i, h, p, PaneKind::Shell, None).await {
             attached.push(p.pane_id);
         }
     }
-    let Some(node) = l.root.to_node(h.id, Some(&attached)) else { return };
+    let Some(node) = l.root.to_node(h.id, Some(&attached)) else {
+        return;
+    };
     let mut l2 = SessionLayout::new(&node, &l.name, l.focused, l.updated_ms, &l.writer);
     l2.root = SyncNode::from_node(&node);
-    i.svc.layouts.lock().unwrap().insert((h.id, sid), l2.clone());
-    i.apply(Intent::SessionLayoutLoaded { host_id: h.id, session: sid, layout: l2 });
+    i.svc
+        .layouts
+        .lock()
+        .unwrap()
+        .insert((h.id, sid), l2.clone());
+    i.apply(Intent::SessionLayoutLoaded {
+        host_id: h.id,
+        session: sid,
+        layout: l2,
+    });
     i.emit_event(json!({"type": "layout_adopted", "host": h.name, "session": sid.to_string(), "writer": l.writer}));
 }
 
@@ -735,15 +1193,25 @@ pub fn session_attach(i: &Arc<Inner>, host_id: HostId, name: String) {
     let busy = crate::core::Busy::new(i);
     i.spawn(async move {
         let _busy = busy;
-        let Some(h) = i2.host(&host_id) else { return i2.toast_pub("session attach: host not connected".into(), "error") };
+        let Some(h) = i2.host(&host_id) else {
+            return i2.toast_pub("session attach: host not connected".into(), "error");
+        };
         let list = match h.conn.call::<m::SessionList>(&Empty {}).await {
             Ok(l) => l.sessions,
             Err(e) => return i2.toast_pub(format!("session attach: {e}"), "error"),
         };
-        let Some(s) = list.into_iter().find(|s| s.name == name || s.id.to_string() == name) else {
+        let Some(s) = list
+            .into_iter()
+            .find(|s| s.name == name || s.id.to_string() == name)
+        else {
             return i2.toast_pub(format!("no session `{name}` on {}", h.name), "error");
         };
-        let blob = h.conn.call::<m::LayoutGet>(&mmux_proto::methods::SessionRef { session: s.id }).await.ok().and_then(|r| r.blob);
+        let blob = h
+            .conn
+            .call::<m::LayoutGet>(&mmux_proto::methods::SessionRef { session: s.id })
+            .await
+            .ok()
+            .and_then(|r| r.blob);
         let l = blob.as_deref().and_then(SessionLayout::decode).or_else(|| {
             (!s.panes.is_empty()).then(|| SessionLayout {
                 v: mmux_model::layoutsync::BLOB_VERSION,
@@ -757,7 +1225,11 @@ pub fn session_attach(i: &Arc<Inner>, host_id: HostId, name: String) {
                     SyncNode::Split {
                         dir: mmux_model::layout::Axis::H,
                         ratios: vec![1.0 / s.panes.len() as f64; s.panes.len()],
-                        children: s.panes.iter().map(|p| SyncNode::Leaf { pane: *p }).collect(),
+                        children: s
+                            .panes
+                            .iter()
+                            .map(|p| SyncNode::Leaf { pane: *p })
+                            .collect(),
                         accordion: false,
                     }
                 },
@@ -775,10 +1247,27 @@ pub fn session_attach(i: &Arc<Inner>, host_id: HostId, name: String) {
                 // else what the app knows about the session)
                 let known = {
                     let st = i2.st.lock().unwrap();
-                    st.app.sessions.iter().find(|x| x.host_id == host_id && x.name == s.name).map(|x| (x.cwd.clone(), x.branch.clone()))
+                    st.app
+                        .sessions
+                        .iter()
+                        .find(|x| x.host_id == host_id && x.name == s.name)
+                        .map(|x| (x.cwd.clone(), x.branch.clone()))
                 };
-                let cwd = Some(s.cwd.clone()).filter(|c| !c.is_empty()).or_else(|| known.as_ref().and_then(|k| k.0.clone()));
-                match i2.spawn_pane(host_id, PaneKind::Shell, cwd.clone(), vec![], cols, rows, Some(&s.name)).await {
+                let cwd = Some(s.cwd.clone())
+                    .filter(|c| !c.is_empty())
+                    .or_else(|| known.as_ref().and_then(|k| k.0.clone()));
+                match i2
+                    .spawn_pane(
+                        host_id,
+                        PaneKind::Shell,
+                        cwd.clone(),
+                        vec![],
+                        cols,
+                        rows,
+                        Some(&s.name),
+                    )
+                    .await
+                {
                     Ok((p, mut info)) => {
                         if let Some(c) = cwd.filter(|_| info.cwd.is_empty() || info.cwd == "~") {
                             info.cwd = c;
@@ -791,7 +1280,10 @@ pub fn session_attach(i: &Arc<Inner>, host_id: HostId, name: String) {
                             let ws = st.ws_index();
                             st.reserve_spawn(Placement::NewTab { workspace: ws })
                         });
-                        i2.apply(Intent::PaneSpawned { request: req, pane: p });
+                        i2.apply(Intent::PaneSpawned {
+                            request: req,
+                            pane: p,
+                        });
                         i2.apply(Intent::PaneUpdate { pane: p, info });
                     }
                     Err(e) => i2.toast_pub(format!("session attach: {e}"), "error"),
@@ -805,7 +1297,15 @@ pub fn session_attach(i: &Arc<Inner>, host_id: HostId, name: String) {
 /// A host (re)connected: load the resources that are open on it (restored tabs whose
 /// host was still connecting showed "Loading" until something reopened them).
 pub fn reload_host(i: &Arc<Inner>, h: &Arc<HostHandle>) {
-    let open: Vec<(String, String)> = i.svc.open.lock().unwrap().values().filter(|(hid, ..)| *hid == h.id).map(|(_, k, u, _)| (k.clone(), u.clone())).collect();
+    let open: Vec<(String, String)> = i
+        .svc
+        .open
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|(hid, ..)| *hid == h.id)
+        .map(|(_, k, u, _)| (k.clone(), u.clone()))
+        .collect();
     for (kind, uri) in open {
         let (i2, h2) = (i.clone(), h.clone());
         i.spawn(async move { load_resource(&i2, &h2, &kind, &uri).await });
