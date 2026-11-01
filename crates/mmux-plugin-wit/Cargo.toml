@@ -3,7 +3,8 @@ name = "mmux-plugin-wit"
 description = "mmux WASM plugin interface (WIT world `mmux:plugin/plugin`) shared by the wasmtime host and guest plugins"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]

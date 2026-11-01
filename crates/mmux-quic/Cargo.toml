@@ -3,7 +3,8 @@ name = "mmux-quic"
 description = "mmux QUIC transport (H2): quinn + rustls with pinned self-signed certs (mTLS), one bidi stream carrying the mmux framed protocol"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]

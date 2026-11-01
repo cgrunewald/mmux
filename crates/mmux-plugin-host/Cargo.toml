@@ -3,7 +3,8 @@ name = "mmux-plugin-host"
 description = "mmux plugin host: manifest/registry, process host (JSON-RPC over stdio), permission-gated API"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]

@@ -5,7 +5,8 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license-file = "LICENSE"   # free-to-use binaries, source not licensed; plugin SDK is MIT (sdk/LICENSE)
+publish = false
 rust-version = "1.85"
 
 [workspace.dependencies]

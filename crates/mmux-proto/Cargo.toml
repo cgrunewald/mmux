@@ -3,7 +3,8 @@ name = "mmux-proto"
 description = "mmux wire protocol: frames, CTRL envelope, typed methods/events, data model"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]

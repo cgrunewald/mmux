@@ -1,12 +1,145 @@
-# mmux (multimachinemux)
+<p align="center">
+  <img src="docs/screenshots/icon.png" width="128" alt="mmux icon">
+</p>
 
-A Mac app that muxes terminal sessions across machines. Sessions know their git worktree, git status and diffs stay live, panes can drive Neovim, and plugins can extend it.
+<h1 align="center">mmux</h1>
 
-- **mmuxd**: a Rust daemon on each machine, shaped like tmux. It owns the PTYs, a headless libghostty-vt screen for each pane, sessions and worktrees, git, the Neovim broker and plugins.
-- **mmux-core**: a Rust library holding all of the app's logic: connections, state, layout geometry, the keymap engine, commands, config, view models and persistence. It reaches Swift through UniFFI, and the `mmux` CLI uses it too.
-- **mmux.app**: Swift, **UI only**. It renders core's state, hosts the libghostty surfaces and forwards input events to core.
-- **Keys**: herdr/aerospace-style TOML (prefix, modes, chained commands, ranges, `when` conditions). Every binding is a command in the language the CLI and palette share.
-- **Transport**: `ssh host mmuxd bridge` connects ssh's stdio to the daemon's Unix socket. The app installs the daemon on remote hosts automatically.
-- **One binary**: `mmux` is the CLI, the daemon (`mmux daemon …`, or run as `mmuxd`), `mmux ctl` and `mmux open`. Installing is one file plus a link: `~/.local/bin/mmux` and `~/.local/bin/mmuxd -> mmux`. On a Mac, run `scripts/install.sh` (after `scripts/dist.sh`) or use the app menu **mmux → Install Command-Line Tool…**. Remote hosts get the same layout from bootstrap.
+<p align="center"><b>One terminal for every machine.</b><br>
+A Mac terminal multiplexer for your laptop, your dev boxes and the servers behind the corporate VPN, all in one window.</p>
 
-Full design and task board: open [`docs/design.html`](docs/design.html) in a browser.
+<p align="center"><img src="docs/screenshots/default.png" alt="mmux: sessions from three machines side by side, with a live diff in the inspector"></p>
+
+Each machine gets a color. Panes from `mbp`, `atlas` and `forge` sit side by side, and the inspector on the right
+shows live git diffs, HTML pages and dev servers from whichever machine they live on. Sessions survive network
+drops, sleeps, daemon upgrades and reboots.
+
+## Features
+
+- **Many machines, one window.** ssh hosts, bastions, VPN + Kerberos + MFA flows, AWS SSM, Tailscale, or any
+  command or script as a connector. A connect sheet walks you through OTPs and logins.
+- **Sessions that don't die.** A small daemon on each machine owns the shells. Close the laptop, lose Wi-Fi or
+  switch networks: panes resume where they were, with no lost output.
+- **Installs itself.** The first time you connect to a machine, mmux installs its daemon there and checks it
+  against hashes compiled into the app. No setup on the remote.
+- **Git-aware.** Sessions know their worktree. Diffs stay live in the inspector; stage or discard by hunk; create
+  worktrees from the palette.
+- **See remote artifacts.** `mmux open report.html` in a remote pane opens the page in a tab. A remote dev server
+  on `localhost:5173` shows up in a tab too, websockets and hot reload included, tunneled through the existing
+  connection. Nothing is exposed on the network.
+- **Keyboard first.** A `⌃S` prefix, which-key hints, a command palette (`⌘K`), and TOML keymaps with modes.
+- **Nested muxes work.** tmux, zellij and herdr inside mmux, over ssh, with keys passed through correctly.
+- **Built for agents.** `mmux ctl` drives the whole app (panes, keys, clicks, screenshots) with approvals, so
+  coding agents can work alongside you.
+- **Plugins.** Plugins add inspector views (trees, tables, forms, markdown) and react to events. They run as
+  processes or, optionally, as WASM.
+- **Four themes.** graphite, dracula, nightfall and paper, with machine colors tuned per theme.
+
+| | |
+|---|---|
+| ![Command palette](docs/screenshots/palette.png) <br> **Command palette** (`⌘K`) | ![Which-key](docs/screenshots/whichkey.png) <br> **Which-key** after the `⌃S` prefix |
+| ![Corporate connect](docs/screenshots/connect.png) <br> **Corporate connect**: VPN, Kerberos, OTP | ![Plugin form](docs/screenshots/plugin-form.png) <br> **Plugin views** in the inspector |
+| ![Remote page](docs/screenshots/remote-page.png) <br> **`mmux open report.html`** on a remote host | ![Remote dev server](docs/screenshots/remote-devserver.png) <br> **Remote dev server** in a tab, websockets included |
+
+![Themes: graphite, dracula, nightfall, paper](docs/screenshots/themes.png)
+
+## Install
+
+**The app.** Download `mmux-<version>.dmg` from the releases, open it and drag mmux to Applications.
+Requires macOS 14 or later on Apple Silicon.
+
+<p align="center"><img src="docs/screenshots/dmg.png" width="600" alt="mmux installer window"></p>
+
+**The command-line tool.** mmux is one binary: the CLI, the daemon (`mmux daemon`, also runnable as `mmuxd`),
+`mmux ctl` and `mmux open`. In the app, choose **mmux → Install Command-Line Tool…**. It puts two files in
+`~/.local/bin`: `mmux`, and `mmuxd` as a link to it.
+
+**Remote machines** need nothing. The app installs the same binary on them the first time you connect, for
+Linux (x86_64, aarch64; static) and macOS (Apple Silicon, Intel).
+
+## Quick start
+
+Add machines to `~/.config/mmux/config.toml`:
+
+```toml
+[hosts.atlas]                 # plain ssh (uses your ~/.ssh/config)
+connect = "ssh"
+target  = "atlas"
+
+[hosts.prod-box]              # VPN + Kerberos + bastion
+connect = "corp"
+target  = "prod-box-17.internal"
+
+[connectors.corp]
+kind   = "command"
+before = [
+  { run = "corp-vpn status || corp-vpn up", interactive = true },
+  { run = "klist -s || kinit",              interactive = true },
+]
+stream = "corp-ssh --bastion bastion.corp {target} -- {remote_mmuxd} bridge"
+exec   = "corp-ssh --bastion bastion.corp {target} -- {cmd}"
+```
+
+Then open mmux and pick a machine, or use the terminal:
+
+```sh
+mmux hosts                 # configured machines and their state
+mmux new atlas             # new session on atlas, attached in this terminal (C-\ d detaches)
+mmux attach atlas:dev      # reattach later, from anywhere
+mmux ls                    # sessions and panes on every machine
+```
+
+In a remote pane:
+
+```sh
+mmux open out/report.html  # opens in an inspector tab, reloads when the file changes
+mmux open http://localhost:5173   # the remote dev server, tunneled
+```
+
+**Keys:** `⌃S` is the prefix (press it and wait for hints). `⌘K` opens the palette, `⌃S o` opens a resource
+(pages, files, diffs, dev servers), `⌃S i` shows or hides the inspector, and `⌃S [` / `⌃S ]` switch tabs.
+
+## How it works
+
+```
+ mmux.app (Swift: windows + drawing only)
+   │  C ABI
+ mmux-core (Rust: all app logic: connections, layout, keymap, palette, inspector, view models)
+   │  framed protocol: CTRL + per-pane channels + FETCH (pages) + PORTFWD (dev servers)
+   │  over ssh / your connector command / QUIC
+ mmux daemon on each machine (Rust: PTYs, headless libghostty-vt screens, sessions,
+                              worktrees, git, Neovim broker, plugins, journal for restore)
+```
+
+- The daemon is shaped like tmux: it owns the shells, so clients come and go. Each pane keeps a headless
+  terminal screen, so reconnecting sends a snapshot plus the missed output instead of replaying everything.
+- All logic lives in Rust and is tested headless. Swift only draws what the core publishes.
+- Pages and dev servers are fetched by the remote daemon and carried over the same connection as the panes.
+
+The full design, decisions and the feature-by-feature proof board are in
+[`docs/design.html`](docs/design.html) (open it in a browser).
+
+## Building from source
+
+For those with a written agreement (see [License](#license)).
+
+```sh
+scripts/dist.sh            # mmux binaries for all platforms (needs zig + cargo-zigbuild for Linux)
+scripts/build-app.sh       # mmux.app (release) → app/build/mmux.app
+scripts/package-dmg.sh     # signed app + styled DMG → dist/ (NOTARY_PROFILE=… to notarize)
+cargo test --workspace     # Rust tests
+scripts/e2e-up.sh && e2e/matrix/run.sh   # multi-machine tests on docker hosts
+scripts/vm-run.sh 'scripts/ui-test.sh'   # UI tests: GUI tests run only inside a macOS VM
+```
+
+Build notes and the build log are in [`docs/BUILD.md`](docs/BUILD.md). The core's C API is documented in
+[`docs/ffi-api.md`](docs/ffi-api.md).
+
+## License
+
+**The app is free to use; the code is not open source.** You may install and use the official mmux releases
+(the app, the `mmux` binary and the DMG) for free, for personal or commercial work, on as many machines as you
+like. The source code in this repository is not licensed for copying, modification or redistribution. The plugin
+SDK and the example plugins are MIT, so anyone can write plugins. See [LICENSE](LICENSE),
+[sdk/LICENSE](sdk/LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).
+
+Copyright © 2026 Calvin Grunewald

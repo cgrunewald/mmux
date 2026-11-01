@@ -3,7 +3,8 @@ name = "mmuxd"
 description = "mmux per-machine daemon: PTYs, headless emulation, sessions, protocol server, ssh bridge"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [lib]
