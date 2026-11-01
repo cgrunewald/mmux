@@ -18,7 +18,7 @@ appearance() { if [[ $1 == true ]]; then defaults write -g AppleInterfaceStyle -
   killall Finder; sleep 3; osascript -e "tell application \"Finder\" to open POSIX file \"$VOL\"" -e 'tell application "Finder" to activate' >/dev/null; sleep 2; }
 win_png() { # <name>: crop the frontmost Finder window
   local b; b=$(osascript -e 'tell application "Finder" to get bounds of front window' | tr -d ' ')
-  IFS=, read -r x1 y1 x2 y2 <<<"$b"; screencapture -x -R"$x1,$((y1-28)),$((x2-x1)),$((y2-y1+28))" "$OUT/$1.png"
+  IFS=, read -r x1 y1 x2 y2 <<<"$b"; screencapture -x -R"$x1,$((y1-28)),$((x2-x1)),$((y2-y1+28))" "$OUT/$1.png" || echo "shot $1: screencapture unavailable (TCC); skipped"
 }
 hdiutil detach "/Volumes/mmux 0.1.0" -quiet 2>/dev/null || true
 hdiutil attach "$DMG" -nobrowse -noautoopen -quiet; VOL="/Volumes/mmux 0.1.0"
@@ -29,6 +29,6 @@ rm -rf /Applications/mmux.app; ditto "$VOL/mmux.app" /Applications/mmux.app; hdi
 codesign --verify --deep --strict /Applications/mmux.app && echo "codesign ok"
 pkill -x mmux 2>/dev/null || true; open /Applications/mmux.app; sleep 6
 pgrep -fl 'mmux.app/Contents/Resources/bin/mmux daemon' && echo "daemon from bundle: yes" || { echo "daemon from bundle: NO"; pgrep -fl mmuxd || true; }
-screencapture -x "$OUT/desktop.png"
+screencapture -x "$OUT/desktop.png" || echo "shot desktop: screencapture unavailable (TCC); skipped"
 pkill -x mmux || true
 echo "shots: $OUT"
