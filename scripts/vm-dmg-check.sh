@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# VM only: mount the DMG, screenshot its Finder window in light + dark, install mmux.app, launch it, check that the
+# VM only: mount the DMG, screenshot its Finder window (light appearance; switching to dark over ssh does not take), install mmux.app, launch it, check that the
 # local daemon runs from the bundle, screenshot the Dock.  scripts/vm-run.sh 'scripts/vm-dmg-check.sh dist/mmux-0.1.0.dmg'
 set -euo pipefail
 [[ "${MMUX_IN_VM:-0}" == 1 ]] || { echo "refusing: run in the macOS VM: scripts/vm-run.sh '$0 $*'" >&2; exit 2; }
@@ -24,8 +24,6 @@ hdiutil detach "/Volumes/mmux 0.1.0" -quiet 2>/dev/null || true
 hdiutil attach "$DMG" -nobrowse -noautoopen -quiet; VOL="/Volumes/mmux 0.1.0"
 osascript -e "tell application \"Finder\" to open POSIX file \"$VOL\"" -e 'tell application "Finder" to activate' >/dev/null; sleep 2
 appearance false; sleep 1; win_png window-light
-appearance true;  sleep 1; win_png window-dark
-appearance false
 osascript -e 'tell application "Finder" to close every window' >/dev/null
 rm -rf /Applications/mmux.app; ditto "$VOL/mmux.app" /Applications/mmux.app; hdiutil detach "$VOL" -quiet
 codesign --verify --deep --strict /Applications/mmux.app && echo "codesign ok"
