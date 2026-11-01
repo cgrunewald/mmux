@@ -4,6 +4,8 @@
 #   Mac ──127.0.0.1:2202──► forge     (zsh)           network: public
 #   Mac ──127.0.0.1:2203──► bastion   (bash)          networks: public + corp
 #                              └──ssh -J──► prod-box   network: corp (internal, no published port)
+#   Mac ──127.0.0.1:2205──► fishbox   (fish, key auth)            R-FISH
+#   Mac ──127.0.0.1:2206──► pwbox     (fish, password auth only)  R-SSHPASS (like omarchy)
 name: mmux-e2e
 
 x-machine: &machine
@@ -59,6 +61,25 @@ services:
     networks:
       corp:
         aliases: [prod-box-17.internal]
+
+  fishbox:
+    <<: *machine
+    container_name: mmux-e2e-fishbox
+    hostname: fishbox
+    environment: { DEV_SHELL: fish }
+    ports: ["127.0.0.1:2205:22"]
+    volumes: ["./.state/seed/fishbox:/run/mmux-e2e:ro"]
+    networks: [public]
+
+  pwbox:
+    <<: *machine
+    container_name: mmux-e2e-pwbox
+    hostname: pwbox
+    # no authorized_keys: password only (the tests answer askpass with this)
+    environment: { DEV_SHELL: fish, DEV_PASSWORD: "mmux-e2e-pw" }
+    ports: ["127.0.0.1:2206:22"]
+    volumes: ["./.state/seed/pwbox:/run/mmux-e2e:ro"]
+    networks: [public]
 
 networks:
   public: {}

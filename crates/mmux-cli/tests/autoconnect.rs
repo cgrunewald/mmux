@@ -127,6 +127,9 @@ fn ac_a_sshd_down_at_launch_connects_when_back_without_a_click() {
 fn ac_b_auth_failure_then_restored_reconnects_on_wake() {
     let dir = setup();
     wait_healthy();
+    // an earlier connect's ControlMaster (ControlPersist) would skip auth entirely
+    let uid = String::from_utf8(Command::new("id").arg("-u").output().unwrap().stdout).unwrap();
+    let _ = Command::new("ssh").args(["-F", &root().join("e2e/.state/ssh_config").display().to_string(), "-o", &format!("ControlPath=/tmp/mmux-{}/cm-%C", uid.trim()), "-O", "exit", "atlas"]).output();
     atlas_sh("mv ~/.ssh/authorized_keys ~/.ssh/authorized_keys.off");
     let restore = scopeguard(|| {
         let _ = Command::new("docker").args(["exec", "-u", "dev", "mmux-e2e-atlas", "sh", "-c", "[ -f ~/.ssh/authorized_keys.off ] && mv ~/.ssh/authorized_keys.off ~/.ssh/authorized_keys"]).status();

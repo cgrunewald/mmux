@@ -1,187 +1,215 @@
-E2E matrix (wave 6) — runs 2026-11-30 11:19 AM MST (two passes; see notes)
-Harness: docker 29.3.0, atlas/forge/bastion/prod-box Linux aarch64 + sysd (systemd)
-Runner: e2e/matrix/run.sh (flock /tmp/mmux-e2e.lock)
+E2E matrix (wave 6 + i autoconnect, j fish, k sshpass) — run 2026-12-01 8:04 AM MST
+Harness: docker (scripts/e2e-up.sh), Docker 29.3.0, atlas/forge/bastion/prod-box Linux aarch64
+mmuxd dist: bf3210e5bda6bdb80d630da22772d336d9cb77cf2bde2aba1de33fae5e66703c  aarch64-apple-darwin/mmux ce43276903a59adfb1b65bb859dfc3c90ed935ab8997ac248445a8b79d27dd06  aarch64-unknown-linux-musl/mmux dc637d2f587db71b9409bb88a88b257d3bed3622d43a3ff389aaefa14c4c5f92  universal-apple-darwin/mmux dd946e731857677f114bf4b6aede6741bf343240c534c7f9548a4bf1e8cf470f  x86_64-apple-darwin/mmux cff4bb7ec8214ed6421d8af23bbba0213843ae2d0c99a3d38d2aee764d1f43b2  x86_64-unknown-linux-musl/mmux 
+Runner: e2e/matrix/run.sh (flock /tmp/mmux-e2e.lock); tests: crates/mmux-cli/tests/matrix.rs (+ e2e.rs)
 
-Pass 1: e2e/matrix/run.sh (all cases)
-  == a: m_a_multihost_interleaving_and_input_routing (10:57:05 AM MST)
-     ok (10s)
-  == b: m_b_corp_connector_otp_reauth_ttl (10:57:15 AM MST)
-     FAILED (21s), see e2e/.state/matrix/b.log
-  == b: e2e_3_prod_box_script_connector_otp (10:57:37 AM MST)
-     ok (17s)
-  == b: e2e_4_command_connector_token_expired_reauth (10:57:54 AM MST)
-     ok (21s)
-  == c: m_c1_netcut_5s_resume (10:58:15 AM MST)
-     ok (28s)
-  == c: m_c2_netcut_60s_resync (10:58:43 AM MST)
-     ok (106s)
-  == d: m_d1_restore_after_kill9 (11:00:29 AM MST)
-     ok (19s)
-  == d: m_d2_restore_after_container_restart (11:00:48 AM MST)
-     ok (27s)
-  == e: m_e1_nested_tmux_zellij_ctrl_s_passthrough (11:01:15 AM MST)
-     ok (5s)
-  == e: m_e2_nested_herdr_tmux_over_ssh_fidelity (11:01:20 AM MST)
-     ok (19s)
-  == e: m_e3_pane_program_detection (11:01:39 AM MST)
-     ok (4s)
-  == f: m_f_bootstrap_fresh_and_upgrade (11:01:43 AM MST)
-     FAILED (4s), see e2e/.state/matrix/f.log
-  == f: e2e_1_bootstrap_atlas_forge_from_scratch (11:01:47 AM MST)
-     ok (7s)
-  == f: e2e_6_upgrade_restarts_running_daemon (11:01:54 AM MST)
-     FAILED (3s), see e2e/.state/matrix/f.log
-  == g: m_g_perf_throughput_and_echo_latency (11:01:57 AM MST)
-     FAILED (4s), see e2e/.state/matrix/g.log
-  == h: sysd_systemd_user_registration_handoff_and_restart (11:02:01 AM MST)
-     FAILED (6s), see e2e/.state/matrix/h.log
-       ok (10s)
-       FAILED (21s), see e2e/.state/matrix/b.log
-       ok (17s)
-       ok (21s)
-       ok (28s)
-       ok (106s)
-       ok (19s)
-       ok (27s)
-       ok (5s)
-       ok (19s)
-       ok (4s)
-       FAILED (4s), see e2e/.state/matrix/f.log
-       ok (7s)
-       FAILED (3s), see e2e/.state/matrix/f.log
-       FAILED (4s), see e2e/.state/matrix/g.log
-       FAILED (6s), see e2e/.state/matrix/h.log
-
-Pass 2: e2e/matrix/run.sh b f g h --no-dist
-  == b: m_b_corp_connector_otp_reauth_ttl (11:04:45 AM MST)
-     ok (24s)
-  == b: e2e_3_prod_box_script_connector_otp (11:05:10 AM MST)
-     ok (13s)
-  == b: e2e_4_command_connector_token_expired_reauth (11:05:23 AM MST)
-     ok (7s)
-  == f: m_f_bootstrap_fresh_and_upgrade (11:05:30 AM MST)
-     ok (7s)
-  == f: e2e_1_bootstrap_atlas_forge_from_scratch (11:05:37 AM MST)
-     ok (6s)
-  == f: e2e_6_upgrade_restarts_running_daemon (11:05:43 AM MST)
-     ok (2s)
-  == g: m_g_perf_throughput_and_echo_latency (11:05:45 AM MST)
-     ok (148s)
-  == h: sysd_systemd_user_registration_handoff_and_restart (11:08:13 AM MST)
-     ok (13s)
-       ok (24s)
-       ok (13s)
-       ok (7s)
-       ok (7s)
-       ok (6s)
-       ok (2s)
-       ok (148s)
-       ok (13s)
-
-Final: a b c d e f g h all PASS
-Notes
-  - pass 1 f/g/h FAILED at compile time: another agent's mid-edit of crates/mmux-model (Candidate icon/search). Green on rerun.
-  - pass 1 f.m_f: MMUX_BOOTSTRAP=hash changed the install reason text; run.sh now uses auto for case f.
-  - b.m_b_corp_connector_otp_reauth_ttl is flaky (pass 1: reauths=0, connects=2). The 4 s session_ttl refresh's
-    before-step (rm token-expired) can win the race against the reconnect, so no reauth is needed. mmux-core/test timing, not wave-6 code.
-  - g perf: 200 MiB delivered (head -c 209715200 fix). throughput 3.0 MiB/s at opt-level z and 3.1 at opt-level s, so the
-    dist opt-level is not the cause. Echo p50 idle 1.56 ms, loaded 2.87 ms (p99 76.8 ms).
-
-CHECK lines
-  CHECK PASS a.atlas input routed: echoed once by its own cat
-  CHECK PASS a.atlas no foreign output/input: own tags only
+[a] PASS   (log: e2e/.state/matrix/a.log)
+  == a: m_a_multihost_interleaving_and_input_routing (7:57:52 AM MST)
+  METRIC a.elapsed_ms: 584
+  METRIC a.stream_switches: 59
+  CHECK PASS a.streams interleaved: 59 host switches in the merged stream
   CHECK PASS a.atlas output complete+ordered: 400 lines
-  CHECK PASS a.forge input routed: echoed once by its own cat
-  CHECK PASS a.forge no foreign output/input: own tags only
+  CHECK PASS a.atlas no foreign output/input: own tags only
+  CHECK PASS a.atlas input routed: echoed once by its own cat
   CHECK PASS a.forge output complete+ordered: 400 lines
-  CHECK PASS a.local input routed: echoed once by its own cat
-  CHECK PASS a.local no foreign output/input: own tags only
+  CHECK PASS a.forge no foreign output/input: own tags only
+  CHECK PASS a.forge input routed: echoed once by its own cat
   CHECK PASS a.local output complete+ordered: 400 lines
-  CHECK PASS a.streams interleaved: 53 host switches in the merged stream
+  CHECK PASS a.local no foreign output/input: own tags only
+  CHECK PASS a.local input routed: echoed once by its own cat
+     ok (30s)
+
+[b] PASS   (log: e2e/.state/matrix/b.log)
+  == b: m_b_corp_connector_otp_reauth_ttl (7:58:22 AM MST)
+  CHECK PASS b.vpn before-step: corp-vpn up ran
   CHECK PASS b.otp before-step: OTP-gated login ran
-  CHECK PASS b.output intact: 120 ticks; events ["Reconnecting(\"drop: EOF\")", "Reconnected { resumed: true }"]
-  CHECK PASS b.prepare runs: 4 (initial + reauth + ttl)
+  METRIC b.stats: Stats { connects: 2, reauths: 1, retries: 0, rebootstraps: 0, refreshes: 3, refreshes_lagged: 0, last_failure: Some("handshake: connection closed: EOF: corp-ssh: token expired; re-authenticate (run corp-vpn up and enter a new OTP)"), last_class: Some("Reauth") }
+  METRIC b.prepare_runs: 4
   CHECK PASS b.reauth on token expired: reauths=1
   CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
   CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
-  CHECK PASS b.vpn before-step: corp-vpn up ran
+  CHECK PASS b.prepare runs: 4 (initial + reauth + ttl)
+  CHECK PASS b.output intact: 120 ticks; events ["Reconnecting(\"drop: EOF\")", "Reconnected { resumed: true }"]
+     ok (16s)
+  == b: e2e_3_prod_box_script_connector_otp (7:58:38 AM MST)
+     ok (8s)
+  == b: e2e_4_command_connector_token_expired_reauth (7:58:46 AM MST)
+     ok (7s)
+
+[c] PASS   (log: e2e/.state/matrix/c.log)
+  == c: m_c1_netcut_5s_resume (7:58:53 AM MST)
+  METRIC c5.drop_detected_ms: 3006
+  METRIC c5.reconnect_after_up_ms: 273
+  METRIC c5.events: ["Reconnecting(\"drop: EOF\")", "Reconnected { resumed: true }"]
+  METRIC c5.bytes_received: 391410
+  CHECK PASS c5.resumed via resume_seq: ["Reconnecting(\"drop: EOF\")", "Reconnected { resumed: true }"]
   CHECK PASS c5.final screen == daemon snapshot: 39 rows compared
   CHECK PASS c5.output finished: last line present
-  CHECK PASS c5.resumed via resume_seq: ["Reconnecting(\"drop: EOF\")", "Reconnected { resumed: true }"]
+     ok (26s)
+  == c: m_c2_netcut_60s_resync (7:59:19 AM MST)
+  METRIC c60.drop_detected_ms: 2184
+  METRIC c60.reconnect_after_up_ms: 616
+  METRIC c60.events: ["Reconnecting(\"drop: EOF\")", "Reset", "Reconnected { resumed: false }"]
+  METRIC c60.bytes_received: 604208
+  CHECK PASS c60.resynced via snapshot: ["Reconnecting(\"drop: EOF\")", "Reset", "Reconnected { resumed: false }"]
   CHECK PASS c60.final screen == daemon snapshot: 39 rows compared
   CHECK PASS c60.output finished: last line present
-  CHECK PASS c60.resynced via snapshot: ["Reconnecting(\"drop: EOF\")", "Reset", "Reconnected { resumed: false }"]
-  CHECK PASS d.kill9 "was running" shown: banner
-  CHECK PASS d.kill9 client reattached automatically: ["Reconnecting(\"drop: EOF\")", "Reset"]
-  CHECK PASS d.kill9 cwd restored: pwd → /tmp/rst-9db057
+     ok (101s)
+
+[d] PASS   (log: e2e/.state/matrix/d.log)
+  == d: m_d1_restore_after_kill9 (8:01:00 AM MST)
   CHECK PASS d.kill9 marker before: on screen
-  CHECK PASS d.kill9 new daemon: pid 6516 -> 7652
-  CHECK PASS d.kill9 screen restored: marker in restored screen
+  METRIC d.kill9.reattach_ms: 339
+  METRIC d.kill9.events: ["Reconnecting(\"drop: EOF\")", "Reset"]
+  CHECK PASS d.kill9 client reattached automatically: ["Reconnecting(\"drop: EOF\")", "Reset"]
+  CHECK PASS d.kill9 new daemon: pid 8925 -> 9832
   CHECK PASS d.kill9 session restored: same session + pane ids
-  CHECK PASS d.reboot "was running" shown: banner
-  CHECK PASS d.reboot client reattached automatically: ["Reconnecting(\"drop: EOF: Connection to 127.0.0.1 closed by remote host.\")", "Reset"]
-  CHECK PASS d.reboot cwd restored: pwd → /tmp/rst-9e1cec
+  CHECK PASS d.kill9 screen restored: marker in restored screen
+  CHECK PASS d.kill9 "was running" shown: banner
+  CHECK PASS d.kill9 cwd restored: pwd → /tmp/rst-1f95a9
+     ok (9s)
+  == d: m_d2_restore_after_container_restart (8:01:09 AM MST)
   CHECK PASS d.reboot marker before: on screen
-  CHECK PASS d.reboot new daemon: pid 7672 -> 22
-  CHECK PASS d.reboot screen restored: marker in restored screen
+  METRIC d.reboot.reattach_ms: 412
+  METRIC d.reboot.events: ["Reconnecting(\"drop: EOF\")", "Reset"]
+  CHECK PASS d.reboot client reattached automatically: ["Reconnecting(\"drop: EOF\")", "Reset"]
+  CHECK PASS d.reboot new daemon: pid 9852 -> 22
   CHECK PASS d.reboot session restored: same session + pane ids
+  CHECK PASS d.reboot screen restored: marker in restored screen
+  CHECK PASS d.reboot "was running" shown: banner
+  CHECK PASS d.reboot cwd restored: pwd → /tmp/rst-1fb936
+     ok (9s)
+
+[e] PASS   (log: e2e/.state/matrix/e.log)
+  == e: m_e1_nested_tmux_zellij_ctrl_s_passthrough (8:01:18 AM MST)
+  CHECK PASS e.tmux ⌃S passthrough: status line "[inner] 0:zsh*                                                               \"forge\" 15:01 01-Dec-26" -> "[inner] 0:zsh- 1:zsh*                                                        \"forge\" 15:01 01-Dec-26"
+  CHECK PASS e.zellij ⌃S passthrough: status line "Zellij (undulating-cuckoo) NORMAL \u{e0b0} Tab #1 \u{e0b0}" -> "Zellij (undulating-cuckoo) SCROLL \u{e0b0} Tab #1 \u{e0b0}"
+     ok (11s)
+  == e: m_e2_nested_herdr_tmux_over_ssh_fidelity (8:01:29 AM MST)
   CHECK PASS e.herdr binary in the forge image: herdr 0.9.5
-  CHECK PASS e.herdr keys: ⌃S enters PREFIX mode: «│ PREFIX  esc cancel  ctrl+s send prefix  w workspace nav  ? keybinds
-  CHECK PASS e.herdr keys: typed command runs inside: KEYS-42 on screen
-  CHECK PASS e.herdr kitty: image re-emitted into the outer emulator: 1 placement(s), ids [1186350499] (probe id 42 remapped)
-  CHECK PASS e.herdr kitty: query reply round-trips: · ~                     │KITTY-REPLY OK
-  CHECK PASS e.herdr mouse: click at outer (29,3) reaches the program inside: │MOUSE-GOT b=0 x=3 y=2 M
-  CHECK PASS e.herdr reattach: input still reaches the inner shell: AGAIN-7
-  CHECK PASS e.herdr reattach: new client sees the inner mux: «│
-  CHECK PASS e.herdr resize: inner tty follows 100x30: inner stty size 29x73
   CHECK PASS e.plain keys: typed command runs inside: KEYS-42 on screen
+  CHECK PASS e.plain mouse: click at outer (3,2) reaches the program inside: MOUSE-GOT b=0 x=3 y=2 M
+  CHECK PASS e.plain resize: inner tty follows 100x30: inner stty size 30x100
   CHECK PASS e.plain kitty: image reaches the outer emulator: 1 placement(s) [42]
   CHECK PASS e.plain kitty: query reply round-trips: KITTY-REPLY OK
-  CHECK PASS e.plain mouse: click at outer (3,2) reaches the program inside: MOUSE-GOT b=0 x=3 y=2 M
-  CHECK PASS e.plain reattach: input still reaches the inner shell: AGAIN-7
   CHECK PASS e.plain reattach: new client sees the inner mux: forge:~$
-  CHECK PASS e.plain resize: inner tty follows 100x30: inner stty size 30x100
-  CHECK PASS e.tmux keys: ⌃S prefix + c → window 1: [inner] 0:zsh- 1:zsh*                                                                            "forge" 18:01 30-Nov-26
+  CHECK PASS e.plain reattach: input still reaches the inner shell: AGAIN-7
   CHECK PASS e.tmux keys: typed command runs inside: KEYS-42 on screen
+  CHECK PASS e.tmux keys: ⌃S prefix + c → window 1: [inner] 0:zsh- 1:zsh*                                                                            "forge" 15:01 01-Dec-26
+  CHECK PASS e.tmux keys: ⌃S prefix + p → back to window 0: [inner] 0:zsh* 1:zsh-                                                                            "forge" 15:01 01-Dec-26
+  CHECK PASS e.tmux mouse: click at outer (3,2) reaches the program inside: MOUSE-GOT b=0 x=3 y=2 M
+  CHECK PASS e.tmux resize: inner tty follows 100x30: inner stty size 29x100
   CHECK PASS e.tmux kitty: image reaches the outer emulator: 1 placement(s) [42]
   CHECK PASS e.tmux kitty: query reply round-trips: KITTY-REPLY OK
-  CHECK PASS e.tmux mouse: click at outer (3,2) reaches the program inside: MOUSE-GOT b=0 x=3 y=2 M
   CHECK PASS e.tmux reattach (inner detach/attach): status line back
+  CHECK PASS e.tmux reattach: new client sees the inner mux: [inner] 0:zsh* 1:zsh-                                                        "forge" 15:01 01-Dec-26
   CHECK PASS e.tmux reattach: input still reaches the inner shell: AGAIN-7
-  CHECK PASS e.tmux reattach: new client sees the inner mux: [inner] 0:zsh* 1:zsh-                                                        "forge" 18:01 30-Nov-26
-  CHECK PASS e.tmux resize: inner tty follows 100x30: inner stty size 29x100
-  CHECK PASS e.tmux ⌃S passthrough: status line "[inner] 0:zsh*                                                               \"forge\" 18:01 30-Nov-26" -> "[inner] 0:zsh- 1:zsh*                                                        \"forge\" 18:01 30-Nov-26"
-  CHECK PASS e.zellij ⌃S passthrough: status line "Zellij (awesome-iguanadon) NORMAL \u{e0b0} Tab #1 \u{e0b0}" -> "Zellij (awesome-iguanadon) SCROLL \u{e0b0} Tab #1 \u{e0b0}"
-  CHECK PASS f.daemon re-exec'd onto the new binary: pid 20350 -> 20350, exe /home/dev/.local/bin/mmuxd
-  CHECK PASS f.daemon started: pane created; 
-  CHECK PASS f.fresh install: host test exit 0, installed
-  CHECK PASS f.fresh: no mmuxd: wiped
-  CHECK PASS f.installed version: current
-  CHECK PASS f.version bump → upgrade: reinstalled
-  CHECK PASS g.200M delivered: 209715366 bytes in 65.4s
-  CHECK PASS H1 new image running: exe is the installed file
-  CHECK PASS H1 old image replaced on disk: exe (deleted) before upgrade
-  CHECK PASS H1 pane process survived: pid 1986 alive
-  CHECK PASS H1 same MainPID (systemd unaffected): 1865 -> 1865
-  CHECK PASS H1 session + pane kept: 1 session(s)
-  CHECK PASS H1 started_at changed: 1796062101389 -> 1796062103321
-  CHECK PASS H1 unit still active: is-active
-  CHECK PASS H1 upgrade took the handoff path: mmuxd upgrade: re-exec handoff (pid 1865 kept, 1 live pane(s) kept), now 0.1.0
-  CHECK PASS K5 herdr exit → program None: pane.program cleared
-  CHECK PASS K5 pane.program = herdr: Some("herdr")
-  CHECK PASS K5 pane.program = ssh: Some("ssh")
+  CHECK PASS e.herdr keys: typed command runs inside: KEYS-42 on screen
+  CHECK PASS e.herdr keys: ⌃S enters PREFIX mode: «│ PREFIX  esc cancel  ctrl+s send prefix  w workspace nav  ? keybinds
+  CHECK PASS e.herdr mouse: click at outer (29,3) reaches the program inside: │MOUSE-GOT b=0 x=3 y=2 M
+  CHECK PASS e.herdr resize: inner tty follows 100x30: inner stty size 29x73
+  CHECK PASS e.herdr kitty: image re-emitted into the outer emulator: 1 placement(s), ids [1221682503] (probe id 42 remapped)
+  CHECK PASS e.herdr kitty: query reply round-trips: · ~                     │KITTY-REPLY OK
+  CHECK PASS e.herdr reattach: new client sees the inner mux: «│
+  CHECK PASS e.herdr reattach: input still reaches the inner shell: AGAIN-7
+     ok (15s)
+  == e: m_e3_pane_program_detection (8:01:44 AM MST)
   CHECK PASS K5 pane.program = tmux: Some("tmux")
-  CHECK PASS K5 pane.program = zellij: Some("zellij")
-  CHECK PASS K5 ssh exit → program None: pane.program cleared
   CHECK PASS K5 tmux exit → program None: pane.program cleared
+  CHECK PASS K5 pane.program = zellij: Some("zellij")
   CHECK PASS K5 zellij exit → program None: pane.program cleared
-  CHECK PASS R3 daemon is the unit's MainPID: MainPID 1865, `mmuxd serve` pids [1865]
-  CHECK PASS R3 daemon runs under systemd: INVOCATION_ID set
-  CHECK PASS R3 Restart=on-failure after kill -9: MainPID 2119 -> 2204
-  CHECK PASS R3 session restored after systemd restart: 1 session(s)
-  CHECK PASS R3 unit active: is-active
-  CHECK PASS R3 unit enabled: is-enabled
+  CHECK PASS K5 pane.program = herdr: Some("herdr")
+  CHECK PASS K5 herdr exit → program None: pane.program cleared
+  CHECK PASS K5 pane.program = ssh: Some("ssh")
+  CHECK PASS K5 ssh exit → program None: pane.program cleared
+     ok (4s)
+
+[f] PASS   (log: e2e/.state/matrix/f.log)
+  == f: m_f_bootstrap_fresh_and_upgrade (8:01:48 AM MST)
+  CHECK PASS f.fresh: no mmuxd: wiped
+  METRIC f.fresh_install_ms: 2200
+  CHECK PASS f.fresh install: host test exit 0, installed
+  CHECK PASS f.single binary: ~/.local/bin = mmux + mmuxd -> mmux: mmux mmuxd  | mmux
+  CHECK PASS f.daemon started: pane created; 
+  METRIC f.upgrade_ms: 644
+  CHECK PASS f.version bump → upgrade: reinstalled
+  CHECK PASS f.daemon re-exec'd onto the new binary: pid 19762 -> 19762, exe /home/dev/.local/bin/mmux
+  CHECK PASS f.installed version: current
+  CHECK PASS f.daemon runs from the single binary: /home/dev/.local/bin/mmux
+  CHECK PASS f.stand-alone mmuxd replaced by the link: readlink mmuxd = mmux
+     ok (3s)
+  == f: e2e_1_bootstrap_atlas_forge_from_scratch (8:01:52 AM MST)
+     ok (3s)
+  == f: e2e_6_upgrade_restarts_running_daemon (8:01:55 AM MST)
+     ok (2s)
+
+[g] PASS   (log: e2e/.state/matrix/g.log)
+  == g: m_g_perf_throughput_and_echo_latency (8:01:57 AM MST)
+  METRIC g.resets: 0
+  METRIC g.bytes_received: 209715201
+  METRIC g.elapsed_s: 45.87
+  METRIC g.throughput_MiB_s: 4.4
+  METRIC g.echo_idle_p50_ms: 1.84
+  METRIC g.echo_idle_p99_ms: 3.36
+  METRIC g.echo_loaded_p50_ms: 3.00
+  METRIC g.echo_loaded_p99_ms: 6.90
+  METRIC g.profile: release
+  CHECK PASS g.200M delivered: 209715201 bytes in 45.9s
+  CHECK PASS g.200M contiguous (no DATA gap): 0 gaps, 0 resets
+  METRIC g.bulk_bytes_received: 171648678
+  METRIC g.bulk_bytes_skipped_by_resync: 40142910
+  METRIC g.bulk_resets: 29
+  METRIC g.bulk_elapsed_s: 2.07
+  METRIC g.bulk_throughput_MiB_s: 97.7
+  METRIC g.bulk_data_MiB_s: 79.2
+  CHECK PASS g.bulk 200M covered: 211791588 of 211791588 bytes in 2.1s, 29 resets
+  CHECK PASS g.bulk contiguous (every DATA continues the last DATA/resync): 0 gaps, 29 resets
+  METRIC g.baseline.yes_ssh_tt_MiB_s: 3.6
+  METRIC g.baseline.bulk_ssh_tt_MiB_s: 87.5
+  METRIC g.baseline.bulk_ssh_nopty_MiB_s: 147.8
+  METRIC g.yes_pct_of_ssh_tt: 121
+  METRIC g.bulk_pct_of_ssh_tt: 112
+  METRIC g.bulk_pct_of_ssh_nopty: 66
+     ok (92s)
+
+[h] PASS   (log: e2e/.state/matrix/h.log)
+  == h: sysd_systemd_user_registration_handoff_and_restart (8:03:29 AM MST)
+  CHECK PASS sysd: user manager + linger: Linger=yes (user manager runs without a login)
   CHECK PASS R3 unit installed: ~/.config/systemd/user/mmuxd.service
   CHECK PASS R3 unit verifies: systemd-analyze --user verify: ""
+  CHECK PASS R3 unit enabled: is-enabled
+  CHECK PASS R3 unit active: is-active
+  CHECK PASS R3 daemon is the unit's MainPID: MainPID 3039, `mmuxd serve` pids [3039]
+  CHECK PASS R3 daemon runs under systemd: INVOCATION_ID set
+  CHECK PASS H1 old image replaced on disk: exe (deleted) before upgrade
+  CHECK PASS H1 upgrade took the handoff path: mmuxd upgrade: re-exec handoff (pid 3039 kept, 1 live pane(s) kept), now 0.1.0
+  CHECK PASS H1 same MainPID (systemd unaffected): 3039 -> 3039
+  CHECK PASS H1 unit still active: is-active
+  CHECK PASS H1 new image running: exe is the installed file
+  CHECK PASS H1 pane process survived: pid 3148 alive
+  CHECK PASS H1 started_at changed: 1796137415743 -> 1796137417108
+  CHECK PASS H1 session + pane kept: 1 session(s)
   CHECK PASS R3 upgrade --restart via systemd: mmuxd upgrade: restarted (systemd), now 0.1.0
-  CHECK PASS sysd: user manager + linger: Linger=yes (user manager runs without a login)
+  CHECK PASS R3 session restored after systemd restart: 1 session(s)
+  CHECK PASS R3 Restart=on-failure after kill -9: MainPID 3269 -> 3340
+     ok (9s)
+
+[i] PASS   (log: e2e/.state/matrix/i.log)
+  == i: ac_a_sshd_down_at_launch_connects_when_back_without_a_click (8:03:38 AM MST)
+     ok (15s)
+  == i: ac_b_auth_failure_then_restored_reconnects_on_wake (8:03:53 AM MST)
+     ok (7s)
+
+[j] PASS   (log: e2e/.state/matrix/j.log)
+  == j: fish_login_shell_bootstrap_connect_open_worktree_diff (8:04:00 AM MST)
+     ok (4s)
+
+[k] PASS   (log: e2e/.state/matrix/k.log)
+  == k: pw_askpass_one_prompt_remember_wrong_stored_and_cancel (8:04:04 AM MST)
+     ok (4s)
+
+
+Re-run of i j k after the prepare change (unreachable hosts fall through to the probe), 8:10 AM MST:
+  [i] PASS   (log: e2e/.state/matrix/i.log)
+  [j] PASS   (log: e2e/.state/matrix/j.log)
+  [k] PASS   (log: e2e/.state/matrix/k.log)

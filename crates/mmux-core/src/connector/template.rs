@@ -155,6 +155,28 @@ pub fn remote_join<S: AsRef<str>>(argv: &[S]) -> String {
     argv.iter().map(|a| super::remote_path_arg(a.as_ref())).collect::<Vec<_>>().join(" ")
 }
 
+/// R-FISH: quote `s` as one word that sh, bash, zsh and fish all read back
+/// as exactly `s`. Single quotes, with `'` and `\` moved outside them into
+/// double quotes (fish treats `\\` and `\'` as escapes even inside `'…'`).
+pub fn any_shell_quote(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('\'');
+    for c in s.chars() {
+        match c {
+            '\'' => o.push_str("'\"'\"'"),
+            '\\' => o.push_str("'\"\\\\\"'"),
+            c => o.push(c),
+        }
+    }
+    o.push('\'');
+    o
+}
+
+/// R-FISH: a remote command line for ssh. sshd hands it to the user's login
+/// shell, which may be fish (or csh, nushell…); this makes a POSIX sh parse it:
+/// `exec sh -c '<line>'`, quoted for any shell.
+pub fn posix_wrap(line: &str) -> String { format!("exec sh -c {}", any_shell_quote(line)) }
+
 #[cfg(test)]
 mod tests {
     use super::*;

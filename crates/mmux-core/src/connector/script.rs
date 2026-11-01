@@ -79,6 +79,7 @@ pub async fn handle_message(ui: &Ui, line: &str) -> Option<String> {
             id: v.get("id").and_then(Json::as_str).unwrap_or(text).to_owned(),
             text: text.to_owned(),
             secret: v.get("secret").and_then(Json::as_bool).unwrap_or(false),
+            remember: false,
         };
         let ans = match ui.prompt(&p).await {
             Some(value) => json!({"id": p.id, "value": value}),

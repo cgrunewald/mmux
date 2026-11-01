@@ -75,7 +75,12 @@ impl PromptUi for AppUi {
         self.push(None, false);
     }
 
-    async fn prompt(&self, p: &UiPrompt) -> Option<String> {
+    async fn prompt(&self, p: &UiPrompt) -> Option<String> { self.prompt_secret(p).await.map(|x| x.0) }
+
+    /// R-SSHPASS: the connect sheet's secure field (dots), with a
+    /// "Remember password" checkbox when `p.remember`. The text goes only
+    /// through the oneshot: never into state, events or the journal.
+    async fn prompt_secret(&self, p: &UiPrompt) -> Option<(String, bool)> {
         if self.quiet() {
             return None;
         }
@@ -84,6 +89,11 @@ impl PromptUi for AppUi {
         i.prompts.lock().unwrap().insert(self.host_id, tx);
         drop(i);
         self.push(Some(p.text.clone()), p.secret);
+        if p.remember {
+            if let Some(i) = self.i.upgrade() {
+                i.apply(Intent::ConnectOffer { host_id: self.host_id });
+            }
+        }
         rx.await.ok().flatten()
     }
 

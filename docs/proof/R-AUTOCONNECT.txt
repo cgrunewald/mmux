@@ -95,3 +95,5 @@ retrying.png
 vm-autoconnect-proof: 7 passed, 0 failed
 Screenshots: docs/img/autoconnect/connected.png (atlas connected at launch, no click), retrying.png (row
 "retrying in 20s" after an auth failure), reconnected.png (key added + system wake → connected).
+
+Full matrix (e2e/matrix/run.sh a…k, all PASS): docs/proof/E2E-matrix.txt

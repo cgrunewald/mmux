@@ -467,6 +467,9 @@ pub struct ConnectSheet {
     /// m3: why the last answer was refused.
     #[serde(default)]
     pub error: Option<String>,
+    /// R-SSHPASS: "Remember password" offered (Some) and ticked (true).
+    #[serde(default)]
+    pub remember: Option<bool>,
 }
 
 /// Where a pane being spawned will go.
@@ -519,7 +522,7 @@ pub enum Effect {
     PluginCall { host_id: Option<HostId>, plugin: String, command: String, args: serde_json::Value, context: serde_json::Value },
     /// Ask the user for text (native sheet), then dispatch `Command(<command> <text>)`.
     PromptText { title: String, command: String },
-    ConnectAnswer { host_id: HostId, text: String },
+    ConnectAnswer { host_id: HostId, text: String, remember: bool },
     ConnectCancel { host_id: HostId },
     Talk { pane: Option<PaneRef> },
     StopAgent,
@@ -582,6 +585,10 @@ pub enum Intent {
         digits: Option<u32>,
     },
     ConnectSubmit { text: String },
+    /// R-SSHPASS: offer "Remember password" on the open prompt of `host_id`.
+    ConnectOffer { host_id: HostId },
+    /// R-SSHPASS: the "Remember password" checkbox.
+    ConnectRemember { on: bool },
     ConnectCancel,
     ConnectDone { host_id: HostId },
     AgentDriving { agent: String, pointer: Option<(f64, f64)>, click: bool },
@@ -3430,6 +3437,7 @@ impl AppState {
                 secret: c.secret,
                 digits: c.digits,
                 error: c.error.clone(),
+                remember: c.remember,
                 on_color: Some(full(c.host_id).text_on(&[self.active.theme.token("term").unwrap_or(Color::rgb(0, 0, 0)), self.active.theme.token("fg").unwrap_or(Color::rgb(255, 255, 255))])),
             }),
             theme: self.active.theme.clone(),
@@ -3871,23 +3879,36 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             if prompt.is_some() {
                 s.focus = FocusArea::Sheet;
             }
-            s.connect = Some(ConnectSheet { host_id, steps, prompt, secret, digits, error: None });
+            // a step update keeps the checkbox of the same open prompt
+            let remember = s.connect.as_ref().filter(|c| c.host_id == host_id && c.prompt == prompt && prompt.is_some()).and_then(|c| c.remember);
+            s.connect = Some(ConnectSheet { host_id, steps, prompt, secret, digits, error: None, remember });
         }
         Intent::ConnectSubmit { text } => {
             if let Some(c) = &mut s.connect {
-                let t = text.trim();
+                // R-SSHPASS: a password is sent exactly as typed (spaces are part of it)
+                let t = if c.secret && c.digits.is_none() { text.as_str() } else { text.trim() };
                 match c.digits {
                     // m3: a code is exactly N digits; anything else stays in the sheet
                     Some(n) if t.chars().count() != n as usize || !t.chars().all(|ch| ch.is_ascii_digit()) => {
                         c.error = Some(format!("Enter the {n}-digit code (digits only)"));
                     }
                     _ => {
-                        fx.push(Effect::ConnectAnswer { host_id: c.host_id, text: t.to_string() });
+                        fx.push(Effect::ConnectAnswer { host_id: c.host_id, text: t.to_string(), remember: c.remember == Some(true) });
                         c.prompt = None;
                         c.error = None;
                         s.focus = FocusArea::Pane;
                     }
                 }
+            }
+        }
+        Intent::ConnectOffer { host_id } => {
+            if let Some(c) = s.connect.as_mut().filter(|c| c.host_id == host_id && c.prompt.is_some()) {
+                c.remember.get_or_insert(false);
+            }
+        }
+        Intent::ConnectRemember { on } => {
+            if let Some(r) = s.connect.as_mut().and_then(|c| c.remember.as_mut()) {
+                *r = on;
             }
         }
         Intent::ConnectCancel => {

@@ -572,6 +572,9 @@ pub struct ConnectView {
     /// R2 N2: label color on `color` (Verify button), ≥ 4.5:1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_color: Option<Color>,
+    /// R-SSHPASS: "Remember password" checkbox (None = not offered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember: Option<bool>,
 }
 
 /// Everything Swift draws.

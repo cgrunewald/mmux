@@ -19,6 +19,10 @@ for h in "${HOSTS[@]}"; do
   [ -f "$d/ssh_host_ed25519_key" ] || ssh-keygen -q -t ed25519 -N '' -C "$h" -f "$d/ssh_host_ed25519_key"
   cp "$STATE/id_ed25519.pub" "$d/authorized_keys"
 done
+# pwbox (R-SSHPASS): host key only, password auth
+d="$STATE/seed/pwbox"; mkdir -p "$d"
+[ -f "$d/ssh_host_ed25519_key" ] || ssh-keygen -q -t ed25519 -N '' -C pwbox -f "$d/ssh_host_ed25519_key"
+rm -f "$d/authorized_keys"
 
 # 3. corp fixtures: OTP code the tests control (VPN starts down, token valid)
 [ -f "$STATE/otp" ] || echo 482913 > "$STATE/otp"
@@ -38,6 +42,14 @@ Host bastion
 Host sysd
   HostName 127.0.0.1
   Port 2204
+Host fishbox
+  HostName 127.0.0.1
+  Port 2205
+Host pwbox
+  HostName 127.0.0.1
+  Port 2206
+  PubkeyAuthentication no
+  PreferredAuthentications keyboard-interactive,password
 Host prod-box prod-box-17.internal
   HostName prod-box
   Port 22

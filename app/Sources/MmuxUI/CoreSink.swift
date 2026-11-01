@@ -69,6 +69,7 @@ public enum Intents {
     public static func paletteQuery(_ q: String) -> String { enc(["intent": "palette_query", "query": q]) }
     public static func connectSubmit(_ t: String) -> String { enc(["intent": "connect_submit", "text": t]) }
     public static let connectCancel = enc(["intent": "connect_cancel"])
+    public static func connectRemember(_ on: Bool) -> String { enc(["intent": "connect_remember", "on": on]) }
     public static func appearance(dark: Bool) -> String { enc(["intent": "appearance", "appearance": dark ? "dark" : "light"]) }
     public static let userInput = enc(["intent": "user_input"])
     public static let paletteClose = enc(["intent": "palette_close"])

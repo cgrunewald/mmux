@@ -37,6 +37,19 @@ fn live_hosts_retry_on_their_own_except_manual_and_interactive() {
     std::env::set_var("MMUX_LOGIN_ENV", "0"); // tests don't capture the login env
     let cfg = dir.path().join("cfg");
     std::fs::create_dir_all(&cfg).unwrap();
+    // R-SSHPASS-like: the launch attempt is denied; later attempts ask for a password (fd 4/5)
+    let pw = dir.path().join("pwlike");
+    std::fs::write(
+        &pw,
+        format!(
+            "#!/bin/sh\ncat <&3 >/dev/null\nm={}/pw-tried\nif [ ! -f $m ]; then : > $m; echo 'Permission denied (password).' >&2; exit 255; fi\n\
+             printf '%s\\n' '{{\"prompt\":\"dev@pwlike password:\",\"secret\":true,\"id\":\"pw\"}}' >&4\nIFS= read -r a <&5\n\
+             echo 'Permission denied (password).' >&2; exit 255\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&pw, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::write(
         cfg.join("config.toml"),
         r#"
@@ -54,6 +67,13 @@ auto_connect = false
 [hosts.vpnbox]                 # interactive before step: user-initiated only
 connect = "corp"
 
+[hosts.pwlike]                 # auto attempt needs a password: "Sign in", no more retries
+connect = "pwscript"
+
+[connectors.pwscript]
+kind = "script"
+path = "PWSCRIPT"
+
 [connectors.denied]
 kind = "command"
 stream = "echo 'dev@dead: Permission denied (publickey).' >&2; exit 255"
@@ -64,7 +84,8 @@ kind = "command"
 before = [{ run = "exit 1", interactive = true }]
 stream = "exit 255"
 exec = "exit 255"
-"#,
+"#
+        .replace("PWSCRIPT", &pw.display().to_string()),
     )
     .unwrap();
     std::env::set_var("MMUX_CONFIG", cfg.join("config.toml"));
@@ -79,6 +100,13 @@ exec = "exit 255"
     assert!(host_events(&h, "dead").iter().any(|e| e["auto"] == true && e["state"] == "failed"), "automatic attempt ran");
     // quiet: an automatic attempt never opens the connect sheet
     assert_eq!(sheet(&h), n0, "automatic attempts post no connect-sheet steps");
+
+    // pwlike: the automatic attempt would have to ask → quiet failure, row "Sign in", no more retries
+    until("pwlike needs the user", Duration::from_secs(10), || label(&h, "pwlike").as_deref() == Some("Sign in"));
+    assert!(h.core.recent_events().iter().any(|e| e["type"] == "autoconnect" && e["host"] == "pwlike" && e["skip"] == "needs_user"));
+    let n = attempts(&h, "pwlike");
+    assert_eq!(n, 1);
+    assert!(h.core.with_state(|s| s.connect.as_ref().map(|c| c.prompt.is_none()).unwrap_or(true)), "no sheet prompt from an automatic attempt");
 
     // manual: shown, not connected, not retried
     assert_eq!(label(&h, "manual").as_deref(), Some("click to connect"));
@@ -105,6 +133,8 @@ exec = "exit 255"
     h.core.command("system wake");
     until("wake retry", Duration::from_millis(900), || attempts(&h, "dead") > before);
     assert!(h.core.recent_events().iter().any(|e| e["type"] == "autoconnect" && e["nudge"] == "wake"));
+    assert_eq!(attempts(&h, "pwlike"), 1, "a wake does not retry a host that needs a sign-in");
+    assert_eq!(label(&h, "pwlike").as_deref(), Some("Sign in"));
 
     // click on the manual host connects it (by hand), which still fails here
     h.core.click("sidebar.host:manual", 1);
