@@ -12,7 +12,9 @@ pub fn default_socket() -> PathBuf {
     if let Some(p) = std::env::var_os("MMUX_CTL") {
         return PathBuf::from(p);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
     home.join("Library/Application Support/mmux/ctl.sock")
 }
 
@@ -27,7 +29,12 @@ impl Client {
     pub fn connect(path: &Path) -> std::io::Result<Client> {
         let s = UnixStream::connect(path)?;
         let w = s.try_clone()?;
-        Ok(Client { r: BufReader::new(s), w, next: 1, agent: std::env::var("MMUX_AGENT").unwrap_or_else(|_| "agent".into()) })
+        Ok(Client {
+            r: BufReader::new(s),
+            w,
+            next: 1,
+            agent: std::env::var("MMUX_AGENT").unwrap_or_else(|_| "agent".into()),
+        })
     }
 
     pub fn set_timeout(&self, t: Option<Duration>) {
@@ -49,9 +56,13 @@ impl Client {
     pub fn read_line(&mut self) -> std::io::Result<Value> {
         let mut l = String::new();
         if self.r.read_line(&mut l)? == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "ctl socket closed"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "ctl socket closed",
+            ));
         }
-        serde_json::from_str(&l).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        serde_json::from_str(&l)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 
     /// Request → reply.
@@ -61,7 +72,11 @@ impl Client {
     }
 
     /// `events --follow`: calls `f` per event until it returns false.
-    pub fn follow(&mut self, topics: Option<Vec<String>>, mut f: impl FnMut(Value) -> bool) -> std::io::Result<()> {
+    pub fn follow(
+        &mut self,
+        topics: Option<Vec<String>>,
+        mut f: impl FnMut(Value) -> bool,
+    ) -> std::io::Result<()> {
         self.send_raw(json!({"cmd": "events", "args": {"follow": true, "topics": topics}}))?;
         let _ack = self.read_line()?;
         loop {

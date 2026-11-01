@@ -39,8 +39,8 @@ use mmux_core::conn::fake::{FakeConnector, FakeDaemon};
 use mmux_core::conn::ConnectOpts;
 use mmux_model::layout::{Axis, LayoutNode, PaneRef};
 use mmux_model::store::{
-    ConnState, ConnectStep, InspectorState, InspectorTab, Intent, PaneInfo, Persisted, PickerEntry, Resource, ResourceBody, Tab, TabId, Viewport, Window, WindowId,
-    Workspace,
+    ConnState, ConnectStep, InspectorState, InspectorTab, Intent, PaneInfo, Persisted, PickerEntry,
+    Resource, ResourceBody, Tab, TabId, Viewport, Window, WindowId, Workspace,
 };
 use mmux_model::view::Status;
 use mmux_proto::ids::{HostId, SessionId};
@@ -268,8 +268,15 @@ pub struct FPane {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum FLayout {
-    Pane { pane: String },
-    Split { split: String, #[serde(default)] ratios: Vec<f64>, children: Vec<FLayout> },
+    Pane {
+        pane: String,
+    },
+    Split {
+        split: String,
+        #[serde(default)]
+        ratios: Vec<f64>,
+        children: Vec<FLayout>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -330,18 +337,39 @@ pub fn crlf(s: &str) -> String {
 }
 
 pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("fixture {}: {e}", path.display()))?;
-    let fx: Fixture = serde_json::from_str(&text).map_err(|e| format!("fixture {}: {e}", path.display()))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("fixture {}: {e}", path.display()))?;
+    let fx: Fixture =
+        serde_json::from_str(&text).map_err(|e| format!("fixture {}: {e}", path.display()))?;
     if let Some(c) = &fx.config {
         *i.config_text.lock().unwrap() = Some(c.clone());
-        i.apply(Intent::ConfigLoaded { file: format!("{}#config", path.display()), text: c.clone() });
+        i.apply(Intent::ConfigLoaded {
+            file: format!("{}#config", path.display()),
+            text: c.clone(),
+        });
         crate::config_watch::load_ghostty(i);
     }
-    let vp = fx.viewport.unwrap_or(Vp { w: 1480.0, h: 860.0, cell_w: 7.5, cell_h: 18.75 });
-    i.apply(Intent::Viewport { window: 1, w: vp.w, h: vp.h, cell_w: vp.cell_w, cell_h: vp.cell_h });
+    let vp = fx.viewport.unwrap_or(Vp {
+        w: 1480.0,
+        h: 860.0,
+        cell_w: 7.5,
+        cell_h: 18.75,
+    });
+    i.apply(Intent::Viewport {
+        window: 1,
+        w: vp.w,
+        h: vp.h,
+        cell_w: vp.cell_w,
+        cell_h: vp.cell_h,
+    });
     {
         let mut rt = i.fixture.lock().unwrap();
-        *rt = Some(FixtureRt { fx: fx.clone(), daemons: HashMap::new(), pending_connect: HashMap::new(), panes: BTreeMap::new() });
+        *rt = Some(FixtureRt {
+            fx: fx.clone(),
+            daemons: HashMap::new(),
+            pending_connect: HashMap::new(),
+            panes: BTreeMap::new(),
+        });
     }
     // hosts
     for h in &fx.hosts {
@@ -349,21 +377,65 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
         let state = h.state.as_deref().unwrap_or("connected");
         if state == "connected" {
             let d = new_daemon(id);
-            i.fixture.lock().unwrap().as_mut().unwrap().daemons.insert(id, d.clone());
-            let opts = ConnectOpts { initial_attempts: 1, ..Default::default() };
-            crate::hosts::connect_host(i, h.name.clone(), h.local, Arc::new(FakeConnector::new(d.clone())), opts, h.latency_ms, Some(d));
+            i.fixture
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .daemons
+                .insert(id, d.clone());
+            let opts = ConnectOpts {
+                initial_attempts: 1,
+                ..Default::default()
+            };
+            crate::hosts::connect_host(
+                i,
+                h.name.clone(),
+                h.local,
+                Arc::new(FakeConnector::new(d.clone())),
+                opts,
+                h.latency_ms,
+                Some(d),
+            );
         } else {
-            let st = if state == "failed" { ConnState::Failed } else { ConnState::Disconnected };
-            i.apply(Intent::HostUpdate { host_id: id, name: h.name.clone(), state: st, latency_ms: None, local: h.local });
+            let st = if state == "failed" {
+                ConnState::Failed
+            } else {
+                ConnState::Disconnected
+            };
+            i.apply(Intent::HostUpdate {
+                host_id: id,
+                name: h.name.clone(),
+                state: st,
+                latency_ms: None,
+                local: h.local,
+            });
             if let Some(c) = &h.connect {
-                i.fixture.lock().unwrap().as_mut().unwrap().pending_connect.insert(id, h.clone());
-                i.apply(Intent::ConnectProgress { host_id: id, steps: c.steps.clone(), prompt: c.prompt.clone(), secret: c.secret, digits: c.digits });
+                i.fixture
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .pending_connect
+                    .insert(id, h.clone());
+                i.apply(Intent::ConnectProgress {
+                    host_id: id,
+                    steps: c.steps.clone(),
+                    prompt: c.prompt.clone(),
+                    secret: c.secret,
+                    digits: c.digits,
+                });
                 i.emit_event(json!({"type": "connector", "host": h.name, "steps": c.steps}));
             }
         }
     }
     // wait for connections (in-process: fast)
-    let want: Vec<HostId> = fx.hosts.iter().filter(|h| h.state.as_deref().unwrap_or("connected") == "connected").map(|h| host_id_for(&h.name)).collect();
+    let want: Vec<HostId> = fx
+        .hosts
+        .iter()
+        .filter(|h| h.state.as_deref().unwrap_or("connected") == "connected")
+        .map(|h| host_id_for(&h.name))
+        .collect();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !want.iter().all(|h| i.host(h).is_some()) {
         if std::time::Instant::now() > deadline {
@@ -374,23 +446,39 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
     seed_services(i, &fx);
     // sidebar rank = fixture order; connector label for signed-out hosts
     for (n, h) in fx.hosts.iter().enumerate() {
-        let connector = h.connector.clone().or_else(|| h.connect.as_ref().and_then(|c| c.connector.clone()));
-        i.apply(Intent::HostMeta { host_id: host_id_for(&h.name), connector, order: Some(n as u32), address: h.address.clone() });
+        let connector = h
+            .connector
+            .clone()
+            .or_else(|| h.connect.as_ref().and_then(|c| c.connector.clone()));
+        i.apply(Intent::HostMeta {
+            host_id: host_id_for(&h.name),
+            connector,
+            order: Some(n as u32),
+            address: h.address.clone(),
+        });
     }
     // sessions
     for s in &fx.sessions {
         let hid = host_id_for(&s.host);
         let sid = match i.host(&hid) {
-            Some(h) => i.rt.block_on({
-                let i = i.clone();
-                let name = s.name.clone();
-                async move { i.ensure_session(&h, Some(&name)).await }
-            })
-            .unwrap_or_else(|_| SessionId::new()),
+            Some(h) => {
+                i.rt.block_on({
+                    let i = i.clone();
+                    let name = s.name.clone();
+                    async move { i.ensure_session(&h, Some(&name)).await }
+                })
+                .unwrap_or_else(|_| SessionId::new())
+            }
             None => SessionId::new(),
         };
         let mut info = crate::core::session_info(hid, sid, &s.name, s.branch.clone(), s.status);
-        info.workspace = s.workspace.as_ref().map(|w| fx.workspaces.iter().find(|x| x.name == *w).map(|x| x.index.clone()).unwrap_or_else(|| w.clone()));
+        info.workspace = s.workspace.as_ref().map(|w| {
+            fx.workspaces
+                .iter()
+                .find(|x| x.name == *w)
+                .map(|x| x.index.clone())
+                .unwrap_or_else(|| w.clone())
+        });
         info.attention = s.attention.clone();
         info.cwd = s.cwd.clone();
         i.apply(Intent::SessionUpdate { session: info });
@@ -408,7 +496,10 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
             let i = i.clone();
             let sess = p.session.clone();
             let cwd = p.cwd.clone();
-            async move { i.spawn_pane(hid, kind, cwd, vec![], cols, rows, sess.as_deref()).await }
+            async move {
+                i.spawn_pane(hid, kind, cwd, vec![], cols, rows, sess.as_deref())
+                    .await
+            }
         });
         let (pref, mut info) = r.map_err(|e| format!("fixture pane {key}: {e}"))?;
         info.session_name = p.session.clone();
@@ -422,7 +513,15 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
         info.ahead = p.ahead;
         info.behind = p.behind;
         i.apply(Intent::PaneUpdate { pane: pref, info });
-        let d = i.fixture.lock().unwrap().as_ref().unwrap().daemons.get(&hid).cloned();
+        let d = i
+            .fixture
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .daemons
+            .get(&hid)
+            .cloned();
         if let Some(d) = d {
             // clear the fake shell's prompt, then the scripted screen
             let mut out = String::from("\x1b[H\x1b[2J");
@@ -440,7 +539,13 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
                 });
             }
         }
-        i.fixture.lock().unwrap().as_mut().unwrap().panes.insert(key.clone(), pref);
+        i.fixture
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .panes
+            .insert(key.clone(), pref);
     }
     // layout → Restore
     let refs = i.fixture.lock().unwrap().as_ref().unwrap().panes.clone();
@@ -449,11 +554,25 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
     for w in &fx.workspaces {
         let mut tabs = Vec::new();
         for t in &w.tabs {
-            let Some(layout) = build_layout(&t.layout, &refs) else { continue };
+            let Some(layout) = build_layout(&t.layout, &refs) else {
+                continue;
+            };
             let leaves = layout.leaves();
-            let focused = t.focused.as_ref().and_then(|k| refs.get(k)).copied().unwrap_or(leaves[0]);
+            let focused = t
+                .focused
+                .as_ref()
+                .and_then(|k| refs.get(k))
+                .copied()
+                .unwrap_or(leaves[0]);
             next += 1;
-            tabs.push(Tab { id: TabId(next), name: t.name.clone(), layout, focused, zoomed: t.zoomed.as_ref().and_then(|k| refs.get(k)).copied(), mru: vec![focused] });
+            tabs.push(Tab {
+                id: TabId(next),
+                name: t.name.clone(),
+                layout,
+                focused,
+                zoomed: t.zoomed.as_ref().and_then(|k| refs.get(k)).copied(),
+                mru: vec![focused],
+            });
         }
         let insp = InspectorState {
             active: w.inspector.active,
@@ -461,28 +580,75 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
                 .inspector
                 .tabs
                 .iter()
-                .map(|t| InspectorTab { resource: Resource { host_id: host_id_for(&t.host), kind: t.kind.clone(), uri: t.uri.clone() }, title: t.title.clone(), pinned: t.pinned, follow: t.follow, cursor: None })
+                .map(|t| InspectorTab {
+                    resource: Resource {
+                        host_id: host_id_for(&t.host),
+                        kind: t.kind.clone(),
+                        uri: t.uri.clone(),
+                    },
+                    title: t.title.clone(),
+                    pinned: t.pinned,
+                    follow: t.follow,
+                    cursor: None,
+                })
                 .collect(),
             diff_layout: String::new(),
         };
-        workspaces.insert(w.index.clone(), Workspace { index: w.index.clone(), name: w.name.clone(), tabs, active_tab: w.active_tab, last_focused: 0, inspector: insp });
+        workspaces.insert(
+            w.index.clone(),
+            Workspace {
+                index: w.index.clone(),
+                name: w.name.clone(),
+                tabs,
+                active_tab: w.active_tab,
+                last_focused: 0,
+                inspector: insp,
+            },
+        );
     }
-    let cur = fx.workspace.clone().or_else(|| fx.workspaces.first().map(|w| w.index.clone())).unwrap_or_else(|| "1".into());
+    let cur = fx
+        .workspace
+        .clone()
+        .or_else(|| fx.workspaces.first().map(|w| w.index.clone()))
+        .unwrap_or_else(|| "1".into());
     let p = Persisted {
         version: 1,
         workspaces,
-        windows: vec![Window { id: WindowId(1), workspace: cur, previous_workspace: None, viewport: Viewport { w: vp.w, h: vp.h, cell_w: vp.cell_w, cell_h: vp.cell_h } }],
+        windows: vec![Window {
+            id: WindowId(1),
+            workspace: cur,
+            previous_workspace: None,
+            viewport: Viewport {
+                w: vp.w,
+                h: vp.h,
+                cell_w: vp.cell_w,
+                cell_h: vp.cell_h,
+            },
+        }],
         next_id: next + 1,
     };
     // inspector resource bodies (before Restore, which opens every restored tab: a body
     // already here stays when the live load can't serve it)
     for r in &fx.resources {
         if let Some(body) = resource_body(r) {
-            i.apply(Intent::ResourceLoaded { host_id: host_id_for(&r.host), kind: r.kind.clone(), uri: r.uri.clone(), body });
+            i.apply(Intent::ResourceLoaded {
+                host_id: host_id_for(&r.host),
+                kind: r.kind.clone(),
+                uri: r.uri.clone(),
+                body,
+            });
         }
     }
-    i.apply(Intent::Restore { json: serde_json::to_string(&p).map_err(|e| e.to_string())? });
-    i.apply(Intent::Viewport { window: 1, w: vp.w, h: vp.h, cell_w: vp.cell_w, cell_h: vp.cell_h });
+    i.apply(Intent::Restore {
+        json: serde_json::to_string(&p).map_err(|e| e.to_string())?,
+    });
+    i.apply(Intent::Viewport {
+        window: 1,
+        w: vp.w,
+        h: vp.h,
+        cell_w: vp.cell_w,
+        cell_h: vp.cell_h,
+    });
     if let Some(f) = fx.focus.as_ref().and_then(|k| refs.get(k)) {
         i.apply(Intent::Focus { pane: *f });
     }
@@ -491,7 +657,13 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
         let entries = fx
             .picker
             .iter()
-            .map(|p| PickerEntry { host_id: host_id_for(&p.host), kind: p.kind.clone(), uri: p.uri.clone().unwrap_or_else(|| p.title.clone()), title: p.title.clone(), path: p.path.clone() })
+            .map(|p| PickerEntry {
+                host_id: host_id_for(&p.host),
+                kind: p.kind.clone(),
+                uri: p.uri.clone().unwrap_or_else(|| p.title.clone()),
+                title: p.title.clone(),
+                path: p.path.clone(),
+            })
             .collect();
         i.apply(Intent::PickerCatalog { entries });
     }
@@ -502,9 +674,20 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
 /// git actions (stage, discard, unstage), nvim and file/log/PR tabs work in fixture mode
 /// instead of failing with "no worktree at …".
 pub fn seed_services(i: &Arc<Inner>, fx: &Fixture) {
-    let daemons = i.fixture.lock().unwrap().as_ref().map(|f| f.daemons.clone()).unwrap_or_default();
+    let daemons = i
+        .fixture
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|f| f.daemons.clone())
+        .unwrap_or_default();
     for (hid, d) in &daemons {
-        let host = fx.hosts.iter().find(|h| host_id_for(&h.name) == *hid).map(|h| h.name.clone()).unwrap_or_default();
+        let host = fx
+            .hosts
+            .iter()
+            .find(|h| host_id_for(&h.name) == *hid)
+            .map(|h| h.name.clone())
+            .unwrap_or_default();
         seed_host(i, d, *hid, &host, fx);
     }
 }
@@ -513,7 +696,10 @@ fn seed_host(i: &Arc<Inner>, d: &FakeDaemon, hid: HostId, host: &str, fx: &Fixtu
     use mmux_proto::ids::{RepoId, WorktreeId};
     use mmux_proto::model::{Repo, Worktree};
     let mut g = d.svc.lock().unwrap();
-    let ensure_wt = |g: &mut mmux_core::conn::fake::FakeServices, path: &str, branch: Option<String>| -> WorktreeId {
+    let ensure_wt = |g: &mut mmux_core::conn::fake::FakeServices,
+                     path: &str,
+                     branch: Option<String>|
+     -> WorktreeId {
         if let Some(w) = g.worktrees.iter().find(|w| w.path == path) {
             return w.id;
         }
@@ -525,13 +711,25 @@ fn seed_host(i: &Arc<Inner>, d: &FakeDaemon, hid: HostId, host: &str, fx: &Fixtu
         let repo = match g.repos.iter().find(|r| r.path == repo_path) {
             Some(r) => r.id,
             None => {
-                let r = Repo { id: RepoId::new(), path: repo_path.clone(), name: repo_path.rsplit('/').next().unwrap_or("").into(), remotes: vec![] };
+                let r = Repo {
+                    id: RepoId::new(),
+                    path: repo_path.clone(),
+                    name: repo_path.rsplit('/').next().unwrap_or("").into(),
+                    remotes: vec![],
+                };
                 let id = r.id;
                 g.repos.push(r);
                 id
             }
         };
-        let w = Worktree { id: WorktreeId::new(), repo_id: repo, path: path.into(), branch, is_main: repo_path == path, ..Default::default() };
+        let w = Worktree {
+            id: WorktreeId::new(),
+            repo_id: repo,
+            path: path.into(),
+            branch,
+            is_main: repo_path == path,
+            ..Default::default()
+        };
         let id = w.id;
         g.worktrees.push(w);
         g.diffs.entry(id).or_default();
@@ -539,7 +737,12 @@ fn seed_host(i: &Arc<Inner>, d: &FakeDaemon, hid: HostId, host: &str, fx: &Fixtu
     };
     for r in fx.resources.iter().filter(|r| r.host == host) {
         match resource_body(r) {
-            Some(ResourceBody::Diff { diff, branch, staged, stats }) => {
+            Some(ResourceBody::Diff {
+                diff,
+                branch,
+                staged,
+                stats,
+            }) => {
                 let id = ensure_wt(&mut g, &r.uri, branch);
                 let e = g.diffs.entry(id).or_default();
                 if staged {
@@ -548,7 +751,13 @@ fn seed_host(i: &Arc<Inner>, d: &FakeDaemon, hid: HostId, host: &str, fx: &Fixtu
                     e.0 = diff;
                 }
                 if !stats.is_empty() {
-                    i.svc.diff_stats.lock().unwrap().entry((hid, r.uri.clone())).or_default().extend(stats);
+                    i.svc
+                        .diff_stats
+                        .lock()
+                        .unwrap()
+                        .entry((hid, r.uri.clone()))
+                        .or_default()
+                        .extend(stats);
                 }
             }
             Some(ResourceBody::Text { mime, text }) => {
@@ -560,7 +769,12 @@ fn seed_host(i: &Arc<Inner>, d: &FakeDaemon, hid: HostId, host: &str, fx: &Fixtu
     // every pane's worktree exists (clean when the fixture shows no diff: "No changes")
     for p in fx.panes.values().filter(|p| p.host == host) {
         // (a worktree given as a daemon id is the test's own; only paths are seeded)
-        if let Some(w) = p.worktree.clone().or_else(|| p.cwd.clone()).filter(|w| w.parse::<WorktreeId>().is_err()) {
+        if let Some(w) = p
+            .worktree
+            .clone()
+            .or_else(|| p.cwd.clone())
+            .filter(|w| w.parse::<WorktreeId>().is_err())
+        {
             ensure_wt(&mut g, &w, p.branch.clone());
         }
     }
@@ -581,21 +795,53 @@ pub fn resource_body(r: &FResource) -> Option<ResourceBody> {
             .map(|f| {
                 let hunks: Vec<Hunk> = f.hunks.iter().map(|h| parse_hunk(&f.path, h)).collect();
                 if f.added.is_some() || f.deleted.is_some() {
-                    let count = |k: LineKind| hunks.iter().flat_map(|h| &h.lines).filter(|l| l.kind == k).count() as u32;
-                    stats.insert(f.path.clone(), (f.added.unwrap_or_else(|| count(LineKind::Add)), f.deleted.unwrap_or_else(|| count(LineKind::Del))));
+                    let count = |k: LineKind| {
+                        hunks
+                            .iter()
+                            .flat_map(|h| &h.lines)
+                            .filter(|l| l.kind == k)
+                            .count() as u32
+                    };
+                    stats.insert(
+                        f.path.clone(),
+                        (
+                            f.added.unwrap_or_else(|| count(LineKind::Add)),
+                            f.deleted.unwrap_or_else(|| count(LineKind::Del)),
+                        ),
+                    );
                 }
-                FileDiff { path: f.path.clone(), old_path: None, status: f.status.unwrap_or_default(), binary: false, hunks }
+                FileDiff {
+                    path: f.path.clone(),
+                    old_path: None,
+                    status: f.status.unwrap_or_default(),
+                    binary: false,
+                    hunks,
+                }
             })
             .collect();
-        return Some(ResourceBody::Diff { diff: GitDiffResult { files, next_cursor: None }, branch: r.branch.clone(), staged: r.staged, stats });
+        return Some(ResourceBody::Diff {
+            diff: GitDiffResult {
+                files,
+                next_cursor: None,
+            },
+            branch: r.branch.clone(),
+            staged: r.staged,
+            stats,
+        });
     }
     if let Some(v) = &r.view {
         return Some(ResourceBody::Plugin { view: v.clone() });
     }
     if let Some(t) = &r.text {
-        return Some(ResourceBody::Text { mime: r.mime.clone().unwrap_or_else(|| "text/plain".into()), text: t.clone() });
+        return Some(ResourceBody::Text {
+            mime: r.mime.clone().unwrap_or_else(|| "text/plain".into()),
+            text: t.clone(),
+        });
     }
-    r.url.as_ref().map(|u| ResourceBody::Page { url: u.clone(), rev: 0 })
+    r.url.as_ref().map(|u| ResourceBody::Page {
+        url: u.clone(),
+        rev: 0,
+    })
 }
 
 /// `@@ -a,b +c,d @@ ctx` + compact lines → proto hunk. Fixture hunks are elided excerpts
@@ -608,7 +854,12 @@ pub fn parse_hunk(path: &str, h: &FHunk) -> Hunk {
         .next()
         .unwrap_or("")
         .split_whitespace()
-        .flat_map(|t| t.trim_start_matches(['-', '+']).split(',').map(|n| n.parse().unwrap_or(0)).collect::<Vec<u32>>())
+        .flat_map(|t| {
+            t.trim_start_matches(['-', '+'])
+                .split(',')
+                .map(|n| n.parse().unwrap_or(0))
+                .collect::<Vec<u32>>()
+        })
         .collect();
     let (old_start, old_lines, new_start, new_lines) = match nums.as_slice() {
         [a, b, c, d] => (*a, *b, *c, *d),
@@ -649,10 +900,23 @@ pub fn parse_hunk(path: &str, h: &FHunk) -> Hunk {
                     Some(last_old.max(1) as u32)
                 }
             };
-            DiffLine { kind, old_no, new_no: if kind == LineKind::Del { None } else { new_no }, text: text.to_string() }
+            DiffLine {
+                kind,
+                old_no,
+                new_no: if kind == LineKind::Del { None } else { new_no },
+                text: text.to_string(),
+            }
         })
         .collect();
-    Hunk { id: HunkId::compute(path, &h.header, &lines), header: h.header.clone(), old_start, old_lines, new_start, new_lines, lines }
+    Hunk {
+        id: HunkId::compute(path, &h.header, &lines),
+        header: h.header.clone(),
+        old_start,
+        old_lines,
+        new_start,
+        new_lines,
+        lines,
+    }
 }
 
 fn new_daemon(id: HostId) -> FakeDaemon {
@@ -664,16 +928,32 @@ fn new_daemon(id: HostId) -> FakeDaemon {
 fn build_layout(l: &FLayout, refs: &BTreeMap<String, PaneRef>) -> Option<LayoutNode> {
     match l {
         FLayout::Pane { pane } => refs.get(pane).map(|p| LayoutNode::leaf(*p)),
-        FLayout::Split { split, ratios, children } => {
-            let kids: Vec<LayoutNode> = children.iter().filter_map(|c| build_layout(c, refs)).collect();
+        FLayout::Split {
+            split,
+            ratios,
+            children,
+        } => {
+            let kids: Vec<LayoutNode> = children
+                .iter()
+                .filter_map(|c| build_layout(c, refs))
+                .collect();
             match kids.len() {
                 0 => None,
                 1 => kids.into_iter().next(),
                 n => {
-                    let mut r: Vec<f64> = if ratios.len() == n { ratios.clone() } else { vec![1.0 / n as f64; n] };
+                    let mut r: Vec<f64> = if ratios.len() == n {
+                        ratios.clone()
+                    } else {
+                        vec![1.0 / n as f64; n]
+                    };
                     let sum: f64 = r.iter().sum();
                     r.iter_mut().for_each(|x| *x /= sum);
-                    Some(LayoutNode::Split { dir: if split == "v" { Axis::V } else { Axis::H }, ratios: r, children: kids, accordion: false })
+                    Some(LayoutNode::Split {
+                        dir: if split == "v" { Axis::V } else { Axis::H },
+                        ratios: r,
+                        children: kids,
+                        accordion: false,
+                    })
                 }
             }
         }
@@ -685,7 +965,12 @@ pub const CONNECT_STEP_MS: u64 = 450;
 
 /// Connect sheet answered for a fixture host: play the answer steps, then connect it.
 pub fn connect_answer(i: &Arc<Inner>, host_id: HostId, _text: String) {
-    let h = i.fixture.lock().unwrap().as_mut().and_then(|f| f.pending_connect.remove(&host_id));
+    let h = i
+        .fixture
+        .lock()
+        .unwrap()
+        .as_mut()
+        .and_then(|f| f.pending_connect.remove(&host_id));
     let Some(h) = h else { return };
     let c = h.connect.clone().unwrap();
     let w = Arc::downgrade(i);
@@ -698,8 +983,18 @@ pub fn connect_answer(i: &Arc<Inner>, host_id: HostId, _text: String) {
         }
         for s in &c.answer_steps {
             let Some(i) = w.upgrade() else { return };
-            steps.push(ConnectStep { name: s.name.clone(), state: "active".into(), detail: None });
-            i.apply(Intent::ConnectProgress { host_id, steps: steps.clone(), prompt: None, secret: false, digits: None });
+            steps.push(ConnectStep {
+                name: s.name.clone(),
+                state: "active".into(),
+                detail: None,
+            });
+            i.apply(Intent::ConnectProgress {
+                host_id,
+                steps: steps.clone(),
+                prompt: None,
+                secret: false,
+                digits: None,
+            });
             // m3: slow enough to read each step (a real connector takes seconds)
             tokio::time::sleep(Duration::from_millis(CONNECT_STEP_MS)).await;
             if let Some(last) = steps.last_mut() {
@@ -707,11 +1002,34 @@ pub fn connect_answer(i: &Arc<Inner>, host_id: HostId, _text: String) {
             }
         }
         let Some(i) = w.upgrade() else { return };
-        i.apply(Intent::ConnectProgress { host_id, steps, prompt: None, secret: false, digits: None });
+        i.apply(Intent::ConnectProgress {
+            host_id,
+            steps,
+            prompt: None,
+            secret: false,
+            digits: None,
+        });
         let d = new_daemon(host_id);
-        i.fixture.lock().unwrap().as_mut().unwrap().daemons.insert(host_id, d.clone());
-        let opts = ConnectOpts { initial_attempts: 1, ..Default::default() };
-        crate::hosts::connect_host(&i, h.name.clone(), h.local, Arc::new(FakeConnector::new(d.clone())), opts, h.latency_ms, Some(d));
+        i.fixture
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .daemons
+            .insert(host_id, d.clone());
+        let opts = ConnectOpts {
+            initial_attempts: 1,
+            ..Default::default()
+        };
+        crate::hosts::connect_host(
+            &i,
+            h.name.clone(),
+            h.local,
+            Arc::new(FakeConnector::new(d.clone())),
+            opts,
+            h.latency_ms,
+            Some(d),
+        );
     });
 }
 
@@ -720,8 +1038,16 @@ pub fn scheme_body(i: &Inner, url: &str) -> Option<crate::types::SchemeResponse>
     let g = i.fixture.lock().unwrap();
     let rt = g.as_ref()?;
     let want = url.split(['?', '#']).next().unwrap_or(url);
-    let r = rt.fx.resources.iter().find(|r| r.html.is_some() && r.url.as_deref() == Some(want))?;
-    Some(crate::types::SchemeResponse { status: 200, mime: "text/html".into(), body: r.html.clone()?.into_bytes() })
+    let r = rt
+        .fx
+        .resources
+        .iter()
+        .find(|r| r.html.is_some() && r.url.as_deref() == Some(want))?;
+    Some(crate::types::SchemeResponse {
+        status: 200,
+        mime: "text/html".into(),
+        body: r.html.clone()?.into_bytes(),
+    })
 }
 
 /// A fixture pane got a new size: repaint its scripted screen, like a program redrawing
@@ -730,12 +1056,27 @@ pub fn redraw_on_resize(i: &Arc<Inner>, pane: PaneRef) {
     let (d, out) = {
         let g = i.fixture.lock().unwrap();
         let Some(rt) = g.as_ref() else { return };
-        let Some((key, _)) = rt.panes.iter().find(|(_, p)| **p == pane) else { return };
-        let Some(o) = rt.fx.panes.get(key).and_then(|p| p.output.clone()) else { return };
-        let Some(d) = rt.daemons.get(&pane.host_id).cloned() else { return };
+        let Some((key, _)) = rt.panes.iter().find(|(_, p)| **p == pane) else {
+            return;
+        };
+        let Some(o) = rt.fx.panes.get(key).and_then(|p| p.output.clone()) else {
+            return;
+        };
+        let Some(d) = rt.daemons.get(&pane.host_id).cloned() else {
+            return;
+        };
         (d, o)
     };
-    let cols = i.st.lock().unwrap().app.view().windows.iter().flat_map(|w| w.panes.iter()).find(|p| p.pane == pane).map(|p| p.cols as usize);
+    let cols =
+        i.st.lock()
+            .unwrap()
+            .app
+            .view()
+            .windows
+            .iter()
+            .flat_map(|w| w.panes.iter())
+            .find(|p| p.pane == pane)
+            .map(|p| p.cols as usize);
     let out = match cols {
         Some(c) => clip_nowrap(&out, c),
         None => out,
@@ -792,12 +1133,25 @@ pub fn switch(i: &Arc<Inner>, name: &str) -> Result<serde_json::Value, String> {
     let (steps, panes, hosts) = {
         let g = i.fixture.lock().unwrap();
         let rt = g.as_ref().ok_or("fixture: not in fixture mode")?;
-        let steps = rt.fx.switches.get(name).cloned().ok_or_else(|| format!("fixture: no switch `{name}` (have: {})", rt.fx.switches.keys().cloned().collect::<Vec<_>>().join(", ")))?;
+        let steps = rt.fx.switches.get(name).cloned().ok_or_else(|| {
+            format!(
+                "fixture: no switch `{name}` (have: {})",
+                rt.fx
+                    .switches
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
         (steps, rt.panes.clone(), rt.fx.hosts.clone())
     };
     let tab_index = |title: &str| -> Result<usize, String> {
         let st = i.st.lock().unwrap();
-        st.app.workspace().and_then(|w| w.inspector.tabs.iter().position(|t| t.title == title)).ok_or_else(|| format!("fixture: no inspector tab `{title}`"))
+        st.app
+            .workspace()
+            .and_then(|w| w.inspector.tabs.iter().position(|t| t.title == title))
+            .ok_or_else(|| format!("fixture: no inspector tab `{title}`"))
     };
     for s in &steps {
         // closing a tab that an earlier switch already closed is fine (switches chain)
@@ -805,14 +1159,22 @@ pub fn switch(i: &Arc<Inner>, name: &str) -> Result<serde_json::Value, String> {
             i.apply(Intent::InspectorClose { index });
         }
         if let Some(t) = &s.open {
-            i.apply(Intent::InspectorOpen { host_id: host_id_for(&t.host), kind: t.kind.clone(), uri: t.uri.clone(), title: Some(t.title.clone()) });
+            i.apply(Intent::InspectorOpen {
+                host_id: host_id_for(&t.host),
+                kind: t.kind.clone(),
+                uri: t.uri.clone(),
+                title: Some(t.title.clone()),
+            });
         }
         if let Some(t) = &s.select {
             let index = tab_index(t)?;
             i.apply(Intent::InspectorSelect { index });
         }
         if let (Some(h), Some(state)) = (&s.host, &s.host_state) {
-            let fh = hosts.iter().find(|x| x.name == *h).ok_or_else(|| format!("fixture: no host `{h}`"))?;
+            let fh = hosts
+                .iter()
+                .find(|x| x.name == *h)
+                .ok_or_else(|| format!("fixture: no host `{h}`"))?;
             let st = match state.as_str() {
                 "connected" => ConnState::Connected,
                 "connecting" => ConnState::Connecting,
@@ -821,16 +1183,27 @@ pub fn switch(i: &Arc<Inner>, name: &str) -> Result<serde_json::Value, String> {
                 "failed" => ConnState::Failed,
                 o => return Err(format!("fixture: bad host_state `{o}`")),
             };
-            i.apply(Intent::HostUpdate { host_id: host_id_for(h), name: h.clone(), state: st, latency_ms: fh.latency_ms, local: fh.local });
+            i.apply(Intent::HostUpdate {
+                host_id: host_id_for(h),
+                name: h.clone(),
+                state: st,
+                latency_ms: fh.latency_ms,
+                local: fh.local,
+            });
         }
         if let Some(k) = &s.pane {
-            let p = *panes.get(k).ok_or_else(|| format!("fixture: no pane `{k}`"))?;
+            let p = *panes
+                .get(k)
+                .ok_or_else(|| format!("fixture: no pane `{k}`"))?;
             let info = i.st.lock().unwrap().app.panes.get(&p).cloned();
             if let Some(mut info) = info {
                 if s.exit.is_some() || s.signal.is_some() {
                     info.exit_code = s.exit;
                     info.exit_signal = s.signal;
-                    i.apply(Intent::PaneUpdate { pane: p, info: info.clone() });
+                    i.apply(Intent::PaneUpdate {
+                        pane: p,
+                        info: info.clone(),
+                    });
                     i.apply(Intent::PaneExited { pane: p });
                 }
                 if let Some(r) = &s.dead {
@@ -852,8 +1225,21 @@ pub fn info_of(i: &Inner, key: &str) -> Option<(PaneRef, PaneInfo)> {
 
 /// R2 N9: reopen a signed-out fixture host's connect sheet (after Esc / cancel).
 pub fn reopen_connect(i: &Arc<Inner>, host_id: HostId) -> bool {
-    let h = i.fixture.lock().unwrap().as_ref().and_then(|f| f.pending_connect.get(&host_id).cloned());
-    let Some(c) = h.as_ref().and_then(|h| h.connect.clone()) else { return false };
-    i.apply(Intent::ConnectProgress { host_id, steps: c.steps.clone(), prompt: c.prompt.clone(), secret: c.secret, digits: c.digits });
+    let h = i
+        .fixture
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|f| f.pending_connect.get(&host_id).cloned());
+    let Some(c) = h.as_ref().and_then(|h| h.connect.clone()) else {
+        return false;
+    };
+    i.apply(Intent::ConnectProgress {
+        host_id,
+        steps: c.steps.clone(),
+        prompt: c.prompt.clone(),
+        secret: c.secret,
+        digits: c.digits,
+    });
     true
 }

@@ -29,7 +29,10 @@ struct JState {
 
 impl Journal {
     pub fn new(data_dir: &Path) -> Self {
-        Journal { dir: data_dir.join("journal"), st: Arc::default() }
+        Journal {
+            dir: data_dir.join("journal"),
+            st: Arc::default(),
+        }
     }
 
     pub fn log_path(&self) -> PathBuf {
@@ -94,15 +97,23 @@ impl Journal {
             return;
         }
         let line = json.replace('\n', " ");
-        let r = OpenOptions::new().create(true).append(true).mode(0o600).open(self.log_path()).and_then(|mut f| {
-            f.write_all(line.as_bytes())?;
-            f.write_all(b"\n")?;
-            f.sync_data()
-        });
+        let r = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(self.log_path())
+            .and_then(|mut f| {
+                f.write_all(line.as_bytes())?;
+                f.write_all(b"\n")?;
+                f.sync_data()
+            });
         if r.is_ok() {
             self.st.lock().unwrap().last = Some(json.to_string());
         }
-        if fs::metadata(self.log_path()).map(|m| m.len() > COMPACT_AT).unwrap_or(false) {
+        if fs::metadata(self.log_path())
+            .map(|m| m.len() > COMPACT_AT)
+            .unwrap_or(false)
+        {
             self.compact();
         }
     }
@@ -114,12 +125,21 @@ impl Journal {
             return;
         }
         let tmp = self.dir.join("app.json.tmp");
-        let ok = OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp).and_then(|mut f| {
-            f.write_all(latest.as_bytes())?;
-            f.sync_all()
-        });
+        let ok = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut f| {
+                f.write_all(latest.as_bytes())?;
+                f.sync_all()
+            });
         if ok.is_ok() && fs::rename(&tmp, self.snap_path()).is_ok() {
-            let _ = OpenOptions::new().write(true).truncate(true).open(self.log_path());
+            let _ = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(self.log_path());
         }
     }
 
@@ -133,6 +153,8 @@ impl Journal {
             }
         }
         let s = fs::read_to_string(self.snap_path()).ok()?;
-        serde_json::from_str::<serde_json::Value>(&s).ok().map(|_| s)
+        serde_json::from_str::<serde_json::Value>(&s)
+            .ok()
+            .map(|_| s)
     }
 }

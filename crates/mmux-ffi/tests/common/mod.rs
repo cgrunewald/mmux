@@ -27,23 +27,37 @@ pub struct FakeObs {
 
 impl FakeObs {
     pub fn new() -> Arc<FakeObs> {
-        Arc::new(FakeObs { rec: Mutex::default(), core: OnceLock::new(), refuse: Mutex::new(false) })
+        Arc::new(FakeObs {
+            rec: Mutex::default(),
+            core: OnceLock::new(),
+            refuse: Mutex::new(false),
+        })
     }
 }
 
 /// 1x1 PNG.
 pub const PNG: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-    0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-    0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
 ];
 
 impl Observer for FakeObs {
     fn on_state(&self, j: &str) {
-        self.rec.lock().unwrap().states.push(serde_json::from_str(j).unwrap());
+        self.rec
+            .lock()
+            .unwrap()
+            .states
+            .push(serde_json::from_str(j).unwrap());
     }
     fn on_pane_frame(&self, _p: &str, j: &str) {
-        self.rec.lock().unwrap().frames.push(serde_json::from_str(j).unwrap());
+        self.rec
+            .lock()
+            .unwrap()
+            .frames
+            .push(serde_json::from_str(j).unwrap());
     }
     fn on_ctl_request(&self, id: u64, j: &str) {
         let v: Value = serde_json::from_str(j).unwrap();
@@ -64,7 +78,11 @@ impl Observer for FakeObs {
         }
     }
     fn on_toast(&self, j: &str) {
-        self.rec.lock().unwrap().toasts.push(serde_json::from_str(j).unwrap());
+        self.rec
+            .lock()
+            .unwrap()
+            .toasts
+            .push(serde_json::from_str(j).unwrap());
     }
     fn on_open_url(&self, u: &str) {
         self.rec.lock().unwrap().urls.push(u.into());
@@ -89,7 +107,15 @@ impl H {
 
 pub fn start(mode: CoreMode, dir: tempfile::TempDir) -> H {
     let obs = FakeObs::new();
-    let core = Arc::new(Core::new(dir.path().join("cfg"), dir.path().join("data"), mode, obs.clone()).expect("core"));
+    let core = Arc::new(
+        Core::new(
+            dir.path().join("cfg"),
+            dir.path().join("data"),
+            mode,
+            obs.clone(),
+        )
+        .expect("core"),
+    );
     let _ = obs.core.set(Arc::downgrade(&core));
     H { core, obs, dir }
 }
@@ -100,17 +126,28 @@ pub fn sock_path(dir: &tempfile::TempDir) -> String {
     if p.as_os_str().len() < 100 {
         return p.display().to_string();
     }
-    format!("/tmp/mmux-test-{}-{}.sock", std::process::id(), rand_suffix())
+    format!(
+        "/tmp/mmux-test-{}-{}.sock",
+        std::process::id(),
+        rand_suffix()
+    )
 }
 
 fn rand_suffix() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 % 1_000_000_007
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
+        % 1_000_000_007
 }
 
 pub fn fixture() -> H {
     let dir = tempfile::tempdir().unwrap();
     let s = sock_path(&dir);
-    start(CoreMode::fixture(fixture_path().display().to_string()).with_ctl(Some(s), true), dir)
+    start(
+        CoreMode::fixture(fixture_path().display().to_string()).with_ctl(Some(s), true),
+        dir,
+    )
 }
 
 pub fn until(what: &str, t: Duration, mut f: impl FnMut() -> bool) {

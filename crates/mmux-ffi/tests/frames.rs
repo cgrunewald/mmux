@@ -65,9 +65,12 @@ fn styles_runs_and_wide_chars() {
 fn frame_rate_is_bounded_under_flood() {
     let h = fixture();
     let c = &h.core;
-    let st: serde_json::Value = serde_json::from_str(&c.state_json(Some("focused_pane")).unwrap()).unwrap();
+    let st: serde_json::Value =
+        serde_json::from_str(&c.state_json(Some("focused_pane")).unwrap()).unwrap();
     let pane = st.as_str().unwrap().to_string();
-    until("initial frames", Duration::from_secs(5), || !h.obs.rec.lock().unwrap().frames.is_empty());
+    until("initial frames", Duration::from_secs(5), || {
+        !h.obs.rec.lock().unwrap().frames.is_empty()
+    });
     std::thread::sleep(Duration::from_millis(100));
     let before = h.obs.rec.lock().unwrap().frames.len();
     // flood the pane: 300 writes in a tight loop through the fake shell's echo
@@ -75,7 +78,11 @@ fn frame_rate_is_bounded_under_flood() {
     for i in 0..300 {
         c.paste(Some(&pane), &format!("line {i}\r")).unwrap();
     }
-    c.wait_for(&format!("pane('{pane}').text =~ /line 299/"), Duration::from_secs(10)).unwrap();
+    c.wait_for(
+        &format!("pane('{pane}').text =~ /line 299/"),
+        Duration::from_secs(10),
+    )
+    .unwrap();
     std::thread::sleep(Duration::from_millis(50));
     let el = t0.elapsed().as_secs_f64();
     let n = h.obs.rec.lock().unwrap().frames.len() - before;
@@ -83,6 +90,19 @@ fn frame_rate_is_bounded_under_flood() {
     assert!(n <= max, "{n} frames in {el:.3}s (max {max})");
     assert!(n >= 1);
     // last frame of the pane shows the last line
-    let key = h.obs.rec.lock().unwrap().frames.iter().rev().find(|f| f.lines.iter().any(|l| l.runs.iter().any(|r| r.t.contains("line 299")))).is_some();
+    let key = h
+        .obs
+        .rec
+        .lock()
+        .unwrap()
+        .frames
+        .iter()
+        .rev()
+        .find(|f| {
+            f.lines
+                .iter()
+                .any(|l| l.runs.iter().any(|r| r.t.contains("line 299")))
+        })
+        .is_some();
     assert!(key, "coalesced frames still deliver the final content");
 }

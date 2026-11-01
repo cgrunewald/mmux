@@ -18,7 +18,9 @@ pub fn source() -> Option<PathBuf> {
 }
 
 /// Default target dir: `~/.local/bin`.
-pub fn default_dir() -> PathBuf { mmux_core::connector::config::home().join(".local/bin") }
+pub fn default_dir() -> PathBuf {
+    mmux_core::connector::config::home().join(".local/bin")
+}
 
 /// Copy `src` → `<dir>/mmux` (atomic rename) and link `<dir>/mmuxd` → `mmux`
 /// (an existing `mmuxd` file is replaced by the link, atomically). Returns a summary.
@@ -36,11 +38,16 @@ pub fn install(src: &Path, dir: &Path) -> std::io::Result<String> {
         std::os::unix::fs::symlink("mmux", &t)?;
         std::fs::rename(&t, &link)?;
     }
-    let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|x| x == dir));
+    let on_path =
+        std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|x| x == dir));
     Ok(format!(
         "Installed mmux in {}{}",
         dir.display(),
-        if on_path { String::new() } else { format!(" — add {} to your PATH", dir.display()) }
+        if on_path {
+            String::new()
+        } else {
+            format!(" — add {} to your PATH", dir.display())
+        }
     ))
 }
 
@@ -56,13 +63,24 @@ mod tests {
         std::fs::write(bin.join("mmuxd"), b"old daemon").unwrap();
         let msg = super::install(&src, &bin).unwrap();
         assert!(msg.starts_with("Installed mmux in"), "{msg}");
-        assert_eq!(std::fs::read(bin.join("mmux")).unwrap(), b"#!/bin/sh\necho mmux 9\n");
-        assert_eq!(std::fs::read_link(bin.join("mmuxd")).unwrap(), std::path::Path::new("mmux"));
-        let out = std::process::Command::new(bin.join("mmuxd")).output().unwrap();
+        assert_eq!(
+            std::fs::read(bin.join("mmux")).unwrap(),
+            b"#!/bin/sh\necho mmux 9\n"
+        );
+        assert_eq!(
+            std::fs::read_link(bin.join("mmuxd")).unwrap(),
+            std::path::Path::new("mmux")
+        );
+        let out = std::process::Command::new(bin.join("mmuxd"))
+            .output()
+            .unwrap();
         assert_eq!(out.stdout, b"mmux 9\n", "link runs the binary");
         // idempotent
         super::install(&src, &bin).unwrap();
-        let mut names: Vec<_> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let mut names: Vec<_> = std::fs::read_dir(&bin)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         names.sort();
         assert_eq!(names, ["mmux", "mmuxd"]);
     }

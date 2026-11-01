@@ -34,14 +34,24 @@ fn yes() -> bool {
 
 impl CoreMode {
     pub fn live() -> Self {
-        CoreMode::Live { ctl_socket: None, ctl: true, connect: true }
+        CoreMode::Live {
+            ctl_socket: None,
+            ctl: true,
+            connect: true,
+        }
     }
     pub fn fixture(path: impl Into<String>) -> Self {
-        CoreMode::Fixture { path: path.into(), ctl_socket: None, ctl: true }
+        CoreMode::Fixture {
+            path: path.into(),
+            ctl_socket: None,
+            ctl: true,
+        }
     }
     pub fn ctl_socket(&self) -> Option<&str> {
         match self {
-            CoreMode::Live { ctl_socket, .. } | CoreMode::Fixture { ctl_socket, .. } => ctl_socket.as_deref(),
+            CoreMode::Live { ctl_socket, .. } | CoreMode::Fixture { ctl_socket, .. } => {
+                ctl_socket.as_deref()
+            }
         }
     }
     pub fn ctl_enabled(&self) -> bool {
@@ -51,7 +61,12 @@ impl CoreMode {
     }
     pub fn with_ctl(mut self, socket: Option<String>, enabled: bool) -> Self {
         match &mut self {
-            CoreMode::Live { ctl_socket, ctl, .. } | CoreMode::Fixture { ctl_socket, ctl, .. } => {
+            CoreMode::Live {
+                ctl_socket, ctl, ..
+            }
+            | CoreMode::Fixture {
+                ctl_socket, ctl, ..
+            } => {
                 *ctl_socket = socket;
                 *ctl = enabled;
             }
@@ -82,7 +97,12 @@ pub struct KeyInput {
 
 impl KeyInput {
     pub fn model_event(&self) -> KeyEvent {
-        KeyEvent { keycode: self.keycode, chars: self.chars.clone(), mods: Mods(self.mods), repeat: self.is_repeat }
+        KeyEvent {
+            keycode: self.keycode,
+            chars: self.chars.clone(),
+            mods: Mods(self.mods),
+            repeat: self.is_repeat,
+        }
     }
     pub fn from_model(ev: &KeyEvent, synthetic: bool) -> Self {
         KeyInput {
@@ -304,23 +324,56 @@ pub struct Mark {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CtlUiRequest {
     /// Synthesize a click (NSEvent down+up through the window's normal handling).
-    Click { window: u64, x: f64, y: f64, button: Button, count: u8, mods: Vec<String> },
+    Click {
+        window: u64,
+        x: f64,
+        y: f64,
+        button: Button,
+        count: u8,
+        mods: Vec<String>,
+    },
     /// Pointer move / hover.
     Move { window: u64, x: f64, y: f64 },
     /// Press at (x,y), move to (to_x,to_y), release.
-    Drag { window: u64, x: f64, y: f64, to_x: f64, to_y: f64, mods: Vec<String> },
-    Scroll { window: u64, x: f64, y: f64, dx: f64, dy: f64 },
+    Drag {
+        window: u64,
+        x: f64,
+        y: f64,
+        to_x: f64,
+        to_y: f64,
+        mods: Vec<String>,
+    },
+    Scroll {
+        window: u64,
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+    },
     /// Raw key events for a native text field that owns focus (prompt sheets).
     Keys { window: u64, events: Vec<KeyInput> },
     /// Render the window (optionally cropped) to a PNG at `out`.
-    Shot { window: u64, out: String, scale: f64, crop: Option<RectF>, marks: Vec<Mark> },
+    Shot {
+        window: u64,
+        out: String,
+        scale: f64,
+        crop: Option<RectF>,
+        marks: Vec<Mark>,
+    },
     /// Z10 `mmux ctl --os`: perform `request` (click/move/drag/scroll/keys) as real system-wide
     /// CGEvents at the window's screen position. Needs the Accessibility permission; reply ok
     /// once the app received the last event.
-    Os { window: u64, request: Box<CtlUiRequest> },
+    Os {
+        window: u64,
+        request: Box<CtlUiRequest>,
+    },
     /// `[ctl] require_approval`: ask the user once per group ("pointer", "send-keys", "keys", "type").
     /// Reply ok=true to allow, ok=false to refuse.
-    Approve { window: u64, agent: String, what: String },
+    Approve {
+        window: u64,
+        agent: String,
+        what: String,
+    },
 }
 
 /// Swift's answer to a [`CtlUiRequest`].

@@ -15,7 +15,9 @@ use mmux_core::conn::{AttachedPane, HostConn, PaneOutput};
 use mmux_model::expr::{Context, Value as EVal};
 use mmux_model::keymap::KeyResult;
 use mmux_model::layout::{PaneRef, RectF};
-use mmux_model::store::{eval_wait, reduce, AppState, ConnState, Effect, Intent, PaneInfo, SessionInfo};
+use mmux_model::store::{
+    eval_wait, reduce, AppState, ConnState, Effect, Intent, PaneInfo, SessionInfo,
+};
 use mmux_model::view::{diff, ViewModel};
 use mmux_proto::ids::{HostId, PaneId, SessionId};
 use mmux_proto::methods::{m, PaneKillParams, PaneSpawnParams, SessionCreateParams};
@@ -150,22 +152,35 @@ pub fn pane_key(p: &PaneRef) -> String {
 }
 
 impl Core {
-    pub fn new(config_dir: PathBuf, data_dir: PathBuf, mode: CoreMode, obs: Arc<dyn Observer>) -> Result<Core, String> {
-        std::fs::create_dir_all(&data_dir).map_err(|e| format!("data_dir {}: {e}", data_dir.display()))?;
+    pub fn new(
+        config_dir: PathBuf,
+        data_dir: PathBuf,
+        mode: CoreMode,
+        obs: Arc<dyn Observer>,
+    ) -> Result<Core, String> {
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|e| format!("data_dir {}: {e}", data_dir.display()))?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("mmux-core")
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
-        let config_path = std::env::var_os("MMUX_CONFIG").map(PathBuf::from).unwrap_or_else(|| config_dir.join("config.toml"));
+        let config_path = std::env::var_os("MMUX_CONFIG")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config_dir.join("config.toml"));
         let (tx, rx) = smpsc::channel::<Out>();
         let (events, _) = broadcast::channel(1024);
         let (state_seq, _) = watch::channel(0);
         let inner = Arc::new_cyclic(|me| Inner {
             me: me.clone(),
             obs_tx: Mutex::new(Some(tx)),
-            st: Mutex::new(St { app: AppState::new(), last: None, seq: 0, toast_hw: 0 }),
+            st: Mutex::new(St {
+                app: AppState::new(),
+                last: None,
+                seq: 0,
+                toast_hw: 0,
+            }),
             panes: Mutex::default(),
             hosts: Mutex::default(),
             rt: rt.handle().clone(),
@@ -223,7 +238,10 @@ impl Core {
         *inner.emit_thread_id.lock().unwrap() = Some(th.thread().id());
         *inner.emit_thread.lock().unwrap() = Some(th);
 
-        let core = Core { inner: inner.clone(), rt: Mutex::new(Some(rt)) };
+        let core = Core {
+            inner: inner.clone(),
+            rt: Mutex::new(Some(rt)),
+        };
         let _g = inner.rt.enter();
         inner.startup()?;
         core.flush();
@@ -327,18 +345,35 @@ impl Core {
                 p.term.lock().unwrap().cell_px = (cell_w * s, cell_h * s);
             }
         }
-        self.dispatch(Intent::Viewport { window, w, h, cell_w, cell_h })
+        self.dispatch(Intent::Viewport {
+            window,
+            w,
+            h,
+            cell_w,
+            cell_h,
+        })
     }
 
     pub fn frames(&self, window: u64, f: Vec<ElementFrame>) {
         // frames don't change the view model; no diff is published
         let mut s = self.inner.st.lock().unwrap();
-        let _ = reduce(&mut s.app, Intent::Frames { window, frames: f.into_iter().map(|e| (e.id, e.rect)).collect() });
+        let _ = reduce(
+            &mut s.app,
+            Intent::Frames {
+                window,
+                frames: f.into_iter().map(|e| (e.id, e.rect)).collect(),
+            },
+        );
     }
 
     pub fn request_full_frame(&self, pane: Option<&str>) {
         let ps: Vec<Arc<PaneHandle>> = match pane {
-            Some(s) => self.inner.resolve_pane(s).and_then(|p| self.inner.pane(&p)).into_iter().collect(),
+            Some(s) => self
+                .inner
+                .resolve_pane(s)
+                .and_then(|p| self.inner.pane(&p))
+                .into_iter()
+                .collect(),
             None => self.inner.panes.lock().unwrap().values().cloned().collect(),
         };
         for p in ps {
@@ -357,11 +392,17 @@ impl Core {
     }
 
     pub fn tree_json(&self, window: u64) -> String {
-        serde_json::to_string(&self.inner.st.lock().unwrap().app.element_tree(window)).unwrap_or_default()
+        serde_json::to_string(&self.inner.st.lock().unwrap().app.element_tree(window))
+            .unwrap_or_default()
     }
 
     pub fn ctl_socket_path(&self) -> Option<String> {
-        self.inner.ctl_path.lock().unwrap().as_ref().map(|p| p.display().to_string())
+        self.inner
+            .ctl_path
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| p.display().to_string())
     }
 
     pub fn scheme_fetch(&self, url: &str) -> SchemeResponse {
@@ -369,7 +410,11 @@ impl Core {
     }
 
     pub fn ctl_reply(&self, id: u64, j: &str) -> bool {
-        let r: CtlUiResult = serde_json::from_str(j).unwrap_or(CtlUiResult { ok: false, error: Some(format!("bad reply json: {j}")), ..Default::default() });
+        let r: CtlUiResult = serde_json::from_str(j).unwrap_or(CtlUiResult {
+            ok: false,
+            error: Some(format!("bad reply json: {j}")),
+            ..Default::default()
+        });
         match self.inner.ui_pending.lock().unwrap().remove(&id) {
             Some(tx) => {
                 let _ = tx.send(r);
@@ -395,7 +440,9 @@ impl Core {
 
     /// Run a closure with the app state (tests, ctl).
     /// Recent core events (the ctl `events` buffer), oldest first.
-    pub fn recent_events(&self) -> Vec<Value> { self.inner.recent.lock().unwrap().iter().cloned().collect() }
+    pub fn recent_events(&self) -> Vec<Value> {
+        self.inner.recent.lock().unwrap().iter().cloned().collect()
+    }
 
     pub fn with_state<R>(&self, f: impl FnOnce(&AppState) -> R) -> R {
         f(&self.inner.st.lock().unwrap().app)
@@ -409,13 +456,17 @@ impl Core {
     pub fn wait_for(&self, expr: &str, timeout: Duration) -> Result<bool, String> {
         let i = self.inner.clone();
         let e = expr.to_string();
-        self.inner.rt.block_on(async move { i.wait_for(&e, timeout).await })
+        self.inner
+            .rt
+            .block_on(async move { i.wait_for(&e, timeout).await })
     }
 
     /// Run a ctl request in-process (same handler as the socket).
     pub fn ctl(&self, req: Value) -> Value {
         let i = self.inner.clone();
-        self.inner.rt.block_on(async move { crate::ctl::handle(&i, req, None).await })
+        self.inner
+            .rt
+            .block_on(async move { crate::ctl::handle(&i, req, None).await })
     }
 }
 
@@ -464,7 +515,12 @@ impl Inner {
             return;
         }
         s.seq = next;
-        let new_toasts: Vec<_> = vm.toasts.iter().filter(|t| t.id > s.toast_hw).cloned().collect();
+        let new_toasts: Vec<_> = vm
+            .toasts
+            .iter()
+            .filter(|t| t.id > s.toast_hw)
+            .cloned()
+            .collect();
         if let Some(m) = vm.toasts.iter().map(|t| t.id).max() {
             s.toast_hw = s.toast_hw.max(m);
         }
@@ -486,7 +542,11 @@ impl Inner {
                 }
             });
         }
-        let focus_changed = s.last.as_ref().map(|l| l.focus != vm.focus || l.mode != vm.mode).unwrap_or(true);
+        let focus_changed = s
+            .last
+            .as_ref()
+            .map(|l| l.focus != vm.focus || l.mode != vm.mode)
+            .unwrap_or(true);
         s.last = Some(vm);
         self.emit_event(json!({"type": "state", "seq": next, "changed": keys}));
         if focus_changed {
@@ -545,29 +605,52 @@ impl Inner {
     /// m10: a pane reference: `host/<pane id prefix>`, a bare `host` (when it has one
     /// pane, or one in the current tab), `focused`, or a fixture pane key (`test`).
     pub fn resolve_pane_err(&self, r: &str) -> Result<PaneRef, String> {
-        let forms = "use host/<pane id prefix> (see `panes`), a host with one pane (`atlas`), or `focused`";
+        let forms =
+            "use host/<pane id prefix> (see `panes`), a host with one pane (`atlas`), or `focused`";
         let r = r.strip_prefix("pane:").unwrap_or(r);
         if r == "focused" {
             return self.focused_pane().ok_or_else(|| "no focused pane".into());
         }
         if !r.contains(['/', ':']) {
-            if let Some(p) = self.fixture.lock().unwrap().as_ref().and_then(|f| f.panes.get(r).copied()) {
+            if let Some(p) = self
+                .fixture
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|f| f.panes.get(r).copied())
+            {
                 return Ok(p);
             }
             let s = self.st.lock().unwrap();
-            let Some(host) = s.app.host_by_name(r) else { return Err(format!("no pane `{r}`: {forms}")) };
-            let on: Vec<PaneRef> = s.app.panes.keys().copied().filter(|p| p.host_id == host).collect();
+            let Some(host) = s.app.host_by_name(r) else {
+                return Err(format!("no pane `{r}`: {forms}"));
+            };
+            let on: Vec<PaneRef> = s
+                .app
+                .panes
+                .keys()
+                .copied()
+                .filter(|p| p.host_id == host)
+                .collect();
             if on.len() == 1 {
                 return Ok(on[0]);
             }
-            let visible: Vec<PaneRef> = s.app.tab().map(|t| t.layout.leaves()).unwrap_or_default().into_iter().filter(|p| p.host_id == host).collect();
+            let visible: Vec<PaneRef> = s
+                .app
+                .tab()
+                .map(|t| t.layout.leaves())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| p.host_id == host)
+                .collect();
             return match (on.len(), visible.len()) {
                 (0, _) => Err(format!("no panes on {r}")),
                 (_, 1) => Ok(visible[0]),
                 (n, _) => Err(format!("{r} has {n} panes: {forms}")),
             };
         }
-        self.resolve_pane_full(r).ok_or_else(|| format!("no pane `{r}`: {forms}"))
+        self.resolve_pane_full(r)
+            .ok_or_else(|| format!("no pane `{r}`: {forms}"))
     }
 
     fn resolve_pane_full(&self, r: &str) -> Option<PaneRef> {
@@ -579,7 +662,10 @@ impl Inner {
         all.extend(self.panes.lock().unwrap().keys().copied());
         all.sort();
         all.dedup();
-        let hits: Vec<PaneRef> = all.into_iter().filter(|x| x.host_id == host && x.pane_id.to_string().starts_with(&p)).collect();
+        let hits: Vec<PaneRef> = all
+            .into_iter()
+            .filter(|x| x.host_id == host && x.pane_id.to_string().starts_with(&p))
+            .collect();
         (hits.len() == 1).then(|| hits[0])
     }
 
@@ -596,7 +682,12 @@ impl Inner {
         match self.mode.clone() {
             CoreMode::Fixture { path, .. } => {
                 crate::fixture::load(self, Path::new(&path))?;
-                let own_config = self.fixture.lock().unwrap().as_ref().is_some_and(|f| f.fx.config.is_some());
+                let own_config = self
+                    .fixture
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|f| f.fx.config.is_some());
                 if !own_config {
                     crate::config_watch::start(self);
                 }
@@ -617,7 +708,11 @@ impl Inner {
         if self.mode.ctl_enabled() {
             let enabled = self.st.lock().unwrap().app.active.config.ctl.enabled;
             if enabled {
-                let path = self.mode.ctl_socket().map(PathBuf::from).unwrap_or_else(|| self.data_dir.join("ctl.sock"));
+                let path = self
+                    .mode
+                    .ctl_socket()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.data_dir.join("ctl.sock"));
                 crate::ctl::start_server(self, &path)?;
             }
         }
@@ -653,7 +748,10 @@ impl Inner {
             // the mock's terminal tokens (`--text` on `--term`), else the theme's fg/bg
             let fg = t.token("text").unwrap_or(t.foreground);
             let bg = t.token("term").unwrap_or(t.background);
-            (Some((fg.hex6(), bg.hex6())), Some(t.ansi.map(|c| [c.r, c.g, c.b])))
+            (
+                Some((fg.hex6(), bg.hex6())),
+                Some(t.ansi.map(|c| [c.r, c.g, c.b])),
+            )
         };
         let (defaults, ansi) = defaults;
         let mut title_updates = Vec::new();
@@ -686,17 +784,32 @@ impl Inner {
     // ------------------------------------------------------------- panes
 
     /// Register an attached pane: emulator + I/O task.
-    pub fn attach_pane(self: &Arc<Self>, pref: PaneRef, cols: u16, rows: u16, ap: AttachedPane) -> Arc<PaneHandle> {
+    pub fn attach_pane(
+        self: &Arc<Self>,
+        pref: PaneRef,
+        cols: u16,
+        rows: u16,
+        ap: AttachedPane,
+    ) -> Arc<PaneHandle> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut term = PaneTerm::new(cols, rows);
         {
             let s = self.st.lock().unwrap();
             if let Some(w) = s.app.windows.first() {
                 let sc = self.scale.lock().unwrap().max(1.0);
-                term.cell_px = (w.viewport.cell_w.max(1.0) * sc, w.viewport.cell_h.max(1.0) * sc);
+                term.cell_px = (
+                    w.viewport.cell_w.max(1.0) * sc,
+                    w.viewport.cell_h.max(1.0) * sc,
+                );
             }
         }
-        let h = Arc::new(PaneHandle { pref, key: pane_key(&pref), term: Mutex::new(term), ops: tx, last_output: Mutex::new(Instant::now()) });
+        let h = Arc::new(PaneHandle {
+            pref,
+            key: pane_key(&pref),
+            term: Mutex::new(term),
+            ops: tx,
+            last_output: Mutex::new(Instant::now()),
+        });
         self.panes.lock().unwrap().insert(pref, h.clone());
         let w = Arc::downgrade(self);
         let h2 = h.clone();
@@ -737,13 +850,27 @@ impl Inner {
     pub fn effect(self: &Arc<Self>, e: Effect) {
         let _g = self.rt.enter();
         match e {
-            Effect::SpawnPane { request, host_id, kind, cwd, argv, cols, rows } => {
+            Effect::SpawnPane {
+                request,
+                host_id,
+                kind,
+                cwd,
+                argv,
+                cols,
+                rows,
+            } => {
                 let i = self.clone();
                 self.spawn(async move {
-                    match i.spawn_pane(host_id, kind, cwd, argv, cols, rows, None).await {
+                    match i
+                        .spawn_pane(host_id, kind, cwd, argv, cols, rows, None)
+                        .await
+                    {
                         Ok(p) => {
                             i.apply(Intent::PaneSpawned { request, pane: p.0 });
-                            i.apply(Intent::PaneUpdate { pane: p.0, info: p.1 });
+                            i.apply(Intent::PaneUpdate {
+                                pane: p.0,
+                                info: p.1,
+                            });
                         }
                         Err(error) => i.apply(Intent::PaneSpawnFailed { request, error }),
                     }
@@ -782,7 +909,13 @@ impl Inner {
                 let i = self.clone();
                 self.spawn(async move {
                     if let Some(h) = i.host(&pane.host_id) {
-                        let _ = h.conn.call::<m::PaneKill>(&PaneKillParams { pane: pane.pane_id, signal: None }).await;
+                        let _ = h
+                            .conn
+                            .call::<m::PaneKill>(&PaneKillParams {
+                                pane: pane.pane_id,
+                                signal: None,
+                            })
+                            .await;
                     }
                     i.drop_pane(&pane);
                     i.apply(Intent::PaneClosed { pane });
@@ -797,7 +930,12 @@ impl Inner {
                 let i = self.clone();
                 self.spawn(async move {
                     if let Some(h) = i.host(&pane.host_id) {
-                        let r = h.conn.call::<m::PaneRerun>(&mmux_proto::methods::PaneRerunParams { pane: pane.pane_id }).await;
+                        let r = h
+                            .conn
+                            .call::<m::PaneRerun>(&mmux_proto::methods::PaneRerunParams {
+                                pane: pane.pane_id,
+                            })
+                            .await;
                         if let Err(e) = r {
                             i.toast(format!("respawn: {e}"), "error");
                         }
@@ -809,36 +947,74 @@ impl Inner {
                 self.spawn(async move {
                     let Some(h) = i.host(&host_id) else { return };
                     let name = name.unwrap_or_else(|| "session".into());
-                    match h.conn.call::<m::SessionCreate>(&SessionCreateParams { name: name.clone(), worktree: None, cwd: None }).await {
-                        Ok(s) => i.apply(Intent::SessionUpdate { session: SessionInfo { host_id, id: s.id, name, ..Default::default() } }),
+                    match h
+                        .conn
+                        .call::<m::SessionCreate>(&SessionCreateParams {
+                            name: name.clone(),
+                            worktree: None,
+                            cwd: None,
+                        })
+                        .await
+                    {
+                        Ok(s) => i.apply(Intent::SessionUpdate {
+                            session: SessionInfo {
+                                host_id,
+                                id: s.id,
+                                name,
+                                ..Default::default()
+                            },
+                        }),
                         Err(e) => i.toast(format!("session new: {e}"), "error"),
                     }
                 });
             }
-            Effect::SessionAttach { host_id, name } => crate::services::session_attach(self, host_id, name),
-            Effect::SessionRename { host_id, session, name } => {
+            Effect::SessionAttach { host_id, name } => {
+                crate::services::session_attach(self, host_id, name)
+            }
+            Effect::SessionRename {
+                host_id,
+                session,
+                name,
+            } => {
                 let i = self.clone();
                 self.spawn(async move {
-                    let (Some(h), Some(id)) = (i.host(&host_id), session) else { return };
-                    let _ = h.conn.call::<m::SessionRename>(&mmux_proto::methods::SessionRenameParams { session: id, name }).await;
+                    let (Some(h), Some(id)) = (i.host(&host_id), session) else {
+                        return;
+                    };
+                    let _ = h
+                        .conn
+                        .call::<m::SessionRename>(&mmux_proto::methods::SessionRenameParams {
+                            session: id,
+                            name,
+                        })
+                        .await;
                 });
             }
             Effect::OpenResource { host_id, kind, uri } => {
                 self.emit_event(json!({"type": "resource_open", "host": self.st.lock().unwrap().app.host_name(host_id), "kind": kind, "uri": uri}));
                 crate::services::open_resource(self, host_id, kind, uri);
             }
-            Effect::CloseResource { host_id, kind, uri } => crate::services::close_resource(self, host_id, kind, uri),
+            Effect::CloseResource { host_id, kind, uri } => {
+                crate::services::close_resource(self, host_id, kind, uri)
+            }
             Effect::ResourcePicker => {}
             Effect::RunShell { command } => {
                 self.spawn(async move {
                     let mut c = tokio::process::Command::new("/bin/sh");
                     mmux_core::connector::process::apply_login_env(&mut c);
-                    let _ = c.arg("-c").arg(&command).stdin(std::process::Stdio::null()).status().await;
+                    let _ = c
+                        .arg("-c")
+                        .arg(&command)
+                        .stdin(std::process::Stdio::null())
+                        .status()
+                        .await;
                 });
             }
             Effect::SystemEvent { event } => crate::autoconnect::nudge(self, &event),
             Effect::Notify { text } => {
-                self.send(Out::Toast(json!({"id": 0, "text": text, "level": "notify"}).to_string()));
+                self.send(Out::Toast(
+                    json!({"id": 0, "text": text, "level": "notify"}).to_string(),
+                ));
                 self.emit_event(json!({"type": "notify", "text": text}));
             }
             Effect::InstallCli => {
@@ -859,15 +1035,29 @@ impl Inner {
             }
             Effect::ReloadConfig => {
                 // R2 N16: an explicit reload always answers (unchanged file → still a toast)
-                let file = self.config_path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "config".into());
+                let file = self
+                    .config_path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "config".into());
                 let before = self.st.lock().unwrap().app.active.generation;
                 crate::config_watch::load_now(self);
                 let (after, err) = {
                     let s = self.st.lock().unwrap();
-                    (s.app.active.generation, s.app.toasts.iter().any(|t| t.key.as_deref() == Some("config")))
+                    (
+                        s.app.active.generation,
+                        s.app
+                            .toasts
+                            .iter()
+                            .any(|t| t.key.as_deref() == Some("config")),
+                    )
                 };
                 if !err {
-                    let t = if after != before { format!("Reloaded {file}") } else { format!("{file} unchanged") };
+                    let t = if after != before {
+                        format!("Reloaded {file}")
+                    } else {
+                        format!("{file} unchanged")
+                    };
                     self.toast(t, "info");
                 }
             }
@@ -875,22 +1065,61 @@ impl Inner {
                 self.journal.persist(&self.rt, json);
                 crate::services::schedule_layout_sync(self);
             }
-            Effect::Git { command, .. } => self.emit_event(json!({"type": "git", "command": command})),
-            Effect::WorktreeNew { host_id, cwd, branch, base, prompt } => crate::services::worktree_new(self, host_id, cwd, branch, base, prompt),
+            Effect::Git { command, .. } => {
+                self.emit_event(json!({"type": "git", "command": command}))
+            }
+            Effect::WorktreeNew {
+                host_id,
+                cwd,
+                branch,
+                base,
+                prompt,
+            } => crate::services::worktree_new(self, host_id, cwd, branch, base, prompt),
             Effect::NvimOpen { .. } => {
-                self.toast("nvim open: select a hunk or file in the Changes tab".into(), "info");
+                self.toast(
+                    "nvim open: select a hunk or file in the Changes tab".into(),
+                    "info",
+                );
             }
             Effect::Plugin { id, cmd, args } => {
                 let ctx = self.st.lock().unwrap().app.plugin_context();
-                crate::services::plugin_call(self, None, id.clone(), format!("{id}.{cmd}"), json!(args), ctx);
+                crate::services::plugin_call(
+                    self,
+                    None,
+                    id.clone(),
+                    format!("{id}.{cmd}"),
+                    json!(args),
+                    ctx,
+                );
             }
-            Effect::GitApply { host_id, worktree, op, paths, hunks } => crate::services::git_apply(self, host_id, worktree, op, paths, hunks),
-            Effect::NvimOpenPath { host_id, worktree, path, line } => crate::services::nvim_open(self, host_id, worktree, path, line),
-            Effect::PluginCall { host_id, plugin, command, args, context } => crate::services::plugin_call(self, host_id, plugin, command, args, context),
+            Effect::GitApply {
+                host_id,
+                worktree,
+                op,
+                paths,
+                hunks,
+            } => crate::services::git_apply(self, host_id, worktree, op, paths, hunks),
+            Effect::NvimOpenPath {
+                host_id,
+                worktree,
+                path,
+                line,
+            } => crate::services::nvim_open(self, host_id, worktree, path, line),
+            Effect::PluginCall {
+                host_id,
+                plugin,
+                command,
+                args,
+                context,
+            } => crate::services::plugin_call(self, host_id, plugin, command, args, context),
             Effect::PromptText { title, command } => {
                 self.emit_event(json!({"type": "prompt_text", "title": title, "command": command}));
             }
-            Effect::ConnectAnswer { host_id, text, remember } => {
+            Effect::ConnectAnswer {
+                host_id,
+                text,
+                remember,
+            } => {
                 if let Some(tx) = self.prompts.lock().unwrap().remove(&host_id) {
                     let _ = tx.send(Some((text, remember)));
                 } else {
@@ -914,7 +1143,9 @@ impl Inner {
                 let h = self.rt.spawn(async move {
                     tokio::time::sleep(d).await;
                     if let Some(i) = i.upgrade() {
-                        i.apply(Intent::Tick { now_ms: at_ms.max(i.now_ms()) });
+                        i.apply(Intent::Tick {
+                            now_ms: at_ms.max(i.now_ms()),
+                        });
                     }
                 });
                 if let Some(old) = self.tick.lock().unwrap().replace(h) {
@@ -932,7 +1163,10 @@ impl Inner {
             let insp = s.app.workspace().and_then(|w| w.inspector.tabs.get(w.inspector.active)).map(|t| json!({"host": s.app.host_name(t.resource.host_id), "kind": t.resource.kind, "uri": t.resource.uri, "title": t.title}));
             (pane.map(|p| (p, s.app.host_name(p.host_id))), insp, sel)
         };
-        let pane_text = ctx_pane.as_ref().and_then(|(p, _)| self.pane(p)).map(|h| h.term.lock().unwrap().text(0));
+        let pane_text = ctx_pane
+            .as_ref()
+            .and_then(|(p, _)| self.pane(p))
+            .map(|h| h.term.lock().unwrap().text(0));
         let msg = json!({
             "text": text.unwrap_or_default(),
             "pane": ctx_pane.as_ref().map(|(p, hn)| format!("{hn}/{}", p.pane_id)),
@@ -950,22 +1184,47 @@ impl Inner {
         self.emit_event(json!({"type": "message", "message": msg}));
     }
 
-    pub async fn ensure_session(&self, h: &HostHandle, name: Option<&str>) -> Result<SessionId, String> {
+    pub async fn ensure_session(
+        &self,
+        h: &HostHandle,
+        name: Option<&str>,
+    ) -> Result<SessionId, String> {
         let mut g = h.session.lock().await;
         if name.is_none() {
             if let Some(s) = *g {
                 return Ok(s);
             }
         }
-        let list = h.conn.call::<m::SessionList>(&mmux_proto::methods::Empty {}).await.map_err(|e| e.to_string())?;
+        let list = h
+            .conn
+            .call::<m::SessionList>(&mmux_proto::methods::Empty {})
+            .await
+            .map_err(|e| e.to_string())?;
         let want = name.unwrap_or("main");
-        if let Some(s) = list.sessions.iter().find(|s| s.name == want).or(if name.is_none() { list.sessions.first() } else { None }) {
+        if let Some(s) = list
+            .sessions
+            .iter()
+            .find(|s| s.name == want)
+            .or(if name.is_none() {
+                list.sessions.first()
+            } else {
+                None
+            })
+        {
             if name.is_none() {
                 *g = Some(s.id);
             }
             return Ok(s.id);
         }
-        let s = h.conn.call::<m::SessionCreate>(&SessionCreateParams { name: want.into(), worktree: None, cwd: None }).await.map_err(|e| e.to_string())?;
+        let s = h
+            .conn
+            .call::<m::SessionCreate>(&SessionCreateParams {
+                name: want.into(),
+                worktree: None,
+                cwd: None,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
         if name.is_none() {
             *g = Some(s.id);
         }
@@ -984,19 +1243,27 @@ impl Inner {
         rows: u16,
         session: Option<&str>,
     ) -> Result<(PaneRef, PaneInfo), String> {
-        let h = self.host(&host_id).ok_or_else(|| "host not connected".to_string())?;
+        let h = self
+            .host(&host_id)
+            .ok_or_else(|| "host not connected".to_string())?;
         // Y3 per-host settings: [hosts.<name>] default_session, env, shell
         let hc = {
             // one lock: the fallback must not re-lock `st` (deadlock)
             let st = self.st.lock().unwrap();
             let hosts = &st.app.active.config.hosts;
-            hosts.get(&h.name).or_else(|| if h.local { hosts.get("local") } else { None }).cloned()
+            hosts
+                .get(&h.name)
+                .or_else(|| if h.local { hosts.get("local") } else { None })
+                .cloned()
         };
         let session = session.or(hc.as_ref().and_then(|c| c.default_session.as_deref()));
         let sid = self.ensure_session(&h, session).await?;
-        let mut env: std::collections::BTreeMap<String, String> = hc.as_ref().map(|c| c.env.clone()).unwrap_or_default();
+        let mut env: std::collections::BTreeMap<String, String> =
+            hc.as_ref().map(|c| c.env.clone()).unwrap_or_default();
         let argv = match (&hc, kind) {
-            (Some(c), PaneKind::Shell) if argv.is_empty() => c.shell.clone().map(|sh| vec![sh]).unwrap_or_default(),
+            (Some(c), PaneKind::Shell) if argv.is_empty() => {
+                c.shell.clone().map(|sh| vec![sh]).unwrap_or_default()
+            }
             _ => argv,
         };
         if h.local {
@@ -1010,7 +1277,10 @@ impl Inner {
             argv: (!argv.is_empty()).then_some(argv),
             cwd,
             env: (!env.is_empty()).then_some(env),
-            size: Size { cols: cols.max(1), rows: rows.max(1) },
+            size: Size {
+                cols: cols.max(1),
+                rows: rows.max(1),
+            },
             ..Default::default()
         };
         let (pane, ap) = h.conn.spawn(&params).await.map_err(|e| e.to_string())?;
@@ -1035,8 +1305,12 @@ impl Inner {
     pub(crate) fn key_event(self: &Arc<Self>, k: &KeyInput) -> KeyOutcome {
         if k.is_release {
             // only kitty release reporting wants key-ups
-            let Some(p) = self.focused_pane() else { return KeyOutcome::Ignored };
-            let Some(h) = self.pane(&p) else { return KeyOutcome::Ignored };
+            let Some(p) = self.focused_pane() else {
+                return KeyOutcome::Ignored;
+            };
+            let Some(h) = self.pane(&p) else {
+                return KeyOutcome::Ignored;
+            };
             let mut t = h.term.lock().unwrap();
             if t.term.modes().kitty_keyboard_flags & 2 == 0 {
                 return KeyOutcome::Ignored;
@@ -1057,7 +1331,11 @@ impl Inner {
             let mut s = self.st.lock().unwrap();
             let before = s.app.persist_json();
             // synthetic (ctl) keys never take control back from the agent
-            let stash = if k.synthetic { s.app.driving.take() } else { None };
+            let stash = if k.synthetic {
+                s.app.driving.take()
+            } else {
+                None
+            };
             let (r, mut fx) = s.app.key_event(&ev, now);
             if stash.is_some() && s.app.driving.is_none() {
                 s.app.driving = stash;
@@ -1074,8 +1352,12 @@ impl Inner {
             KeyResult::Consumed { .. } => KeyOutcome::Consumed,
             KeyResult::Pending => KeyOutcome::Pending,
             KeyResult::Passthrough => {
-                let Some(p) = self.focused_pane() else { return KeyOutcome::Ignored };
-                let Some(h) = self.pane(&p) else { return KeyOutcome::Ignored };
+                let Some(p) = self.focused_pane() else {
+                    return KeyOutcome::Ignored;
+                };
+                let Some(h) = self.pane(&p) else {
+                    return KeyOutcome::Ignored;
+                };
                 let b = h.term.lock().unwrap().term.encode_key(&panes::vt_key(k));
                 if b.is_empty() {
                     return KeyOutcome::Ignored;
@@ -1093,12 +1375,21 @@ impl Inner {
         let (focus, field) = {
             let s = self.st.lock().unwrap();
             // a pending prefix sequence finishes in the keymap
-            (s.app.focus.clone(), s.app.text_field.is_some() && s.app.engine.pending_seq().is_none())
+            (
+                s.app.focus.clone(),
+                s.app.text_field.is_some() && s.app.engine.pending_seq().is_none(),
+            )
         };
         let plain = k.mods & (1 | 2 | 8) == 0;
         // a focused native text field (plugin form) owns plain typing; ⌃/⌘ chords still
         // reach the keymap (prefix, palette)
-        if field && k.mods & (1 | 8) == 0 && !matches!(focus, FocusArea::Palette | FocusArea::Picker | FocusArea::Sheet) {
+        if field
+            && k.mods & (1 | 8) == 0
+            && !matches!(
+                focus,
+                FocusArea::Palette | FocusArea::Picker | FocusArea::Sheet
+            )
+        {
             return Some(KeyOutcome::Ignored);
         }
         match focus {
@@ -1113,8 +1404,16 @@ impl Inner {
                         q.pop();
                         Intent::PaletteQuery { query: q }
                     }
-                    _ if plain && k.keycode != 0xFFFF && !k.chars.is_empty() && !k.chars.chars().any(char::is_control) => {
-                        let q = format!("{}{}", self.st.lock().unwrap().app.palette.query, k.text.clone().unwrap_or(k.chars.clone()));
+                    _ if plain
+                        && k.keycode != 0xFFFF
+                        && !k.chars.is_empty()
+                        && !k.chars.chars().any(char::is_control) =>
+                    {
+                        let q = format!(
+                            "{}{}",
+                            self.st.lock().unwrap().app.palette.query,
+                            k.text.clone().unwrap_or(k.chars.clone())
+                        );
                         Intent::PaletteQuery { query: q }
                     }
                     _ => {
@@ -1126,7 +1425,12 @@ impl Inner {
                             (
                                 k.model_event().to_chord(km.layout),
                                 km.prefix,
-                                km.bindings.iter().any(|b| b.mode == "main" && b.seq.len() == 1 && b.commands == [mmux_model::command::Command::Palette] && k.model_event().to_chord(km.layout) == Some(b.seq[0])),
+                                km.bindings.iter().any(|b| {
+                                    b.mode == "main"
+                                        && b.seq.len() == 1
+                                        && b.commands == [mmux_model::command::Command::Palette]
+                                        && k.model_event().to_chord(km.layout) == Some(b.seq[0])
+                                }),
                                 s.app.palette.query.clone(),
                                 s.app.palette.prompt.is_some() || s.app.palette.confirm.is_some(),
                             )
@@ -1135,8 +1439,14 @@ impl Inner {
                         if chord == prefix && !dialog {
                             // M13: the prefix typed in the palette starts a key lookup
                             // (`⌃S ` → "what does ⌃S h do?") instead of arming the prefix
-                            let sep = if query.is_empty() || query.ends_with(' ') { "" } else { " " };
-                            Intent::PaletteQuery { query: format!("{query}{sep}{} ", chord.glyph()) }
+                            let sep = if query.is_empty() || query.ends_with(' ') {
+                                ""
+                            } else {
+                                " "
+                            };
+                            Intent::PaletteQuery {
+                                query: format!("{query}{sep}{} ", chord.glyph()),
+                            }
                         } else if palette_key {
                             // the palette key toggles it closed
                             Intent::PaletteClose
@@ -1163,13 +1473,35 @@ impl Inner {
                     (126, true) => Intent::PickerMove { delta: -1 },
                     (125, true) => Intent::PickerMove { delta: 1 },
                     (51, true) => {
-                        let mut q = self.st.lock().unwrap().app.picker.as_ref().map(|p| p.query.clone()).unwrap_or_default();
+                        let mut q = self
+                            .st
+                            .lock()
+                            .unwrap()
+                            .app
+                            .picker
+                            .as_ref()
+                            .map(|p| p.query.clone())
+                            .unwrap_or_default();
                         q.pop();
                         Intent::PickerQuery { query: q }
                     }
-                    _ if plain && k.keycode != 0xFFFF && !k.chars.is_empty() && !k.chars.chars().any(char::is_control) => {
-                        let q = self.st.lock().unwrap().app.picker.as_ref().map(|p| p.query.clone()).unwrap_or_default();
-                        Intent::PickerQuery { query: format!("{q}{}", k.text.clone().unwrap_or(k.chars.clone())) }
+                    _ if plain
+                        && k.keycode != 0xFFFF
+                        && !k.chars.is_empty()
+                        && !k.chars.chars().any(char::is_control) =>
+                    {
+                        let q = self
+                            .st
+                            .lock()
+                            .unwrap()
+                            .app
+                            .picker
+                            .as_ref()
+                            .map(|p| p.query.clone())
+                            .unwrap_or_default();
+                        Intent::PickerQuery {
+                            query: format!("{q}{}", k.text.clone().unwrap_or(k.chars.clone())),
+                        }
                     }
                     _ => return None,
                 };
@@ -1201,11 +1533,23 @@ impl Inner {
         if let Some((w, path, b)) = drag {
             match m.kind {
                 MouseKind::Drag | MouseKind::Move => {
-                    self.apply(Intent::DragSplit { window: w, path, boundary: b, x: m.x, y: m.y });
+                    self.apply(Intent::DragSplit {
+                        window: w,
+                        path,
+                        boundary: b,
+                        x: m.x,
+                        y: m.y,
+                    });
                     return;
                 }
                 MouseKind::Up => {
-                    self.apply(Intent::DragSplit { window: w, path, boundary: b, x: m.x, y: m.y });
+                    self.apply(Intent::DragSplit {
+                        window: w,
+                        path,
+                        boundary: b,
+                        x: m.x,
+                        y: m.y,
+                    });
                     *self.drag.lock().unwrap() = None;
                     return;
                 }
@@ -1215,7 +1559,10 @@ impl Inner {
         let (vm_win, tree) = {
             let s = self.st.lock().unwrap();
             let vm = s.app.view();
-            (vm.windows.into_iter().find(|w| w.id == m.window), s.app.element_tree(m.window))
+            (
+                vm.windows.into_iter().find(|w| w.id == m.window),
+                s.app.element_tree(m.window),
+            )
         };
         let Some(win) = vm_win else { return };
         // handles first (they sit between panes)
@@ -1228,7 +1575,10 @@ impl Inner {
                 }
             }
         }
-        let hit_id = m.element.clone().or_else(|| mmux_model::element::hit_test(&tree, m.x, m.y).map(|e| e.id.clone()));
+        let hit_id = m
+            .element
+            .clone()
+            .or_else(|| mmux_model::element::hit_test(&tree, m.x, m.y).map(|e| e.id.clone()));
         if m.kind == MouseKind::Down && m.button == Button::Left {
             // m6: a click outside the open palette / picker closes it (and does nothing else)
             let (pal, pick) = {
@@ -1248,13 +1598,19 @@ impl Inner {
             // fall through to the pane underneath
             if (pal && inside("palette")) || (pick && inside("picker")) {
                 let h = hit_id.clone().unwrap_or_default();
-                if h.starts_with("palette.item:") || h.starts_with("picker.item:") || h.starts_with("picker.host:") {
+                if h.starts_with("palette.item:")
+                    || h.starts_with("picker.item:")
+                    || h.starts_with("picker.host:")
+                {
                     self.click_element_n(&h, m.click_count.max(1));
                 }
                 return;
             }
             // V6: the exited / dead pane's action line sits inside the pane rect
-            if let Some(h) = hit_id.as_deref().filter(|h| h.starts_with("pane.restart:") || h.starts_with("pane.close:")) {
+            if let Some(h) = hit_id
+                .as_deref()
+                .filter(|h| h.starts_with("pane.restart:") || h.starts_with("pane.close:"))
+            {
                 let h = h.to_string();
                 self.click_element_n(&h, 1);
                 return;
@@ -1282,7 +1638,14 @@ impl Inner {
         let Some(h) = self.pane(&pref) else { return };
         if m.kind == MouseKind::Down && m.button == Button::Left {
             // m7: one selection at a time — a press in this pane clears the others
-            let others: Vec<Arc<PaneHandle>> = self.panes.lock().unwrap().iter().filter(|(p, _)| **p != pref).map(|(_, h)| h.clone()).collect();
+            let others: Vec<Arc<PaneHandle>> = self
+                .panes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(p, _)| **p != pref)
+                .map(|(_, h)| h.clone())
+                .collect();
             for o in others {
                 let mut t = o.term.lock().unwrap();
                 t.selecting = false;
@@ -1290,10 +1653,20 @@ impl Inner {
             }
         }
         let scale = self.scale.lock().unwrap().max(1.0);
-        let (px, py) = (((m.x - term.x) * scale) as f32, ((m.y - term.y) * scale) as f32);
+        let (px, py) = (
+            ((m.x - term.x) * scale) as f32,
+            ((m.y - term.y) * scale) as f32,
+        );
         let (cw, ch) = {
             let s = self.st.lock().unwrap();
-            let vp = s.app.windows.iter().find(|w| w.id.0 == m.window).or(s.app.windows.first()).map(|w| w.viewport).unwrap_or_default();
+            let vp = s
+                .app
+                .windows
+                .iter()
+                .find(|w| w.id.0 == m.window)
+                .or(s.app.windows.first())
+                .map(|w| w.viewport)
+                .unwrap_or_default();
             (vp.cell_w.max(1.0), vp.cell_h.max(1.0))
         };
         // R-OPEN: ⌘-click on a hyperlink / path / URL asks the pane's daemon to open it
@@ -1302,7 +1675,10 @@ impl Inner {
             let target = {
                 let t = h.term.lock().unwrap();
                 let (cols, rows) = (t.term.cols().max(1), t.term.rows().max(1));
-                let cell = ((((m.x - term.x) / cw).floor().max(0.0) as u16).min(cols - 1), (((m.y - term.y) / ch).floor().max(0.0) as u16).min(rows - 1));
+                let cell = (
+                    (((m.x - term.x) / cw).floor().max(0.0) as u16).min(cols - 1),
+                    (((m.y - term.y) / ch).floor().max(0.0) as u16).min(rows - 1),
+                );
                 t.link_at(cell)
             };
             if let Some(target) = target {
@@ -1314,7 +1690,10 @@ impl Inner {
         let modes = t.term.modes();
         // text selection: no mouse reporting, or shift held (bypass)
         let selecting = modes.mouse_tracking == mmux_vt::MouseTracking::None || m.mods & 4 != 0;
-        if selecting && m.kind != MouseKind::Scroll && matches!(m.button, Button::Left | Button::None) {
+        if selecting
+            && m.kind != MouseKind::Scroll
+            && matches!(m.button, Button::Left | Button::None)
+        {
             let (cols, rows) = (t.term.cols().max(1), t.term.rows().max(1));
             let cell = (
                 (((m.x - term.x) / cw).floor().max(0.0) as u16).min(cols - 1),
@@ -1324,7 +1703,11 @@ impl Inner {
                 MouseKind::Down if m.button == Button::Left && m.click_count >= 2 => {
                     // m7: double-click selects the word (triple: the line)
                     t.selecting = false;
-                    let sel = if m.click_count >= 3 { Some(((0, cell.1), (cols - 1, cell.1))) } else { t.word_at(cell) };
+                    let sel = if m.click_count >= 3 {
+                        Some(((0, cell.1), (cols - 1, cell.1)))
+                    } else {
+                        t.word_at(cell)
+                    };
                     t.set_selection(sel);
                 }
                 MouseKind::Down if m.button == Button::Left => {
@@ -1355,15 +1738,29 @@ impl Inner {
         let mut out = Vec::new();
         match m.kind {
             MouseKind::Scroll => {
-                let lines = if m.precise { (m.dy / t.cell_px.1.max(1.0) * scale).round() as i64 } else { m.dy.round() as i64 };
+                let lines = if m.precise {
+                    (m.dy / t.cell_px.1.max(1.0) * scale).round() as i64
+                } else {
+                    m.dy.round() as i64
+                };
                 if lines == 0 {
                     return;
                 }
                 let up = lines > 0;
                 if modes.mouse_tracking != mmux_vt::MouseTracking::None {
-                    let b = if up { mmux_vt::MouseButton::Four } else { mmux_vt::MouseButton::Five };
+                    let b = if up {
+                        mmux_vt::MouseButton::Four
+                    } else {
+                        mmux_vt::MouseButton::Five
+                    };
                     for _ in 0..lines.unsigned_abs().min(10) {
-                        out.extend(t.term.encode_mouse(&panes::vt_mouse(mmux_vt::MouseAction::Press, Some(b), m.mods, px, py)));
+                        out.extend(t.term.encode_mouse(&panes::vt_mouse(
+                            mmux_vt::MouseAction::Press,
+                            Some(b),
+                            m.mods,
+                            px,
+                            py,
+                        )));
                     }
                 } else if modes.alt_screen && modes.alt_scroll {
                     let seq: &[u8] = match (up, modes.cursor_keys_application) {
@@ -1377,9 +1774,33 @@ impl Inner {
                     }
                 }
             }
-            MouseKind::Down => out = t.term.encode_mouse(&panes::vt_mouse(mmux_vt::MouseAction::Press, btn, m.mods, px, py)),
-            MouseKind::Up => out = t.term.encode_mouse(&panes::vt_mouse(mmux_vt::MouseAction::Release, btn, m.mods, px, py)),
-            MouseKind::Move | MouseKind::Drag => out = t.term.encode_mouse(&panes::vt_mouse(mmux_vt::MouseAction::Motion, btn, m.mods, px, py)),
+            MouseKind::Down => {
+                out = t.term.encode_mouse(&panes::vt_mouse(
+                    mmux_vt::MouseAction::Press,
+                    btn,
+                    m.mods,
+                    px,
+                    py,
+                ))
+            }
+            MouseKind::Up => {
+                out = t.term.encode_mouse(&panes::vt_mouse(
+                    mmux_vt::MouseAction::Release,
+                    btn,
+                    m.mods,
+                    px,
+                    py,
+                ))
+            }
+            MouseKind::Move | MouseKind::Drag => {
+                out = t.term.encode_mouse(&panes::vt_mouse(
+                    mmux_vt::MouseAction::Motion,
+                    btn,
+                    m.mods,
+                    px,
+                    py,
+                ))
+            }
         }
         drop(t);
         if !out.is_empty() {
@@ -1392,8 +1813,15 @@ impl Inner {
         let i = self.clone();
         self.emit_event(json!({"type": "cmd_click", "pane": pane_key(&pref), "target": target}));
         self.spawn(async move {
-            let Some(h) = i.host(&pref.host_id) else { return };
-            let p = mmux_proto::methods::PaneOpenParams { pane: pref.pane_id, target: target.clone(), cwd: None, source: "click".into() };
+            let Some(h) = i.host(&pref.host_id) else {
+                return;
+            };
+            let p = mmux_proto::methods::PaneOpenParams {
+                pane: pref.pane_id,
+                target: target.clone(),
+                cwd: None,
+                source: "click".into(),
+            };
             if let Err(e) = h.conn.call::<m::PaneOpen>(&p).await {
                 let msg = match e.rpc_code() {
                     Some(_) => e.to_string().trim_start_matches("rpc error: ").to_string(),
@@ -1422,37 +1850,80 @@ impl Inner {
             v
         };
         let diff = |cmds: Vec<C>| {
-            self.apply(Intent::FocusArea { area: FocusArea::Inspector("diff".into()) });
+            self.apply(Intent::FocusArea {
+                area: FocusArea::Inspector("diff".into()),
+            });
             self.apply(Intent::Commands { commands: cmds });
         };
         // resource picker (UX-1 C6)
         if let Some(h) = id.strip_prefix("picker.host:") {
-            let cur = self.st.lock().unwrap().app.picker.as_ref().and_then(|p| p.host);
+            let cur = self
+                .st
+                .lock()
+                .unwrap()
+                .app
+                .picker
+                .as_ref()
+                .and_then(|p| p.host);
             let same = cur.is_some_and(|c| self.st.lock().unwrap().app.host_name(c) == h);
-            return self.apply(Intent::PickerHost { host: (!same).then(|| h.to_string()) });
+            return self.apply(Intent::PickerHost {
+                host: (!same).then(|| h.to_string()),
+            });
         }
-        if let Some(n) = id.strip_prefix("picker.item:").and_then(|n| n.parse::<i64>().ok()) {
-            let cur = self.st.lock().unwrap().app.picker.as_ref().map(|p| p.selected as i64).unwrap_or(0);
-            self.apply(Intent::PickerMove { delta: (n - cur) as i32 });
+        if let Some(n) = id
+            .strip_prefix("picker.item:")
+            .and_then(|n| n.parse::<i64>().ok())
+        {
+            let cur = self
+                .st
+                .lock()
+                .unwrap()
+                .app
+                .picker
+                .as_ref()
+                .map(|p| p.selected as i64)
+                .unwrap_or(0);
+            self.apply(Intent::PickerMove {
+                delta: (n - cur) as i32,
+            });
             return self.apply(Intent::PickerAccept);
         }
         if let Some(h) = id.strip_prefix("insp.diff.hunk:") {
             // N3: clicking a hunk opens it in nvim on the diff's host; R2 N4: a single click
             // leaves the keyboard on the diff (s/u/d act on it), a double click goes to nvim
             self.st.lock().unwrap().app.nvim_keep_focus = count < 2;
-            return diff(diff_cmds(Some(format!("hunk:{h}")), vec![C::NvimOpen(Some(GitUnit::Hunk))]));
+            return diff(diff_cmds(
+                Some(format!("hunk:{h}")),
+                vec![C::NvimOpen(Some(GitUnit::Hunk))],
+            ));
         }
         if let Some(p) = id.strip_prefix("insp.diff.file:") {
-            let then = if count >= 2 { vec![C::NvimOpen(Some(GitUnit::File))] } else { vec![] };
+            let then = if count >= 2 {
+                vec![C::NvimOpen(Some(GitUnit::File))]
+            } else {
+                vec![]
+            };
             return diff(diff_cmds(Some(format!("file:{p}")), then));
         }
         for (pre, unit, g) in [
             ("insp.diff.stage:", "hunk", GitCmd::Stage(GitUnit::Hunk)),
             ("insp.diff.unstage:", "hunk", GitCmd::Unstage(GitUnit::Hunk)),
             ("insp.diff.discard:", "hunk", GitCmd::Discard(GitUnit::Hunk)),
-            ("insp.diff.file_stage:", "file", GitCmd::Stage(GitUnit::File)),
-            ("insp.diff.file_unstage:", "file", GitCmd::Unstage(GitUnit::File)),
-            ("insp.diff.file_discard:", "file", GitCmd::Discard(GitUnit::File)),
+            (
+                "insp.diff.file_stage:",
+                "file",
+                GitCmd::Stage(GitUnit::File),
+            ),
+            (
+                "insp.diff.file_unstage:",
+                "file",
+                GitCmd::Unstage(GitUnit::File),
+            ),
+            (
+                "insp.diff.file_discard:",
+                "file",
+                GitCmd::Discard(GitUnit::File),
+            ),
         ] {
             if let Some(x) = id.strip_prefix(pre) {
                 return diff(diff_cmds(Some(format!("{unit}:{x}")), vec![C::Git(g)]));
@@ -1466,7 +1937,14 @@ impl Inner {
         }
         // S→R6: the invalid-view card's text actions
         if id == "plugin.reload" || id == "plugin.open_manifest" {
-            let res = self.st.lock().unwrap().app.workspace().and_then(|w| w.inspector.tabs.get(w.inspector.active)).map(|t| t.resource.clone());
+            let res = self
+                .st
+                .lock()
+                .unwrap()
+                .app
+                .workspace()
+                .and_then(|w| w.inspector.tabs.get(w.inspector.active))
+                .map(|t| t.resource.clone());
             let Some(res) = res else { return };
             if id == "plugin.reload" {
                 crate::services::open_resource(self, res.host_id, res.kind, res.uri);
@@ -1479,7 +1957,10 @@ impl Inner {
         }
         if let Some(n) = id.strip_prefix("plugin.act:") {
             if let Ok(action) = n.parse() {
-                self.apply(Intent::PluginAction { action, values: None });
+                self.apply(Intent::PluginAction {
+                    action,
+                    values: None,
+                });
             }
             return;
         }
@@ -1487,22 +1968,35 @@ impl Inner {
             let act = {
                 let s = self.st.lock().unwrap();
                 s.app.active_plugin_view().and_then(|(_, m)| match &m.body {
-                    mmux_model::pluginview::PluginBody::Tree { rows } | mmux_model::pluginview::PluginBody::List { rows } => {
-                        rows.iter().find(|r| r.id == id).and_then(|r| r.action.clone())
-                    }
-                    mmux_model::pluginview::PluginBody::Table { rows, .. } => rows.iter().find(|r| r.id == id).and_then(|r| r.action.clone()),
+                    mmux_model::pluginview::PluginBody::Tree { rows }
+                    | mmux_model::pluginview::PluginBody::List { rows } => rows
+                        .iter()
+                        .find(|r| r.id == id)
+                        .and_then(|r| r.action.clone()),
+                    mmux_model::pluginview::PluginBody::Table { rows, .. } => rows
+                        .iter()
+                        .find(|r| r.id == id)
+                        .and_then(|r| r.action.clone()),
                     _ => None,
                 })
             };
-            if let Some(a) = act.and_then(|a| a.strip_prefix("plugin.act:").and_then(|n| n.parse().ok())) {
-                self.apply(Intent::PluginAction { action: a, values: None });
+            if let Some(a) =
+                act.and_then(|a| a.strip_prefix("plugin.act:").and_then(|n| n.parse().ok()))
+            {
+                self.apply(Intent::PluginAction {
+                    action: a,
+                    values: None,
+                });
             }
             return;
         }
         if let Some(name) = id.strip_prefix("sidebar.host:") {
             let off = {
                 let s = self.st.lock().unwrap();
-                s.app.host_by_name(name).and_then(|h| s.app.hosts.get(&h)).is_some_and(|h| matches!(h.state, ConnState::Disconnected | ConnState::Failed))
+                s.app
+                    .host_by_name(name)
+                    .and_then(|h| s.app.hosts.get(&h))
+                    .is_some_and(|h| matches!(h.state, ConnState::Disconnected | ConnState::Failed))
             };
             if off {
                 if let Err(e) = crate::hosts::reconnect(self, name) {
@@ -1512,18 +2006,33 @@ impl Inner {
             return;
         }
         if let Some(n) = id.strip_prefix("sidebar.ws:") {
-            self.apply(Intent::Command { text: format!("workspace {n}") });
+            self.apply(Intent::Command {
+                text: format!("workspace {n}"),
+            });
         } else if let Some(n) = id.strip_prefix("tab:") {
-            self.apply(Intent::Command { text: format!("tab {n}") });
+            self.apply(Intent::Command {
+                text: format!("tab {n}"),
+            });
         } else if id.starts_with("insp.tab:") {
-            let idx = self.st.lock().unwrap().app.view().inspector.tabs.iter().position(|t| t.id == id);
+            let idx = self
+                .st
+                .lock()
+                .unwrap()
+                .app
+                .view()
+                .inspector
+                .tabs
+                .iter()
+                .position(|t| t.id == id);
             if let Some(index) = idx {
                 self.apply(Intent::InspectorSelect { index });
             }
         } else if let Some(n) = id.strip_prefix("palette.item:") {
             if let Ok(n) = n.parse::<i64>() {
                 let cur = self.st.lock().unwrap().app.palette.selected as i64;
-                self.apply(Intent::PaletteMove { delta: (n - cur) as i32 });
+                self.apply(Intent::PaletteMove {
+                    delta: (n - cur) as i32,
+                });
                 self.apply(Intent::PaletteAccept);
             }
         } else if let Some(n) = id.strip_prefix("toast:") {
@@ -1533,7 +2042,9 @@ impl Inner {
         } else if let Some(name) = id.strip_prefix("sidebar.session:") {
             let p = {
                 let s = self.st.lock().unwrap();
-                s.app.all_panes().into_iter().find(|p| s.app.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name))
+                s.app.all_panes().into_iter().find(|p| {
+                    s.app.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name)
+                })
             };
             if let Some(pane) = p {
                 self.apply(Intent::Focus { pane });
@@ -1543,15 +2054,31 @@ impl Inner {
                 let target = {
                     let s = self.st.lock().unwrap();
                     let cur = s.app.ws_index();
-                    let mut c: Vec<_> = s.app.sessions.iter().filter(|x| x.name == name).cloned().collect();
+                    let mut c: Vec<_> = s
+                        .app
+                        .sessions
+                        .iter()
+                        .filter(|x| x.name == name)
+                        .cloned()
+                        .collect();
                     c.sort_by_key(|x| s.app.session_workspace(x).as_deref() != Some(cur.as_str()));
-                    c.into_iter().next().map(|x| (x.host_id, s.app.session_workspace(&x), s.app.host_off(x.host_id)))
+                    c.into_iter().next().map(|x| {
+                        (
+                            x.host_id,
+                            s.app.session_workspace(&x),
+                            s.app.host_off(x.host_id),
+                        )
+                    })
                 };
                 match target {
-                    Some((_, _, true)) => self.toast(format!("{name}: its machine isn't connected"), "warn"),
+                    Some((_, _, true)) => {
+                        self.toast(format!("{name}: its machine isn't connected"), "warn")
+                    }
                     Some((host, ws, false)) => {
                         if let Some(ws) = ws {
-                            self.apply(Intent::Command { text: format!("workspace {ws}") });
+                            self.apply(Intent::Command {
+                                text: format!("workspace {ws}"),
+                            });
                         }
                         crate::services::session_attach(self, host, name.to_string());
                     }
@@ -1562,15 +2089,21 @@ impl Inner {
             // V6: the exited / dead pane's "⏎ restart"
             if let Some(pane) = self.resolve_pane(r) {
                 self.apply(Intent::Focus { pane });
-                self.apply(Intent::Command { text: "pane respawn".into() });
+                self.apply(Intent::Command {
+                    text: "pane respawn".into(),
+                });
             }
         } else if let Some(r) = id.strip_prefix("pane.close:") {
             if let Some(pane) = self.resolve_pane(r) {
                 self.apply(Intent::Focus { pane });
-                self.apply(Intent::Command { text: "pane close".into() });
+                self.apply(Intent::Command {
+                    text: "pane close".into(),
+                });
             }
         } else if id == "palette.input" {
-            self.apply(Intent::FocusArea { area: mmux_model::store::FocusArea::Palette });
+            self.apply(Intent::FocusArea {
+                area: mmux_model::store::FocusArea::Palette,
+            });
         }
     }
 
@@ -1586,7 +2119,10 @@ impl Inner {
             .map(|(p, i)| {
                 let mut v = serde_json::to_value(i).unwrap_or_default();
                 if let Value::Object(o) = &mut v {
-                    o.insert("ref".into(), json!(format!("{}/{}", app.host_name(p.host_id), p.pane_id)));
+                    o.insert(
+                        "ref".into(),
+                        json!(format!("{}/{}", app.host_name(p.host_id), p.pane_id)),
+                    );
                     o.insert("host".into(), json!(app.host_name(p.host_id)));
                 }
                 v
@@ -1627,8 +2163,14 @@ impl Inner {
                 let mut cur = &v;
                 for seg in p.split('.') {
                     cur = match cur {
-                        Value::Object(o) => o.get(seg).ok_or_else(|| format!("no `{seg}` in path {p}"))?,
-                        Value::Array(a) => seg.parse::<usize>().ok().and_then(|i| a.get(i)).ok_or_else(|| format!("bad index `{seg}` in path {p}"))?,
+                        Value::Object(o) => o
+                            .get(seg)
+                            .ok_or_else(|| format!("no `{seg}` in path {p}"))?,
+                        Value::Array(a) => seg
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| a.get(i))
+                            .ok_or_else(|| format!("bad index `{seg}` in path {p}"))?,
                         _ => return Err(format!("path {p}: `{seg}` is not a container")),
                     };
                 }
@@ -1638,7 +2180,12 @@ impl Inner {
     }
 
     pub fn idle(&self) -> bool {
-        let quiet = self.panes.lock().unwrap().values().all(|p| p.last_output.lock().unwrap().elapsed() > Duration::from_millis(300));
+        let quiet = self
+            .panes
+            .lock()
+            .unwrap()
+            .values()
+            .all(|p| p.last_output.lock().unwrap().elapsed() > Duration::from_millis(300));
         quiet && self.ui_pending.lock().unwrap().is_empty()
     }
 
@@ -1665,7 +2212,12 @@ impl Inner {
 }
 
 fn grow(r: RectF, d: f64) -> RectF {
-    RectF { x: r.x - d, y: r.y - d, w: r.w + 2.0 * d, h: r.h + 2.0 * d }
+    RectF {
+        x: r.x - d,
+        y: r.y - d,
+        w: r.w + 2.0 * d,
+        h: r.h + 2.0 * d,
+    }
 }
 
 /// What only the I/O layer knows for `wait --for`: pane text, idle, element(), state.
@@ -1689,7 +2241,9 @@ impl Context for IoCtx<'_> {
                 // resolve_pane locks st: we're called with st locked → use the lock-free variant
                 text_of(r.and_then(|r| resolve_unlocked(self.i, &r)))
             }
-            ("pane", None, ["text"]) | ("focus", None, ["pane", "text"]) => text_of(*self.i.last_focus.lock().unwrap()),
+            ("pane", None, ["text"]) | ("focus", None, ["pane", "text"]) => {
+                text_of(*self.i.last_focus.lock().unwrap())
+            }
             _ => EVal::Null,
         }
     }
@@ -1701,12 +2255,24 @@ fn resolve_unlocked(i: &Inner, r: &str) -> Option<PaneRef> {
     let (h, p) = r.split_once(['/', ':'])?;
     let p = p.to_ascii_uppercase();
     let hid = h.parse::<HostId>().ok().unwrap_or_else(|| host_id_for(h));
-    let hits: Vec<PaneRef> = i.panes.lock().unwrap().keys().copied().filter(|x| x.host_id == hid && x.pane_id.to_string().starts_with(&p)).collect();
+    let hits: Vec<PaneRef> = i
+        .panes
+        .lock()
+        .unwrap()
+        .keys()
+        .copied()
+        .filter(|x| x.host_id == hid && x.pane_id.to_string().starts_with(&p))
+        .collect();
     (hits.len() == 1).then(|| hits[0])
 }
 
 /// One pane's I/O: daemon output → emulator, ops → daemon.
-async fn pane_task(w: Weak<Inner>, h: Arc<PaneHandle>, mut ap: AttachedPane, mut rx: mpsc::UnboundedReceiver<PaneOp>) {
+async fn pane_task(
+    w: Weak<Inner>,
+    h: Arc<PaneHandle>,
+    mut ap: AttachedPane,
+    mut rx: mpsc::UnboundedReceiver<PaneOp>,
+) {
     loop {
         tokio::select! {
             o = ap.recv() => {
@@ -1770,8 +2336,21 @@ async fn pane_task(w: Weak<Inner>, h: Arc<PaneHandle>, mut ap: AttachedPane, mut
 }
 
 /// Session info helper for hosts/fixtures.
-pub fn session_info(host_id: HostId, id: SessionId, name: &str, branch: Option<String>, status: mmux_model::view::Status) -> SessionInfo {
-    SessionInfo { host_id, id, name: name.into(), branch, status, ..Default::default() }
+pub fn session_info(
+    host_id: HostId,
+    id: SessionId,
+    name: &str,
+    branch: Option<String>,
+    status: mmux_model::view::Status,
+) -> SessionInfo {
+    SessionInfo {
+        host_id,
+        id,
+        name: name.into(),
+        branch,
+        status,
+        ..Default::default()
+    }
 }
 
 pub fn conn_state(c: &mmux_core::conn::ConnState) -> ConnState {

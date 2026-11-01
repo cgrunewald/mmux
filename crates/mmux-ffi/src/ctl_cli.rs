@@ -50,7 +50,11 @@ fn parse(cmd: &str, rest: &[String]) -> Result<Value, String> {
             pos.push(x.clone());
         }
     }
-    let num = |s: &str| -> Result<Value, String> { s.parse::<f64>().map(|f| json!(f)).map_err(|_| format!("not a number: {s}")) };
+    let num = |s: &str| -> Result<Value, String> {
+        s.parse::<f64>()
+            .map(|f| json!(f))
+            .map_err(|_| format!("not a number: {s}"))
+    };
     match cmd {
         "find" => {
             a.insert("query".into(), json!(pos.join(" ")));
@@ -71,30 +75,34 @@ fn parse(cmd: &str, rest: &[String]) -> Result<Value, String> {
             a.insert("text".into(), json!(pos.join(" ")));
         }
         "send-keys" => {
-            a.insert("pane".into(), json!(pos.first().ok_or("send-keys <pane> <keys>")?));
+            a.insert(
+                "pane".into(),
+                json!(pos.first().ok_or("send-keys <pane> <keys>")?),
+            );
             a.insert("keys".into(), json!(pos[1..].join(" ")));
         }
-        "click" | "hover" | "move"
-            if pos.len() >= 2 => {
-                a.insert("x".into(), num(&pos[0])?);
-                a.insert("y".into(), num(&pos[1])?);
+        "click" | "hover" | "move" if pos.len() >= 2 => {
+            a.insert("x".into(), num(&pos[0])?);
+            a.insert("y".into(), num(&pos[1])?);
+        }
+        "drag" if pos.len() >= 4 => {
+            for (k, v) in ["x", "y", "to_x", "to_y"].iter().zip(&pos) {
+                a.insert((*k).into(), num(v)?);
             }
-        "drag"
-            if pos.len() >= 4 => {
-                for (k, v) in ["x", "y", "to_x", "to_y"].iter().zip(&pos) {
-                    a.insert((*k).into(), num(v)?);
-                }
+        }
+        "scroll" if pos.len() >= 4 => {
+            for (k, v) in ["x", "y", "dx", "dy"].iter().zip(&pos) {
+                a.insert((*k).into(), num(v)?);
             }
-        "scroll"
-            if pos.len() >= 4 => {
-                for (k, v) in ["x", "y", "dx", "dy"].iter().zip(&pos) {
-                    a.insert((*k).into(), num(v)?);
-                }
-            }
+        }
         "shot" => {
             let out = pos.first().ok_or("shot <out.png>")?;
             let p = std::path::Path::new(out);
-            let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map_err(|e| e.to_string())?.join(p) };
+            let abs = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                std::env::current_dir().map_err(|e| e.to_string())?.join(p)
+            };
             a.insert("out".into(), json!(abs.display().to_string()));
             if let Some(v) = a.get("scale").cloned() {
                 a.insert("scale".into(), num(v.as_str().unwrap_or("2"))?);
@@ -102,17 +110,28 @@ fn parse(cmd: &str, rest: &[String]) -> Result<Value, String> {
         }
         "wait" => {
             if let Some(t) = a.remove("timeout") {
-                a.insert("timeout_ms".into(), json!(dur_ms(t.as_str().unwrap_or("10s")).ok_or("bad --timeout")?));
+                a.insert(
+                    "timeout_ms".into(),
+                    json!(dur_ms(t.as_str().unwrap_or("10s")).ok_or("bad --timeout")?),
+                );
             }
         }
         "wait-message" => {
             if let Some(t) = a.remove("timeout") {
-                a.insert("timeout_ms".into(), json!(dur_ms(t.as_str().unwrap_or("0")).ok_or("bad --timeout")?));
+                a.insert(
+                    "timeout_ms".into(),
+                    json!(dur_ms(t.as_str().unwrap_or("0")).ok_or("bad --timeout")?),
+                );
             }
         }
         "events" => {
             if let Some(t) = a.remove("topics") {
-                let v: Vec<&str> = t.as_str().unwrap_or("").split(',').filter(|s| !s.is_empty()).collect();
+                let v: Vec<&str> = t
+                    .as_str()
+                    .unwrap_or("")
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 a.insert("topics".into(), json!(v));
             }
         }
@@ -120,7 +139,10 @@ fn parse(cmd: &str, rest: &[String]) -> Result<Value, String> {
     }
     if let Some(w) = a.get("window").cloned() {
         if let Some(s) = w.as_str() {
-            a.insert("window".into(), json!(s.parse::<u64>().map_err(|_| "bad --window")?));
+            a.insert(
+                "window".into(),
+                json!(s.parse::<u64>().map_err(|_| "bad --window")?),
+            );
         }
     }
     for k in ["dx", "dy"] {
@@ -155,14 +177,19 @@ pub fn run(args: Vec<String>) {
             _ => break,
         }
     }
-    let Some(cmd) = args.first().cloned() else { usage() };
+    let Some(cmd) = args.first().cloned() else {
+        usage()
+    };
     if cmd == "help" || cmd == "--help" || cmd == "-h" {
         usage();
     }
     let mut c = match Client::connect(&socket) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("mmux-ctl: can't connect to {}: {e} (is the app running?)", socket.display());
+            eprintln!(
+                "mmux-ctl: can't connect to {}: {e} (is the app running?)",
+                socket.display()
+            );
             std::process::exit(1)
         }
     };
@@ -195,7 +222,9 @@ pub fn run(args: Vec<String>) {
         }
     };
     if cmd == "events" && a.get("follow").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let topics: Option<Vec<String>> = a.get("topics").and_then(|t| serde_json::from_value(t.clone()).ok());
+        let topics: Option<Vec<String>> = a
+            .get("topics")
+            .and_then(|t| serde_json::from_value(t.clone()).ok());
         let r = c.follow(topics, |e| {
             println!("{e}");
             true
@@ -225,7 +254,11 @@ fn print_reply(r: std::io::Result<Value>) {
                 println!("{}", v.get("result").cloned().unwrap_or(Value::Null));
                 return;
             }
-            Ok(v) => v.get("error").and_then(|e| e.as_str()).unwrap_or("unknown").to_string(),
+            Ok(v) => v
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
             Err(e) => format!("mmux-ctl: {e}"),
         };
         println!("{}", json!({"ok": false, "error": err}));
@@ -238,7 +271,10 @@ fn print_reply(r: std::io::Result<Value>) {
             println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
         }
         Ok(v) => {
-            eprintln!("error: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("unknown"));
+            eprintln!(
+                "error: {}",
+                v.get("error").and_then(|e| e.as_str()).unwrap_or("unknown")
+            );
             std::process::exit(1)
         }
         Err(e) => {
