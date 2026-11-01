@@ -4,6 +4,8 @@
 <dict>
   <key>CFBundleExecutable</key><string>mmux</string>
   <key>CFBundleIdentifier</key><string>dev.mmux.app</string>
+  <key>CFBundleIconFile</key><string>mmux</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>CFBundleName</key><string>mmux</string>
   <key>CFBundleDisplayName</key><string>mmux</string>
   <key>CFBundlePackageType</key><string>APPL</string>

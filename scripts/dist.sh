@@ -68,6 +68,13 @@ if [ -f "$DIST/aarch64-apple-darwin/mmuxd" ] && [ -f "$DIST/x86_64-apple-darwin/
     && built+=(universal-apple-darwin) \
     && echo "dist: universal-apple-darwin $(stat -f %z "$DIST/universal-apple-darwin/mmuxd") bytes ($(lipo -archs "$DIST/universal-apple-darwin/mmuxd"))" >&2
 fi
+# Release builds: sign the darwin daemons (Developer ID, hardened runtime) BEFORE hashing, so the hashes
+# compiled into the app match the signed bytes shipped in the bundle.
+if [ -n "${MMUX_SIGN_ID:-}" ]; then
+  for f in "$DIST"/*-apple-darwin/mmuxd; do
+    codesign --force --options runtime --timestamp --sign "$MMUX_SIGN_ID" "$f" && echo "dist: signed $f" >&2
+  done
+fi
 ( cd "$DIST" && for f in */mmuxd; do shasum -a 256 "$f"; done > SHA256SUMS ) 2>/dev/null
 echo "dist: staged in $DIST: ${built[*]:-nothing}" >&2
 [ -f "$DIST/SHA256SUMS" ] && cat "$DIST/SHA256SUMS" >&2

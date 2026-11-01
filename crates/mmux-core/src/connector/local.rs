@@ -45,6 +45,10 @@ impl LocalConnector {
         if let Some(p) = std::env::var_os("MMUX_MMUXD") {
             return PathBuf::from(p);
         }
+        // the app bundle ships a universal mmuxd matching this build (Contents/Resources/dist/<triple>/mmuxd)
+        if let Some(b) = crate::bootstrap::bundle_resource("dist/universal-apple-darwin/mmuxd").filter(|b| b.exists()) {
+            return b;
+        }
         let home = config::home().join(".local/bin/mmuxd");
         if home.exists() {
             return home;
