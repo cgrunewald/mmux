@@ -52,7 +52,7 @@ impl SshConnector {
 
     fn command(&self, remote_cmdline: &str) -> tokio::process::Command {
         let argv = self.argv(remote_cmdline);
-        let mut c = tokio::process::Command::new(&argv[0]);
+        let mut c = tokio::process::Command::new(process::program(&argv[0]));
         c.args(&argv[1..]);
         process::prepare_cmd(&mut c);
         c

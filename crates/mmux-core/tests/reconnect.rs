@@ -305,3 +305,32 @@ async fn input_and_detach() {
         other => panic!("{other:?}"),
     }
 }
+
+/// R-AUTOCONNECT: Retry-class failures after a drop have no attempt cap — the
+/// supervisor keeps going at the backoff cap until the host is back.
+#[tokio::test]
+async fn retry_class_reconnect_has_no_attempt_cap() {
+    let d = FakeDaemon::default();
+    let conn = Arc::new(FakeConnector::new(d.clone()));
+    let (_s, u) = ui();
+    let o = ConnectOpts { backoff: Backoff::new(Duration::from_millis(1), Duration::from_millis(2)).exact(), ..opts() };
+    assert_eq!(o.reconnect_deadline, None, "default: retry forever");
+    let hc = HostConn::connect("fake", conn.clone(), u, o).await.unwrap();
+    // far more failures than initial_attempts / max_reauth
+    for _ in 0..150 {
+        conn.fail_with(Failure::exit("stream", 255, "ssh: connect to host atlas port 22: Connection refused"));
+    }
+    let mut st = hc.state();
+    d.drop_connections();
+    let t = std::time::Instant::now();
+    loop {
+        if matches!(&*st.borrow_and_update(), ConnState::Connected(_)) && hc.stats().retries >= 150 {
+            break;
+        }
+        assert!(!matches!(&*st.borrow(), ConnState::Failed(_)), "gave up: {:?}", hc.stats());
+        assert!(t.elapsed() < Duration::from_secs(20), "stuck: {:?}", hc.stats());
+        let _ = tokio::time::timeout(Duration::from_millis(200), st.changed()).await;
+    }
+    assert_eq!(hc.stats().retries, 150);
+    assert_eq!(hc.stats().connects, 2);
+}

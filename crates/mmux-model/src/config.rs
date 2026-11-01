@@ -189,6 +189,10 @@ pub struct HostConfig {
     pub default_session: Option<String>,
     pub env: BTreeMap<String, String>,
     pub shell: Option<String>,
+    /// R-AUTOCONNECT: `auto_connect = false` → not connected at launch, not retried
+    /// on its own (the sidebar row says "click to connect"). None = `[ui] auto_connect`.
+    #[serde(default)]
+    pub auto_connect: Option<bool>,
     /// Whole table, for the connection layer (connectors etc).
     pub raw: serde_json::Value,
 }
@@ -224,6 +228,44 @@ pub struct UiConfig {
     pub focus_follows_mouse: bool,
     pub inspector_visible: bool,
     pub sidebar_visible: bool,
+    /// R-AUTOCONNECT: connect configured hosts at launch and retry failed ones on
+    /// their own (wake, network change, slow timer). `[hosts.X] auto_connect` overrides.
+    #[serde(default = "yes")]
+    pub auto_connect: bool,
+    /// First automatic retry after a host failed, seconds (doubles per attempt).
+    #[serde(default = "auto_retry_default")]
+    pub auto_connect_retry: u64,
+    /// Cap on the automatic retry interval, seconds.
+    #[serde(default = "auto_max_default")]
+    pub auto_connect_max: u64,
+}
+
+fn yes() -> bool { true }
+fn auto_retry_default() -> u64 { 60 }
+fn auto_max_default() -> u64 { 15 * 60 }
+
+/// `"90"`, `"30s"`, `"1m"`, `"15m"`, `"1h"`, `"1m30s"` → seconds.
+fn parse_secs(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if let Ok(n) = s.parse::<u64>() {
+        return Some(n);
+    }
+    let (mut total, mut num) = (0u64, String::new());
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let n: u64 = num.parse().ok()?;
+        num.clear();
+        total += n * match c {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+    }
+    num.is_empty().then_some(total)
 }
 
 impl Default for UiConfig {
@@ -235,6 +277,9 @@ impl Default for UiConfig {
             focus_follows_mouse: false,
             inspector_visible: true,
             sidebar_visible: true,
+            auto_connect: true,
+            auto_connect_retry: auto_retry_default(),
+            auto_connect_max: auto_max_default(),
         }
     }
 }
@@ -875,6 +920,7 @@ fn parse_host(cx: &mut Cx, name: &str, t: &dyn TableLike, whole: &Item) -> HostC
             "ssh" | "ssh_target" => h.ssh = get_str(cx, it, &ks, "ssh").map(|s| s.value),
             "default_session" => h.default_session = get_str(cx, it, &ks, "default_session").map(|s| s.value),
             "shell" => h.shell = get_str(cx, it, &ks, "shell").map(|s| s.value),
+            "auto_connect" => h.auto_connect = get_bool(cx, it, &ks, &format!("hosts.{name}.auto_connect")),
             "env" => {
                 if let Some(et) = as_table(cx, it, &ks, "env") {
                     for (ek, eks, eit) in entries(et) {
@@ -939,6 +985,22 @@ fn parse_ui(cx: &mut Cx, t: &dyn TableLike, c: &mut Config) {
             "sidebar_visible" => {
                 if let Some(b) = get_bool(cx, it, &ks, "ui.sidebar_visible") {
                     c.ui.sidebar_visible = b
+                }
+            }
+            "auto_connect" => {
+                if let Some(b) = get_bool(cx, it, &ks, "ui.auto_connect") {
+                    c.ui.auto_connect = b
+                }
+            }
+            "auto_connect_retry" | "auto_connect_max" => {
+                let v = match it.as_integer() {
+                    Some(i) if i > 0 => Some(i as u64),
+                    _ => it.as_str().and_then(parse_secs).filter(|n| *n > 0),
+                };
+                match v {
+                    Some(n) if k == "auto_connect_retry" => c.ui.auto_connect_retry = n,
+                    Some(n) => c.ui.auto_connect_max = n,
+                    None => cx.err(item_span(it, &ks), format!("ui.{k} must be a duration like \"1m\", \"30s\" or seconds")),
                 }
             }
             _ => cx.warn(ks, format!("unknown key `ui.{k}`")),

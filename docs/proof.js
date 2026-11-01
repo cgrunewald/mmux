@@ -88,4 +88,5 @@ window.MMUX_PROOF = {
   "R-PORTFWD": { status: "done", note: "Remote localhost:N in a tab via loopback listener + PORTFWD over the host connection; HTTP + websocket; survives reconnect.", proof: [{label: "R-PORTFWD.txt", href: "proof/R-PORTFWD.txt"}] },
   "R-OPEN": { status: "done", note: "`mmux open <file|url>` in a remote pane, OSC request, ⌘-click (ffi tests), live reload on change.", proof: [{label: "R-OPEN.txt", href: "proof/R-OPEN.txt"}] },
   "R-SINGLE": { status: "done", note: "One `mmux` binary (CLI, daemon, ctl, open) + mmuxd link in ~/.local/bin; install.sh, app menu, bootstrap; 9.5–13.0 MB per triple; matrix 16/16.", proof: [{label: "R-SINGLE.txt", href: "proof/R-SINGLE.txt"}] },
+  "R-AUTOCONNECT": { status: "done", note: "Login env captured at launch (≤3 s, off main thread) reaches ssh/command/script/local bridge; failed hosts retry 1→15 min + on wake/network, quiet, 'retrying in 4m'; auto_connect config; docker + VM (LaunchServices launch).", proof: [{label: "R-AUTOCONNECT.txt", href: "proof/R-AUTOCONNECT.txt"}] },
 };

@@ -11,6 +11,7 @@
 //! - [`scheme`]: `mmux://` (I3 app side).
 //! - [`capi`]: `extern "C"` functions (the ABI); [`types`]: records crossing it.
 
+pub mod autoconnect;
 pub mod capi;
 pub mod config_watch;
 pub mod core;

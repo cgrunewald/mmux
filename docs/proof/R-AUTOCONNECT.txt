@@ -1,0 +1,97 @@
+R-AUTOCONNECT: login environment for connectors + automatic reconnect of failed hosts      run 2026-12-01 MST
+==========================================================================================================
+Ask: "make sure we have auto connect re-enabled for ssh to remote machines".
+Spec: docs/design.html §7 "Login environment and auto-connect (R-AUTOCONNECT)", §13 [ui] keys.
+Code:
+  crates/mmux-core/src/connector/process.rs   read_login_env / capture_login_env (timeout 3 s, own process group,
+                                              rc noise skipped), apply_login_env (overlay; command's own vars win),
+                                              program() (bare names on the login PATH)
+  crates/mmux-core/src/conn/autoretry.rs      AutoRetry: pure scheduler (fake-clock tests), retry_label
+  crates/mmux-ffi/src/autoconnect.rs          capture at Live startup (spawn_blocking) → start_live; eligibility,
+                                              quiet automatic attempts, `system wake|network` nudge, row notes
+  crates/mmux-ffi/src/hosts.rs                AppUi.auto (no sheet/prompt/browser), auto_connect=false hosts
+  crates/mmux-model                           [ui] auto_connect/_retry/_max, [hosts.X] auto_connect,
+                                              Intent::HostRetry → row label, `system wake|network` → Effect::SystemEvent
+  app/Sources/mmux/SystemWatch.swift          NSWorkspace didWake + NWPathMonitor → `system wake|network` (view-only)
+
+Bug fixed: capture_login_env() was never called, so a Finder/Dock-launched app ran ssh, command/script
+connectors and the local bridge with launchd's bare env. It also replaced (env_clear) vars a connector set
+before prepare_cmd (script connector MMUX_CMD); now an overlay that keeps them.
+
+Verified: Retry-class reconnect has no attempt cap (reconnect_deadline None; Backoff caps the delay only):
+  reconnect::retry_class_reconnect_has_no_attempt_cap: 150 Retry failures in a row → reconnects, retries=150.
+
+Unit / integration tests
+  cargo test -p mmux-core --lib autoretry                 6 passed  (cadence 1,2,4,8,15,15,15 min; reset on success;
+                                                           wake/network retry now, never twice within min_gap;
+                                                           sheet-waiting host skipped; coarse labels)
+  cargo test -p mmux-core --test login_env                1 passed  (capture through a fake login shell with rc noise and
+                                                           multi-line values; slow shell times out in <3 s; broken shell
+                                                           errors; env reaches ssh ($MMUX_SSH found on login PATH),
+                                                           command, script, local `mmuxd bridge` fallback, interactive steps)
+  cargo test -p mmux-core --test reconnect                9 passed
+  cargo test -p mmux-model --test autoconnect             3 passed  (config keys + errors, row notes, `system` command)
+  cargo test -p mmux-ffi --test autoconnect               1 passed  (live core, no docker: Fatal host retried at 1 s/2 s with
+                                                           no connect-sheet steps; auto_connect=false host "click to connect",
+                                                           0 attempts; interactive-before host never retried; hot-reloaded
+                                                           cadence → "retrying in 1m"; `system wake` retries within 0.9 s;
+                                                           click on the manual host connects by hand)
+  cargo test --workspace                                  706 passed, 0 failed
+
+Docker e2e (e2e/matrix/run.sh i → crates/mmux-cli/tests/autoconnect.rs; live app core, real ssh to atlas;
+[ui] auto_connect_retry = "3s", auto_connect_max = "6s")
+running 2 tests
+mmux-e2e-atlas
+launch: atlas failed · row "retrying in 3s"
+row while down: "retrying in 3s"
+row after a failed retry: "retrying in 6s"
+mmux-e2e-atlas
+sshd back → connected 0.9s after healthy, row "connected"
+  event {"auto":false,"error":"probe: probe failed: ssh: connect to host 127.0.0.1 port 2201: Connection refused","host":"atlas","state":"failed","type":"host"}
+  event {"attempt":1,"host":"atlas","type":"autoconnect"}
+  event {"auto":true,"error":"probe: probe failed: ssh: connect to host 127.0.0.1 port 2201: Connection refused","host":"atlas","state":"failed","type":"host"}
+  event {"attempt":2,"host":"atlas","type":"autoconnect"}
+  event {"auto":true,"host":"atlas","state":"connected","type":"host"}
+mmux-e2e-atlas
+.launch: atlas failed: probe: probe failed: dev@127.0.0.1: Permission denied (publickey).
+row while denied: "retrying in 6s"
+restored + wake → connected in 0.3s, row "connected"
+  event {"auto":false,"error":"probe: probe failed: dev@127.0.0.1: Permission denied (publickey).","host":"atlas","state":"failed","type":"host"}
+  event {"attempt":1,"host":"atlas","type":"autoconnect"}
+  event {"auto":true,"error":"probe: probe failed: dev@127.0.0.1: Permission denied (publickey).","host":"atlas","state":"failed","type":"host"}
+  event {"attempt":2,"host":"atlas","type":"autoconnect"}
+  event {"auto":true,"host":"atlas","state":"connected","type":"host"}
+.
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.62s
+
+VM (MMUX_VM_E2E=atlas scripts/vm-run.sh scripts/vm-autoconnect-proof.sh): mmux.app launched with `open` (LaunchServices,
+launchd env). atlas is reachable only with an agent key (no IdentityFile) through a ProxyCommand that exists only on the
+login PATH; SSH_AUTH_SOCK and PATH are set only in the guest user's ~/.zprofile.
+login shell /bin/zsh, profile /Users/lume/.zprofile
+launchd env: SSH_AUTH_SOCK= PATH=
+login env:  SSH_AUTH_SOCK=/Users/lume/.mmux-e2e/agent.sock
+/Users/lume/.mmux-e2e/loginbin/mmux-e2e-proxy
+PASS control: without the login env atlas fails ("error":"probe: probe failed: zsh:1: command not found: mmux-e2e-proxy")
+PASS launched via LaunchServices: atlas connected without a click (0s)
+  {"ms":25,"ok":true,"shell":"/bin/zsh","type":"login_env","vars":19}
+PASS login env captured: {"ms":25,"ok":true,"shell":"/bin/zsh","type":"login_env","vars":19}
+PASS ssh ran the ProxyCommand found only on the login PATH (2 ssh processes)
+  event {"auto":false,"host":"atlas","state":"connected","type":"host"}
+PASS empty agent: atlas failed at launch
+  row: "retrying in 20s"
+PASS host row shows "retrying in 20s"
+PASS key added + system wake → atlas connected (0s, row "connected")
+  event {"auto":false,"error":"probe: probe failed: dev@127.0.0.1: Permission denied (publickey).","host":"atlas","state":"failed","type":"host"}
+  event {"hosts":1,"nudge":"wake","type":"autoconnect"}
+  event {"attempt":1,"host":"atlas","type":"autoconnect"}
+  event {"auto":true,"host":"atlas","state":"connected","type":"host"}
+  app: mmux: ctl /tmp/acx.Bg2o/c.sock
+  app: mmux: ctl /tmp/acx.Bg2o/c.sock
+  app: mmux: ctl /tmp/acx.Bg2o/c.sock
+connected-screen.png
+connected.png
+reconnected.png
+retrying.png
+vm-autoconnect-proof: 7 passed, 0 failed
+Screenshots: docs/img/autoconnect/connected.png (atlas connected at launch, no click), retrying.png (row
+"retrying in 20s" after an auth failure), reconnected.png (key added + system wake → connected).

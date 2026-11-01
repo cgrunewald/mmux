@@ -3,6 +3,7 @@
 //! steps into the store, attach restored panes.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -24,10 +25,31 @@ pub struct AppUi {
     pub host_id: HostId,
     pub name: String,
     pub steps: Mutex<Vec<ConnectStep>>,
+    /// R-AUTOCONNECT: an automatic attempt: no connect sheet, no prompts, no
+    /// browser. Anything that needs the user fails the attempt (`needed_user`).
+    /// Cleared once connected, so later reauths prompt as usual.
+    pub auto: AtomicBool,
+    pub needed_user: AtomicBool,
 }
 
 impl AppUi {
+    pub fn new(i: &Arc<Inner>, host_id: HostId, name: &str, auto: bool) -> AppUi {
+        AppUi { i: Arc::downgrade(i), host_id, name: name.into(), steps: Mutex::default(), auto: AtomicBool::new(auto), needed_user: AtomicBool::new(false) }
+    }
+
+    /// In an automatic attempt: note that the user was needed; true = don't ask.
+    fn quiet(&self) -> bool {
+        if self.auto.load(Ordering::SeqCst) {
+            self.needed_user.store(true, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+
     fn push(&self, prompt: Option<String>, secret: bool) {
+        if self.auto.load(Ordering::SeqCst) {
+            return; // quiet: progress of an automatic attempt shows only in the host row
+        }
         let Some(i) = self.i.upgrade() else { return };
         let steps = self.steps.lock().unwrap().clone();
         i.apply(Intent::ConnectProgress { host_id: self.host_id, steps: steps.clone(), prompt, secret, digits: None });
@@ -54,6 +76,9 @@ impl PromptUi for AppUi {
     }
 
     async fn prompt(&self, p: &UiPrompt) -> Option<String> {
+        if self.quiet() {
+            return None;
+        }
         let i = self.i.upgrade()?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         i.prompts.lock().unwrap().insert(self.host_id, tx);
@@ -63,18 +88,27 @@ impl PromptUi for AppUi {
     }
 
     async fn open_url(&self, url: &str) {
+        if self.quiet() {
+            return;
+        }
         if let Some(i) = self.i.upgrade() {
             i.send(Out::Url(url.to_string()));
         }
     }
 
     fn notify(&self, text: &str) {
+        if self.auto.load(Ordering::SeqCst) {
+            return;
+        }
         if let Some(i) = self.i.upgrade() {
             i.send(Out::Toast(json!({"id": 0, "text": text, "level": "info"}).to_string()));
         }
     }
 
     async fn run_interactive(&self, cmd: &str, env: &BTreeMap<String, String>) -> std::io::Result<i32> {
+        if self.quiet() {
+            return Err(std::io::Error::other("interactive step: waiting for the user (automatic retry skipped)"));
+        }
         // TODO(app): run in a temporary local pane (§7); for now without a terminal.
         mmux_core::connector::ui::NullUi.run_interactive(cmd, env).await
     }
@@ -114,15 +148,23 @@ pub fn start_live(i: &Arc<Inner>) {
         hosts.push((h.name.clone(), false, c));
     }
     for (name, local, c) in hosts {
+        let id = host_id_for(&name);
+        if !crate::autoconnect::auto_connect(i, &name, local) {
+            // R-AUTOCONNECT: `auto_connect = false` → shown, connected on click
+            i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Disconnected, latency_ms: None, local });
+            crate::autoconnect::on_state(i, &name, local, ConnState::Disconnected);
+            i.emit_event(json!({"type": "host", "host": name, "state": "disconnected", "auto_connect": false}));
+            continue;
+        }
         match c {
             Ok(c) => connect_host(i, name, local, c, ConnectOpts::default(), None, None),
             Err(e) => {
-                let id = host_id_for(&name);
                 i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Failed, latency_ms: None, local });
                 i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": e}));
             }
         }
     }
+    crate::autoconnect::start(i);
 }
 
 /// Connect one host in the background; on success register it and attach its panes.
@@ -131,9 +173,24 @@ pub fn connect_host(
     name: String,
     local: bool,
     connector: DynConnector,
+    opts: ConnectOpts,
+    latency_ms: Option<u32>,
+    fake: Option<mmux_core::conn::fake::FakeDaemon>,
+) {
+    connect_host_with(i, name, local, connector, opts, latency_ms, fake, false)
+}
+
+/// [`connect_host`]; `auto` = an automatic retry (quiet [`AppUi`], R-AUTOCONNECT).
+#[allow(clippy::too_many_arguments)]
+pub fn connect_host_with(
+    i: &Arc<Inner>,
+    name: String,
+    local: bool,
+    connector: DynConnector,
     mut opts: ConnectOpts,
     latency_ms: Option<u32>,
     fake: Option<mmux_core::conn::fake::FakeDaemon>,
+    auto: bool,
 ) {
     let id = host_id_for(&name);
     i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Connecting, latency_ms, local });
@@ -141,18 +198,24 @@ pub fn connect_host(
     if local || fake.is_some() {
         opts.bootstrap = None;
     }
-    let ui: Ui = Arc::new(AppUi { i: Arc::downgrade(i), host_id: id, name: name.clone(), steps: Mutex::default() });
+    let app_ui = Arc::new(AppUi::new(i, id, &name, auto));
+    let ui: Ui = app_ui.clone();
     let w = Arc::downgrade(i);
     i.spawn(async move {
         let r = HostConn::connect(&name, connector, ui, opts).await;
         let Some(i) = w.upgrade() else { return };
         match r {
             Ok(conn) => {
+                app_ui.auto.store(false, Ordering::SeqCst);
+                let live = fake.is_none();
                 let h = Arc::new(HostHandle { name: name.clone(), id, local, conn, session: tokio::sync::Mutex::new(None), fake });
                 i.hosts.lock().unwrap().insert(id, h.clone());
                 i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Connected, latency_ms, local });
                 i.apply(Intent::ConnectDone { host_id: id });
-                i.emit_event(json!({"type": "host", "host": name, "state": "connected"}));
+                i.emit_event(json!({"type": "host", "host": name, "state": "connected", "auto": auto}));
+                if live {
+                    crate::autoconnect::on_state(&i, &name, local, ConnState::Connected);
+                }
                 let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string()]).await;
                 watch_host(&i, h.clone(), latency_ms);
                 attach_restored(&i, &h).await;
@@ -160,7 +223,11 @@ pub fn connect_host(
             }
             Err(f) => {
                 i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Failed, latency_ms: None, local });
-                i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": f.to_string()}));
+                i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": f.to_string(), "auto": auto}));
+                if app_ui.needed_user.load(Ordering::SeqCst) {
+                    crate::autoconnect::needs_user(&i, &name);
+                }
+                crate::autoconnect::on_state(&i, &name, local, ConnState::Failed);
             }
         }
     });
@@ -175,8 +242,15 @@ fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
         while st.changed().await.is_ok() {
             let s = conn_state(&st.borrow().clone());
             let Some(i) = w.upgrade() else { return };
+            // a replaced connection (reconnect click / auto retry) no longer speaks for the host
+            if !i.host(&h2.id).is_some_and(|cur| Arc::ptr_eq(&cur, &h2)) {
+                return;
+            }
             i.apply(Intent::HostUpdate { host_id: h2.id, name: h2.name.clone(), state: s, latency_ms, local: h2.local });
             i.emit_event(json!({"type": "host", "host": h2.name, "state": s.name()}));
+            if h2.fake.is_none() {
+                crate::autoconnect::on_state(&i, &h2.name, h2.local, s);
+            }
         }
     });
     let w = Arc::downgrade(i);
@@ -318,8 +392,26 @@ pub fn reconnect(i: &Arc<Inner>, name: &str) -> Result<(), String> {
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
     let cfg = mmux_core::connector::Config::parse(&text).unwrap_or_default();
     let reg = Registry::new(cfg);
+    let (local, c) = live_connector(&reg, name)?;
+    crate::autoconnect::user_connect(i, name);
+    connect_host(i, name.to_string(), local, c, ConnectOpts::default(), None, None);
+    Ok(())
+}
+
+/// The connector of a live host by sidebar name (the local machine included).
+fn live_connector(reg: &Registry, name: &str) -> Result<(bool, DynConnector), String> {
+    if name == local_name() {
+        return Ok((true, reg.connector_for(&reg.host("local")).map_err(|e| e.to_string())?));
+    }
     let h = reg.hosts().into_iter().find(|h| h.name == name).ok_or_else(|| format!("no [hosts.{name}] in config"))?;
-    let c = reg.connector_for(&h).map_err(|e| e.to_string())?;
-    connect_host(i, name.to_string(), false, c, ConnectOpts::default(), None, None);
+    Ok((false, reg.connector_for(&h).map_err(|e| e.to_string())?))
+}
+
+/// R-AUTOCONNECT: one automatic attempt for a live host (quiet UI, no sheet).
+pub fn connect_auto(i: &Arc<Inner>, name: &str) -> Result<(), String> {
+    let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
+    let reg = Registry::new(mmux_core::connector::Config::parse(&text).map_err(|e| e.to_string())?);
+    let (local, c) = live_connector(&reg, name)?;
+    connect_host_with(i, name.to_string(), local, c, ConnectOpts::default(), None, None, true);
     Ok(())
 }

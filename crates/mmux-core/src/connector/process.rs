@@ -34,33 +34,133 @@ pub fn exit_code(st: &ExitStatus) -> i32 {
 
 // ------------------------------------------------------------ login env
 
-static LOGIN_ENV: OnceLock<Option<BTreeMap<String, String>>> = OnceLock::new();
+static LOGIN_ENV: OnceLock<BTreeMap<String, String>> = OnceLock::new();
 
-/// §7: connector commands run with the user's login environment. A CLI started
-/// from a terminal already has it (default: inherit). The app (launched by
-/// launchd) calls this once to capture `$SHELL -l -c 'env -0'`.
-pub fn capture_login_env() -> io::Result<()> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let out = std::process::Command::new(&shell).args(["-l", "-c", "env -0"]).stdin(Stdio::null()).output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!("{shell} -l -c env failed: {}", out.status)));
+/// Default bound on [`capture_login_env`]: a slow or broken shell rc must not
+/// hold up connecting.
+pub const LOGIN_ENV_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Vars from the capture that describe the capturing shell, not the user.
+const SHELL_LOCAL: &[&str] = &["_", "SHLVL", "PWD", "OLDPWD"];
+
+/// The user's login shell: `$SHELL`, else the passwd entry, else `/bin/sh`
+/// (a launchd-started app may have no `$SHELL`).
+pub fn login_shell() -> String {
+    if let Some(s) = std::env::var("SHELL").ok().filter(|s| !s.is_empty()) {
+        return s;
     }
-    let map = out
-        .stdout
+    // SAFETY: getpwuid returns a pointer into static storage or null.
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if !pw.is_null() && !(*pw).pw_shell.is_null() {
+            if let Ok(s) = std::ffi::CStr::from_ptr((*pw).pw_shell).to_str() {
+                if !s.is_empty() {
+                    return s.to_owned();
+                }
+            }
+        }
+    }
+    "/bin/sh".into()
+}
+
+/// Run `<shell> -l -c 'env -0'` (stdin closed, own process group) and parse the
+/// result. Killed after `timeout`.
+pub fn read_login_env(shell: &str, timeout: Duration) -> io::Result<BTreeMap<String, String>> {
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new(shell)
+        .args(["-l", "-c", "echo __MMUX_LOGIN_ENV__; env -0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    let mut stdout = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut v);
+        v
+    });
+    let t0 = std::time::Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if t0.elapsed() >= timeout {
+            // the whole group: rc files may have started helpers
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = child.wait();
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("{shell} -l -c env: no answer in {timeout:?}")));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let out = reader.join().unwrap_or_default();
+    if !status.success() {
+        return Err(io::Error::other(format!("{shell} -l -c env failed: {status}")));
+    }
+    // rc files may print before env does: start after the marker
+    const MARK: &[u8] = b"__MMUX_LOGIN_ENV__\n";
+    let body = out.windows(MARK.len()).position(|w| w == MARK).map(|i| &out[i + MARK.len()..]).unwrap_or(&out[..]);
+    let map: BTreeMap<String, String> = body
         .split(|b| *b == 0)
         .filter_map(|kv| {
             let kv = String::from_utf8_lossy(kv);
-            kv.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned()))
+            kv.split_once('=').filter(|(k, _)| !k.is_empty() && !k.contains(char::is_whitespace)).map(|(k, v)| (k.to_owned(), v.to_owned()))
         })
+        .filter(|(k, _)| !SHELL_LOCAL.contains(&k.as_str()))
         .collect();
-    let _ = LOGIN_ENV.set(Some(map));
-    Ok(())
+    if !map.contains_key("PATH") {
+        return Err(io::Error::other(format!("{shell} -l -c env: no PATH in the output")));
+    }
+    Ok(map)
 }
 
-/// Apply the captured login env (if any) to `cmd`.
+/// §7: connector commands run with the user's login environment. A CLI started
+/// from a terminal already has it (default: inherit). The app (launched by
+/// launchd, so with launchd's bare env) calls this once at startup, off the
+/// main thread. On error nothing is set and commands keep the process env.
+pub fn capture_login_env(timeout: Duration) -> io::Result<usize> {
+    let map = read_login_env(&login_shell(), timeout)?;
+    let n = map.len();
+    set_login_env(map);
+    Ok(n)
+}
+
+/// Use `env` as the login environment (first call wins).
+pub fn set_login_env(env: BTreeMap<String, String>) { let _ = LOGIN_ENV.set(env); }
+
+/// The captured login environment, if any.
+pub fn login_env() -> Option<&'static BTreeMap<String, String>> { LOGIN_ENV.get() }
+
+/// `name` looked up on the login `PATH` (spawn looks a bare name up on the
+/// app's own `PATH`, launchd's minimal one). Paths and misses pass through.
+pub fn program(name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    if name.contains('/') {
+        return name.into();
+    }
+    if let Some(path) = login_env().and_then(|e| e.get("PATH")) {
+        for dir in path.split(':').filter(|d| !d.is_empty()) {
+            let p = std::path::Path::new(dir).join(name);
+            if std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+                return p;
+            }
+        }
+    }
+    name.into()
+}
+
+/// Apply the captured login env (if any) to `cmd`: it overlays the inherited
+/// env, and vars set on `cmd` before this call keep their values.
 pub fn apply_login_env(cmd: &mut Command) {
-    if let Some(Some(env)) = LOGIN_ENV.get() {
-        cmd.env_clear().envs(env);
+    let Some(env) = login_env() else { return };
+    let explicit: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> =
+        cmd.as_std().get_envs().map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned()))).collect();
+    cmd.envs(env);
+    for (k, v) in explicit {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
     }
 }
 
