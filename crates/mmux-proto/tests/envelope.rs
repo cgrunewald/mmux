@@ -395,6 +395,11 @@ fn every_method_roundtrips() {
         methods::PortFwdOpenParams::resource(ResourceId::new()),
         methods::PortFwdOpenResult { channel: ChannelId(11) },
     );
+    rt::<m::PaneOpen>(
+        s,
+        methods::PaneOpenParams { pane: PaneId::new(), target: "out/report.html".into(), cwd: Some("/home/dev/w".into()), source: "cli".into() },
+        methods::PaneOpenResult { pane: PaneId::new(), kind: ResourceKind::Page, uri: "/home/dev/w/out/report.html".into(), source: "cli".into() },
+    );
 
     let expected: BTreeSet<&str> = METHODS.iter().copied().collect();
     assert_eq!(*s, expected, "every method in METHODS needs a round-trip case");
@@ -447,6 +452,7 @@ fn every_event_roundtrips() {
             content: Some(methods::ResourceContent::Inline { mime: "text/plain".into(), bytes: b"log line\n".to_vec() }),
         },
     );
+    ev::<t::PaneOpen>(s, methods::PaneOpenResult { pane: pid, kind: ResourceKind::Url, uri: "http://localhost:5173/".into(), source: "osc".into() });
     let expected: BTreeSet<&str> = TOPICS.iter().copied().collect();
     assert_eq!(*s, expected, "every topic in TOPICS needs a round-trip case");
 }

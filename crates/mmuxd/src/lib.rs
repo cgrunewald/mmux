@@ -15,14 +15,17 @@
 //! - [`journal`], [`vtstore`], [`config`]: persistence + restore (§15, Y1/Y5–Y7).
 //! - [`nvim`]: msgpack-rpc nvim broker (§9, N1/N2).
 //! - [`paths`]: socket/state/data directory resolution.
+//! - [`open`]: `pane.open` / `mmux open` / OSC 1337;MmuxOpen (R-OPEN).
 
 pub mod bridge;
+pub mod cli;
 pub mod config;
 pub mod daemon;
 pub mod handoff;
 pub mod journal;
 pub mod lifecycle;
 pub mod nvim;
+pub mod open;
 pub mod osc;
 pub mod outq;
 pub mod pane;

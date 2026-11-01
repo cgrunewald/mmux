@@ -8,6 +8,9 @@
 #    served stale files, so it is not used.
 # 4. Runs the command with MMUX_IN_VM=1, then rsyncs outputs back: docs/img/, docs/ux/compare/, app/Tests/approved/.
 # Build on the host first (scripts/build-app.sh); the guest only runs the binaries. `--gui` is accepted and ignored.
+# 5. MMUX_VM_E2E="atlas forge" (opt-in): reach those docker e2e hosts from the guest. Their ssh ports are bound to
+#    the host's 127.0.0.1 only, so the run's ssh carries `-R <port>:127.0.0.1:<port>` and the guest gets
+#    ~/.mmux-e2e/{ssh_config,id_ed25519} (the e2e harness key, test containers only).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VM="${MMUX_VM:-mmux-vm}"
@@ -45,8 +48,23 @@ rsync -a --delete -e "$SSHCMD" \
   --exclude /e2e/.state/ --exclude '/docs/img/app*/' --exclude /docs/ux/compare/ \
   "$ROOT/" "lume@$IP:mmux/"
 
+FWD=()
+if [[ -n "${MMUX_VM_E2E:-}" ]]; then
+  $SSHCMD "lume@$IP" 'mkdir -p ~/.mmux-e2e && chmod 700 ~/.mmux-e2e'
+  scp -q -i "$KEY" -o UserKnownHostsFile="$ST/vm_known_hosts" -o BatchMode=yes "$ST/id_ed25519" "lume@$IP:.mmux-e2e/id_ed25519"
+  cfg=""
+  for h in $MMUX_VM_E2E; do
+    port=$(awk -v h="$h" '$1=="Host"{m=0; for(i=2;i<=NF;i++) if($i==h) m=1} m&&$1=="Port"{print $2; exit}' "$ST/ssh_config")
+    [[ -n "$port" ]] || { echo "vm-run: no e2e host $h in $ST/ssh_config" >&2; exit 1; }
+    FWD+=(-R "$port:127.0.0.1:$port")
+    cfg+="Host $h"$'\n'"  HostName 127.0.0.1"$'\n'"  Port $port"$'\n'
+  done
+  cfg+="Host *"$'\n'"  User dev"$'\n'"  IdentityFile ~/.mmux-e2e/id_ed25519"$'\n'"  IdentitiesOnly yes"$'\n'"  StrictHostKeyChecking no"$'\n'"  UserKnownHostsFile /dev/null"$'\n'"  LogLevel ERROR"$'\n'"  ConnectTimeout 5"$'\n'
+  printf '%s' "$cfg" | $SSHCMD "lume@$IP" 'cat > ~/.mmux-e2e/ssh_config && chmod 600 ~/.mmux-e2e/*'
+fi
+
 rc=0
-$SSHCMD "lume@$IP" "cd ~/mmux && export MMUX_IN_VM=1 && $*" || rc=$?
+$SSHCMD ${FWD[@]+"${FWD[@]}"} -o ExitOnForwardFailure=yes "lume@$IP" "cd ~/mmux && export MMUX_IN_VM=1 && $*" || rc=$?
 
 for d in docs/img docs/ux/compare app/Tests/approved; do
   mkdir -p "$ROOT/$d"; rsync -a -e "$SSHCMD" "lume@$IP:mmux/$d/" "$ROOT/$d/" 2>/dev/null || true

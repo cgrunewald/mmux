@@ -121,7 +121,7 @@ fn remote_setup(installed_version: Option<&str>) -> (tempfile::TempDir, Bootstra
     let triple = bootstrap::triples_for(uname.trim())[0];
     let bin = b"#!/bin/sh\necho mmuxd 0.2.0\n";
     std::fs::create_dir_all(d.path().join("dist").join(triple)).unwrap();
-    std::fs::write(d.path().join("dist").join(triple).join("mmuxd"), bin).unwrap();
+    std::fs::write(d.path().join("dist").join(triple).join(bootstrap::DIST_BIN), bin).unwrap();
     std::fs::create_dir_all(d.path().join("home/.local/bin")).unwrap();
     if let Some(v) = installed_version {
         let p = d.path().join("home/.local/bin/mmuxd");
@@ -134,6 +134,7 @@ fn remote_setup(installed_version: Option<&str>) -> (tempfile::TempDir, Bootstra
         version: "0.2.0".into(),
         register_service: false,
         trusted: vec![(triple.into(), bootstrap::sha256_hex(bin))],
+        host: String::new(),
     };
     (d, o)
 }

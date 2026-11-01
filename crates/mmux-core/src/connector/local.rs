@@ -45,9 +45,12 @@ impl LocalConnector {
         if let Some(p) = std::env::var_os("MMUX_MMUXD") {
             return PathBuf::from(p);
         }
-        // the app bundle ships a universal mmuxd matching this build (Contents/Resources/dist/<triple>/mmuxd)
-        if let Some(b) = crate::bootstrap::bundle_resource("dist/universal-apple-darwin/mmuxd").filter(|b| b.exists()) {
-            return b;
+        // the app bundle ships the single `mmux` binary matching this build (Contents/Resources/bin/mmux,
+        // R-SINGLE; it runs the daemon as `mmux daemon …`), and the universal remote copy in dist/
+        for rel in ["bin/mmux", "dist/universal-apple-darwin/mmux"] {
+            if let Some(b) = crate::bootstrap::bundle_resource(rel).filter(|b| b.exists()) {
+                return b;
+            }
         }
         let home = config::home().join(".local/bin/mmuxd");
         if home.exists() {
@@ -86,9 +89,14 @@ impl Connector for LocalConnector {
         // No live socket: `mmuxd bridge` starts the daemon and proxies.
         let mmuxd = self.mmuxd_path();
         let mut c = tokio::process::Command::new(&mmuxd);
+        // R-SINGLE: the `mmux` binary runs the daemon CLI as `mmux daemon …`
+        let daemon = mmuxd.file_name().is_some_and(|n| n == "mmux");
+        if daemon {
+            c.arg("daemon");
+        }
         c.arg("bridge");
         process::prepare_cmd(&mut c);
-        process::spawn_stream(c, format!("{} bridge", mmuxd.display()), "stream")
+        process::spawn_stream(c, format!("{}{} bridge", mmuxd.display(), if daemon { " daemon" } else { "" }), "stream")
     }
 
     fn classify(&self, f: &Failure) -> Class { classify::classify_ssh(f) }

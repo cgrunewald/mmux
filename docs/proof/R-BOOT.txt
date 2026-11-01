@@ -1,0 +1,53 @@
+R-BOOT — bootstrap from the app: progress + actionable errors          run 2026-11-30 9:59 PM – 10:03 PM MST
+==========================================================================================================
+Brief: docs/briefs/remote-view.md §1. Spec: design.html §11 "Remote view" 1, §7 bootstrap.
+Code: crates/mmux-core/src/bootstrap/mod.rs (BootstrapOpts.host, installing_label/starting_label, actionable(),
+      LINK_SCRIPT), crates/mmux-core/src/conn/host.rs (Starting step completed after the welcome).
+
+Unit tests (cargo test -p mmux-core bootstrap::)  -> 12 passed
+  install_progress_steps_and_single_binary_layout  "Installing mmuxd 0.1.0 on atlas… <x.x> MB" then "Starting mmuxd 0.1.0 on atlas…"
+  install_errors_are_actionable                     sha mismatch → "rebuild with scripts/dist.sh"; permission denied /
+                                                    read-only; no space left; unsupported arch lists staged triples
+
+Docker e2e (atlas wiped first; cargo test -p mmux-cli --test e2e -- --ignored e2e_9_single_binary_fresh_bootstrap)
+bootstrap steps:
+  step Probe host Running
+  step Probe host: Linux aarch64 · mmuxd missing Ok
+  log install: mmuxd not installed
+  log install mmuxd 0.1.0 (aarch64-unknown-linux-musl, 10800 KiB, sha256 bd18c0ce981f4138f0e9bd0c645fd0f4bc3d0f8b4c152096b390bd67206d7577)
+  step Installing mmuxd 0.1.0 on atlas… 11.1 MB Running
+  step Installing mmuxd 0.1.0 on atlas… 11.1 MB Ok
+  step Starting mmuxd 0.1.0 on atlas… Running
+  notify installed mmuxd 0.1.0 (aarch64-unknown-linux-musl)
+  step Service: None Ok
+  notify no user service manager; the bridge starts mmuxd on demand
+  log stream: ssh atlas
+  log welcome: mmuxd 0.1.0 linux/aarch64 host_id=01M8QZHPBYZ5YTA4PJ2677YS2K
+
+App in the VM (scripts/remote-view-proof.sh → vm-run.sh MMUX_VM_E2E=atlas scripts/vm-remote-proof.sh): live app,
+atlas reached through ssh -R from the host, mmux removed from atlas first. Connect sheet shots:
+  docs/img/remote/boot-1-probe.png               Connecting to atlas · Probe host
+  docs/img/remote/boot-2-installing-starting.png ✓ Probe host: Linux aarch64 · mmuxd missing
+                                                 ✓ Installing mmuxd 0.1.0 on atlas… 11.1 MB
+                                                 ● Starting mmuxd 0.1.0 on atlas…   ✓ Service: None
+  docs/img/remote/boot-3-connected.png           atlas connected
+  then a pane was opened on atlas (docs/img/remote/connected.png, page.png). VM-side check after the run:
+== ctl failures
+none
+== events (pane_open, resource_reloaded, install_cli, toasts)
+   1 "type":"install_cli"
+   1 "type":"pane_open","uri":"/home/dev/rv/report.html"
+   1 "type":"resource_reloaded","uri":"/home/dev/rv/report.html"
+   2 "type":"toast"
+== VM ~/.local/bin after install-cli
+-rwxr-xr-x  1 lume  staff  9512688 Nov 30 21:00 mmux
+lrwxr-xr-x  1 lume  staff        4 Nov 30 21:02 mmuxd -> mmux
+mmux 0.1.0
+mmuxd 0.1.0
+== atlas ~/.local/bin
+mmux
+mmuxd
+mmux
+   5723 mmuxd           /home/dev/.local/bin/mmuxd serve --socket /home/dev/.local/state/mmux/mmuxd.sock
+Regression: scripts/vm-run.sh 'scripts/ui-test.sh' (after these changes, rebuilt app) -> ui-test: 44/44 passed
+cargo test --workspace (finished 10:14 PM MST): no failures, 694 passed, 0 failed

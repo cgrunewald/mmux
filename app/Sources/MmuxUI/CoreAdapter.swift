@@ -149,6 +149,7 @@ public enum CoreAdapter {
             out["kind"] = "page"
             out["url"] = c["url"]
             out["display_url"] = c["header"]
+            out["rev"] = c["rev"] ?? 0
             // same sub-header row as every other tab (● forge · ~/src/…/design.html), outside the web view
             out["sub"] = sub(c["header"] ?? c["url"])
         case "plugin":

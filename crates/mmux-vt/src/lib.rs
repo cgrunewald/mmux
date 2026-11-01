@@ -930,6 +930,17 @@ impl Terminal {
         s
     }
 
+    /// OSC 8 hyperlink URI of the cell at (`col`, `row`) of the active screen
+    /// (same coordinates as [`TextRange::Viewport`] text), if any (R-OPEN ⌘-click).
+    pub fn hyperlink_at(&self, col: u16, row: u16) -> Option<String> {
+        if col >= self.cols() || row >= self.rows() {
+            return None;
+        }
+        let r = grid_ref(self.raw, ffi::GHOSTTY_POINT_TAG_ACTIVE, col, row as u32)?;
+        let uri = snapshot::hyperlink(&r);
+        (!uri.is_empty()).then(|| String::from_utf8_lossy(&uri).into_owned())
+    }
+
     // -- rendering -----------------------------------------------------------
 
     /// Produce a frame with the rows that changed since the last call

@@ -97,11 +97,13 @@ pub enum PaneCmd {
 }
 
 /// Notes from actors to the daemon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneNote {
     Exited(PaneId),
     /// Journaled metadata (title, cwd, command, program, size) changed.
     Dirty(PaneId),
+    /// OSC 1337;MmuxOpen=<target> from the pane's output (R-OPEN).
+    Open(PaneId, String),
 }
 
 /// Mutable pane metadata shared between the actor and the daemon.
@@ -688,6 +690,9 @@ impl Actor {
                     }
                     Mark::PromptStart => prompt = true,
                     Mark::PromptEnd => {}
+                    Mark::Open(t) => {
+                        let _ = self.notes.send(PaneNote::Open(self.id, t));
+                    }
                 }
             }
             if self.vt.take_title_changed() {

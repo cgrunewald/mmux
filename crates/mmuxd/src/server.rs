@@ -392,6 +392,11 @@ impl TokenBucket {
         Self { rate: rate as f64, burst: burst.max(1) as f64, tokens: burst.max(1) as f64, at: std::time::Instant::now() }
     }
 
+    /// Fractional rates (e.g. 0.5/s for `pane.open`).
+    pub fn with_rate(rate: f64, burst: u32) -> Self {
+        Self { rate, burst: burst.max(1) as f64, tokens: burst.max(1) as f64, at: std::time::Instant::now() }
+    }
+
     pub fn take(&mut self) -> bool {
         if self.rate <= 0.0 {
             return true;

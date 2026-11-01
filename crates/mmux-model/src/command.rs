@@ -181,6 +181,8 @@ pub enum Command {
     PanelToggle(String),
     Mode(String),
     ReloadConfig,
+    /// R-SINGLE: copy the bundled `mmux` to ~/.local/bin (+ `mmuxd` link).
+    InstallCli,
     ExecAndForget(String),
     Notify(String),
     Plugin { id: String, cmd: String, args: Vec<String> },
@@ -619,6 +621,7 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             Command::Mode(rest[0].clone())
         }
         "reload-config" => simple(rest, Command::ReloadConfig)?,
+        "install-cli" => simple(rest, Command::InstallCli)?,
         "exec-and-forget" => {
             if rest.is_empty() {
                 return cerr("usage: exec-and-forget <sh>");
@@ -832,6 +835,7 @@ impl fmt::Display for Command {
             PanelToggle(n) => write!(f, "panel toggle {}", quote(n)),
             Mode(m) => write!(f, "mode {}", quote(m)),
             ReloadConfig => f.write_str("reload-config"),
+            InstallCli => f.write_str("install-cli"),
             ExecAndForget(s) => write!(f, "exec-and-forget {}", quote(s)),
             Notify(s) => write!(f, "notify {}", quote(s)),
             Say(s) => write!(f, "say {}", quote(s)),
@@ -901,6 +905,7 @@ impl Command {
             PanelToggle(_) => "panel toggle",
             Mode(_) => "mode",
             ReloadConfig => "reload-config",
+            InstallCli => "install-cli",
             ExecAndForget(_) => "exec-and-forget",
             Notify(_) => "notify",
             Say(_) => "say",
@@ -983,6 +988,7 @@ impl Command {
             PanelToggle(n) => format!("Toggle {n}"),
             Mode(m) => format!("{} mode", capitalize(m)),
             ReloadConfig => "Reload config".into(),
+            InstallCli => "Install command-line tool".into(),
             ExecAndForget(s) => format!("Run {s}"),
             Notify(s) => format!("Notify {s}"),
             Say(s) => format!("Say {s}"),
@@ -1087,6 +1093,7 @@ static REGISTRY: &[CommandSpec] = &[
     spec!("panel toggle", "panel toggle <name>", Other, "Show or hide a panel", ["panel toggle sidebar", "panel toggle git"]),
     spec!("mode", "mode <name>", Modes, "Switch key mode", ["mode resize", "mode main"]),
     spec!("reload-config", "reload-config", Other, "Reload config.toml", ["reload-config"]),
+    spec!("install-cli", "install-cli", Other, "Install the mmux command-line tool in ~/.local/bin", ["install-cli"]),
     spec!("exec-and-forget", "exec-and-forget <sh>", Other, "Run a shell command on the Mac", ["exec-and-forget open ."]),
     spec!("notify", "notify <text>", Other, "Show a notification", ["notify done"]),
     spec!("say", "say <text>", Other, "Show one line in the status bar", ["say hello"]),
@@ -1166,6 +1173,7 @@ static HERDR_ALIASES: &[HerdrAlias] = &[
     alias!("resize_mode", "mode resize"),
     alias!("balance_panes", "balance-sizes"),
     alias!("reload_config", "reload-config"),
+    alias!("install_cli", "install-cli"),
     alias!("toggle_sidebar", "panel toggle sidebar"),
     alias!("toggle_inspector", "inspector toggle"),
     alias!("open_resource", "inspector picker"),

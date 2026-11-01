@@ -11,6 +11,9 @@
 //! mmux forget <host>:<session>              delete a session and everything saved for it
 //! mmux snapshot <host>:<pane|session> [--text]  daemon's screen snapshot (raw VT bytes, or rendered text)
 //! mmux skill install [--dir D] [--print]    write SKILL.md for agents (generated from the registry)
+//! mmux open <path|url>                      (inside a pane) open it in the app's inspector (R-OPEN)
+//! mmux daemon <serve|bridge|upgrade|…>      the per-machine daemon (also run as `mmuxd`, a link to this binary)
+//! mmux ctl <cmd> …                          drive the running app over its ctl socket (macOS)
 //! mmux <command…> [--json]                  run a command in the running app (K3), e.g. `mmux split right`
 //! mmux app <command…>                       same, for commands named like a CLI subcommand
 //! ```
@@ -140,7 +143,49 @@ enum HostCmd {
     },
 }
 
+/// R-SINGLE multi-call dispatch, before the CLI parser: argv[0] `mmuxd` (the link
+/// bootstrap / install.sh create; service units, probes and handoff run it) is the
+/// daemon; `mmux daemon …`, `mmux ctl …` and `mmux open …` are subcommands of
+/// this one binary. `None` = the regular CLI.
+fn multi_call(args: &[String]) -> Option<i32> {
+    let name = std::path::Path::new(args.first()?).file_name()?.to_str()?.to_owned();
+    if name == "mmuxd" {
+        return Some(mmuxd::cli::run(args.to_vec()));
+    }
+    if name == "mmux-ctl" {
+        return Some(ctl(args[1..].to_vec()));
+    }
+    match args.get(1).map(String::as_str)? {
+        "daemon" => {
+            // keep the real argv[0] (handoff records the executable from it)
+            let mut a = vec![args[0].clone()];
+            a.extend_from_slice(&args[2..]);
+            Some(mmuxd::cli::run(a))
+        }
+        "ctl" => Some(ctl(args[2..].to_vec())),
+        "open" => Some(mmuxd::open::cli(&args[2..])),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ctl(args: Vec<String>) -> i32 {
+    mmux_ffi::ctl_cli::run(args);
+    0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn ctl(_: Vec<String>) -> i32 {
+    eprintln!("mmux ctl drives the mmux app, which runs on macOS");
+    2
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = multi_call(&args) {
+        // stdin reader threads may still be blocked in read(2); don't wait for them.
+        std::process::exit(code);
+    }
     let cli = Cli::parse();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
     let code = rt.block_on(async move {

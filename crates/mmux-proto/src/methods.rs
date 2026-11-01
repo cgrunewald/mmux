@@ -348,6 +348,40 @@ pub struct GitFetchParams {
     pub remote: Option<String>,
 }
 
+// ------------------------------------------------------------------ open (R-OPEN)
+
+/// `pane.open{pane, target, cwd?}`: a program in `pane` asks attached clients
+/// to show `target` in an inspector tab on this host (`mmux open <path|url>`
+/// inside a remote pane, the private OSC `1337;MmuxOpen=<uri>`, or a client's
+/// ⌘-click hit-test). The daemon resolves `target`: an `http(s)://` URL stays a
+/// URL (`url` kind; loopback URLs are port-forwarded by the client); anything
+/// else is a path resolved against `cwd` (else the pane's cwd) that must exist
+/// (`page` for `.html`/`.htm`, else `file`). It then emits `pane.open`.
+/// Unknown pane → `not_found`; rate-limited per pane (`busy`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaneOpenParams {
+    pub pane: PaneId,
+    pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// `cli` | `osc` | `click` (shown in the client's toast; informational).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+}
+
+/// What `pane.open` resolved `target` to (also the `pane.open` event payload).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaneOpenResult {
+    pub pane: PaneId,
+    /// `page` | `file` | `url`.
+    pub kind: ResourceKind,
+    /// Absolute path on the host, or the URL.
+    pub uri: String,
+    pub source: String,
+}
+
 // ------------------------------------------------------------------ nvim
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -692,6 +726,9 @@ methods! {
     GitCommit = "git.commit": GitCommitParams => GitCommitResult;
     GitCheckout = "git.checkout": GitCheckoutParams => Empty;
     GitFetch = "git.fetch": GitFetchParams => Empty;
+
+    /// Ask attached clients to open a path / URL from this pane (R-OPEN).
+    PaneOpen = "pane.open": PaneOpenParams => PaneOpenResult;
 
     NvimOpen = "nvim.open": NvimOpenParams => NvimOpenResult;
     NvimExec = "nvim.exec": NvimExecParams => NvimExecResult;

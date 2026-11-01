@@ -306,7 +306,9 @@ impl Client {
                 let reason = f.close_reason().unwrap_or_default();
                 i.route(f.channel, ChanMsg::Close(reason));
             }
-            FrameKind::Credit | FrameKind::Input => {} // not expected client-side
+            // CREDIT reaches PORTFWD channels (the daemon grants the Mac→host window, R-PORTFWD)
+            FrameKind::Credit => i.route(f.channel, ChanMsg::Frame(f)),
+            FrameKind::Input => {} // not expected client-side
             _ => i.route(f.channel, ChanMsg::Frame(f)),
         }
         Ok(())

@@ -18,6 +18,7 @@ public final class InspectorView: ChromeView {
     private(set) var web: WKWebView?
     private let schemeHandler = MmuxSchemeHandler()
     private var loadedURL: String?
+    private var loadedRev = 0
     /// Last WKWebView snapshot (offscreen shots can't capture a live WKWebView).
     var webSnapshot: NSImage?
 
@@ -62,8 +63,14 @@ public final class InspectorView: ChromeView {
             ensureWeb()
             if loadedURL != u, let url = URL(string: u) {
                 loadedURL = u
+                loadedRev = c.rev ?? 0
                 webSnapshot = nil
                 web?.load(URLRequest(url: url))
+            } else if loadedRev != (c.rev ?? 0) {
+                // R-OPEN live reload: the page file changed on its host
+                loadedRev = c.rev ?? 0
+                webSnapshot = nil
+                web?.reloadFromOrigin()
             }
             web?.isHidden = false
         } else {

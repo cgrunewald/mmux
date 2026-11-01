@@ -485,3 +485,31 @@ fn nowrap_screens_clip_at_the_pane_width() {
     assert_eq!(clip_nowrap(t, 10), "\x1b[?7l\x1b[1m135\x1b[0m if sel\x1b[0m\nshort");
     assert_eq!(clip_nowrap("abcdef", 3), "abcdef", "wrapping screens are left to the emulator");
 }
+
+/// R-OPEN: a `pane.open` event from a host opens the tab on THAT host, focuses it,
+/// toasts, and url tabs are titled with the remote origin.
+#[test]
+fn fixture_pane_open_event_opens_and_focuses_tab() {
+    use mmux_proto::{events::EventData, methods::PaneOpenResult, model::ResourceKind};
+    let h = fixture();
+    let c = &h.core;
+    let d = c.fake_daemon("forge").unwrap();
+    let pid = mmux_proto::ids::PaneId::new();
+    d.emit_event(EventData::PaneOpen(PaneOpenResult { pane: pid, kind: ResourceKind::Url, uri: "http://localhost:5173/".into(), source: "cli".into() }));
+    let active = |h: &H| {
+        let v = view(h);
+        v["inspector"]["tabs"].as_array().unwrap().iter().find(|t| t["active"] == true).cloned().unwrap_or_default()
+    };
+    until("url tab", Duration::from_secs(5), || active(&h)["title"] == "localhost:5173");
+    assert_eq!(active(&h)["kind"], "url");
+    let v = view(&h);
+    assert_eq!(v["inspector"]["visible"], true);
+    assert!(h.obs.rec.lock().unwrap().states.iter().any(|s| s.to_string().contains("forge · opening localhost:5173")), "toast shown");
+    // a page from another pane: new tab, focused; the same one again just refocuses
+    d.emit_event(EventData::PaneOpen(PaneOpenResult { pane: pid, kind: ResourceKind::Page, uri: "/home/dev/out/report.html".into(), source: "osc".into() }));
+    until("page tab", Duration::from_secs(5), || active(&h)["title"] == "report.html");
+    let n = view(&h)["inspector"]["tabs"].as_array().unwrap().len();
+    d.emit_event(EventData::PaneOpen(PaneOpenResult { pane: pid, kind: ResourceKind::Url, uri: "http://localhost:5173/".into(), source: "click".into() }));
+    until("refocus", Duration::from_secs(5), || active(&h)["title"] == "localhost:5173");
+    assert_eq!(view(&h)["inspector"]["tabs"].as_array().unwrap().len(), n, "no duplicate tab");
+}

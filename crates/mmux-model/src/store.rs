@@ -274,9 +274,27 @@ pub enum ResourceBody {
         stats: BTreeMap<String, (u32, u32)>,
     },
     Text { mime: String, text: String },
-    Page { url: String },
+    /// `rev` bumps on `resource.changed` (live reload, R-OPEN): the web view reloads.
+    Page {
+        url: String,
+        #[serde(default)]
+        rev: u32,
+    },
     Plugin { view: serde_json::Value },
     Error { message: String },
+}
+
+/// Sub-header text for a resource uri. `url` tabs show the origin as the host sees it
+/// (`localhost:5173/app`), never the Mac's forwarded loopback port (R-PORTFWD).
+pub fn display_uri(kind: &str, uri: &str) -> String {
+    if kind != "url" {
+        return uri.to_string();
+    }
+    let rest = uri.strip_prefix("http://").or_else(|| uri.strip_prefix("https://")).unwrap_or(uri);
+    let (auth, path) = rest.find(['/', '?', '#']).map(|i| rest.split_at(i)).unwrap_or((rest, ""));
+    let auth = ["127.0.0.1", "0.0.0.0", "[::1]"].iter().find_map(|l| auth.strip_prefix(l).map(|p| format!("localhost{p}"))).unwrap_or_else(|| auth.to_string());
+    let path = if path == "/" { "" } else { path };
+    format!("{auth}{path}")
 }
 
 pub fn resource_key(host_id: HostId, kind: &str, uri: &str) -> String {
@@ -483,6 +501,8 @@ pub enum Effect {
     RunShell { command: String },
     Notify { text: String },
     ReloadConfig,
+    /// R-SINGLE: install the bundled `mmux` CLI.
+    InstallCli,
     Persist { json: String },
     Git { host_id: HostId, pane: Option<PaneRef>, focus: String, command: String },
     WorktreeNew { host_id: HostId, cwd: String, branch: Option<String>, base: Option<String>, prompt: bool },
@@ -1128,7 +1148,7 @@ impl AppState {
 
     fn inspector_content(&self, t: &InspectorTab, color: Color) -> InspectorContentView {
         let host = self.host_name(t.resource.host_id);
-        let header = format!("{host} · {}", t.resource.uri);
+        let header = format!("{host} · {}", display_uri(&t.resource.kind, &t.resource.uri));
         match self.contents.get(&resource_key(t.resource.host_id, &t.resource.kind, &t.resource.uri)) {
             None | Some(ResourceBody::Loading) => InspectorContentView::Loading { header },
             Some(ResourceBody::Diff { diff, branch, staged, stats }) => {
@@ -1136,7 +1156,7 @@ impl AppState {
                 InspectorContentView::Diff(self.diff_body_view(t.resource.host_id, diff, branch.as_deref(), *staged, stats, color, t.cursor.as_deref(), split))
             }
             Some(ResourceBody::Text { mime, text }) => InspectorContentView::Text { header, mime: mime.clone(), text: text.clone() },
-            Some(ResourceBody::Page { url }) => InspectorContentView::Page { header, url: url.clone() },
+            Some(ResourceBody::Page { url, rev }) => InspectorContentView::Page { header, url: url.clone(), rev: *rev },
             Some(ResourceBody::Plugin { view }) => {
                 let model = crate::pluginview::split_kind(&t.resource.kind).map(|(p, v)| crate::pluginview::normalize(&p, &v, view, None));
                 InspectorContentView::Plugin { header, view: view.clone(), model }
@@ -2244,6 +2264,7 @@ impl AppState {
                 }
             }
             Command::ReloadConfig => fx.push(Effect::ReloadConfig),
+            Command::InstallCli => fx.push(Effect::InstallCli),
             Command::ExecAndForget(s) => fx.push(Effect::RunShell { command: s }),
             Command::Notify(t) => match self.active.config.ui.toast {
                 ToastDelivery::App => self.toast(t, "info"),
@@ -2480,6 +2501,7 @@ impl AppState {
         let title = title.unwrap_or_else(|| match kind.as_str() {
             "diff" => "Changes".into(),
             "pr" => uri.clone(),
+            "url" => display_uri("url", &uri),
             _ => uri.rsplit('/').next().unwrap_or(&uri).to_string(),
         });
         let Some(ws) = self.workspace_mut() else { return };

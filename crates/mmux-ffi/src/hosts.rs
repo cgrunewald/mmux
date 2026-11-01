@@ -153,7 +153,7 @@ pub fn connect_host(
                 i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Connected, latency_ms, local });
                 i.apply(Intent::ConnectDone { host_id: id });
                 i.emit_event(json!({"type": "host", "host": name, "state": "connected"}));
-                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string()]).await;
+                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string()]).await;
                 watch_host(&i, h.clone(), latency_ms);
                 attach_restored(&i, &h).await;
                 crate::services::reload_host(&i, &h);
@@ -244,6 +244,17 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
             i.emit_event(json!({"type": "git_changed", "host": h.name, "worktree": x.worktree}));
             if let Some(h2) = i.host(&h.id) {
                 crate::services::on_git_changed(i, &h2, x.worktree);
+            }
+        }
+        // R-OPEN
+        EventData::PaneOpen(x) => {
+            if let Some(h2) = i.host(&h.id) {
+                crate::services::on_pane_open(i, &h2, x);
+            }
+        }
+        EventData::ResourceChanged(x) => {
+            if let Some(h2) = i.host(&h.id) {
+                crate::services::on_resource_changed(i, &h2, x.id, x.content);
             }
         }
         EventData::PluginViewUpdated(x) => {

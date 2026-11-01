@@ -6,6 +6,7 @@
 //! - [`HostConn`]: connect flow over a [`crate::connector::Connector`] plus
 //!   automatic reconnect: backoff, classify, re-handshake, re-subscribe,
 //!   `pane.attach{resume_seq}`.
+//! - [`PortForward`]: loopback listener → PORTFWD channels (R-PORTFWD).
 
 pub mod backoff;
 pub mod client;
@@ -13,7 +14,9 @@ pub mod snapshot;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod host;
+pub mod portfwd;
 
 pub use backoff::Backoff;
 pub use client::{ChanMsg, Client, ClientOpts, ConnError, PaneChannel, PaneInput, DEFAULT_WINDOW};
 pub use host::{AttachedPane, ConnState, ConnectOpts, HostConn, PaneOutput, Stats};
+pub use portfwd::{loopback_target, FwdStats, PortForward};

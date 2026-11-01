@@ -19,6 +19,7 @@ use mmux_core::conn::ChanMsg;
 use mmux_model::layout::PaneRef;
 use mmux_model::layoutsync::{adopt_remote, SessionLayout, SyncNode};
 use mmux_model::store::{Intent, PaneInfo, Placement, ResourceBody};
+use mmux_proto::methods::PaneOpenResult;
 use mmux_proto::frame::FrameKind;
 use mmux_proto::ids::{HostId, PaneId, ResourceId, SessionId, WorktreeId};
 use mmux_proto::methods::*;
@@ -59,6 +60,8 @@ pub struct Svc {
     pub layout_timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// This app instance (LWW tiebreak).
     pub writer: String,
+    /// R-PORTFWD: loopback forwarders per (host, remote port), shared by url tabs.
+    pub fwds: Mutex<HashMap<(HostId, u16), mmux_core::conn::PortForward>>,
     /// Fixture-declared per-file line counts for elided diffs ((host, worktree) → path →
     /// (+, −)); live loads keep them so the summary matches the mock.
     pub diff_stats: Mutex<HashMap<(HostId, String), DiffStats>>,
@@ -132,6 +135,17 @@ pub fn close_resource(i: &Arc<Inner>, host_id: HostId, kind: String, uri: String
     if kind == "page" {
         i.svc.pages.lock().unwrap().retain(|p| !(p.host_id == host_id && Some(p.resource) == rid));
     }
+    if kind == "url" {
+        // last url tab for this (host, port) closed → stop its forwarder
+        if let Some((port, _)) = mmux_core::conn::loopback_target(&uri) {
+            let still = i.svc.open.lock().unwrap().values().any(|(h, k, u, _)| *h == host_id && k == "url" && mmux_core::conn::loopback_target(u).is_some_and(|(p, _)| p == port));
+            if !still {
+                if let Some(f) = i.svc.fwds.lock().unwrap().remove(&(host_id, port)) {
+                    f.close();
+                }
+            }
+        }
+    }
     if let (Some(rid), Some(h)) = (rid, i.host(&host_id)) {
         i.spawn(async move {
             let _ = h.conn.call::<m::ResourceClose>(&ResourceRef { id: rid }).await;
@@ -159,7 +173,7 @@ pub async fn load_resource(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri:
         "page" => match open_page(i, h, uri).await {
             Ok(_) => {
                 let url = format!("mmux://{}/{}", h.name, uri.trim_start_matches('/'));
-                loaded(i, h.id, kind, uri, ResourceBody::Page { url });
+                loaded(i, h.id, kind, uri, ResourceBody::Page { url, rev: 0 });
             }
             Err(e) => failed(i, h.id, kind, uri, e),
         },
@@ -181,9 +195,11 @@ pub async fn load_resource(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri:
                 Err(e) => failed(i, h.id, kind, uri, e.to_string()),
             }
         }
-        "url" | "pr" if uri.starts_with("http://") || uri.starts_with("https://") => {
-            loaded(i, h.id, kind, uri, ResourceBody::Page { url: uri.into() })
-        }
+        "url" if uri.starts_with("http://") || uri.starts_with("https://") => match forward_url(i, h, uri).await {
+            Ok(url) => loaded(i, h.id, kind, uri, ResourceBody::Page { url, rev: 0 }),
+            Err(e) => failed(i, h.id, kind, uri, e),
+        },
+        "pr" if uri.starts_with("http://") || uri.starts_with("https://") => loaded(i, h.id, kind, uri, ResourceBody::Page { url: uri.into(), rev: 0 }),
         // M9: `gh:pr/14` — the host renders the PR (markdown) through resource.open
         "pr" => match h.conn.call::<m::ResourceOpen>(&ResourceOpenParams { kind: ResourceKind::Pr, uri: uri.into() }).await {
             Ok(r) => match r.content {
@@ -194,6 +210,63 @@ pub async fn load_resource(i: &Arc<Inner>, h: &Arc<HostHandle>, kind: &str, uri:
         },
         k if k.starts_with("plugin:") => load_plugin_view(i, h, kind, uri).await,
         _ => failed(i, h.id, kind, uri, format!("can't open {kind} resources")),
+    }
+}
+
+/// R-PORTFWD: the URL the web view loads for a `url` resource. Loopback URLs on a
+/// remote host go through a [`mmux_core::conn::PortForward`] (`http://127.0.0.1:<local>/…`);
+/// internet URLs and URLs of the local host (or fixture hosts) load directly.
+pub async fn forward_url(i: &Arc<Inner>, h: &Arc<HostHandle>, uri: &str) -> Result<String, String> {
+    let Some((port, path)) = mmux_core::conn::loopback_target(uri).filter(|_| !h.local && h.fake.is_none()) else {
+        return Ok(uri.to_string());
+    };
+    let existing = i.svc.fwds.lock().unwrap().get(&(h.id, port)).filter(|f| f.is_open()).cloned();
+    let f = match existing {
+        Some(f) => f,
+        None => {
+            let f = mmux_core::conn::PortForward::start(h.conn.clone(), port).await.map_err(|e| format!("can't listen on 127.0.0.1: {e}"))?;
+            i.svc.fwds.lock().unwrap().insert((h.id, port), f.clone());
+            i.emit_event(json!({"type": "portfwd", "host": h.name, "remote_port": port, "local_port": f.local_port()}));
+            f
+        }
+    };
+    let url = f.url(&path);
+    Ok(if uri.to_ascii_lowercase().starts_with("https://") { url.replacen("http://", "https://", 1) } else { url })
+}
+
+/// `pane.open` from a pane on `h` (R-OPEN: `mmux open`, OSC 1337;MmuxOpen, ⌘-click):
+/// open the tab on THAT host, focus it, and say so in a toast.
+pub fn on_pane_open(i: &Arc<Inner>, h: &Arc<HostHandle>, x: PaneOpenResult) {
+    let kind = match x.kind {
+        ResourceKind::Page => "page",
+        ResourceKind::File => "file",
+        ResourceKind::Url => "url",
+        _ => return,
+    };
+    let shown = mmux_model::store::display_uri(kind, &x.uri);
+    let short = if kind == "url" { shown } else { x.uri.rsplit('/').next().unwrap_or(&x.uri).to_string() };
+    i.toast_pub(format!("{} · opening {short}", h.name), "info");
+    i.apply(Intent::InspectorOpen { host_id: h.id, kind: kind.into(), uri: x.uri.clone(), title: None });
+    i.emit_event(json!({"type": "pane_open", "host": h.name, "pane": x.pane, "kind": kind, "uri": x.uri, "source": x.source}));
+}
+
+/// `resource.changed{id}` (R-OPEN live reload): page tabs served by that page's
+/// directory channel reload (rev bump); inline file tabs take the new text.
+pub fn on_resource_changed(i: &Arc<Inner>, h: &Arc<HostHandle>, id: ResourceId, content: Option<ResourceContent>) {
+    let root = i.svc.pages.lock().unwrap().iter().find(|p| p.host_id == h.id && p.resource == id).map(|p| p.root.clone());
+    let open: Vec<OpenRes> = i.svc.open.lock().unwrap().values().filter(|(hid, ..)| *hid == h.id).cloned().collect();
+    for (_, kind, uri, rid) in open {
+        if kind == "page" && root.as_deref().is_some_and(|r| parent(&uri) == r) {
+            let cur = i.st.lock().unwrap().app.contents.get(&key(h.id, "page", &uri)).cloned();
+            if let Some(ResourceBody::Page { url, rev }) = cur {
+                loaded(i, h.id, "page", &uri, ResourceBody::Page { url, rev: rev.wrapping_add(1) });
+                i.emit_event(json!({"type": "resource_reloaded", "host": h.name, "kind": "page", "uri": uri, "rev": rev.wrapping_add(1)}));
+            }
+        } else if kind == "file" && rid == Some(id) {
+            if let Some(ResourceContent::Inline { mime, bytes }) = &content {
+                loaded(i, h.id, "file", &uri, ResourceBody::Text { mime: mime.clone(), text: String::from_utf8_lossy(bytes).into_owned() });
+            }
+        }
     }
 }
 

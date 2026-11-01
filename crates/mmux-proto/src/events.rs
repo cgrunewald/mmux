@@ -7,7 +7,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::{
     error::ProtoError,
     ids::{PaneId, RepoId, ResourceId, SessionId, WorktreeId},
-    methods::{PaneDecorateParams, ResourceContent, Snapshot},
+    methods::{PaneDecorateParams, PaneOpenResult, ResourceContent, Snapshot},
     model::*,
     value::{from_value, to_value, Value},
 };
@@ -272,6 +272,8 @@ topics! {
     PluginViewUpdated = "plugin.view_updated": PluginViewUpdated;
     PluginNotify = "plugin.notify": PluginNotify;
     ResourceChanged = "resource.changed": ResourceChanged;
+    // R-OPEN: a pane asked clients to open a page / file / URL (`pane.open`).
+    PaneOpen = "pane.open": PaneOpenResult;
 }
 
 /// Remainder of a chunked snapshot (see `Snapshot::chunk_id`). Sent only to the

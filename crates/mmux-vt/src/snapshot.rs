@@ -370,7 +370,7 @@ fn read_cell(raw: ffi::GhosttyTerminal, x: u16, y: u32) -> (CellOut, ffi::Ghostt
     }
 }
 
-fn hyperlink(r: &ffi::GhosttyGridRef) -> Vec<u8> {
+pub(crate) fn hyperlink(r: &ffi::GhosttyGridRef) -> Vec<u8> {
     unsafe {
         let mut n = 0usize;
         let rc = ffi::ghostty_grid_ref_hyperlink_uri(r, ptr::null_mut(), 0, &mut n);

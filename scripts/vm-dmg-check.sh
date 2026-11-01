@@ -28,7 +28,7 @@ osascript -e 'tell application "Finder" to close every window' >/dev/null
 rm -rf /Applications/mmux.app; ditto "$VOL/mmux.app" /Applications/mmux.app; hdiutil detach "$VOL" -quiet
 codesign --verify --deep --strict /Applications/mmux.app && echo "codesign ok"
 pkill -x mmux 2>/dev/null || true; open /Applications/mmux.app; sleep 6
-pgrep -fl 'mmux.app/Contents/Resources/dist/universal-apple-darwin/mmuxd' && echo "daemon from bundle: yes" || { echo "daemon from bundle: NO"; pgrep -fl mmuxd || true; }
+pgrep -fl 'mmux.app/Contents/Resources/bin/mmux daemon' && echo "daemon from bundle: yes" || { echo "daemon from bundle: NO"; pgrep -fl mmuxd || true; }
 screencapture -x "$OUT/desktop.png"
 pkill -x mmux || true
 echo "shots: $OUT"

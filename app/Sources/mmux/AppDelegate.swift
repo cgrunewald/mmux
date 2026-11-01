@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         try? FileManager.default.createDirectory(atPath: data, withIntermediateDirectories: true)
 
+        installMainMenu()
         root = RootView(windowId: 1, frame: CGRect(origin: .zero, size: args.size))
         root.offscreen = args.offscreen
         makeWindow()
@@ -55,6 +56,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return true
             }
             driver?.start() }
+    }
+
+    /// App menu. R-SINGLE: "Install Command-Line Tool…" runs the core's `install-cli`
+    /// command (core copies the bundled `mmux` to ~/.local/bin + the `mmuxd` link).
+    func installMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let app = NSMenu(title: "mmux")
+        app.addItem(withTitle: "About mmux", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        let install = NSMenuItem(title: "Install Command-Line Tool…", action: #selector(installCommandLineTool(_:)), keyEquivalent: "")
+        install.target = self
+        app.addItem(install)
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit mmux", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "") // ⌘Q stays with the core keymap
+        appItem.submenu = app
+        NSApp.mainMenu = main
+    }
+
+    @objc func installCommandLineTool(_ sender: Any?) {
+        bridge.dispatch(#"{"intent":"command","text":"install-cli"}"#)
     }
 
     func makeWindow() {
