@@ -3,7 +3,8 @@ name = "mmux-plugin-sdk"
 description = "mmux plugin SDK: JSON-RPC/LSP framing, plugin protocol types, declared-UI view schema, sync plugin runtime"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"  # plugin SDK exception, see LICENSE §5
+publish.workspace = true
 rust-version.workspace = true
 
 [features]

@@ -3,7 +3,8 @@ name = "mmux-core"
 description = "mmux app logic: daemon connections, connectors, bootstrap"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [features]

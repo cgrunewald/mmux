@@ -1,0 +1,53 @@
+mmux License (free to use, source not licensed)
+
+Copyright (c) 2026 Calvin Grunewald. All rights reserved.
+
+1. Definitions
+   "Software" means the official compiled releases of mmux published by Calvin Grunewald: the mmux.app
+   application, the `mmux` command-line binary (including the daemon it runs as `mmux daemon` / `mmuxd`),
+   and the installer images (.dmg) that contain them.
+   "Source Code" means everything in this repository other than the Software, including source files,
+   scripts, build files, tests, designs, documentation, images and assets.
+   "You" means the individual or organization exercising rights under this License.
+
+2. Free use of the Software
+   Subject to this License, Calvin Grunewald grants You a free, worldwide, non-exclusive, non-transferable,
+   revocable license to download, install and use the Software, for personal or commercial purposes, on
+   any number of computers You own or control. This includes the copies of the `mmux` binary that the
+   Software installs automatically on remote machines You connect to.
+
+3. Restrictions on the Software
+   You may not: (a) sell, rent, lease or sublicense the Software, or charge for it; (b) distribute the
+   Software to third parties except by linking to an official release; (c) modify, adapt or create
+   derivative works of the Software; (d) reverse engineer, decompile or disassemble the Software, except
+   to the extent applicable law expressly permits this despite this restriction; (e) remove or alter any
+   copyright, license or attribution notices.
+
+4. No license to the Source Code
+   No rights are granted to the Source Code. Access to this repository, if You have it, does not give
+   You permission to copy, modify, compile, distribute, publish, sublicense or create derivative works of
+   the Source Code, or to use it to build competing software, except under a separate written agreement
+   with Calvin Grunewald.
+
+5. Plugin SDK exception
+   So that anyone can write plugins for the Software, the following are additionally licensed under the
+   MIT License (text in sdk/LICENSE): `sdk/`, `crates/mmux-plugin-sdk/`, the WIT interface files in
+   `crates/mmux-plugin-wit/`, and `plugins/examples/`.
+
+6. Third-party components
+   The Software and the Source Code include third-party components that are licensed under their own
+   terms (see THIRD_PARTY.md). Those terms govern those components, and nothing in this License limits
+   rights You have under them.
+
+7. Termination
+   This License ends automatically if You breach it. On termination You must stop using the Software and
+   delete all copies. Sections 4, 8 and 9 survive termination.
+
+8. No warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+   LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+
+9. Limitation of liability
+   IN NO EVENT SHALL CALVIN GRUNEWALD OR OTHER CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

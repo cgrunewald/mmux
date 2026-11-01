@@ -3,7 +3,8 @@ name = "mmux-ffi"
 description = "mmux app runtime + hand-written C ABI for the Swift app (MmuxCore.xcframework), ctl server and client"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [lib]

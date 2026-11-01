@@ -3,7 +3,8 @@ name = "mmux-cli"
 description = "mmux: the single multi-call binary (R-SINGLE) — CLI (hosts, ls, new, attach, …), daemon (`mmux daemon …` / `mmuxd` link), `mmux ctl`, `mmux open`"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [[bin]]

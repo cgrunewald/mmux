@@ -3,7 +3,8 @@ name = "mmux-model"
 description = "mmux pure app logic: store, layout, commands, config, keymap, themes, element tree, when-exprs (no I/O)"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
