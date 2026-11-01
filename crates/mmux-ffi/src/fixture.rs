@@ -595,7 +595,7 @@ pub fn resource_body(r: &FResource) -> Option<ResourceBody> {
     if let Some(t) = &r.text {
         return Some(ResourceBody::Text { mime: r.mime.clone().unwrap_or_else(|| "text/plain".into()), text: t.clone() });
     }
-    r.url.as_ref().map(|u| ResourceBody::Page { url: u.clone() })
+    r.url.as_ref().map(|u| ResourceBody::Page { url: u.clone(), rev: 0 })
 }
 
 /// `@@ -a,b +c,d @@ ctx` + compact lines → proto hunk. Fixture hunks are elided excerpts

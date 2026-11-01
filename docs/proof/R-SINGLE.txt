@@ -1,0 +1,116 @@
+R-SINGLE — one multi-call binary `mmux`, installed as ~/.local/bin/mmux + mmuxd link     run 2026-11-30 MST
+==========================================================================================================
+Ask (via orchestrator): "make sure we can also install mmux as a single executable … ie in local bin".
+Spec: design.html D21, §7 bootstrap, §15 install; README "One binary".
+
+What was built
+  1. crates/mmux-cli (bin `mmux`) is the multi-call binary: CLI (hosts/ls/new/attach/send/kill/…),
+     `mmux daemon …` (= mmuxd args, mmuxd::cli::run), `mmux ctl …` (mmux_ffi::ctl_cli::run, macOS; elsewhere
+     exit 2 "app is macOS only"), `mmux open`. argv[0] `mmuxd` → daemon, `mmux-ctl` → ctl.
+     The mmuxd and mmux-ctl bins stay as thin wrappers (tests/app use them).
+  2. Self-exec keeps the shape: handoff::record_exe keeps the `mmuxd` link path when started through it (process
+     name and argv stay `mmuxd serve …`, pgrep/systemd unchanged); daemon_prefix inserts `daemon` when the exe is
+     `mmux` (handoff exec_argv, bridge daemonize, local connector `mmux daemon bridge`).
+  3. Bootstrap uploads <dist>/<triple>/mmux → ~/.local/bin/mmux.new, verifies the compiled-in sha256, mv, then
+     LINK_SCRIPT: mmuxd → mmux (atomic rename; replaces an old stand-alone mmuxd file). build.rs reads `<triple>/mmux`.
+  4. scripts/dist.sh builds `mmux` per triple (remote payloads embed an EMPTY hash table: a binary can't hold its
+     own hash) + target/dist/host/mmux (embeds SHA256SUMS; install.sh / app bundle source). build-app.sh copies it to
+     Contents/Resources/bin/mmux; package-dmg.sh ships dist/<triple>/mmux + bin/mmux.
+  5. scripts/install.sh (local source only, no network) and app menu mmux → "Install Command-Line Tool…" →
+     core command `install-cli` → mmux-ffi/src/install.rs (copy + link, toast). Swift only adds the menu item.
+
+Size, [profile.dist] (opt z, fat LTO, strip), budget 15 MB per slice — all under, nothing gated, budget not raised
+  aarch64-unknown-linux-musl  11,059,624 B   x86_64-unknown-linux-musl  13,034,904 B
+  aarch64-apple-darwin         9,512,672 B   x86_64-apple-darwin        11,624,916 B
+  universal-apple-darwin      21,145,312 B (2 slices)   host (arm64, with hash table) 9,512,688 B
+
+Tests
+  cargo test -p mmux-cli --test single -> 2 passed (real binary in a temp HOME: every face; daemon started through
+    the link keeps `<HOME>/.local/bin/mmuxd serve` as its command; mmux ls/new; `mmux open` from a pane;
+    `mmuxd upgrade` handoff → same pid, re-exec'd through the link with --handoff-fd, sessions kept)
+  mmux-core bootstrap install_progress_steps_and_single_binary_layout (only mmux + mmuxd→mmux, old file replaced)
+  mmux-ffi install::tests::installs_binary_and_link_replacing_old_mmuxd
+
+Docker e2e (e2e/matrix/run.sh f --no-dist; 9:58–9:59 PM MST) — case f incl. upgrade/handoff from the old layout
+== f: m_f_bootstrap_fresh_and_upgrade (9:58:45 PM MST)
+   ok (27s)
+== f: e2e_1_bootstrap_atlas_forge_from_scratch (9:59:12 PM MST)
+   ok (9s)
+== f: e2e_6_upgrade_restarts_running_daemon (9:59:21 PM MST)
+   ok (2s)
+  CHECK PASS f.fresh: no mmuxd: wiped
+  METRIC f.fresh_install_ms: 3435
+  CHECK PASS f.fresh install: host test exit 0, installed
+  CHECK PASS f.single binary: ~/.local/bin = mmux + mmuxd -> mmux: mmux mmuxd  | mmux
+  CHECK PASS f.daemon started: pane created; 
+  METRIC f.upgrade_ms: 1364
+  CHECK PASS f.version bump → upgrade: reinstalled
+  CHECK PASS f.daemon re-exec'd onto the new binary: pid 3948 -> 3948, exe /home/dev/.local/bin/mmux
+  CHECK PASS f.installed version: current
+  CHECK PASS f.daemon runs from the single binary: /home/dev/.local/bin/mmux
+  CHECK PASS f.stand-alone mmuxd replaced by the link: readlink mmuxd = mmux
+
+Docker e2e: fresh atlas (e2e_9_single_binary_fresh_bootstrap)
+  ~/.local/bin: mmux mmuxd 
+  mmux
+  11059624
+  daemon pid 4651: exe /home/dev/.local/bin/mmux, cmdline /home/dev/.local/bin/mmuxd serve --socket /home/dev/.local/state/mmux/mmuxd.sock 
+  atlas$ mmux ls
+  local  single-f8d99b  01M8QZHPCTN0RRZFST6B8Z9TKR  Live  0 pane(s)
+  rc=0
+  + mmux --version / mmux daemon --version on atlas, mmux ctl → exit 2 (Linux); mmux open on atlas: see R-OPEN e2e_10
+
+install.sh into a temp HOME on the host (no GUI)
+  ## 2026-11-30 9:48 PM MST, host Mac, no GUI. HOME=$T = /private/tmp/claude-501/-Users-calvin-projects-multimachinemux/078e77b0-d30a-490f-a325-bf2856686dbf/scratchpad/home (temp)
+  $ ls -l $T/.local/bin    # before: a pre-R-SINGLE stand-alone mmuxd file
+  -rwxr-xr-x@ 27 mmuxd  
+  $ HOME=$T scripts/install.sh
+  installed mmux 0.1.0 → $T/.local/bin/mmux (from /Users/calvin/projects/multimachinemux/target/dist/host/mmux)
+            mmuxd 0.1.0 → $T/.local/bin/mmuxd -> mmux
+  note: $T/.local/bin is not on PATH; add it to your shell profile
+  rc=0
+  $ ls -l $T/.local/bin
+  -rwxr-xr-x@ 9512688 mmux  
+  lrwxr-xr-x@ 4 mmuxd -> mmux
+  $ shasum -a 256 $T/.local/bin/mmux target/dist/host/mmux
+  bff563d1ff3defa8a8189473482c32079613919dd82a3e3920b33937bca3146c  $T/.local/bin/mmux
+  bff563d1ff3defa8a8189473482c32079613919dd82a3e3920b33937bca3146c  target/dist/host/mmux
+  $ mmux --help | head -3
+  multi-machine terminal multiplexer CLI
+  
+  Usage: mmux [OPTIONS] <COMMAND>
+  $ mmux daemon --version; mmuxd --version; mmux open
+  mmuxd 0.1.0
+  mmuxd 0.1.0
+  usage: mmux open <path|url>   (run inside an mmux pane; opens it in an inspector tab of the attached mmux app)
+  rc=2
+  $ HOME=$T scripts/install.sh   # again: idempotent
+  installed mmux 0.1.0 → $T/.local/bin/mmux (from /Users/calvin/projects/multimachinemux/target/dist/host/mmux)
+            mmuxd 0.1.0 → $T/.local/bin/mmuxd -> mmux
+  mmux mmuxd 
+  $ scripts/install.sh --prefix $T/opt/bin --from target/dist/aarch64-apple-darwin/mmux
+  installed mmux 0.1.0 → $T/opt/bin/mmux (from target/dist/aarch64-apple-darwin/mmux)
+  mmux mmuxd 
+  $ scripts/install.sh --from /nonexistent
+  install: no mmux binary found (run scripts/dist.sh, or pass --from FILE)
+  rc=1
+  
+  $ (temp HOME, MMUX_SOCKET=/tmp/mmi.1HtE/s.sock) mmux new local -s inst -d; mmux ls   # daemon auto-started through ~/.local/bin/mmuxd bridge
+  local:01M8QYWSD8129VK7JDECVACDA3
+  rc=0
+  local  inst  01M8QYWSD7A98167G5G2DXCHRS  Live  1 pane(s)
+    pane local:01M8QYWSD8129VK7JDECVACDA3
+  rc=0
+  daemon pid 6938: $T/.local/bin/mmuxd serve --socket /tmp/mmi.1HtE/s.sock
+  killed daemon 6938 (started by this proof)
+
+App menu command in the VM (install-cli; docs/img/remote/install-cli.png):
+  == VM ~/.local/bin after install-cli
+  -rwxr-xr-x  1 lume  staff  9512688 Nov 30 21:00 mmux
+  lrwxr-xr-x  1 lume  staff        4 Nov 30 21:02 mmuxd -> mmux
+  mmux 0.1.0
+  mmuxd 0.1.0
+
+Not done: the menu item itself was exercised through its command (ctl intent), not a real menu click.
+Regression: scripts/vm-run.sh 'scripts/ui-test.sh' (after these changes, rebuilt app) -> ui-test: 44/44 passed
+cargo test --workspace (finished 10:14 PM MST): no failures, 694 passed, 0 failed

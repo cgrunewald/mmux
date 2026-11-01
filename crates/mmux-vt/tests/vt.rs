@@ -566,3 +566,16 @@ fn render_full_clears_pending_full() {
     let f4 = t.render();
     assert!(!f4.full, "stale full after resize + render_full");
 }
+
+/// R-OPEN ⌘-click: OSC 8 hyperlink URI under a cell.
+#[test]
+fn hyperlink_at_cell() {
+    let mut t = Terminal::new(40, 5, 0).unwrap();
+    t.feed(b"see \x1b]8;;file:///home/dev/out/report.html\x1b\\report\x1b]8;;\x1b\\ now\r\nplain");
+    assert_eq!(t.hyperlink_at(4, 0).as_deref(), Some("file:///home/dev/out/report.html"));
+    assert_eq!(t.hyperlink_at(9, 0).as_deref(), Some("file:///home/dev/out/report.html"));
+    assert_eq!(t.hyperlink_at(10, 0), None, "after the link");
+    assert_eq!(t.hyperlink_at(0, 0), None);
+    assert_eq!(t.hyperlink_at(1, 1), None);
+    assert_eq!(t.hyperlink_at(99, 0), None, "out of range");
+}

@@ -23,5 +23,10 @@ cp app/Resources/Info.plist "$APP/Contents/Info.plist"
 for c in target/release/mmux-ctl target/debug/mmux-ctl; do
   if [[ -x "$c" ]]; then cp "$c" "$APP/Contents/MacOS/mmux-ctl"; break; fi
 done
+# R-SINGLE: the single `mmux` CLI/daemon binary for "Install Command-Line Tool…" (this Mac's copy,
+# embeds the remote hashes; scripts/dist.sh stages it at target/dist/host/mmux), if staged.
+if [[ -x "${MMUX_DIST:-target/dist}/host/mmux" ]]; then
+  mkdir -p "$APP/Contents/Resources/bin" && cp -f "${MMUX_DIST:-target/dist}/host/mmux" "$APP/Contents/Resources/bin/mmux"
+fi
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
 echo "built $APP"

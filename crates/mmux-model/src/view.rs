@@ -426,7 +426,13 @@ pub enum InspectorContentView {
     /// File / log text.
     Text { header: String, mime: String, text: String },
     /// Page or forwarded URL: load `url` (an `mmux://` or `http://127.0.0.1:<port>` URL) in a web view.
-    Page { header: String, url: String },
+    Page {
+        header: String,
+        url: String,
+        /// Live reload (R-OPEN): reload the web view when this changes.
+        #[serde(default)]
+        rev: u32,
+    },
     /// Plugin view (SDK view JSON, rendered natively). `model` = the normalized view
     /// model (X4): render this; `view` stays for older renderers.
     Plugin {

@@ -1,0 +1,26 @@
+R-PORTFWD — loopback forwarder per (host, remote port)                 run 2026-11-30 MST (see times below)
+==========================================================================================================
+Brief: §2. Spec: design.html §11 "Remote view" 2, decision D20.
+Code: crates/mmux-core/src/conn/portfwd.rs (PortForward, loopback_target, splice with credit both ways),
+      conn/client.rs (CREDIT routed to channels), mmux-ffi/src/services.rs (forward_url, one forwarder per
+      (host, port), stopped when the last url tab closes), mmux-model display_uri (sub-header "atlas · localhost:5173").
+
+Rust tests (cargo test -p mmuxd --test remote_view)  -> 6 passed (repeated 4x, no flakes)
+  portfwd_bytes_both_ways_many_conns_and_close  3 MiB echo, 24 concurrent conns, remote close → EOF, dead port → 502,
+                                                close() stops the listener
+  portfwd_websocket_upgrade_echo
+  portfwd_listener_survives_reconnect           client cut; a connection opened during the reconnect works
+  mmux-core conn::portfwd::tests::loopback_urls; mmux-model ux1 url_display_is_the_remote_origin
+
+Docker e2e on atlas (9:59 PM MST; python http.server + websocket echo on atlas 127.0.0.1:5173 only,
+e2e/remote-view/dev.py; cargo test -p mmux-cli --test e2e -- --ignored e2e_10_remote_open_fetch_and_portfwd)
+forwarder: 127.0.0.1:52488 → atlas:5173 (url http://127.0.0.1:52488/report.html)
+http 200 + websocket echo + 16 concurrent ws ok; stats FwdStats { accepted: 18, active: 0, failed: 0, bytes_up: 2908, bytes_down: 3837 }
+after reconnect (411.550834ms): same port 52488, ws echo ok
+  (reconnect = the ssh bridge killed on atlas; HostConn reconnected, same local port, ws echo works)
+
+App in the VM: docs/img/remote/devserver.png — inspector url tab "localhost:5173", sub-header "atlas · localhost:5173",
+page origin http://127.0.0.1:49161 (the forwarder), websocket card "echo ok: hello from the mmux inspector".
+Not done: HTTP half-close (either side's EOF closes the channel; documented in D20/§11).
+Regression: scripts/vm-run.sh 'scripts/ui-test.sh' (after these changes, rebuilt app) -> ui-test: 44/44 passed
+cargo test --workspace (finished 10:14 PM MST): no failures, 694 passed, 0 failed

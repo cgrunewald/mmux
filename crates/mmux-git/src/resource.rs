@@ -507,6 +507,10 @@ impl GitService {
                 }
                 let dir = path.parent().unwrap_or(Path::new("/"));
                 let server = FetchServer::new(dir).map_err(|e| not_found(e.to_string()))?;
+                // live reload (R-OPEN): `resource.changed{content: None}` when the page file changes
+                let (w, t) = self.watch_file(id, path.clone(), false)?;
+                entry._watch = Some(w);
+                entry.task = Some(t);
                 let ch = alloc();
                 (
                     ResourceContent::Stream {
@@ -525,7 +529,7 @@ impl GitService {
                 }
                 if p.kind == ResourceKind::File && (md.len() as usize) <= INLINE_MAX {
                     let bytes = std::fs::read(&path).map_err(|e| not_found(e.to_string()))?;
-                    let (w, t) = self.watch_file(id, path.clone())?;
+                    let (w, t) = self.watch_file(id, path.clone(), true)?;
                     entry._watch = Some(w);
                     entry.task = Some(t);
                     (
@@ -615,11 +619,13 @@ impl GitService {
     }
 
     /// Watch one file; on change emit `resource.changed` with new inline
-    /// content (or `None` = refetch when it grew past [`INLINE_MAX`]).
+    /// content (or `None` = refetch when it grew past [`INLINE_MAX`], and
+    /// always `None` when `!inline`: pages reload over FETCH).
     fn watch_file(
         &self,
         id: ResourceId,
         path: PathBuf,
+        inline: bool,
     ) -> Result<(notify::RecommendedWatcher, JoinHandle<()>)> {
         let (tx, mut rx) = mpsc::unbounded_channel::<()>();
         let w = file_watcher(&path, tx)?;
@@ -632,7 +638,7 @@ impl GitService {
                 let Some(inner) = svc.upgrade() else { return };
                 let svc2 = GitService { inner };
                 let content = match std::fs::read(&path) {
-                    Ok(b) if b.len() <= INLINE_MAX => Some(ResourceContent::Inline {
+                    Ok(b) if inline && b.len() <= INLINE_MAX => Some(ResourceContent::Inline {
                         mime: mime_for(&path).to_owned(),
                         bytes: b,
                     }),

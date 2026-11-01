@@ -4,11 +4,12 @@
 //! 1. probe: `uname -sm; ~/.local/bin/mmuxd --version` (+ sha256 of the
 //!    installed binary and which service manager exists);
 //! 2. decide ([`Policy`]): missing, older, or (policy `hash`) different binary;
-//! 3. pick `<dist>/<triple>/mmuxd` (`$MMUX_DIST`, default `target/dist`) and
+//! 3. pick `<dist>/<triple>/mmux` (the single binary, R-SINGLE; `$MMUX_DIST`, default `target/dist`) and
 //!    check it against the sha256 embedded at build time ([`EMBEDDED_HASHES`],
 //!    from the `scripts/dist.sh` manifest; §16). No match → refuse;
-//! 4. upload to `~/.local/bin/mmuxd.new`, verify the same embedded sha256
-//!    remotely, `chmod` + atomic `mv` into place, then `mmuxd upgrade` (checked:
+//! 4. upload to `~/.local/bin/mmux.new`, verify the same embedded sha256
+//!    remotely, `chmod` + atomic `mv` into place, point the `mmuxd` link at it
+//!    ([`LINK_SCRIPT`]), then `mmuxd upgrade` (checked:
 //!    a failure fails the bootstrap; the caller then verifies the running
 //!    daemon's version in the welcome);
 //! 5. register a user service: systemd `--user` unit (Linux, + linger hint) or a
@@ -24,7 +25,12 @@ use crate::connector::{Connector, Failure, PromptUi, StepState};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_hashes.rs"));
 
+/// The daemon as services / probes / connectors run it: a link to [`REMOTE_MMUX`] (R-SINGLE).
 pub const REMOTE_BIN: &str = "~/.local/bin/mmuxd";
+/// The single installed binary (CLI + daemon + `mmux open`, R-SINGLE).
+pub const REMOTE_MMUX: &str = "~/.local/bin/mmux";
+/// Dist file name per triple: `<dist>/<triple>/mmux`.
+pub const DIST_BIN: &str = "mmux";
 pub const SYSTEMD_UNIT: &str = "mmuxd.service";
 pub const LAUNCHD_LABEL: &str = "dev.mmux.mmuxd";
 
@@ -62,6 +68,8 @@ pub struct BootstrapOpts {
     /// (triple, sha256) the app trusts. Defaults to [`EMBEDDED_HASHES`]
     /// (compiled in); never derived from files at runtime.
     pub trusted: Vec<(String, String)>,
+    /// Host name for progress / error text ("Installing mmuxd 0.1.0 on atlas… 4.1 MB").
+    pub host: String,
 }
 
 impl Default for BootstrapOpts {
@@ -72,11 +80,23 @@ impl Default for BootstrapOpts {
             version: crate::VERSION.into(),
             register_service: true,
             trusted: EMBEDDED_HASHES.iter().map(|(t, h)| ((*t).to_owned(), (*h).to_owned())).collect(),
+            host: String::new(),
         }
     }
 }
 
 impl BootstrapOpts {
+    fn on_host(&self) -> String { if self.host.is_empty() { String::new() } else { format!(" on {}", self.host) } }
+
+    /// Connect-sheet step while uploading (R-BOOT): `Installing mmuxd 0.1.0 on atlas… 4.1 MB`.
+    pub fn installing_label(&self, bytes: usize) -> String {
+        format!("Installing mmuxd {}{}… {:.1} MB", self.version, self.on_host(), bytes as f64 / 1e6)
+    }
+
+    /// Step after an install until the new daemon answers `hello`: `Starting mmuxd 0.1.0 on atlas…`
+    /// ([`crate::conn::HostConn`] completes it after the welcome).
+    pub fn starting_label(&self) -> String { format!("Starting mmuxd {}{}…", self.version, self.on_host()) }
+
     /// The embedded hash for `triple`.
     pub fn trusted_sha(&self, triple: &str) -> Option<&str> {
         self.trusted.iter().find(|(t, _)| t == triple).map(|(_, h)| h.as_str())
@@ -143,6 +163,13 @@ command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/
 [ "$(uname -s)" = Darwin ] && command -v launchctl >/dev/null 2>&1 && echo "launchd=1"
 true"#;
 
+/// R-SINGLE: `~/.local/bin/mmuxd` → `mmux` (the multi-call binary runs the daemon when
+/// called as `mmuxd`), replacing an older stand-alone `mmuxd` file atomically (rename),
+/// so a daemon still running from the old inode keeps running until `mmuxd upgrade`.
+pub const LINK_SCRIPT: &str = r#"cd ~/.local/bin && [ -x mmux ] || exit 0
+[ "$(readlink mmuxd 2>/dev/null)" = mmux ] && exit 0
+ln -sfn mmux .mmuxd.link && mv -f .mmuxd.link mmuxd"#;
+
 pub fn parse_probe(out: &str) -> Probe {
     let mut p = Probe::default();
     for line in out.lines() {
@@ -207,14 +234,14 @@ pub fn pick_binary(dist: &Path, uname: &str) -> Result<(String, PathBuf), Failur
         return Err(Failure::new("bootstrap", format!("unsupported platform {uname:?}")));
     }
     for t in &ts {
-        let p = dist.join(t).join("mmuxd");
+        let p = dist.join(t).join(DIST_BIN);
         if p.is_file() {
             return Ok(((*t).to_owned(), p));
         }
     }
     Err(Failure::new(
         "bootstrap",
-        format!("no mmuxd for {uname:?} in {} (looked for {}; run scripts/dist.sh)", dist.display(), ts.join(", ")),
+        format!("no mmux for {uname:?} in {} (looked for {}/{DIST_BIN}; run scripts/dist.sh)", dist.display(), ts.join(", ")),
     ))
 }
 
@@ -295,7 +322,16 @@ pub async fn ensure(c: &dyn Connector, ui: &dyn PromptUi, opts: &BootstrapOpts) 
     let mut report =
         Report { probe: p.clone(), decision: Decision::UpToDate, triple: None, installed_sha256: None, service: p.service_manager(), hints: vec![] };
 
-    let picked = pick_binary(&opts.dist, &p.uname);
+    let picked = pick_binary(&opts.dist, &p.uname).map_err(|mut f| {
+        if triples_for(&p.uname).is_empty() {
+            f.message = format!(
+                "mmuxd can't run{}: unsupported OS/arch {:?} (mmux ships Linux x86_64/aarch64 and macOS builds)",
+                opts.on_host(),
+                p.uname
+            );
+        }
+        f
+    });
     // The expected hash comes from the embedded table only (§16).
     let our_sha = match &picked {
         Ok((t, _)) => {
@@ -312,11 +348,13 @@ pub async fn ensure(c: &dyn Connector, ui: &dyn PromptUi, opts: &BootstrapOpts) 
     }
     let (triple, path) = picked?;
     let (bin, sha) = verified_binary(&path, &triple, opts)?;
-    let label = format!("Install mmuxd ({}, {} KiB)", report.triple.as_deref().unwrap_or("?"), bin.len() / 1024);
+    ui.log(&format!("install mmuxd {} ({}, {} KiB, sha256 {sha})", opts.version, report.triple.as_deref().unwrap_or("?"), bin.len() / 1024));
+    let label = opts.installing_label(bin.len());
     ui.step(&label, StepState::Running);
-    let r = install(c, Bytes::from(bin), &sha).await;
+    let r = install(c, Bytes::from(bin), &sha).await.map_err(|f| actionable(f, opts));
     ui.step(&label, if r.is_ok() { StepState::Ok } else { StepState::Failed });
     r?;
+    ui.step(&opts.starting_label(), StepState::Running);
     ui.notify(&format!("installed mmuxd {} ({})", opts.version, report.triple.as_deref().unwrap_or("?")));
     report.installed_sha256 = Some(sha);
 
@@ -337,6 +375,22 @@ pub async fn ensure(c: &dyn Connector, ui: &dyn PromptUi, opts: &BootstrapOpts) 
         }
     }
     Ok(report)
+}
+
+/// Turn install failures into something the user can act on (R-BOOT).
+fn actionable(mut f: Failure, opts: &BootstrapOpts) -> Failure {
+    let on = opts.on_host();
+    let err = f.stderr.to_ascii_lowercase();
+    if f.message.starts_with("sha256 mismatch") {
+        f.message = format!("{} — the upload{on} was corrupted (disk full or a flaky link?); reconnect to retry", f.message);
+    } else if err.contains("permission denied") || err.contains("read-only file system") {
+        f.message = format!("can't write ~/.local/bin{on}: fix its permissions (mmuxd installs per user there), then reconnect");
+    } else if err.contains("no space left") || err.contains("disk quota") {
+        f.message = format!("no space for mmuxd in ~/.local/bin{on} (needs a few MB); free some and reconnect");
+    } else if f.stage == "bootstrap" && f.exit.is_some() && !f.message.contains("upgrade") {
+        f.message = format!("installing mmuxd{on} failed ({}): check that ~/.local/bin is writable", f.message);
+    }
+    f
 }
 
 /// Read the dist binary and check it against the embedded hash for `triple`.
@@ -363,20 +417,22 @@ pub fn verified_binary(path: &Path, triple: &str, opts: &BootstrapOpts) -> Resul
 /// Upload, verify sha256, atomic mv, then `mmuxd upgrade` (restart the
 /// running daemon, if any, onto the new binary). Upgrade failure is an error.
 pub async fn install(c: &dyn Connector, bin: Bytes, sha: &str) -> Result<(), Failure> {
-    sh(c, "mkdir -p ~/.local/bin && rm -f ~/.local/bin/mmuxd.new", None, "bootstrap").await?;
-    c.upload(bin, "~/.local/bin/mmuxd.new").await?;
+    sh(c, "mkdir -p ~/.local/bin && rm -f ~/.local/bin/mmux.new", None, "bootstrap").await?;
+    c.upload(bin, "~/.local/bin/mmux.new").await?;
     let got = sh(
         c,
-        "(sha256sum ~/.local/bin/mmuxd.new || shasum -a 256 ~/.local/bin/mmuxd.new) 2>/dev/null | cut -d' ' -f1",
+        "(sha256sum ~/.local/bin/mmux.new || shasum -a 256 ~/.local/bin/mmux.new) 2>/dev/null | cut -d' ' -f1",
         None,
         "bootstrap",
     )
     .await?;
     if got.trim() != sha {
-        let _ = sh(c, "rm -f ~/.local/bin/mmuxd.new", None, "bootstrap").await;
+        let _ = sh(c, "rm -f ~/.local/bin/mmux.new", None, "bootstrap").await;
         return Err(Failure::new("bootstrap", format!("sha256 mismatch after upload: remote {} != {sha}", got.trim())));
     }
-    sh(c, "chmod 755 ~/.local/bin/mmuxd.new && mv -f ~/.local/bin/mmuxd.new ~/.local/bin/mmuxd", None, "bootstrap").await?;
+    sh(c, "chmod 755 ~/.local/bin/mmux.new && mv -f ~/.local/bin/mmux.new ~/.local/bin/mmux", None, "bootstrap").await?;
+    // R-SINGLE: `mmuxd` (services, probes, connectors, handoff) is a link to `mmux`
+    sh(c, LINK_SCRIPT, None, "bootstrap").await?;
     // v1 upgrade: restart the running daemon onto the new binary (live panes
     // are restarted by mmuxd; it warns). No daemon running → exit 0.
     let out = c.restart_daemon().await?;
@@ -485,7 +541,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         assert!(pick_binary(d.path(), "Linux aarch64").is_err());
         std::fs::create_dir_all(d.path().join("aarch64-apple-darwin")).unwrap();
-        std::fs::write(d.path().join("aarch64-apple-darwin/mmuxd"), b"x").unwrap();
+        std::fs::write(d.path().join("aarch64-apple-darwin/mmux"), b"x").unwrap();
         assert_eq!(pick_binary(d.path(), "Darwin arm64").unwrap().0, "aarch64-apple-darwin");
     }
 
@@ -531,7 +587,7 @@ mod tests {
         let uname = String::from_utf8(std::process::Command::new("uname").arg("-sm").output().unwrap().stdout).unwrap();
         let triple = triples_for(uname.trim())[0];
         std::fs::create_dir_all(d.path().join("dist").join(triple)).unwrap();
-        std::fs::write(d.path().join("dist").join(triple).join("mmuxd"), bin).unwrap();
+        std::fs::write(d.path().join("dist").join(triple).join(DIST_BIN), bin).unwrap();
         std::fs::create_dir_all(d.path().join("home")).unwrap();
         let opts = BootstrapOpts {
             policy: Policy::Auto,
@@ -539,6 +595,7 @@ mod tests {
             version: "0.1.0".into(),
             register_service: false,
             trusted: vec![(triple.to_owned(), sha256_hex(bin))],
+            host: "atlas".into(),
         };
         (d, opts, triple.to_owned())
     }
@@ -562,12 +619,12 @@ mod tests {
 
         // tampered dist file (hash differs from the embedded one) → refused, nothing uploaded
         let (d, mut opts, triple) = setup(FAKE_BIN);
-        std::fs::write(d.path().join("dist").join(&triple).join("mmuxd"), b"#!/bin/sh\necho evil\n").unwrap();
+        std::fs::write(d.path().join("dist").join(&triple).join(DIST_BIN), b"#!/bin/sh\necho evil\n").unwrap();
         let c = TmpHost { home: d.path().join("home"), upgrade: "true" };
         let e = ensure(&c, &ui, &opts).await.unwrap_err();
         assert!(e.message.contains("does not match the embedded"), "{e}");
-        assert!(!d.path().join("home/.local/bin/mmuxd").exists());
-        assert!(!d.path().join("home/.local/bin/mmuxd.new").exists());
+        assert!(!d.path().join("home/.local/bin/mmux").exists());
+        assert!(!d.path().join("home/.local/bin/mmux.new").exists());
         // no embedded hash for this triple → refused
         opts.trusted.clear();
         let e = ensure(&c, &ui, &opts).await.unwrap_err();
@@ -582,6 +639,55 @@ mod tests {
         assert_eq!(crate::connector::classify::classify_ssh(&e), crate::connector::Class::Fatal);
     }
 
+    /// R-BOOT: the connect sheet shows `Installing mmuxd <v> on <host>… <MB>` then
+    /// `Starting mmuxd <v> on <host>…`. R-SINGLE: one file `~/.local/bin/mmux`, and
+    /// `mmuxd` is a link to it (an old stand-alone `mmuxd` file is replaced by the link).
+    #[tokio::test]
+    async fn install_progress_steps_and_single_binary_layout() {
+        let ui = crate::connector::ui::ScriptedUi::default();
+        let (d, opts, _) = setup(FAKE_BIN);
+        let bin = d.path().join("home/.local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("mmuxd"), b"#!/bin/sh\necho mmuxd 0.0.9\n").unwrap(); // pre-R-SINGLE install
+        std::process::Command::new("chmod").arg("755").arg(bin.join("mmuxd")).status().unwrap();
+        let c = TmpHost { home: d.path().join("home"), upgrade: "true" };
+        ensure(&c, &ui, &opts).await.unwrap();
+        let ev = ui.events().join("\n");
+        let mb = format!("{:.1} MB", FAKE_BIN.len() as f64 / 1e6);
+        assert!(ev.contains(&format!("Installing mmuxd 0.1.0 on atlas… {mb}")), "{ev}");
+        assert!(ev.contains("Starting mmuxd 0.1.0 on atlas…"), "{ev}");
+        assert_eq!(std::fs::read(bin.join("mmux")).unwrap(), FAKE_BIN);
+        assert_eq!(std::fs::read_link(bin.join("mmuxd")).unwrap(), std::path::Path::new("mmux"));
+        let mut names: Vec<String> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["mmux", "mmuxd"], "only the binary and its link");
+        // the probe runs `mmuxd --version` through the link
+        assert_eq!(ensure(&c, &ui, &opts).await.unwrap().decision, Decision::UpToDate);
+    }
+
+    /// R-BOOT: errors say what to do.
+    #[tokio::test]
+    async fn install_errors_are_actionable() {
+        let ui = crate::connector::ui::NullUi;
+        // unsupported OS/arch
+        let (d, opts, _) = setup(FAKE_BIN);
+        let c = TmpHost { home: d.path().join("home"), upgrade: "true" };
+        let e = pick_binary(&opts.dist, "SunOS i86pc").unwrap_err();
+        assert!(e.message.contains("unsupported"), "{e}");
+        let f = actionable(Failure::exit("bootstrap", 1, "mkdir: cannot create directory '/home/dev/.local/bin': Permission denied"), &opts);
+        assert!(f.message.contains("can't write ~/.local/bin on atlas") && f.message.contains("permissions"), "{f}");
+        let f = actionable(Failure::exit("bootstrap", 1, "cp: write error: No space left on device"), &opts);
+        assert!(f.message.contains("no space for mmuxd") && f.message.contains("on atlas"), "{f}");
+        let f = actionable(Failure::new("bootstrap", "sha256 mismatch after upload: remote 00 != ab"), &opts);
+        assert!(f.message.contains("corrupted") && f.message.contains("reconnect"), "{f}");
+        // real read-only ~/.local/bin → the actionable message reaches the caller
+        std::fs::create_dir_all(d.path().join("home/.local/bin")).unwrap();
+        std::fs::set_permissions(d.path().join("home/.local/bin"), std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
+        let e = ensure(&c, &ui, &opts).await.unwrap_err();
+        std::fs::set_permissions(d.path().join("home/.local/bin"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(e.message.contains("can't write ~/.local/bin on atlas"), "{e}");
+    }
+
     /// The remote copy is checked against the embedded hash too.
     #[tokio::test]
     async fn remote_hash_mismatch_is_refused() {
@@ -589,8 +695,8 @@ mod tests {
         let c = TmpHost { home: d.path().join("home"), upgrade: "true" };
         let e = install(&c, Bytes::from_static(FAKE_BIN), &"0".repeat(64)).await.unwrap_err();
         assert!(e.message.contains("sha256 mismatch after upload"), "{e}");
-        assert!(!d.path().join("home/.local/bin/mmuxd").exists());
-        assert!(!d.path().join("home/.local/bin/mmuxd.new").exists());
+        assert!(!d.path().join("home/.local/bin/mmux").exists());
+        assert!(!d.path().join("home/.local/bin/mmux.new").exists());
     }
 
     /// REVIEW-2: the trusted table is the compiled-in manifest, never `$MMUX_DIST` at
@@ -611,10 +717,10 @@ mod tests {
         assert!(e.message.contains("no sha256") && e.message.contains(EMBEDDED_MANIFEST), "{e}");
         // the table matches the manifest it was built from (when present)
         if let Ok(text) = std::fs::read_to_string(EMBEDDED_MANIFEST) {
-            let n = text.lines().filter(|l| l.split_whitespace().nth(1).is_some_and(|f| f.trim_start_matches('*').ends_with("/mmuxd"))).count();
+            let n = text.lines().filter(|l| l.split_whitespace().nth(1).is_some_and(|f| f.trim_start_matches('*').ends_with("/mmux"))).count();
             assert_eq!(EMBEDDED_HASHES.len(), n, "stale embedded table vs {EMBEDDED_MANIFEST}");
             for (t, h) in EMBEDDED_HASHES {
-                assert!(text.contains(&format!("{h}  {t}/mmuxd")) || text.contains(&format!("{h} *{t}/mmuxd")), "{t}");
+                assert!(text.contains(&format!("{h}  {t}/mmux")) || text.contains(&format!("{h} *{t}/mmux")), "{t}");
             }
         }
         // a real embedded entry accepts exactly its binary

@@ -1,6 +1,6 @@
 //! Embed the shipped mmuxd hashes (§16, review F5): read the manifest that
 //! `scripts/dist.sh` writes (`<dist>/SHA256SUMS`, `shasum -a 256` format:
-//! `<hex>  <triple>/mmuxd`) and compile it into `EMBEDDED_HASHES`. Bootstrap
+//! `<hex>  <triple>/mmux`, the single binary of R-SINGLE) and compile it into `EMBEDDED_HASHES`. Bootstrap
 //! only installs a binary whose sha256 is in this table; hashes computed at
 //! runtime from `$MMUX_DIST` are never trusted.
 //!
@@ -26,13 +26,13 @@ fn main() {
     }
     println!("cargo:rerun-if-changed={}", path.display());
     let text = fs::read_to_string(&path).unwrap_or_default();
-    let mut out = String::from("/// (triple, sha256) of every mmuxd staged by scripts/dist.sh at build time.\npub const EMBEDDED_HASHES: &[(&str, &str)] = &[\n");
+    let mut out = String::from("/// (triple, sha256) of every `mmux` staged by scripts/dist.sh at build time.\npub const EMBEDDED_HASHES: &[(&str, &str)] = &[\n");
     let mut n = 0;
     for line in text.lines() {
         let mut it = line.split_whitespace();
         let (Some(hex), Some(file)) = (it.next(), it.next()) else { continue };
         let file = file.trim_start_matches('*');
-        let Some(triple) = file.strip_suffix("/mmuxd") else { continue };
+        let Some(triple) = file.strip_suffix("/mmux") else { continue };
         if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) || triple.contains(['"', '\\']) {
             continue;
         }

@@ -47,3 +47,5 @@ rmpv = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# R-PORTFWD tests: the client-side forwarder against an in-process daemon
+mmux-core = { path = "../mmux-core" }

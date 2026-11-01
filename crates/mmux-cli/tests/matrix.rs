@@ -966,13 +966,16 @@ fn m_e3_pane_program_detection() {
 /// f: fresh machine (no mmuxd) → `mmux host test` installs and the daemon
 /// starts; then a version bump (installed binary reports an older version)
 /// takes the upgrade path. (e2e_1 / e2e_6 cover the same with more detail.)
+/// R-SINGLE: the install is one file `~/.local/bin/mmux` + the `mmuxd` link; the
+/// "older" install is the pre-R-SINGLE layout (stand-alone `mmuxd` file), and the
+/// upgrade replaces it with the link while the daemon hands off in place.
 #[test]
 #[ignore = "matrix: e2e/matrix/run.sh"]
 fn m_f_bootstrap_fresh_and_upgrade() {
     harness_ready();
     let h = "atlas";
-    docker_sh(h, "pkill -u dev -x mmuxd; rm -rf ~/.local/bin/mmuxd ~/.local/bin/mmuxd.new ~/.local/state/mmux; true");
-    check("f.fresh: no mmuxd", docker_sh(h, "ls ~/.local/bin/mmuxd 2>/dev/null").trim().is_empty(), "wiped");
+    docker_sh(h, "pkill -u dev -x mmuxd; rm -rf ~/.local/bin/mmux ~/.local/bin/mmux.new ~/.local/bin/mmuxd ~/.local/bin/mmuxd.new ~/.local/state/mmux; true");
+    check("f.fresh: no mmuxd", docker_sh(h, "ls ~/.local/bin/mmuxd ~/.local/bin/mmux 2>/dev/null").trim().is_empty(), "wiped");
     let dir = tempfile::tempdir().unwrap();
     let cfgp = dir.path().join("config.toml");
     std::fs::write(&cfgp, config_text("")).unwrap();
@@ -982,10 +985,12 @@ fn m_f_bootstrap_fresh_and_upgrade() {
     metric("f.fresh_install_ms", t0.elapsed().as_millis());
     println!("{out}{err}");
     check("f.fresh install", code == 0 && out.contains("installed"), "host test exit 0, installed");
+    let files = docker_sh(h, "cd ~/.local/bin && ls -A | tr '\\n' ' '; echo; readlink mmuxd");
+    check("f.single binary: ~/.local/bin = mmux + mmuxd -> mmux", files.trim() == "mmux mmuxd \nmmux", files.trim().replace('\n', " | "));
     let (code, _, err) = run(&["new", h, "-s", &format!("boot-{}", tag()), "-d"], &env);
     check("f.daemon started", code == 0 && !docker_sh(h, "pgrep -x mmuxd").trim().is_empty(), format!("pane created; {err}"));
     let old_pid = docker_sh(h, "pgrep -o -x mmuxd").trim().to_owned();
-    docker_sh(h, "cd ~/.local/bin && mv mmuxd mmuxd.real && printf '#!/bin/sh\\n[ \"$1\" = --version ] && { echo mmuxd 0.0.1; exit 0; }\\nexec ~/.local/bin/mmuxd.real \"$@\"\\n' > mmuxd && chmod 755 mmuxd");
+    docker_sh(h, "cd ~/.local/bin && cp mmux mmux.real && rm -f mmuxd && printf '#!/bin/sh\\n[ \"$1\" = --version ] && { echo mmuxd 0.0.1; exit 0; }\\nexec ~/.local/bin/mmux.real daemon \"$@\"\\n' > mmuxd && chmod 755 mmuxd");
     let t0 = Instant::now();
     let (code, out, err) = run(&["host", "test", h], &env);
     metric("f.upgrade_ms", t0.elapsed().as_millis());
@@ -996,7 +1001,9 @@ fn m_f_bootstrap_fresh_and_upgrade() {
     let exe = docker_sh(h, &format!("readlink /proc/{new_pid}/exe")).trim().to_owned();
     check("f.daemon re-exec'd onto the new binary", !new_pid.is_empty() && new_pid == old_pid && !exe.ends_with("(deleted)"), format!("pid {old_pid} -> {new_pid}, exe {exe}"));
     check("f.installed version", docker_sh(h, "~/.local/bin/mmuxd --version").trim() == format!("mmuxd {}", mmux_core::VERSION), "current");
-    docker_sh(h, "rm -f ~/.local/bin/mmuxd.real");
+    check("f.daemon runs from the single binary", exe.ends_with("/.local/bin/mmux"), &exe);
+    check("f.stand-alone mmuxd replaced by the link", docker_sh(h, "readlink ~/.local/bin/mmuxd").trim() == "mmux", "readlink mmuxd = mmux");
+    docker_sh(h, "rm -f ~/.local/bin/mmux.real");
 }
 
 // ------------------------------------------------------------------ g

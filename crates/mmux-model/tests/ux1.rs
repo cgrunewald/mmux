@@ -400,3 +400,16 @@ fn resize_mode_is_refused_with_no_panes() {
     assert_eq!(s.engine.mode, "main");
     assert!(s.toasts.iter().any(|t| t.text == "no panes to resize"));
 }
+
+/// R-PORTFWD: url tabs show the remote origin (`localhost:5173`), not a scheme or the
+/// Mac's forwarded loopback port.
+#[test]
+fn url_display_is_the_remote_origin() {
+    use mmux_model::store::display_uri;
+    assert_eq!(display_uri("url", "http://localhost:5173/"), "localhost:5173");
+    assert_eq!(display_uri("url", "http://127.0.0.1:5173/"), "localhost:5173");
+    assert_eq!(display_uri("url", "http://0.0.0.0:3000/app?x=1"), "localhost:3000/app?x=1");
+    assert_eq!(display_uri("url", "http://[::1]:4000"), "localhost:4000");
+    assert_eq!(display_uri("url", "https://example.com/docs"), "example.com/docs");
+    assert_eq!(display_uri("page", "/home/dev/out/report.html"), "/home/dev/out/report.html");
+}

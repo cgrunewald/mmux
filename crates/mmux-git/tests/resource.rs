@@ -538,3 +538,33 @@ async fn open_pr_via_gh_or_clear_error() {
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidParams);
 }
+
+/// R-OPEN live reload: a page resource watches its file and emits
+/// `resource.changed{content: None}` (the client reloads over FETCH),
+/// including when the file is replaced by rename (generators / editors).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn page_resource_changed_on_write_and_rename() {
+    let fx = Fixture::new();
+    let (svc, mut rx) = service(false);
+    let path = fx.repo.join("report.html");
+    std::fs::write(&path, "<h1>v1</h1>").unwrap();
+    let o = svc
+        .resource_open(ResourceOpenParams { kind: ResourceKind::Page, uri: path.to_string_lossy().into() }, ch)
+        .await
+        .unwrap();
+    assert!(matches!(o.result.content, ResourceContent::Stream { kind: mmux_proto::methods::StreamKind::Fetch, .. }));
+    let id = o.result.id;
+    let pick = move |e: &EventData| match e {
+        EventData::ResourceChanged(r) if r.id == id => Some(r.content.clone()),
+        _ => None,
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    std::fs::write(&path, "<h1>v2</h1>").unwrap();
+    assert_eq!(wait_event(&mut rx, Duration::from_secs(3), pick).await.expect("changed on write"), None, "pages refetch: no inline content");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let tmp = fx.repo.join(".report.html.tmp");
+    std::fs::write(&tmp, "<h1>v3</h1>").unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    assert_eq!(wait_event(&mut rx, Duration::from_secs(3), pick).await.expect("changed on rename"), None);
+    svc.resource_close(ResourceRef { id: o.result.id }).unwrap();
+}

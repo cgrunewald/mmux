@@ -79,10 +79,25 @@ static EXE: OnceLock<PathBuf> = OnceLock::new();
 /// running image's `/proc/self/exe` says "(deleted)", the path is what we
 /// exec. `$MMUX_HANDOFF_EXE` overrides (tests).
 pub fn record_exe() {
-    if let Ok(p) = std::env::current_exe() {
+    if let Some(p) = std::env::args_os().next().and_then(|a| link_path(Path::new(&a))).or_else(|| std::env::current_exe().ok()) {
         let _ = EXE.set(p);
     }
 }
+
+/// R-SINGLE: started through the `mmuxd` link (`~/.local/bin/mmuxd` → `mmux`), keep
+/// re-execing / spawning through the link, not the resolved `mmux` (`current_exe`), so the
+/// daemon keeps its `mmuxd` process name (pgrep/pkill/systemd) and its argv shape.
+/// Only an explicit path (with a `/`) counts; a bare name falls back to `current_exe`.
+fn link_path(argv0: &Path) -> Option<PathBuf> {
+    if argv0.file_name()? != "mmuxd" || argv0.parent().is_none_or(|d| d.as_os_str().is_empty()) {
+        return None;
+    }
+    std::fs::symlink_metadata(argv0).ok()?.file_type().is_symlink().then_some(())?;
+    Some(std::fs::canonicalize(argv0.parent()?).ok()?.join("mmuxd"))
+}
+
+/// This binary as recorded at start ([`record_exe`]; the `mmuxd` link when started through it).
+pub fn self_path() -> Option<PathBuf> { EXE.get().cloned().or_else(|| std::env::current_exe().ok()) }
 
 pub fn exe() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("MMUX_HANDOFF_EXE").filter(|v| !v.is_empty()) {
@@ -236,17 +251,25 @@ pub async fn collect(d: &Arc<Daemon>, listener_fd: RawFd) -> Manifest {
     }
 }
 
+/// R-SINGLE: the daemon CLI is `mmux daemon …` in the single `mmux` binary and
+/// plain `mmuxd …` for a `mmuxd` binary or link. `Some("daemon")` when `exe` is `mmux`.
+pub fn daemon_prefix(exe: &Path) -> Option<&'static str> {
+    (exe.file_name().and_then(OsStr::to_str) == Some("mmux")).then_some("daemon")
+}
+
 /// argv for the new image.
 pub fn exec_argv(exe: &Path, socket: &Path, manifest_fd: RawFd) -> Vec<CString> {
     let c = |s: &OsStr| CString::new(s.as_bytes()).unwrap_or_default();
-    vec![
-        c(exe.as_os_str()),
+    let mut v = vec![c(exe.as_os_str())];
+    v.extend(daemon_prefix(exe).map(|p| c(OsStr::new(p))));
+    v.extend([
         c(OsStr::new("serve")),
         c(OsStr::new("--socket")),
         c(socket.as_os_str()),
         c(OsStr::new("--handoff-fd")),
         c(OsStr::new(&manifest_fd.to_string())),
-    ]
+    ]);
+    v
 }
 
 /// Hand over to the installed binary. Returns only on failure, after the

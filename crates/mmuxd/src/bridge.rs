@@ -41,7 +41,17 @@ pub fn wait_for_socket_blocking(socket: &Path, timeout: Duration) -> io::Result<
     }
 }
 
-fn self_exe() -> io::Result<PathBuf> { std::env::current_exe() }
+fn self_exe() -> io::Result<PathBuf> {
+    crate::handoff::self_path().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no executable path"))
+}
+
+/// `<self> [daemon]`: the daemon CLI of this binary (R-SINGLE, see [`crate::handoff::daemon_prefix`]).
+fn self_cmd() -> io::Result<Command> {
+    let exe = self_exe()?;
+    let mut c = Command::new(&exe);
+    c.args(crate::handoff::daemon_prefix(&exe));
+    Ok(c)
+}
 
 /// `mmuxd serve --daemonize`: start a detached `mmuxd serve` (new session,
 /// stdio → /dev/null, stderr → `<state>/mmuxd.log`) and wait for its socket.
@@ -53,7 +63,7 @@ pub fn daemonize(socket: &Path, log: &Path) -> io::Result<()> {
         crate::paths::ensure_private_dir(d)?;
     }
     let logf = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
-    let mut cmd = Command::new(self_exe()?);
+    let mut cmd = self_cmd()?;
     cmd.arg("serve").arg("--socket").arg(socket);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(logf));
     unsafe {
@@ -87,7 +97,7 @@ pub async fn connect_or_start(socket: &Path) -> io::Result<UnixStream> {
     if let Ok(s) = UnixStream::connect(socket).await {
         return Ok(s);
     }
-    let status = Command::new(self_exe()?)
+    let status = self_cmd()?
         .arg("serve")
         .arg("--daemonize")
         .arg("--socket")

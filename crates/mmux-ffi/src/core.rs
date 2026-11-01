@@ -829,6 +829,22 @@ impl Inner {
                 self.send(Out::Toast(json!({"id": 0, "text": text, "level": "notify"}).to_string()));
                 self.emit_event(json!({"type": "notify", "text": text}));
             }
+            Effect::InstallCli => {
+                let i = self.clone();
+                self.spawn(async move {
+                    let r = tokio::task::spawn_blocking(|| match crate::install::source() {
+                        Some(src) => crate::install::install(&src, &crate::install::default_dir()).map_err(|e| e.to_string()),
+                        None => Err("this build has no bundled mmux binary (run scripts/dist.sh)".to_string()),
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match &r {
+                        Ok(m) => i.toast_pub(m.clone(), "info"),
+                        Err(e) => i.toast_pub(format!("Install command-line tool: {e}"), "error"),
+                    }
+                    i.emit_event(json!({"type": "install_cli", "ok": r.is_ok(), "message": r.clone().unwrap_or_else(|e| e), "dir": crate::install::default_dir()}));
+                });
+            }
             Effect::ReloadConfig => {
                 // R2 N16: an explicit reload always answers (unchanged file → still a toast)
                 let file = self.config_path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "config".into());
@@ -1268,6 +1284,20 @@ impl Inner {
             let vp = s.app.windows.iter().find(|w| w.id.0 == m.window).or(s.app.windows.first()).map(|w| w.viewport).unwrap_or_default();
             (vp.cell_w.max(1.0), vp.cell_h.max(1.0))
         };
+        // R-OPEN: ⌘-click on a hyperlink / path / URL asks the pane's daemon to open it
+        // (resolved on the pane's host against its cwd), even under mouse reporting
+        if m.kind == MouseKind::Down && m.button == Button::Left && m.mods & 8 != 0 {
+            let target = {
+                let t = h.term.lock().unwrap();
+                let (cols, rows) = (t.term.cols().max(1), t.term.rows().max(1));
+                let cell = ((((m.x - term.x) / cw).floor().max(0.0) as u16).min(cols - 1), (((m.y - term.y) / ch).floor().max(0.0) as u16).min(rows - 1));
+                t.link_at(cell)
+            };
+            if let Some(target) = target {
+                self.open_from_click(pref, target);
+                return;
+            }
+        }
         let mut t = h.term.lock().unwrap();
         let modes = t.term.modes();
         // text selection: no mouse reporting, or shift held (bypass)
@@ -1343,6 +1373,23 @@ impl Inner {
         if !out.is_empty() {
             let _ = h.ops.send(PaneOp::Input(out));
         }
+    }
+
+    /// ⌘-click target → `pane.open{source: click}` on the pane's host; errors toast.
+    pub fn open_from_click(self: &Arc<Self>, pref: PaneRef, target: String) {
+        let i = self.clone();
+        self.emit_event(json!({"type": "cmd_click", "pane": pane_key(&pref), "target": target}));
+        self.spawn(async move {
+            let Some(h) = i.host(&pref.host_id) else { return };
+            let p = mmux_proto::methods::PaneOpenParams { pane: pref.pane_id, target: target.clone(), cwd: None, source: "click".into() };
+            if let Err(e) = h.conn.call::<m::PaneOpen>(&p).await {
+                let msg = match e.rpc_code() {
+                    Some(_) => e.to_string().trim_start_matches("rpc error: ").to_string(),
+                    None => e.to_string(),
+                };
+                i.toast_pub(format!("{} · can't open {target}: {msg}", h.name), "error");
+            }
+        });
     }
 
     /// Clicking a chrome element runs its action (same as Swift handling it natively).

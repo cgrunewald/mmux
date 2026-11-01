@@ -1,6 +1,6 @@
 [package]
 name = "mmux-cli"
-description = "mmux CLI: hosts, host test, ls, new, attach, send, kill, forget, snapshot"
+description = "mmux: the single multi-call binary (R-SINGLE) — CLI (hosts, ls, new, attach, …), daemon (`mmux daemon …` / `mmuxd` link), `mmux ctl`, `mmux open`"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -22,6 +22,12 @@ clap = { workspace = true }
 libc = { workspace = true }
 nix = { workspace = true }
 tokio = { workspace = true }
+# R-SINGLE: the daemon lives in this binary (`mmux daemon …`, argv[0] `mmuxd`)
+mmuxd = { path = "../mmuxd" }
+
+# `mmux ctl` drives the Mac app; there is no app off macOS
+[target.'cfg(target_os = "macos")'.dependencies]
+mmux-ffi = { path = "../mmux-ffi" }
 
 [dev-dependencies]
 mmux-ffi = { path = "../mmux-ffi" }

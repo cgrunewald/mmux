@@ -32,7 +32,7 @@ serde_bytes = "0.11"
 
 # Shipped mmuxd binaries (scripts/dist.sh): size-optimised release. panic stays unwind (the default) —
 # tokio relies on it to isolate a panicking task. MMUX_DIST_OPT=<level> in dist.sh overrides opt-level.
-[profile.dist]
+[profile.ship]  # scripts/dist.sh. Not "dist": cargo writes host artifacts to target/<profile>, which is the staging dir
 inherits = "release"
 opt-level = "z"
 lto = "fat"

@@ -346,7 +346,7 @@ impl HostConn {
         let r = async {
             match (&sh.opts.bootstrap, sh.connector.remote()) {
                 (Some(b), true) if b.policy != bootstrap::Policy::Never => {
-                    let b = BootstrapOpts { policy: bootstrap::Policy::Always, ..b.clone() };
+                    let b = BootstrapOpts { policy: bootstrap::Policy::Always, host: sh.name.clone(), ..b.clone() };
                     // install + `mmuxd upgrade` (checked) restarts the daemon
                     bootstrap::ensure(&*sh.connector, &*sh.ui, &b).await?;
                     *sh.expect_version.lock().unwrap() = Some(b.version.clone());
@@ -388,6 +388,7 @@ impl HostConn {
         sh.connector.prepare(&sh.ui, need).await?;
         if with_bootstrap && sh.connector.remote() && !*sh.bootstrapped.lock().unwrap() {
             if let Some(b) = &sh.opts.bootstrap {
+                let b = &BootstrapOpts { host: sh.name.clone(), ..b.clone() };
                 let rep = bootstrap::ensure(&*sh.connector, &*sh.ui, b).await?;
                 if rep.installed_sha256.is_some() {
                     *sh.expect_version.lock().unwrap() = Some(b.version.clone());
@@ -405,7 +406,11 @@ impl HostConn {
                 let want = sh.expect_version.lock().unwrap().clone();
                 if let Some(want) = want {
                     let have = bootstrap::version_number(&w.daemon_version).unwrap_or_else(|| w.daemon_version.clone());
-                    if bootstrap::version_cmp(&have, &want).is_ne() {
+                    let ok = bootstrap::version_cmp(&have, &want).is_eq();
+                    if let Some(l) = self.starting_label() {
+                        sh.ui.step(&l, if ok { StepState::Ok } else { StepState::Failed });
+                    }
+                    if !ok {
                         c.shutdown("stale daemon");
                         // Fatal: restarting again would not change the outcome.
                         return Err(Failure::new(
@@ -420,8 +425,28 @@ impl HostConn {
             Ok(Err(ConnError::Incompatible(e))) => {
                 Err(Failure::new(classify::STAGE_INCOMPATIBLE, format!("incompatible daemon: {}", e.message)))
             }
-            Ok(Err(e)) => Err(diag.failure("handshake", e.to_string()).await),
-            Err(_) => Err(diag.failure("handshake", "timed out").await),
+            Ok(Err(e)) => {
+                self.starting_failed();
+                Err(diag.failure("handshake", e.to_string()).await)
+            }
+            Err(_) => {
+                self.starting_failed();
+                Err(diag.failure("handshake", "timed out").await)
+            }
+        }
+    }
+
+    /// R-BOOT: the "Starting mmuxd … on <host>…" step shown after an install.
+    fn starting_label(&self) -> Option<String> {
+        let b = self.sh.opts.bootstrap.as_ref()?;
+        Some(BootstrapOpts { host: self.sh.name.clone(), ..b.clone() }.starting_label())
+    }
+
+    fn starting_failed(&self) {
+        if self.sh.expect_version.lock().unwrap().is_some() {
+            if let Some(l) = self.starting_label() {
+                self.sh.ui.step(&l, StepState::Failed);
+            }
         }
     }
 

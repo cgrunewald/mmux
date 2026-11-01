@@ -279,6 +279,8 @@ public struct InspectorContent: Codable, Equatable, Sendable {
     public var url: String?
     /// page: display URL above the frame, e.g. file://forge/~/src/mmux/docs/design.html
     public var display_url: String?
+    /// page / url: live-reload counter (R-OPEN); a change reloads the web view.
+    public var rev: Int? = nil
     public var live: Bool?
     /// log / file: lines (already highlighted spans).
     public var lines: [[Span]]?

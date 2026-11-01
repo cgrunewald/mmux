@@ -19,9 +19,13 @@ echo "== 3/6 core + app"; cargo build -q --release -p mmux-ffi --bin mmux-ctl; R
 APP="$ROOT/app/build/mmux.app"
 echo "== 4/6 bundle daemons"
 mkdir -p "$APP/Contents/Resources/dist"
-( cd target/dist && for f in */mmuxd SHA256SUMS; do mkdir -p "$APP/Contents/Resources/dist/$(dirname "$f")"; cp "$f" "$APP/Contents/Resources/dist/$f"; done )
+# R-SINGLE: remote payloads (<triple>/mmux, empty hash table) + this Mac's own mmux (Resources/bin, built by
+# build-app.sh from target/dist/host/mmux; embeds SHA256SUMS; the CLI tool + local daemon)
+( cd target/dist && for f in */mmux SHA256SUMS; do [ "${f%%/*}" = host ] && continue; mkdir -p "$APP/Contents/Resources/dist/$(dirname "$f")"; cp "$f" "$APP/Contents/Resources/dist/$f"; done )
+[ -x "$APP/Contents/Resources/bin/mmux" ] || { echo "no Resources/bin/mmux (dist.sh host build failed?)" >&2; exit 1; }
 echo "== 5/6 sign app"
 codesign --force --options runtime --timestamp --sign "$ID" "$APP/Contents/MacOS/mmux-ctl"
+codesign --force --options runtime --timestamp --sign "$ID" "$APP/Contents/Resources/bin/mmux"
 codesign --force --options runtime --timestamp --sign "$ID" "$APP"
 codesign --verify --deep --strict "$APP"
 # the bundled darwin daemons must still match the hashes compiled into the core

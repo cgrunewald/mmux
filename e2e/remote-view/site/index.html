@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>atlas dev server</title>
+<style>
+  body { font: 15px/1.5 -apple-system, system-ui, sans-serif; margin: 32px; color: #1d2330; background: #f6f7fb; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .muted { color: #6b7385; }
+  .card { background: #fff; border: 1px solid #dde1ea; border-radius: 8px; padding: 14px 16px; margin-top: 16px; max-width: 520px; }
+  .ok { color: #1f8a4c; font-weight: 600; }
+  .bad { color: #c0392b; font-weight: 600; }
+  code { background: #eef0f5; padding: 1px 5px; border-radius: 4px; }
+</style>
+<h1>Vite-ish dev server on atlas</h1>
+<div class="muted">served by <code>python3 dev.py</code> on atlas <code>127.0.0.1:5173</code> only</div>
+<div class="card">page origin seen by the browser: <code id="origin"></code></div>
+<div class="card">websocket <code>/ws</code>: <span id="ws">connecting…</span></div>
+<script>
+  document.getElementById("origin").textContent = location.origin;
+  const out = document.getElementById("ws");
+  const ws = new WebSocket("ws://" + location.host + "/ws");
+  ws.onopen = () => ws.send("hello from the mmux inspector");
+  ws.onmessage = (e) => { out.textContent = "echo ok: “" + e.data + "”"; out.className = "ok"; };
+  ws.onerror = () => { out.textContent = "error"; out.className = "bad"; };
+</script>

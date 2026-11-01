@@ -137,7 +137,8 @@ fn sysd_systemd_user_registration_handoff_and_restart() {
     });
 
     // 2. H1 under systemd: new binary installed (new inode), `mmuxd upgrade`
-    sysd_ok("cd ~/.local/bin && cp mmuxd mmuxd.new && mv -f mmuxd.new mmuxd");
+    // R-SINGLE: `mmuxd` is a link to the single `mmux` binary; a new install replaces `mmux` (new inode), the link stays.
+    sysd_ok("cd ~/.local/bin && test -L mmuxd && cp mmux mmux.new && mv -f mmux.new mmux");
     check("H1 old image replaced on disk", sysd_ok(&format!("readlink /proc/{pid0}/exe")).ends_with("(deleted)"), "exe (deleted) before upgrade");
     let up = sysd_ok("~/.local/bin/mmuxd upgrade");
     println!("{up}");

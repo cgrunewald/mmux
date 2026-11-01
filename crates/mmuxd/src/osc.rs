@@ -22,6 +22,8 @@ pub enum Mark {
     CommandEnd { exit: Option<i32> },
     /// OSC 1337;MmuxCmd=<base64 command line>
     CommandLine(String),
+    /// OSC 1337;MmuxOpen=<path|url> (R-OPEN): open it in the client's inspector.
+    Open(String),
 }
 
 #[derive(Debug, Default)]
@@ -118,6 +120,14 @@ fn parse(p: &[u8]) -> Option<Mark> {
         let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim_ascii()).ok()?;
         return Some(Mark::CommandLine(String::from_utf8_lossy(&raw).into_owned()));
     }
+    if let Some(uri) = p.strip_prefix(b"1337;MmuxOpen=") {
+        let uri = std::str::from_utf8(uri).ok()?.trim();
+        // printable only, bounded (the scanner caps payloads at 64 KiB; paths/URLs are far shorter)
+        if uri.is_empty() || uri.len() > 4096 || uri.chars().any(char::is_control) {
+            return None;
+        }
+        return Some(Mark::Open(uri.to_owned()));
+    }
     None
 }
 
@@ -185,6 +195,13 @@ mod tests {
         let s = b"\x1b]133;D;0\x1b\\\x1b]2;title\x07\x1b[31m\x1b]133;D\x07";
         let chunks: Vec<&[u8]> = s.chunks(1).collect();
         assert_eq!(scan_chunks(&chunks), vec![Mark::CommandEnd { exit: Some(0) }, Mark::CommandEnd { exit: None }]);
+    }
+
+    #[test]
+    fn mmux_open_request() {
+        let s = b"a\x1b]1337;MmuxOpen=out/report.html\x07b\x1b]1337;MmuxOpen=http://localhost:5173/\x1b\\\x1b]1337;MmuxOpen=\x07";
+        let chunks: Vec<&[u8]> = s.chunks(3).collect();
+        assert_eq!(scan_chunks(&chunks), vec![Mark::Open("out/report.html".into()), Mark::Open("http://localhost:5173/".into())]);
     }
 
     #[test]

@@ -115,6 +115,8 @@ pub struct Daemon {
     plugin_streams: Mutex<HashMap<(String, PaneId), (u64, oneshot::Sender<()>)>>,
     /// Client connections that sent requests (for `client.list`, §4 Client).
     clients: Mutex<HashMap<u64, std::sync::Weak<ConnCtx>>>,
+    /// `pane.open` rate limits (R-OPEN).
+    open_limits: crate::open::Limits,
 }
 
 pub(crate) fn rpc(code: ErrorCode, msg: impl Into<String>) -> RpcError { RpcError::new(code, msg) }
@@ -206,6 +208,7 @@ impl Daemon {
             plugin_conn,
             plugin_streams: Mutex::new(HashMap::new()),
             clients: Mutex::new(HashMap::new()),
+            open_limits: Default::default(),
         });
         let ext = state.ext.clone();
         let weak = Arc::downgrade(&d);
@@ -218,6 +221,12 @@ impl Daemon {
                 match n {
                     PaneNote::Dirty(id) => d.journal_pane(id),
                     PaneNote::Exited(id) => d.on_pane_exit(id),
+                    PaneNote::Open(id, target) => {
+                        let p = PaneOpenParams { pane: id, target, cwd: None, source: "osc".into() };
+                        if let Err(e) = d.pane_open(p) {
+                            tracing::info!(pane = %id, "OSC MmuxOpen refused: {}", e.message);
+                        }
+                    }
                 }
             }
         });
@@ -379,7 +388,27 @@ impl Daemon {
         }
     }
 
+    /// `pane.open` (R-OPEN): resolve on this host, rate-limit, emit `pane.open`.
+    pub(crate) fn pane_open(&self, p: PaneOpenParams) -> Result<PaneOpenResult, RpcError> {
+        let h = self.pane_or_404(p.pane)?;
+        if !self.open_limits.take(p.pane) {
+            return Err(rpc(ErrorCode::Busy, "too many open requests from this pane; try again in a few seconds"));
+        }
+        let pane_cwd = {
+            let i = h.info.lock().unwrap();
+            i.pane.osc7_cwd.clone().filter(|c| Path::new(c).is_dir()).unwrap_or_else(|| i.pane.cwd.clone())
+        };
+        let cwd = p.cwd.filter(|c| Path::new(c).is_absolute()).unwrap_or(pane_cwd);
+        let (kind, uri) = crate::open::resolve(&p.target, Path::new(&cwd), &crate::paths::home())?;
+        let source = if p.source.is_empty() { "cli".to_owned() } else { p.source };
+        let r = PaneOpenResult { pane: p.pane, kind, uri, source };
+        tracing::info!(pane = %p.pane, "pane.open {} {} ({})", r.kind, r.uri, r.source);
+        emit(&self.bus, EventData::PaneOpen(r.clone()));
+        Ok(r)
+    }
+
     fn remove_pane(&self, id: PaneId) {
+        self.open_limits.forget(id);
         let Some(h) = self.panes.lock().unwrap().remove(&id) else { return };
         self.nvims.lock().unwrap().remove(&id);
         h.send(PaneCmd::Shutdown);
@@ -552,6 +581,7 @@ impl Daemon {
             }
             Call::PaneAttach(p) => self.pane_attach(conn, p, tr).await,
             Call::PaneSnapshot(p) => self.pane_snapshot(p.pane, tr).await,
+            Call::PaneOpen(p) => ok(&self.pane_open(p)?),
             Call::PaneRerun(p) => {
                 let h = self.pane_or_404(p.pane)?;
                 let cmd = h.info.lock().unwrap().pane.last_command.clone();
@@ -923,6 +953,20 @@ impl Daemon {
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(k, _)| !matches!(k.to_str(), Some("COLUMNS" | "LINES" | "MMUX_ORIG_ZDOTDIR" | "TERM_PROGRAM_VERSION" | "NVIM" | "NVIM_LISTEN_ADDRESS")))
             .collect();
+        // R-OPEN: `mmux open` in the pane talks to this daemon; the installed `mmux` link sits
+        // next to the daemon binary, so that dir goes on PATH (last: the user's PATH wins).
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            let cur = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()).unwrap_or_default();
+            if !std::env::split_paths(&cur).any(|p| p == dir) {
+                let mut v = cur;
+                if !v.is_empty() {
+                    v.push(":");
+                }
+                v.push(dir.as_os_str());
+                env.retain(|(k, _)| k != "PATH");
+                env.push(("PATH".into(), v));
+            }
+        }
         let mut set = |k: &str, v: OsString| {
             env.retain(|(ek, _)| ek != k);
             env.push((k.into(), v));
@@ -932,6 +976,7 @@ impl Daemon {
         set("TERM_PROGRAM", "mmux".into());
         set("MMUX_PANE", id.to_string().into());
         set("MMUX_SESSION", session.to_string().into());
+        set("MMUXD_SOCKET", self.cfg.socket.clone().into_os_string());
         set("PWD", cwd.clone().into());
         for (k, v) in &env_over {
             set(k, v.into());

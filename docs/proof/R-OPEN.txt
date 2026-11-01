@@ -1,0 +1,26 @@
+R-OPEN — mmux open, OSC 1337;MmuxOpen, ⌘-click, live reload             run 2026-11-30 MST
+==========================================================================================================
+Brief: §3. Spec: design.html §11 "Remote view" 3–4, D20.
+Code: mmux-proto pane.open method + event; mmuxd/src/open.rs (resolve, Limits 0.5/s burst 4, cli), osc.rs
+      Mark::Open, daemon.rs pane_open (PATH + MMUXD_SOCKET in panes); mmux-git resource.rs (page watch →
+      resource.changed); mmux-vt hyperlink_at; mmux-ffi panes.rs link_at/link_token, core.rs ⌘-click,
+      services.rs on_pane_open (toast + tab) / on_resource_changed (rev bump); Swift InspectorView reloadFromOrigin.
+
+Rust tests
+  mmuxd remote_view: pane_open_resolves_emits_and_rejects, osc_mmux_open_from_pane_output,
+                     mmux_open_cli_in_pane_then_fetch_and_live_reload
+  mmuxd open::tests, osc::tests::mmux_open_request; mmux-git page_resource_changed_on_write_and_rename;
+  mmux-vt hyperlink_at_cell; mmux-ffi panes::link_tests, fixture_pane_open_event_opens_and_focuses_tab;
+  mmux-cli single: daemon_through_the_link_cli_open_and_handoff (mmux open from a pane, real daemon)
+
+Docker e2e on atlas (e2e_10_remote_open_fetch_and_portfwd; mmux open report.html in an atlas pane)
+pane.open after 323.667µs: PaneOpenResult { pane: PaneId(Ulid(2171353072202507682982146080084695334)), kind: Page, uri: "/tmp/rv-f8cb8f/report.html", source: "cli" }
+FETCH report.html: 200, 69 bytes
+resource.changed for 01M8QZHK9FBHK8DBXA42QF061G after edit
+
+App in the VM: docs/img/remote/page.png (typed "cd ~/rv && mmux open report.html" in the atlas pane → "mmux: opening
+page /home/dev/rv/report.html", report tab "atlas · /home/dev/rv/report.html"), page-reloaded.png (pane appended a
+line → page reloaded live). Core events seen by ctl: pane_open uri=/home/dev/rv/report.html, resource_reloaded.
+Not proven in the VM: ⌘-click (covered by ffi tests); OSC inside tmux needs passthrough (documented).
+Regression: scripts/vm-run.sh 'scripts/ui-test.sh' (after these changes, rebuilt app) -> ui-test: 44/44 passed
+cargo test --workspace (finished 10:14 PM MST): no failures, 694 passed, 0 failed

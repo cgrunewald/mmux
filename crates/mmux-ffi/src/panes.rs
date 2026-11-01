@@ -132,6 +132,16 @@ impl PaneTerm {
         Some(((a as u16, cell.1), (b as u16, cell.1)))
     }
 
+    /// R-OPEN ⌘-click: what's under `cell` — an OSC 8 hyperlink, else a URL or
+    /// path-looking token in the text ([`link_token`]). The daemon resolves it.
+    pub fn link_at(&self, cell: (u16, u16)) -> Option<String> {
+        if let Some(u) = self.term.hyperlink_at(cell.0, cell.1) {
+            return Some(u);
+        }
+        let text = self.term.text(mmux_vt::TextRange::Viewport);
+        link_token(text.split('\n').nth(cell.1 as usize)?, cell.0 as usize)
+    }
+
     /// Set / clear the selection; the next frame carries it.
     pub fn set_selection(&mut self, sel: Option<((u16, u16), (u16, u16))>) {
         if self.sel != sel {
@@ -452,5 +462,73 @@ fn apply_palette(term: &Terminal, ansi: Option<[[u8; 3]; 16]>) {
                 ffi::ghostty_terminal_set(raw, ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, std::ptr::null());
             }
         }
+    }
+}
+
+/// R-OPEN: the URL or path under column `x` of `line`, for ⌘-click. A token is a
+/// whitespace-delimited run with surrounding quotes/brackets and trailing
+/// punctuation trimmed; it counts when it is an `http(s)://` / `file://` URL or
+/// looks like a path (contains `/`, or has a file extension). Compiler-style
+/// `:line[:col]` suffixes are dropped (`src/a.rs:12:5` → `src/a.rs`).
+pub fn link_token(line: &str, x: usize) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    if x >= chars.len() || chars[x].is_whitespace() {
+        return None;
+    }
+    let mut a = x;
+    while a > 0 && !chars[a - 1].is_whitespace() {
+        a -= 1;
+    }
+    let mut b = x;
+    while b + 1 < chars.len() && !chars[b + 1].is_whitespace() {
+        b += 1;
+    }
+    let mut tok: String = chars[a..=b].iter().collect();
+    // a URL may start mid-token (`url=http://…`, `(http://…)`)
+    if let Some(i) = ["http://", "https://", "file://"].iter().filter_map(|p| tok.find(p)).min() {
+        tok = tok[i..].to_string();
+    }
+    let tok = tok.trim_start_matches(['(', '[', '{', '<', '"', '\'', '`']);
+    let mut tok = tok.trim_end_matches([')', ']', '}', '>', '"', '\'', '`', ',', ';', '.', '!', '?']).to_string();
+    let lower = tok.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://") {
+        return (tok.len() > 8).then_some(tok);
+    }
+    if tok.contains("://") {
+        return None;
+    }
+    // src/a.rs:12:5 / out/report.html:3 → the path
+    for _ in 0..2 {
+        if let Some((head, tail)) = tok.rsplit_once(':') {
+            if !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit()) {
+                tok = head.to_string();
+            }
+        }
+    }
+    let ext = std::path::Path::new(&tok).extension().and_then(|e| e.to_str()).is_some_and(|e| !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    let looks = tok.contains('/') || ext;
+    (looks && !tok.is_empty() && tok != "/" && !tok.contains(':')).then_some(tok)
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::link_token;
+
+    #[test]
+    fn tokens_under_the_cursor() {
+        let l = "wrote out/report.html (12 KB) — see http://localhost:5173/app, or src/main.rs:12:5.";
+        let at = |needle: &str| link_token(l, l.chars().position(|_| true).map(|_| l[..l.find(needle).unwrap()].chars().count() + 1).unwrap());
+        assert_eq!(at("out/report.html").as_deref(), Some("out/report.html"));
+        assert_eq!(at("http://localhost").as_deref(), Some("http://localhost:5173/app"));
+        assert_eq!(at("src/main.rs").as_deref(), Some("src/main.rs"));
+        assert_eq!(at("(12").as_deref(), None, "not a path");
+        assert_eq!(at("wrote"), None);
+        assert_eq!(link_token("open \"~/notes.md\" now", 7).as_deref(), Some("~/notes.md"));
+        assert_eq!(link_token("url=https://example.com/x", 2).as_deref(), Some("https://example.com/x"));
+        assert_eq!(link_token("Cargo.toml", 0).as_deref(), Some("Cargo.toml"));
+        assert_eq!(link_token("12:30:01 done", 1), None);
+        assert_eq!(link_token("ssh://host/x", 2), None);
+        assert_eq!(link_token("a  b", 1), None, "blank");
+        assert_eq!(link_token("x", 5), None, "past the end");
     }
 }

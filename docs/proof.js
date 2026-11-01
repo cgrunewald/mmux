@@ -84,4 +84,8 @@ window.MMUX_PROOF = {
   "Z10": { status: "done", note: "ctl --os: CGEvent clicks/keys, off by default ([ctl] os_input + Accessibility). VM-only e2e scripts/os-e2e.sh 7/7.", proof: [{label: "Z10.txt", href: "proof/Z10.txt"}] },
   "H4": { status: "done", note: "wasmtime 48 component host behind feature `wasm` (off by default: mmuxd 15.74 MB > 15 MB budget). Sandbox: fs.read-only preopens, net gated, per-call deadline, memory cap; 11 wasm tests mac + linux.", proof: [{label: "H4.txt", href: "proof/H4.txt"}] },
   "R9": { status: "done", note: "In docker: atlas pane → ssh forge → bash/tmux/herdr 0.9.5: keys, mouse, resize, kitty graphics, reattach.", proof: [{label: "R9.txt", href: "proof/R9.txt"}] },
+  "R-BOOT": { status: "done", note: "App connect installs mmux on a fresh host with progress (Installing… 11.1 MB → Starting…) and actionable errors; docker + VM.", proof: [{label: "R-BOOT.txt", href: "proof/R-BOOT.txt"}] },
+  "R-PORTFWD": { status: "done", note: "Remote localhost:N in a tab via loopback listener + PORTFWD over the host connection; HTTP + websocket; survives reconnect.", proof: [{label: "R-PORTFWD.txt", href: "proof/R-PORTFWD.txt"}] },
+  "R-OPEN": { status: "done", note: "`mmux open <file|url>` in a remote pane, OSC request, ⌘-click (ffi tests), live reload on change.", proof: [{label: "R-OPEN.txt", href: "proof/R-OPEN.txt"}] },
+  "R-SINGLE": { status: "done", note: "One `mmux` binary (CLI, daemon, ctl, open) + mmuxd link in ~/.local/bin; install.sh, app menu, bootstrap; 9.5–13.0 MB per triple; matrix 16/16.", proof: [{label: "R-SINGLE.txt", href: "proof/R-SINGLE.txt"}] },
 };
