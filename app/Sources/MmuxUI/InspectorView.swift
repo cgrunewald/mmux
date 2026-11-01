@@ -90,9 +90,13 @@ public final class InspectorView: ChromeView {
         cfg.setURLSchemeHandler(schemeHandler, forURLScheme: "mmux")
         // V-r2 N8: pages that support dark mode (prefers-color-scheme / color-scheme) follow the theme; pages with
         // their own fixed styles keep them (§11). The script declares support only when the page's CSS has a dark variant.
+        // A light-only page with no background of its own gets a white one, as in a browser (dry run: dark text on the
+        // dark theme was unreadable).
         let js = """
         (function(){try{var dark=false;for(const s of document.styleSheets){try{for(const r of s.cssRules){if((r.conditionText||'').includes('prefers-color-scheme')){dark=true}}}catch(e){}}
-        if(dark&&!document.querySelector('meta[name=color-scheme]')){document.documentElement.style.colorScheme='light dark'}}catch(e){}})();
+        if(dark&&!document.querySelector('meta[name=color-scheme]')){document.documentElement.style.colorScheme='light dark'}
+        var clear=function(e){var c=getComputedStyle(e).backgroundColor;return c==='transparent'||c==='rgba(0, 0, 0, 0)'};
+        if(!dark&&!document.querySelector('meta[name=color-scheme]')&&clear(document.documentElement)&&(!document.body||clear(document.body))){document.documentElement.style.background='#fff'}}catch(e){}})();
         """
         cfg.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let w = WKWebView(frame: .zero, configuration: cfg)
