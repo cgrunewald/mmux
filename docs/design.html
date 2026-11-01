@@ -649,7 +649,7 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
   <div class="card"><h4>Panels</h4><ul class="dense">
     <li><b>Sidebar</b> (like herdr): workspaces 1–9, then sessions. Each session row shows status (running, needs input, done, idle), branch, and colored dots for the machines its panes are on. Connected hosts with latency at the bottom.</li>
     <li><b>Inspector</b> (right): tabs of resources pulled from any machine (see below). Shown only while it has tabs; collapsible to a rail.</li>
-    <li><b>Palette:</b> every command including plugin ones. Fuzzy search over panes and worktrees on all hosts.</li>
+    <li><b>Palette:</b> every command including plugin ones. Fuzzy search over panes and worktrees on all hosts. Typing a machine's name (<code>omarchy</code>, <code>new session oma</code>) lists <i>New session / Split right / Split down on omarchy</i>, each running the command with <code>--host</code>; <i>New session on…</i> and <i>Split right on…</i> ask for a machine.</li>
   </ul></div>
 </div>
 

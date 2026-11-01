@@ -544,3 +544,31 @@ fn r3_n18_paths_display_home_relative_and_normalized() {
     assert_eq!(normalize_path("/a/b/../../.."), "/");
     assert_eq!(normalize_path("a/../../b"), "../b");
 }
+
+// ------------------------------------------------------------------ first-run dry run
+
+/// A remote shell is reachable from the palette: typing a machine name lists
+/// "New session / Split right / Split down on <machine>", and each runs with --host.
+#[test]
+fn palette_offers_new_session_and_splits_per_machine() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    let titles = |h: &H| -> Vec<String> { h.s.palette.items.iter().map(|i| i.c.title.clone()).collect() };
+    h.palette("atlas");
+    let t = titles(&h);
+    for want in ["New session on atlas", "Split right on atlas", "Split down on atlas"] {
+        assert!(t.iter().any(|x| x == want), "{want} in {t:?}");
+    }
+    h.palette("new session oma");
+    assert!(!titles(&h).iter().any(|x| x.ends_with(" on atlas")), "only machines the query names");
+    h.palette("split");
+    assert!(!titles(&h).iter().any(|x| x.ends_with(" on atlas")), "no machine named, no per-machine rows");
+    h.palette("new session forge");
+    assert_eq!(first_title(&h.s), "New session on forge");
+    let fx = h.run(Intent::PaletteAccept);
+    assert!(fx.iter().any(|e| matches!(e, Effect::SessionNew { host_id, .. } if *host_id == FORGE)), "{fx:?}");
+    // no machine named: the "on…" chooser asks for one
+    h.palette("new session");
+    let t = titles(&h);
+    assert!(t.iter().any(|x| x == "New session on…") && !t.iter().any(|x| x.ends_with(" on atlas")), "{t:?}");
+}
