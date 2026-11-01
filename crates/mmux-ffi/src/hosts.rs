@@ -34,7 +34,14 @@ pub struct AppUi {
 
 impl AppUi {
     pub fn new(i: &Arc<Inner>, host_id: HostId, name: &str, auto: bool) -> AppUi {
-        AppUi { i: Arc::downgrade(i), host_id, name: name.into(), steps: Mutex::default(), auto: AtomicBool::new(auto), needed_user: AtomicBool::new(false) }
+        AppUi {
+            i: Arc::downgrade(i),
+            host_id,
+            name: name.into(),
+            steps: Mutex::default(),
+            auto: AtomicBool::new(auto),
+            needed_user: AtomicBool::new(false),
+        }
     }
 
     /// In an automatic attempt: note that the user was needed; true = don't ask.
@@ -52,7 +59,13 @@ impl AppUi {
         }
         let Some(i) = self.i.upgrade() else { return };
         let steps = self.steps.lock().unwrap().clone();
-        i.apply(Intent::ConnectProgress { host_id: self.host_id, steps: steps.clone(), prompt, secret, digits: None });
+        i.apply(Intent::ConnectProgress {
+            host_id: self.host_id,
+            steps: steps.clone(),
+            prompt,
+            secret,
+            digits: None,
+        });
         i.emit_event(json!({"type": "connector", "host": self.name, "steps": steps}));
     }
 }
@@ -69,13 +82,19 @@ impl PromptUi for AppUi {
             let mut s = self.steps.lock().unwrap();
             match s.iter_mut().find(|x| x.name == step) {
                 Some(x) => x.state = st.into(),
-                None => s.push(ConnectStep { name: step.into(), state: st.into(), detail: None }),
+                None => s.push(ConnectStep {
+                    name: step.into(),
+                    state: st.into(),
+                    detail: None,
+                }),
             }
         }
         self.push(None, false);
     }
 
-    async fn prompt(&self, p: &UiPrompt) -> Option<String> { self.prompt_secret(p).await.map(|x| x.0) }
+    async fn prompt(&self, p: &UiPrompt) -> Option<String> {
+        self.prompt_secret(p).await.map(|x| x.0)
+    }
 
     /// R-SSHPASS: the connect sheet's secure field (dots), with a
     /// "Remember password" checkbox when `p.remember`. The text goes only
@@ -91,7 +110,9 @@ impl PromptUi for AppUi {
         self.push(Some(p.text.clone()), p.secret);
         if p.remember {
             if let Some(i) = self.i.upgrade() {
-                i.apply(Intent::ConnectOffer { host_id: self.host_id });
+                i.apply(Intent::ConnectOffer {
+                    host_id: self.host_id,
+                });
             }
         }
         rx.await.ok().flatten()
@@ -111,16 +132,26 @@ impl PromptUi for AppUi {
             return;
         }
         if let Some(i) = self.i.upgrade() {
-            i.send(Out::Toast(json!({"id": 0, "text": text, "level": "info"}).to_string()));
+            i.send(Out::Toast(
+                json!({"id": 0, "text": text, "level": "info"}).to_string(),
+            ));
         }
     }
 
-    async fn run_interactive(&self, cmd: &str, env: &BTreeMap<String, String>) -> std::io::Result<i32> {
+    async fn run_interactive(
+        &self,
+        cmd: &str,
+        env: &BTreeMap<String, String>,
+    ) -> std::io::Result<i32> {
         if self.quiet() {
-            return Err(std::io::Error::other("interactive step: waiting for the user (automatic retry skipped)"));
+            return Err(std::io::Error::other(
+                "interactive step: waiting for the user (automatic retry skipped)",
+            ));
         }
         // TODO(app): run in a temporary local pane (§7); for now without a terminal.
-        mmux_core::connector::ui::NullUi.run_interactive(cmd, env).await
+        mmux_core::connector::ui::NullUi
+            .run_interactive(cmd, env)
+            .await
     }
 }
 
@@ -147,34 +178,86 @@ pub fn start_live(i: &Arc<Inner>) {
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
     let cfg = mmux_core::connector::Config::parse(&text).unwrap_or_default();
     let reg = Registry::new(cfg.clone());
-    let mut hosts: Vec<(String, bool, Result<DynConnector, String>)> = Vec::new();
     let local = reg.host("local");
-    hosts.push((local_name(), true, reg.connector_for(&local).map_err(|e| e.to_string())));
-    for h in reg.hosts() {
-        if h.name == "local" || h.connect == "local" {
-            continue;
-        }
-        let c = reg.connector_for(&h).map_err(|e| e.to_string());
-        hosts.push((h.name.clone(), false, c));
-    }
-    for (name, local, c) in hosts {
-        let id = host_id_for(&name);
-        if !crate::autoconnect::auto_connect(i, &name, local) {
-            // R-AUTOCONNECT: `auto_connect = false` → shown, connected on click
-            i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Disconnected, latency_ms: None, local });
-            crate::autoconnect::on_state(i, &name, local, ConnState::Disconnected);
-            i.emit_event(json!({"type": "host", "host": name, "state": "disconnected", "auto_connect": false}));
-            continue;
-        }
-        match c {
-            Ok(c) => connect_host(i, name, local, c, ConnectOpts::default(), None, None),
-            Err(e) => {
-                i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Failed, latency_ms: None, local });
-                i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": e}));
-            }
-        }
+    start_host(
+        i,
+        local_name(),
+        true,
+        reg.connector_for(&local).map_err(|e| e.to_string()),
+    );
+    for (name, c) in remote_hosts(&reg) {
+        start_host(i, name, false, c);
     }
     crate::autoconnect::start(i);
+}
+
+/// Live mode, after a config reload: add the `[hosts.*]` that aren't in the sidebar
+/// yet, as launch would have (connect, or "click to connect" with `auto_connect = false`).
+/// Before launch's own connect has run (login env capture), it picks them up itself.
+pub fn sync_live(i: &Arc<Inner>) {
+    if !matches!(i.mode, crate::CoreMode::Live { connect: true, .. })
+        || !i.auto.started.load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
+    let Ok(cfg) = mmux_core::connector::Config::parse(&text) else {
+        return;
+    };
+    let reg = Registry::new(cfg);
+    let known: std::collections::HashSet<HostId> =
+        i.st.lock().unwrap().app.hosts.keys().copied().collect();
+    for (name, c) in remote_hosts(&reg) {
+        if !known.contains(&host_id_for(&name)) {
+            i.emit_event(json!({"type": "host_added", "host": name}));
+            start_host(i, name, false, c);
+        }
+    }
+}
+
+/// Configured remote hosts (not the local machine) with their connectors.
+fn remote_hosts(reg: &Registry) -> Vec<(String, Result<DynConnector, String>)> {
+    reg.hosts()
+        .into_iter()
+        .filter(|h| h.name != "local" && h.connect != "local")
+        .map(|h| {
+            let c = reg.connector_for(&h).map_err(|e| e.to_string());
+            (h.name.clone(), c)
+        })
+        .collect()
+}
+
+/// One host at launch or when added to config: connect it, or show it disconnected.
+fn start_host(i: &Arc<Inner>, name: String, local: bool, c: Result<DynConnector, String>) {
+    let id = host_id_for(&name);
+    if !crate::autoconnect::auto_connect(i, &name, local) {
+        // R-AUTOCONNECT: `auto_connect = false` → shown, connected on click
+        i.apply(Intent::HostUpdate {
+            host_id: id,
+            name: name.clone(),
+            state: ConnState::Disconnected,
+            latency_ms: None,
+            local,
+        });
+        crate::autoconnect::on_state(i, &name, local, ConnState::Disconnected);
+        i.emit_event(
+            json!({"type": "host", "host": name, "state": "disconnected", "auto_connect": false}),
+        );
+        return;
+    }
+    match c {
+        Ok(c) => connect_host(i, name, local, c, ConnectOpts::default(), None, None),
+        Err(e) => {
+            i.apply(Intent::HostUpdate {
+                host_id: id,
+                name: name.clone(),
+                state: ConnState::Failed,
+                latency_ms: None,
+                local,
+            });
+            i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": e}));
+        }
+    }
 }
 
 /// Connect one host in the background; on success register it and attach its panes.
@@ -203,7 +286,13 @@ pub fn connect_host_with(
     auto: bool,
 ) {
     let id = host_id_for(&name);
-    i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Connecting, latency_ms, local });
+    i.apply(Intent::HostUpdate {
+        host_id: id,
+        name: name.clone(),
+        state: ConnState::Connecting,
+        latency_ms,
+        local,
+    });
     opts.client_name = "mmux-app".into();
     if local || fake.is_some() {
         opts.bootstrap = None;
@@ -256,7 +345,13 @@ fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
             if !i.host(&h2.id).is_some_and(|cur| Arc::ptr_eq(&cur, &h2)) {
                 return;
             }
-            i.apply(Intent::HostUpdate { host_id: h2.id, name: h2.name.clone(), state: s, latency_ms, local: h2.local });
+            i.apply(Intent::HostUpdate {
+                host_id: h2.id,
+                name: h2.name.clone(),
+                state: s,
+                latency_ms,
+                local: h2.local,
+            });
             i.emit_event(json!({"type": "host", "host": h2.name, "state": s.name()}));
             if h2.fake.is_none() {
                 crate::autoconnect::on_state(&i, &h2.name, h2.local, s);
@@ -273,13 +368,20 @@ fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
                 Err(_) => return,
             };
             let Some(i) = w.upgrade() else { return };
-            let Ok(d) = EventData::decode(&e.topic, &e.data) else { continue };
+            let Ok(d) = EventData::decode(&e.topic, &e.data) else {
+                continue;
+            };
             on_event(&i, &h, d);
         }
     });
 }
 
-fn update_info(i: &Arc<Inner>, h: &HostHandle, pane: mmux_proto::ids::PaneId, f: impl FnOnce(&mut PaneInfo)) {
+fn update_info(
+    i: &Arc<Inner>,
+    h: &HostHandle,
+    pane: mmux_proto::ids::PaneId,
+    f: impl FnOnce(&mut PaneInfo),
+) {
     let p = mmux_model::layout::PaneRef::new(h.id, pane);
     let info = i.st.lock().unwrap().app.panes.get(&p).cloned();
     if let Some(mut info) = info {
@@ -302,10 +404,14 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
         EventData::PaneTitle(x) => update_info(i, h, x.pane, |n| n.title = x.title),
         EventData::PaneCwd(x) => update_info(i, h, x.pane, |n| n.cwd = x.cwd),
         EventData::PaneProgram(x) => update_info(i, h, x.pane, |n| n.program = x.program),
-        EventData::PaneCommandStarted(x) => update_info(i, h, x.pane, |n| n.status = Status::Running),
+        EventData::PaneCommandStarted(x) => {
+            update_info(i, h, x.pane, |n| n.status = Status::Running)
+        }
         EventData::PaneCommandFinished(x) => {
             update_info(i, h, x.pane, |n| n.status = Status::Done);
-            i.emit_event(json!({"type": "command_finished", "host": h.name, "pane": x.pane, "exit": x.exit}));
+            i.emit_event(
+                json!({"type": "command_finished", "host": h.name, "pane": x.pane, "exit": x.exit}),
+            );
         }
         EventData::SessionChanged(x) => {
             if let Some(s) = x.session.clone().filter(|s| s.layout_blob.is_some()) {
@@ -318,9 +424,21 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
                 // read-modify-write under one lock: a concurrent app-side SessionUpdate
                 // (fixture status/branch) must not be overwritten with stale defaults
                 let hid = h.id;
-                i.mutate(|app| match app.sessions.iter_mut().find(|o| o.host_id == hid && o.id == s.id) {
-                    Some(o) => o.name = s.name.clone(),
-                    None => app.sessions.push(crate::core::session_info(hid, s.id, &s.name, None, Status::Idle)),
+                i.mutate(|app| {
+                    match app
+                        .sessions
+                        .iter_mut()
+                        .find(|o| o.host_id == hid && o.id == s.id)
+                    {
+                        Some(o) => o.name = s.name.clone(),
+                        None => app.sessions.push(crate::core::session_info(
+                            hid,
+                            s.id,
+                            &s.name,
+                            None,
+                            Status::Idle,
+                        )),
+                    }
                 });
             }
         }
@@ -349,16 +467,36 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
         // mmux.nvim (typed daemon events): header label `nvim · file` + diagnostics badge
         EventData::NvimBuffer(x) => update_info(i, h, x.pane, |n| {
             n.kind = mmux_proto::model::PaneKind::Nvim;
-            n.nvim.get_or_insert_with(Default::default).on_buffer(&x.event, x.buf, x.path, x.modified)
+            n.nvim
+                .get_or_insert_with(Default::default)
+                .on_buffer(&x.event, x.buf, x.path, x.modified)
         }),
-        EventData::NvimCursor(x) => update_info(i, h, x.pane, |n| n.nvim.get_or_insert_with(Default::default).on_cursor(x.buf, x.path, x.line, x.col)),
+        EventData::NvimCursor(x) => update_info(i, h, x.pane, |n| {
+            n.nvim
+                .get_or_insert_with(Default::default)
+                .on_cursor(x.buf, x.path, x.line, x.col)
+        }),
         EventData::NvimDiagnostics(x) => update_info(i, h, x.pane, |n| {
             let c = x.counts;
-            n.nvim.get_or_insert_with(Default::default).on_diagnostics(x.buf, mmux_model::view::DiagBadge { error: c.error, warn: c.warn, info: c.info, hint: c.hint })
+            n.nvim.get_or_insert_with(Default::default).on_diagnostics(
+                x.buf,
+                mmux_model::view::DiagBadge {
+                    error: c.error,
+                    warn: c.warn,
+                    info: c.info,
+                    hint: c.hint,
+                },
+            )
         }),
         EventData::PaneFocusRequest(x) => {
             let p = mmux_model::layout::PaneRef::new(h.id, x.pane);
-            let shown = i.st.lock().unwrap().app.workspaces.values().any(|w| w.tabs.iter().any(|t| t.layout.contains(p)));
+            let shown =
+                i.st.lock()
+                    .unwrap()
+                    .app
+                    .workspaces
+                    .values()
+                    .any(|w| w.tabs.iter().any(|t| t.layout.contains(p)));
             if shown {
                 i.apply(Intent::Focus { pane: p });
             }
@@ -371,20 +509,36 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
 async fn attach_restored(i: &Arc<Inner>, h: &Arc<HostHandle>) {
     let want: Vec<(mmux_model::layout::PaneRef, u16, u16)> = {
         let s = i.st.lock().unwrap();
-        s.app.all_panes().into_iter().filter(|p| p.host_id == h.id).map(|p| {
-            let (c, r) = s.app.sizes.get(&p).copied().unwrap_or((80, 24));
-            (p, c, r)
-        }).collect()
+        s.app
+            .all_panes()
+            .into_iter()
+            .filter(|p| p.host_id == h.id)
+            .map(|p| {
+                let (c, r) = s.app.sizes.get(&p).copied().unwrap_or((80, 24));
+                (p, c, r)
+            })
+            .collect()
     };
     for (p, c, r) in want {
         if i.pane(&p).is_some() {
             continue;
         }
-        match tokio::time::timeout(Duration::from_secs(10), h.conn.attach(p.pane_id, Some(Size { cols: c, rows: r }))).await {
+        match tokio::time::timeout(
+            Duration::from_secs(10),
+            h.conn.attach(p.pane_id, Some(Size { cols: c, rows: r })),
+        )
+        .await
+        {
             Ok(Ok(ap)) => {
                 i.attach_pane(p, c, r, ap);
                 if !i.st.lock().unwrap().app.panes.contains_key(&p) {
-                    i.apply(Intent::PaneUpdate { pane: p, info: PaneInfo { pane: Some(p), ..Default::default() } });
+                    i.apply(Intent::PaneUpdate {
+                        pane: p,
+                        info: PaneInfo {
+                            pane: Some(p),
+                            ..Default::default()
+                        },
+                    });
                 }
             }
             _ => i.apply(Intent::PaneClosed { pane: p }),
@@ -397,23 +551,43 @@ async fn attach_restored(i: &Arc<Inner>, h: &Arc<HostHandle>) {
 pub fn reconnect(i: &Arc<Inner>, name: &str) -> Result<(), String> {
     let id = host_id_for(name);
     if i.fixture.lock().unwrap().is_some() {
-        return if crate::fixture::reopen_connect(i, id) { Ok(()) } else { Err(format!("{name}: nothing to reconnect")) };
+        return if crate::fixture::reopen_connect(i, id) {
+            Ok(())
+        } else {
+            Err(format!("{name}: nothing to reconnect"))
+        };
     }
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
     let cfg = mmux_core::connector::Config::parse(&text).unwrap_or_default();
     let reg = Registry::new(cfg);
     let (local, c) = live_connector(&reg, name)?;
     crate::autoconnect::user_connect(i, name);
-    connect_host(i, name.to_string(), local, c, ConnectOpts::default(), None, None);
+    connect_host(
+        i,
+        name.to_string(),
+        local,
+        c,
+        ConnectOpts::default(),
+        None,
+        None,
+    );
     Ok(())
 }
 
 /// The connector of a live host by sidebar name (the local machine included).
 fn live_connector(reg: &Registry, name: &str) -> Result<(bool, DynConnector), String> {
     if name == local_name() {
-        return Ok((true, reg.connector_for(&reg.host("local")).map_err(|e| e.to_string())?));
+        return Ok((
+            true,
+            reg.connector_for(&reg.host("local"))
+                .map_err(|e| e.to_string())?,
+        ));
     }
-    let h = reg.hosts().into_iter().find(|h| h.name == name).ok_or_else(|| format!("no [hosts.{name}] in config"))?;
+    let h = reg
+        .hosts()
+        .into_iter()
+        .find(|h| h.name == name)
+        .ok_or_else(|| format!("no [hosts.{name}] in config"))?;
     Ok((false, reg.connector_for(&h).map_err(|e| e.to_string())?))
 }
 
@@ -422,6 +596,15 @@ pub fn connect_auto(i: &Arc<Inner>, name: &str) -> Result<(), String> {
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
     let reg = Registry::new(mmux_core::connector::Config::parse(&text).map_err(|e| e.to_string())?);
     let (local, c) = live_connector(&reg, name)?;
-    connect_host_with(i, name.to_string(), local, c, ConnectOpts::default(), None, None, true);
+    connect_host_with(
+        i,
+        name.to_string(),
+        local,
+        c,
+        ConnectOpts::default(),
+        None,
+        None,
+        true,
+    );
     Ok(())
 }

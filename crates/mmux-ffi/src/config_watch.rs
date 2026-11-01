@@ -21,9 +21,14 @@ pub fn load_now(i: &Arc<Inner>) {
     *cur = text.clone();
     drop(cur);
     if let Some(text) = text {
-        i.apply(Intent::ConfigLoaded { file: i.config_path.display().to_string(), text });
+        i.apply(Intent::ConfigLoaded {
+            file: i.config_path.display().to_string(),
+            text,
+        });
         load_ghostty(i);
         i.emit_event(serde_json::json!({"type": "config_reloaded", "generation": i.st.lock().unwrap().app.active.generation}));
+        // a `[hosts.*]` added while running shows up (and connects) without a relaunch
+        crate::hosts::sync_live(i);
     }
 }
 
@@ -35,7 +40,9 @@ pub fn start(i: &Arc<Inner>) {
         loop {
             tokio::time::sleep(POLL).await;
             let Some(i) = w.upgrade() else { return };
-            let meta = std::fs::metadata(&i.config_path).ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()));
+            let meta = std::fs::metadata(&i.config_path)
+                .ok()
+                .map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()));
             if meta != last {
                 last = meta;
                 load_now(&i);
@@ -46,9 +53,19 @@ pub fn start(i: &Arc<Inner>) {
 
 /// Y3: `ghostty_config = "~/.config/ghostty/config"` → `Intent::GhosttyConfig`.
 pub fn load_ghostty(i: &Arc<Inner>) {
-    let p = i.st.lock().unwrap().app.active.config.ghostty_config.clone();
+    let p =
+        i.st.lock()
+            .unwrap()
+            .app
+            .active
+            .config
+            .ghostty_config
+            .clone();
     let Some(p) = p else {
-        i.apply(Intent::GhosttyConfig { path: None, text: None });
+        i.apply(Intent::GhosttyConfig {
+            path: None,
+            text: None,
+        });
         return;
     };
     let full = match p.strip_prefix("~/") {
@@ -56,9 +73,15 @@ pub fn load_ghostty(i: &Arc<Inner>) {
         None => std::path::PathBuf::from(&p),
     };
     match std::fs::read_to_string(&full) {
-        Ok(t) => i.apply(Intent::GhosttyConfig { path: Some(p), text: Some(t) }),
+        Ok(t) => i.apply(Intent::GhosttyConfig {
+            path: Some(p),
+            text: Some(t),
+        }),
         Err(e) => {
-            i.apply(Intent::GhosttyConfig { path: None, text: None });
+            i.apply(Intent::GhosttyConfig {
+                path: None,
+                text: None,
+            });
             i.toast_pub(format!("ghostty_config {p}: {e}"), "warn");
         }
     }
