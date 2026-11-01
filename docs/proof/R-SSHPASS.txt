@@ -80,3 +80,9 @@ Screenshots: docs/img/sshpass/password-1-prompt.png (sheet: "Connecting to pwbox
   password-3-remember.png (ticked), password-4-connected.png, password-5-keychain-reconnect.png.
 
 Not covered: the CLI /dev/tty prompt was exercised only through unit paths (no tty in the harness).
+
+Release (scripts/package-dmg.sh, Developer ID signed, not notarized): dist/mmux-0.1.0.dmg
+  sha256 50b0e4cb7ac9b7f8764e11e62d9e81b998b28d5df630b22acc6b017d01286aa0
+  VM (scripts/vm-run.sh 'scripts/vm-dmg-check.sh dist/mmux-0.1.0.dmg'): codesign ok; installed to /Applications;
+  daemon from bundle: yes (Resources/bin/mmux daemon serve). Finder/desktop screencapture unavailable in the
+  guest ssh session (TCC) — now non-fatal. scripts/vm-run.sh scripts/ui-test.sh: 44/44 passed.
