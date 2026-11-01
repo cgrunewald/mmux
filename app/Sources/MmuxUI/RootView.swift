@@ -551,6 +551,26 @@ public final class RootView: NSView {
     }
     // Selection is core-owned (PaneFrame.selection): raw drags (with shift for mouse-reporting apps) go to core.
     public override func mouseUp(with e: NSEvent) { sendMouse(e, .up, button: 1) }
+
+    // Focus follows mouse (`ui.focus_follows_mouse`, core decides): tell core only when the pointer
+    // enters a pane other than the focused one, not on every move.
+    var hoverPane: String?
+    var hoverTracking: NSTrackingArea?
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverTracking { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(a)
+        hoverTracking = a
+    }
+    public override func mouseMoved(with e: NSEvent) {
+        guard let w = win, model?.palette == nil, model?.picker == nil, model?.connect == nil else { return }
+        let p = point(e)
+        let over = w.panes.first { $0.rect.cg.contains(p) }
+        guard over?.id != hoverPane else { return }
+        hoverPane = over?.id
+        if let o = over, !o.focused { sendMouse(e, .move, button: 0) }
+    }
     public override func mouseDragged(with e: NSEvent) { sendMouse(e, .drag, button: 1) }
 
     // MARK: pulse (running sessions, active connect step). Respects reduced motion.

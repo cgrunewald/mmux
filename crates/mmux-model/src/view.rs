@@ -14,6 +14,8 @@ use crate::theme::{Color, Theme};
 pub mod metrics {
     pub const SIDEBAR_W: f64 = 232.0;
     pub const INSPECTOR_W: f64 = 420.0;
+    /// Collapsed inspector: a rail with the expand button and the tab count.
+    pub const INSPECTOR_RAIL_W: f64 = 28.0;
     pub const STATUS_H: f64 = 26.0;
     pub const TABS_H: f64 = 30.0;
     /// Pane header line (mock: 26pt, 11.5pt text).
@@ -408,7 +410,11 @@ pub struct InspectorTabView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InspectorView {
+    /// Shown at all: the workspace has inspector tabs.
     pub visible: bool,
+    /// Shown as a rail (`inspector toggle`, the collapse button).
+    #[serde(default)]
+    pub collapsed: bool,
     pub tabs: Vec<InspectorTabView>,
     /// Body of the active tab.
     #[serde(default)]

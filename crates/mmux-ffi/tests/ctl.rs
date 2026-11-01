@@ -136,12 +136,12 @@ fn socket_is_private_and_every_command_round_trips() {
     assert_eq!(r["state_after"]["workspace"], "2");
     call(&mut c, "run", json!({"command": "workspace 1"}));
 
-    // keys through the keymap: ⌃S i hides the inspector
+    // keys through the keymap: ⌃S i collapses the inspector to a rail
     let k = call(&mut c, "keys", json!({"keys": "<C-s>i"}));
     assert_eq!(k["results"][0]["result"], "pending");
-    assert_eq!(view(&h)["inspector"]["visible"], false);
+    assert_eq!(view(&h)["inspector"]["collapsed"], true);
     call(&mut c, "keys", json!({"keys": "<C-s>i"}));
-    assert_eq!(view(&h)["inspector"]["visible"], true);
+    assert_eq!(view(&h)["inspector"]["collapsed"], false);
     report_frames(&h);
 
     // type into the palette (native field focus → query)

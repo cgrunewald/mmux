@@ -122,9 +122,14 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
                     .st(t.follow, "following")
             })
             .collect();
-        let mut ik = tabs;
-        // QA N14: the inspector "+" (new tab) button — Swift reports its frame as `insp.add`.
-        ik.push(Element::new("insp.add", "button", "New inspector tab").at(f("insp.add", None)));
+        let mut ik = if vm.inspector.collapsed { Vec::new() } else { tabs };
+        if vm.inspector.collapsed {
+            ik.push(Element::new("insp.expand", "button", "Expand inspector").at(f("insp.expand", None)));
+        } else {
+            // QA N14: the inspector "+" (open resource) button — Swift reports its frame as `insp.add`.
+            ik.push(Element::new("insp.add", "button", "Open resource").at(f("insp.add", None)));
+            ik.push(Element::new("insp.collapse", "button", "Collapse inspector").at(f("insp.collapse", None)));
+        }
         let mut body = Vec::new();
         if let Some(crate::view::InspectorContentView::Diff(d)) = &vm.inspector.content {
             // Every diff action button the Swift side draws is reachable by id (S→R7: unstage_all, discard, unstage).

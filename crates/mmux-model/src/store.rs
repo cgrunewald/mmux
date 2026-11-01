@@ -1242,6 +1242,8 @@ impl AppState {
     /// keys that put a pane here.
     pub fn empty_workspace_view(&self, ws: &str) -> EmptyView {
         let name = self.workspaces.get(ws).map(|w| w.name.clone()).unwrap_or_else(|| ws.to_string());
+        // an unnamed workspace is called by its number: "No panes in workspace 1", not "in 1"
+        let name = if name == ws { format!("workspace {ws}") } else { name };
         let mut sessions: Vec<&SessionInfo> = self.sessions.iter().filter(|s| self.session_workspace(s).as_deref() == Some(ws)).collect();
         sessions.dedup_by(|a, b| a.name == b.name);
         let detail = match sessions.len() {
@@ -1287,9 +1289,15 @@ impl AppState {
             }
         }
         let mut inspector = None;
-        if self.inspector_visible {
+        // the inspector shows only when its workspace has tabs; collapsed, it is a thin rail
+        let insp_tabs = self.workspaces.get(&w.workspace).is_some_and(|ws| !ws.inspector.tabs.is_empty());
+        if insp_tabs {
             let share = if narrow { 0.42 } else { 0.5 };
-            let iw = metrics::INSPECTOR_W.min(((x1 - x0) * share).max(0.0));
+            let iw = if self.inspector_visible {
+                metrics::INSPECTOR_W.min(((x1 - x0) * share).max(0.0))
+            } else {
+                metrics::INSPECTOR_RAIL_W
+            };
             if right {
                 inspector = Some(RectF { x: x0, y: 0.0, w: iw, h: vp.h - metrics::STATUS_H });
                 x0 += iw;
@@ -3382,7 +3390,8 @@ impl AppState {
             }
             let mut kind_seen: BTreeMap<String, usize> = BTreeMap::new();
             InspectorView {
-                visible: self.inspector_visible,
+                visible: !st.tabs.is_empty(),
+                collapsed: !self.inspector_visible,
                 tabs: st
                     .tabs
                     .iter()

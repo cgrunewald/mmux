@@ -391,8 +391,10 @@ fn inspector_follow_focus_and_pinning() {
     assert!(v.inspector.tabs[1].active);
     h.cmd("inspector prev");
     assert!(h.s.view().inspector.tabs[0].active);
+    // toggle collapses it to a rail (still shown: it has tabs)
     h.cmd("inspector toggle");
-    assert!(!h.s.view().inspector.visible);
+    assert!(h.s.view().inspector.visible && h.s.view().inspector.collapsed);
+    h.cmd("inspector toggle");
     let fx = h.cmd("inspector close");
     assert!(fx.iter().any(|e| matches!(e, Effect::CloseResource { .. })));
     // inspector tabs are per workspace
@@ -590,6 +592,8 @@ fn persistence_roundtrip_and_effect() {
 fn state_diff_sections() {
     let mut h = H::new();
     h.cmd("tab new");
+    // the inspector takes room only with a tab open
+    h.cmd("inspector open page forge:~/src/mmux/docs/design.html");
     let v0 = h.s.view();
     let d0 = diff(None, &v0, 1);
     assert!(d0.full && d0.changed.contains_key("windows") && d0.changed.contains_key("theme"));
@@ -598,7 +602,7 @@ fn state_diff_sections() {
     let d1 = diff(Some(&v0), &v1, 2);
     assert!(!d1.full);
     assert!(d1.changed.contains_key("inspector"));
-    assert!(d1.changed.contains_key("windows")); // pane area grew
+    assert!(d1.changed.contains_key("windows")); // pane area grew (inspector collapsed to a rail)
     assert!(!d1.changed.contains_key("theme"));
     assert!(!d1.changed.contains_key("sidebar"));
     assert!(diff(Some(&v1), &h.s.view(), 3).is_empty());
@@ -711,4 +715,31 @@ fn a6_pane_state_overlays() {
     info.exit_signal = Some(9);
     reduce(&mut h.s, Intent::PaneUpdate { pane: a, info });
     assert_eq!(pv(&h).overlay.as_deref(), Some("killed · signal 9"));
+}
+
+#[test]
+fn inspector_shows_only_with_tabs_and_collapses_to_a_rail() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    let insp = |h: &H| h.s.view().windows[0].inspector_rect;
+    // first launch: nothing open, no inspector, panes take the width
+    assert!(!h.s.view().inspector.visible);
+    assert!(insp(&h).is_none());
+    h.cmd("inspector open page forge:~/src/mmux/docs/design.html");
+    assert!(h.s.view().inspector.visible && !h.s.view().inspector.collapsed);
+    let full = insp(&h).unwrap().w;
+    assert!(full > 100.0);
+    // collapse: a rail, still on screen
+    h.cmd("inspector toggle");
+    assert!(h.s.view().inspector.collapsed);
+    assert_eq!(insp(&h).unwrap().w, mmux_model::view::metrics::INSPECTOR_RAIL_W);
+    // opening a resource expands it again
+    h.cmd("inspector open page forge:~/src/mmux/README.md");
+    assert!(!h.s.view().inspector.collapsed);
+    assert_eq!(insp(&h).unwrap().w, full);
+    // the last tab closed: gone again
+    h.cmd("inspector close");
+    h.cmd("inspector close");
+    assert!(insp(&h).is_none());
+    assert!(!h.s.view().inspector.visible);
 }

@@ -51,6 +51,10 @@ public final class InspectorView: ChromeView {
         content.frame.size.width = scroll.contentSize.width
         content.relayout()
         layoutWeb()
+        // collapsed to a rail: only the rail draws; the body (and a page's web view) stays hidden
+        let rail = model?.collapsed == true
+        scroll.isHidden = rail
+        if rail { web?.isHidden = true }
     }
 
     func reload() {
@@ -72,7 +76,7 @@ public final class InspectorView: ChromeView {
                 webSnapshot = nil
                 web?.reloadFromOrigin()
             }
-            web?.isHidden = false
+            web?.isHidden = model?.collapsed == true
         } else {
             web?.isHidden = true
         }
@@ -120,6 +124,19 @@ public final class InspectorView: ChromeView {
         Draw.fill(CGRect(x: 0, y: InspectorView.tabsH - 1, width: bounds.width, height: 1), t["line"])
         var els: [(String, CGRect)] = [("insp", bounds)]
         guard let m = model else { elements = els; return }
+        if m.collapsed == true {
+            // rail: expand button on top, the tab count under it
+            let exp = CGRect(x: 0, y: 0, width: bounds.width, height: InspectorView.tabsH - 1)
+            Draw.text("‹", x: exp.midX - 4, midY: exp.midY - 1, font: UITheme.sans(15), color: t["muted"])
+            if !m.tabs.isEmpty {
+                let n = "\(m.tabs.count)"
+                Draw.text(n, x: exp.midX - Draw.width(n, UITheme.sans(11)) / 2, midY: InspectorView.tabsH + 14,
+                          font: UITheme.sans(11), color: t["faint"])
+            }
+            els.append(("insp.expand", CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height)))
+            elements = els
+            return
+        }
         if m.tabs.isEmpty, let e = m.empty {
             // m9: no tab open — quiet text where the body would be (the "+" stays)
             els.append(("insp.empty", Draw.emptyState(e, in: CGRect(x: 0, y: InspectorView.tabsH, width: bounds.width, height: bounds.height - InspectorView.tabsH), theme: t)))
@@ -133,7 +150,8 @@ public final class InspectorView: ChromeView {
             return c.uppercased() + tab.title.dropFirst()
         }
         let natural = m.tabs.map { 8 + 7 + 6 + Draw.width(title($0), f) + 6 + 9 + 8 }
-        let add = CGRect(x: bounds.width - 36, y: 0, width: 32, height: InspectorView.tabsH - 1)
+        let add = CGRect(x: bounds.width - 58, y: 0, width: 28, height: InspectorView.tabsH - 1)
+        let collapse = CGRect(x: bounds.width - 30, y: 0, width: 26, height: InspectorView.tabsH - 1)
         let fit = InspectorView.fitTabs(natural, active: m.tabs.firstIndex { $0.active } ?? 0, avail: add.minX - 7 - 4)
         var x: CGFloat = 7
         for (i, tw) in fit.visible {
@@ -159,8 +177,10 @@ public final class InspectorView: ChromeView {
             Draw.text("+\(fit.hidden)", x: o.minX + 4, midY: mid, font: UITheme.sans(11), color: t["faint"], maxWidth: 24)
             els.append(("insp.overflow", o))
         }
-        Draw.text("+", x: add.minX + 10, midY: mid - 1, font: UITheme.sans(16), color: t["faint"])
+        Draw.text("+", x: add.minX + 8, midY: mid - 1, font: UITheme.sans(16), color: t["faint"])
         els.append(("insp.add", add))
+        Draw.text("›", x: collapse.minX + 9, midY: mid - 1, font: UITheme.sans(15), color: t["faint"])
+        els.append(("insp.collapse", collapse))
         els.append(("insp.content", scroll.frame))
         elements = els
     }

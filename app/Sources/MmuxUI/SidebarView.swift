@@ -55,9 +55,15 @@ public final class SidebarView: ChromeView {
         } else {
             for ws in m.workspaces {
                 let head = CGRect(x: 8, y: y, width: bounds.width - 16, height: SidebarView.wsHeadH)
-                Draw.text(ws.index, x: 16, midY: head.midY, font: UITheme.mono(11, .medium), color: t["faint"])
-                Draw.text(ws.name, x: 36, midY: head.midY, font: UITheme.sans(12, .semibold),
-                          color: ws.active ? t["fg"] : t["muted"], maxWidth: right - 36 - 40)
+                if ws.name == ws.index {
+                    // unnamed: the number once ("Workspace 1"), not "1  1"
+                    Draw.text("Workspace \(ws.index)", x: 16, midY: head.midY, font: UITheme.sans(12, .semibold),
+                              color: ws.active ? t["fg"] : t["muted"], maxWidth: right - 16 - 40)
+                } else {
+                    Draw.text(ws.index, x: 16, midY: head.midY, font: UITheme.mono(11, .medium), color: t["faint"])
+                    Draw.text(ws.name, x: 36, midY: head.midY, font: UITheme.sans(12, .semibold),
+                              color: ws.active ? t["fg"] : t["muted"], maxWidth: right - 36 - 40)
+                }
                 if let c = ws.color { Draw.dot(CSSColor.parse(c), center: CGPoint(x: right - 3.5, y: head.midY), d: 5) }
                 els.append((ws.id, head))
                 y += SidebarView.wsHeadH

@@ -246,14 +246,15 @@ ol.dense ol, ol.dense ul, ul.dense ul { margin: 2px 0; }
 <div class="callout"><b>Confirmed decisions (2026-11-30)</b>
 <ol class="dense">
   <li><b>Multi-Mac sizing:</b> letterbox. The pane takes the size of the most recently active client.</li>
-  <li><b>New sessions:</b> one terminal. No layout templates. Profiles come later.</li>
+  <li><b>New sessions:</b> one terminal, opened and focused right away (the same as clicking its sidebar row). No layout templates. Profiles come later.</li>
   <li><b>Plugins:</b> on the daemon only in v1, with UI as a declared schema. No app plugins.</li>
   <li><b>Name:</b> <code>mmux</code> / <code>mmuxd</code>.</li>
   <li><b>Persistence:</b> restore as much as possible after daemon restarts and reboots, like herdr. A journal on disk (§15).</li>
   <li><b>Install:</b> per-user. One binary, <code>~/.local/bin/mmux</code>, with a <code>mmuxd → mmux</code> link (D21), runs as a user service (launchd agent or systemd <code>--user</code>). Never root. One user per daemon. The socket is 0600 and the peer uid is checked.</li>
   <li><b>Remote OS:</b> Linux (x86_64 and aarch64, musl static) and macOS (universal).</li>
   <li><b><code>mmux ctl</code>:</b> local only, for agents on the client Mac. Not reachable from remote panes.</li>
-  <li><b>Inspector:</b> the Changes tab follows the focused pane unless pinned.</li>
+  <li><b>Inspector:</b> the Changes tab follows the focused pane unless pinned. The inspector takes room only when its workspace has tabs: with none it is gone and the panes take the full width (no empty column). <code>⌃S i</code> or its <code>›</code> button collapses it to a 28 pt rail (<code>‹</code> + tab count); opening a resource expands it.</li>
+  <li><b>Focus follows mouse</b> by default (<code>ui.focus_follows_mouse = true</code>): moving the pointer onto a pane focuses it, so typing goes where you look. Not while the palette, picker or a sheet is open, and not for agents' synthetic pointer.</li>
   <li><b>Prefix:</b> <code>⌃S</code>, with which-key hints and a palette that's easy to use from the keyboard (§13).</li>
   <li><b>herdr:</b> mmux is a separate product. It must run herdr (and tmux, zellij) inside a pane without problems (§13).</li>
 </ol></div>
@@ -299,7 +300,7 @@ Pane        { id, session_id, kind: shell|nvim|command|plugin, argv, cwd, env_ov
 Client      { id, name, attached_panes[], active_pane?, focused_at }
 
 // app-side (mmux-core), not on any one daemon
-Workspace   { id, name, index (1..9, a..z), tabs[], active_tab, last_focused }   // aerospace/herdr workspaces
+Workspace   { id, name, index (1..9, a..z), tabs[], active_tab, last_focused }   // aerospace/herdr workspaces; name defaults to the index
 Tab         { id, name, layout: LayoutNode, focused: PaneRef, zoomed?: PaneRef }
 LayoutNode  = Split { dir: h|v, ratios[], children[] } | Leaf { PaneRef { host_id, pane_id } }</code></pre>
 <ol class="dense">
@@ -646,7 +647,7 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
   </ul></div>
   <div class="card"><h4>Panels</h4><ul class="dense">
     <li><b>Sidebar</b> (like herdr): workspaces 1–9, then sessions. Each session row shows status (running, needs input, done, idle), branch, and colored dots for the machines its panes are on. Connected hosts with latency at the bottom.</li>
-    <li><b>Inspector</b> (right): tabs of resources pulled from any machine (see below).</li>
+    <li><b>Inspector</b> (right): tabs of resources pulled from any machine (see below). Shown only while it has tabs; collapsible to a rail.</li>
     <li><b>Palette:</b> every command including plugin ones. Fuzzy search over panes and worktrees on all hosts.</li>
   </ul></div>
 </div>
@@ -693,7 +694,7 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
       <li><b>Live reload.</b> An open page watches its file. A write or rename emits <code>resource.changed</code> with no content. The app bumps the tab's <code>rev</code>, and WKWebView calls <code>reloadFromOrigin()</code>.</li>
     </ol></li>
   <li><b>Following:</b> the Changes tab follows the focused pane's worktree by default. Pinning a tab stops that. Opened tabs are saved with each workspace.</li>
-  <li>Keys: <code>⌃S o</code> opens the picker, <code>⌃S i</code> shows or hides the inspector, <code>⌃S [ / ]</code> switches tabs. In the inspector, <code>when focus == 'inspector:diff'</code> bindings apply.</li>
+  <li>Keys: <code>⌃S o</code> opens the picker, <code>+</code> in the tab strip opens the picker too (element <code>insp.add</code>), <code>⌃S i</code> or <code>›</code> (<code>insp.collapse</code>) collapses the inspector to a rail and <code>‹</code> (<code>insp.expand</code>) brings it back, <code>⌃S [ / ]</code> switches tabs. In the inspector, <code>when focus == 'inspector:diff'</code> bindings apply.</li>
 </ol>
 
 <h3>Color &amp; themes</h3>
@@ -731,7 +732,7 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
   <figure><a class="shot" href="mocks.html#state=prefix"><img src="img/prefix.png" alt="Prefix pending"></a>
     <figcaption><b>Prefix pending.</b> After <code>⌃S</code>, the status bar lists the next keys. Pressing <code>⌃S</code> again sends it to the pane.</figcaption></figure>
   <figure><a class="shot" href="mocks.html#state=focus"><img src="img/focus.png" alt="Inspector hidden"></a>
-    <figcaption><b>Inspector hidden</b> (<code>⌃S i</code>). Panes take the full width.</figcaption></figure>
+    <figcaption><b>Inspector hidden</b>: nothing open (or collapsed with <code>⌃S i</code>, which leaves a 28 pt rail). Panes take the full width.</figcaption></figure>
   <figure><a class="shot" href="mocks.html#state=agent"><img src="img/agent.png" alt="Agent driving the app with a ghost pointer"></a>
     <figcaption><b>Agent driving</b> through <code>mmux ctl click --el insp.tab:doc</code>. A ghost pointer and the status line show it happening, and Esc takes control back. See §14.</figcaption></figure>
   <figure><a class="shot" href="mocks.html#state=connect"><img src="img/connect.png" alt="Connect sheet for a corporate host"></a>
@@ -752,7 +753,7 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
   <li><b>No chrome inside panes.</b> A pane header is one line of quiet text: machine, cwd, branch. The focused pane gets a 2px line in its machine's color, and the other panes are dimmed to about 60%.</li>
   <li><b>Text instead of cards.</b> No boxes, no drop shadows inside the window, labels in sentence case. Only popovers (palette, picker) float.</li>
   <li><b>The status bar always shows the keyboard state:</b> the mode, a pending prefix and the next keys. Hints on the left, focused pane's machine and branch on the right.</li>
-  <li><b>Sidebar rows have three parts:</b> a status glyph (● running, ◆ needs input, ✓ done, ○ idle), name and branch, and machine dots. Workspace numbers appear only because <code>⌃⌥N</code> uses them.</li>
+  <li><b>Sidebar rows have three parts:</b> a status glyph (● running, ◆ needs input, ✓ done, ○ idle), name and branch, and machine dots. Workspace numbers appear only because <code>⌃⌥N</code> uses them. An unnamed workspace (name = its number) reads <em>Workspace 1</em>, once, not “1 1”; its empty view says “No panes in workspace 1”.</li>
   <li><b>Inspector tabs are resources, not panels.</b> Each one says which machine it came from. Changes follows focus unless pinned. Pages are live.</li>
   <li><b>Native type:</b> SF Pro for the interface, SF Mono for terminals and code, both set by the theme or config. In the inspector, HTML pages render with their own styles.</li>
   <li><b>Motion only in response to an action:</b> popovers open, focus moves, the mode changes. The only motion without an action is the pulse on a running session's dot, and it respects reduced motion.</li>
@@ -890,7 +891,7 @@ passthrough = "all-but-cmd"        # every ctrl/alt key, ⌃S included, goes to 
   <tr><td>focus / move</td><td><code>focus left|down|up|right|next|prev|last</code> · <code>focus pane &lt;ref&gt;</code> · <code>focus panel &lt;name&gt;</code> · <code>move left|…</code> · <code>swap left|…</code> · <code>join-with left|…</code></td></tr>
   <tr><td>layout</td><td><code>split right|down [--host h] [--cmd …]</code> · <code>resize left|…|smart ±n</code> · <code>balance-sizes</code> · <code>zoom</code> · <code>flatten-tab</code> · <code>layout tiles|accordion horizontal|vertical</code></td></tr>
   <tr><td>workspace / tab</td><td><code>workspace &lt;n|name&gt;</code> · <code>workspace-back-and-forth</code> · <code>move-pane-to-workspace &lt;n&gt;</code> · <code>tab new|next|prev|close|rename</code></td></tr>
-  <tr><td>pane / session</td><td><code>pane new [--host] [--kind nvim]</code> · <code>pane close|kill|respawn</code> · <code>session new|attach|rename</code> · <code>send-keys &lt;keys&gt;</code> · <code>send-prefix</code></td></tr>
+  <tr><td>pane / session</td><td><code>pane new [--host] [--kind nvim]</code> · <code>pane close|kill|respawn</code> · <code>session new|attach|rename</code> (<code>new</code> also opens it) · <code>send-keys &lt;keys&gt;</code> · <code>send-prefix</code></td></tr>
   <tr><td>git / worktree / nvim</td><td><code>worktree new [--branch] [--base] [--prompt]</code> · <code>git stage hunk|file</code> · <code>git commit --prompt</code> · <code>nvim open [hunk|file]</code></td></tr>
   <tr><td>ui / meta</td><td><code>palette</code> · <code>panel toggle &lt;name&gt;</code> · <code>mode &lt;name&gt;</code> · <code>reload-config</code> · <code>exec-and-forget &lt;sh&gt;</code> · <code>notify &lt;text&gt;</code> · <code>plugin &lt;id&gt;.&lt;cmd&gt; [args]</code></td></tr>
 </table>
@@ -901,7 +902,7 @@ passthrough = "all-but-cmd"        # every ctrl/alt key, ⌃S included, goes to 
   <li><code>[theme]</code>, <code>[font]</code>: passed through to libghostty. A <code>ghostty_config = "~/.config/ghostty/config"</code> import is optional.</li>
   <li><code>[hosts.&lt;name&gt;]</code>: ssh target, default session, plus <code>env</code> and <code>shell</code> overrides.</li>
   <li><code>[repos."&lt;path&gt;"]</code>: worktree root. (Layout templates and profiles come later.)</li>
-  <li><code>[ui]</code>: sidebar position, toast delivery (<code>app|system|off</code>), gaps, focus-follows-mouse, and <code>auto_connect</code> / <code>auto_connect_retry</code> / <code>auto_connect_max</code> (see <a href="#autoconnect">auto-connect</a>; <code>[hosts.X] auto_connect</code> overrides per host).</li>
+  <li><code>[ui]</code>: sidebar position, toast delivery (<code>app|system|off</code>), gaps, <code>focus_follows_mouse</code> (default on), <code>inspector_visible</code> (expanded or collapsed when it has tabs), and <code>auto_connect</code> / <code>auto_connect_retry</code> / <code>auto_connect_max</code> (see <a href="#autoconnect">auto-connect</a>; <code>[hosts.X] auto_connect</code> overrides per host).</li>
   <li><code>[hooks]</code> (aerospace-style): <code>after-startup</code>, <code>on-focus-changed</code>, <code>on-worktree-created</code>. Each is a list of commands.</li>
 </ul>
 

@@ -260,7 +260,10 @@ public struct InspectorTabModel: Codable, Equatable, Sendable {
 }
 
 public struct InspectorModel: Codable, Equatable, Sendable {
+    /// Shown at all: the workspace has inspector tabs.
     public var visible: Bool
+    /// Collapsed to a rail (expand button + tab count).
+    public var collapsed: Bool? = nil
     public var tabs: [InspectorTabModel]
     /// (ext) Content of the active tab.
     public var content: InspectorContent?
