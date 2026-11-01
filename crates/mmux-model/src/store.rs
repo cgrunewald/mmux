@@ -499,6 +499,8 @@ pub enum Effect {
     /// `ctl` / picker: list resources on a host.
     ResourcePicker,
     RunShell { command: String },
+    /// R-AUTOCONNECT: the OS reported `wake` or `network` (a path change): retry offline hosts now.
+    SystemEvent { event: String },
     Notify { text: String },
     ReloadConfig,
     /// R-SINGLE: install the bundled `mmux` CLI.
@@ -553,6 +555,8 @@ pub enum Intent {
         #[serde(default)]
         address: Option<String>,
     },
+    /// R-AUTOCONNECT: the offline host's sidebar note (None clears it).
+    HostRetry { host_id: HostId, label: Option<String> },
     PaneUpdate { pane: PaneRef, info: PaneInfo },
     PaneSpawned { request: u64, pane: PaneRef },
     PaneSpawnFailed { request: u64, error: String },
@@ -658,6 +662,10 @@ pub struct AppState {
     pub host_meta: BTreeMap<HostId, (Option<String>, Option<u32>)>,
     /// `Intent::HostMeta.address` (connect sheet `via` line).
     pub host_address: BTreeMap<HostId, String>,
+    /// R-AUTOCONNECT: sidebar note for an offline host (`retrying in 4m`,
+    /// `click to connect`), from `Intent::HostRetry`.
+    #[serde(default)]
+    pub host_retry: BTreeMap<HostId, String>,
     /// Element id of the native Swift text field that has keyboard focus (plugin form
     /// field…): plain keys go to it, not the pane (`Intent::TextFieldFocus`).
     pub text_field: Option<String>,
@@ -751,6 +759,7 @@ impl AppState {
             hosts: BTreeMap::new(),
             host_meta: BTreeMap::new(),
             host_address: BTreeMap::new(),
+            host_retry: BTreeMap::new(),
             text_field: None,
             picker: None,
             picker_catalog: Vec::new(),
@@ -969,9 +978,17 @@ impl AppState {
         Some(format!("via {c} connector · {addr}"))
     }
 
+    /// R-AUTOCONNECT: connect `name` at launch and retry it on its own?
+    /// `[hosts.X] auto_connect`, else `[ui] auto_connect` (default true).
+    pub fn host_auto_connect(&self, name: &str) -> bool {
+        let c = &self.active.config;
+        c.hosts.get(name).and_then(|h| h.auto_connect).unwrap_or(c.ui.auto_connect)
+    }
+
     /// Sidebar right label + dimmed flag for a host.
     pub fn host_label(&self, h: &HostState) -> (String, bool) {
-        if self.connect.as_ref().is_some_and(|c| c.host_id == h.id) && h.state != ConnState::Connected {
+        // (a failed host says so, or when it retries, even while its sheet still shows the failure)
+        if self.connect.as_ref().is_some_and(|c| c.host_id == h.id) && !matches!(h.state, ConnState::Connected | ConnState::Failed) {
             // V24 (mock `connect`): the host being connected stays in its machine color
             return ("connecting…".into(), false);
         }
@@ -989,6 +1006,10 @@ impl AppState {
             ConnState::Connected => (h.latency_ms.map(|l| format!("{l} ms")).unwrap_or_else(|| "connected".into()), false),
             ConnState::Connecting => ("connecting…".into(), true),
             ConnState::Reconnecting => ("reconnecting…".into(), true),
+            ConnState::Disconnected | ConnState::Failed if self.host_retry.contains_key(&h.id) => {
+                let note = &self.host_retry[&h.id];
+                (connector.map(|c| format!("{c} · {note}")).unwrap_or_else(|| note.clone()), true)
+            }
             ConnState::Disconnected | ConnState::Failed => match connector {
                 Some(c) => (format!("{c} · signed out"), true),
                 None if h.state == ConnState::Failed => ("failed".into(), true),
@@ -2266,6 +2287,7 @@ impl AppState {
             Command::ReloadConfig => fx.push(Effect::ReloadConfig),
             Command::InstallCli => fx.push(Effect::InstallCli),
             Command::ExecAndForget(s) => fx.push(Effect::RunShell { command: s }),
+            Command::System(e) => fx.push(Effect::SystemEvent { event: e }),
             Command::Notify(t) => match self.active.config.ui.toast {
                 ToastDelivery::App => self.toast(t, "info"),
                 ToastDelivery::System => fx.push(Effect::Notify { text: t }),
@@ -3675,9 +3697,20 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             }
         }
         Intent::HostUpdate { host_id, name, state, latency_ms, local } => {
+            if state == ConnState::Connected {
+                s.host_retry.remove(&host_id);
+            }
             let (connector, order) = s.host_meta.get(&host_id).cloned().unwrap_or_default();
             s.hosts.insert(host_id, HostState { id: host_id, name, state, latency_ms, local, connector, order });
         }
+        Intent::HostRetry { host_id, label } => match label {
+            Some(l) => {
+                s.host_retry.insert(host_id, l);
+            }
+            None => {
+                s.host_retry.remove(&host_id);
+            }
+        },
         Intent::HostMeta { host_id, connector, order, address } => {
             if let Some(h) = s.hosts.get_mut(&host_id) {
                 h.connector = connector.clone();

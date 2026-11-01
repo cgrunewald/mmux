@@ -484,11 +484,32 @@ path = "~/.config/mmux/connectors/vault-mfa"</code></pre>
 on drop: classify(failure)
  ├─ Retry  → backoff, open_stream again (no prompts)
  ├─ Reauth → prepare again (prompts shown), then open_stream
- └─ Fatal  → host marked failed; sidebar shows the reason + "Reconnect"</code></pre>
+ └─ Fatal  → host marked failed; sidebar shows the reason + "Reconnect";
+             the app retries it slowly + on wake / network change (R-AUTOCONNECT)</code></pre>
 <ul class="dense">
   <li>Interactive <code>before</code> steps run in a temporary local pane, in a real PTY, so MFA tools that need a terminal work. The pane closes on success.</li>
   <li>Several hosts using the same connector share one <code>prepare</code> (one VPN login and one kinit for all <code>corp</code> hosts). Results are cached for <code>session_ttl</code>.</li>
   <li><code>mmux host test &lt;name&gt;</code> runs prepare, exec and stream with verbose output, for debugging corporate setups.</li>
+</ul>
+
+<h3 id="autoconnect">Login environment and auto-connect (R-AUTOCONNECT)</h3>
+<ul class="dense">
+  <li><b>Login environment.</b> A Finder- or Dock-launched app has launchd's bare environment (minimal <code>PATH</code>, no agent variables from the shell profile). At live startup the app runs <code>$SHELL -l -c 'env -0'</code> once (the passwd shell if <code>$SHELL</code> is unset), off the main thread, killed after 3 s. Hosts connect after it returns. Every connector process uses the result: ssh, <code>command</code> and <code>script</code> connectors, the local <code>mmuxd bridge</code> fallback, interactive <code>before</code> steps and <code>exec-and-forget</code>. Variables a connector sets itself win, and bare program names (<code>$MMUX_SSH</code>, <code>mmuxd</code>) are looked up on the login <code>PATH</code>. If the shell fails or times out, the app logs it, emits a <code>login_env</code> event and keeps its own environment. The CLI already has the login environment and does not capture it. Fixture mode and tests (<code>MMUX_LOGIN_ENV=0</code>) skip the capture.</li>
+  <li><b>Retry forever on Retry.</b> A dropped connection retries Retry-class failures with no attempt cap (0.25 s → 10 s backoff, no deadline by default).</li>
+  <li><b>Auto-reconnect of failed hosts.</b> A host that gave up (first connect failed, Fatal, Reauth exhausted) is retried by the app on its own:
+    <pre><code>Failed ─► retry in 1 min ─► 2 ─► 4 ─► 8 ─► 15 ─► 15 … min   (reset after a success)
+system wake (NSWorkspace didWake) │ network path change (NWPathMonitor)
+  ─► Swift posts `system wake|network` ─► retry now (at most once per 5 s per host)</code></pre>
+    Swift only reports the OS events. The policy (eligibility, cadence, rate limit) is in Rust (<code>mmux-core conn/autoretry.rs</code>, <code>mmux-ffi autoconnect.rs</code>). An automatic attempt is quiet. It opens no connect sheet and shows no prompts, browser or interactive steps. If it would need any of those, it fails, the host is marked "needs you", and it isn't retried again until the user clicks it. A host whose connector has an interactive <code>before</code> step is never retried automatically, and no host is retried while its connect sheet waits for input. Interactive reauth stays user-initiated.</li>
+  <li><b>Host row.</b> An offline host waiting for a retry reads <code>retrying in 4m</code>. The label is coarse on purpose: whole minutes, then 10 s steps under a minute. A host with auto-connect off reads <code>click to connect</code>. A click on any offline host connects it with the normal sheet.</li>
+  <li><b>Config.</b>
+    <pre><code>[ui]
+auto_connect       = true     # connect configured hosts at launch + retry failed ones (default true)
+auto_connect_retry = "1m"     # first automatic retry ("30s", "1m", or seconds); doubles per attempt
+auto_connect_max   = "15m"    # cap on the retry interval
+
+[hosts.lab]
+auto_connect = false          # overrides [ui]: not connected at launch, never retried; "click to connect"</code></pre></li>
 </ul>
 
 <!-- ============================================================ -->
@@ -866,7 +887,7 @@ passthrough = "all-but-cmd"        # every ctrl/alt key, ⌃S included, goes to 
   <li><code>[theme]</code>, <code>[font]</code>: passed through to libghostty. A <code>ghostty_config = "~/.config/ghostty/config"</code> import is optional.</li>
   <li><code>[hosts.&lt;name&gt;]</code>: ssh target, default session, plus <code>env</code> and <code>shell</code> overrides.</li>
   <li><code>[repos."&lt;path&gt;"]</code>: worktree root. (Layout templates and profiles come later.)</li>
-  <li><code>[ui]</code>: sidebar position, toast delivery (<code>app|system|off</code>), gaps, and focus-follows-mouse.</li>
+  <li><code>[ui]</code>: sidebar position, toast delivery (<code>app|system|off</code>), gaps, focus-follows-mouse, and <code>auto_connect</code> / <code>auto_connect_retry</code> / <code>auto_connect_max</code> (see <a href="#autoconnect">auto-connect</a>; <code>[hosts.X] auto_connect</code> overrides per host).</li>
   <li><code>[hooks]</code> (aerospace-style): <code>after-startup</code>, <code>on-focus-changed</code>, <code>on-worktree-created</code>. Each is a list of commands.</li>
 </ul>
 

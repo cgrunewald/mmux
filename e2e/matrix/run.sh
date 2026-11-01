@@ -2,7 +2,7 @@
 # Wave 6 docker e2e matrix (crates/mmux-cli/tests/matrix.rs + e2e.rs), proof in
 # docs/proof/E2E-matrix.txt.
 #   e2e/matrix/run.sh [case...] [--no-dist] [--no-proof]
-# Cases: a b c d e f g h (default: all). h needs the systemd machine (scripts/e2e-systemd.sh, started here). Each case is also its own script
+# Cases: a b c d e f g h i (default: all). h needs the systemd machine (scripts/e2e-systemd.sh, started here). Each case is also its own script
 # (e2e/matrix/<case>-*.sh). Docker runs hold /tmp/mmux-e2e.lock (shared with the
 # daemon agent's e2e runs).
 set -uo pipefail
@@ -10,7 +10,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd); cd "$ROOT"
 LOG=e2e/.state/matrix; mkdir -p "$LOG"
 cases=() dist=1 proof=1
 for a in "$@"; do case "$a" in --no-dist) dist=0 ;; --no-proof) proof=0 ;; *) cases+=("$a") ;; esac; done
-[ ${#cases[@]} -gt 0 ] || cases=(a b c d e f g h)
+[ ${#cases[@]} -gt 0 ] || cases=(a b c d e f g h i)
 
 # case → test filters (exact names); perf runs in release
 tests_for() {
@@ -23,6 +23,7 @@ tests_for() {
     f) echo "m_f_bootstrap_fresh_and_upgrade e2e:e2e_1_bootstrap_atlas_forge_from_scratch e2e:e2e_6_upgrade_restarts_running_daemon" ;;
     g) echo "release:m_g_perf_throughput_and_echo_latency" ;;
     h) echo "service:sysd_systemd_user_registration_handoff_and_restart" ;;
+    i) echo "autoconnect:ac_a_sshd_down_at_launch_connects_when_back_without_a_click autoconnect:ac_b_auth_failure_then_restored_reconnects_on_wake" ;;
     *) echo "unknown case $1" >&2; return 1 ;;
   esac
 }
@@ -46,7 +47,7 @@ for c in "${cases[@]}"; do
   out="$LOG/$c.log"; : > "$out"; ok=PASS
   for t in $(tests_for "$c"); do
     file=matrix prof=()
-    case "$t" in e2e:*) file=e2e; t=${t#e2e:} ;; service:*) file=service; t=${t#service:} ;; release:*) prof=(--release); t=${t#release:} ;; esac
+    case "$t" in e2e:*) file=e2e; t=${t#e2e:} ;; autoconnect:*) file=autoconnect; t=${t#autoconnect:} ;; service:*) file=service; t=${t#service:} ;; release:*) prof=(--release); t=${t#release:} ;; esac
     echo "== $c: $t ($(TZ=America/Phoenix date '+%-I:%M:%S %p MST'))" | tee -a "$out" >&2
     t0=$(date +%s)
     # case f exercises version-based upgrade decisions: default (auto) policy there

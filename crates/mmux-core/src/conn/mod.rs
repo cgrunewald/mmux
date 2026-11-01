@@ -6,8 +6,10 @@
 //! - [`HostConn`]: connect flow over a [`crate::connector::Connector`] plus
 //!   automatic reconnect: backoff, classify, re-handshake, re-subscribe,
 //!   `pane.attach{resume_seq}`.
+//! - [`autoretry::AutoRetry`]: slow retries for hosts that gave up (R-AUTOCONNECT).
 //! - [`PortForward`]: loopback listener → PORTFWD channels (R-PORTFWD).
 
+pub mod autoretry;
 pub mod backoff;
 pub mod client;
 pub mod snapshot;

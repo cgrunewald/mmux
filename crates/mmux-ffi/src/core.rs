@@ -122,6 +122,8 @@ pub struct Inner {
     pub say_seq: AtomicU64,
     /// R2 M6: async layout work in flight (session attach, nvim open); ctl `state_after` waits for it.
     pub busy: std::sync::atomic::AtomicUsize,
+    /// R-AUTOCONNECT: retry scheduler for offline live hosts.
+    pub auto: crate::autoconnect::Auto,
 }
 
 /// The one core object.
@@ -196,6 +198,7 @@ impl Core {
             emit_thread: Mutex::default(),
             emit_thread_id: Mutex::default(),
             svc: crate::services::Svc::new(),
+            auto: Default::default(),
         });
         // emitter thread
         let th = std::thread::Builder::new()
@@ -390,6 +393,9 @@ impl Core {
     }
 
     /// Run a closure with the app state (tests, ctl).
+    /// Recent core events (the ctl `events` buffer), oldest first.
+    pub fn recent_events(&self) -> Vec<Value> { self.inner.recent.lock().unwrap().iter().cloned().collect() }
+
     pub fn with_state<R>(&self, f: impl FnOnce(&AppState) -> R) -> R {
         f(&self.inner.st.lock().unwrap().app)
     }
@@ -599,7 +605,9 @@ impl Inner {
                     self.apply(Intent::Restore { json });
                 }
                 if connect {
-                    crate::hosts::start_live(self);
+                    // R-AUTOCONNECT: connectors run with the login env (captured off the
+                    // main thread, bounded), so connect once it's in
+                    crate::autoconnect::capture_then(self, crate::hosts::start_live);
                 }
                 crate::config_watch::start(self);
             }
@@ -822,9 +830,12 @@ impl Inner {
             Effect::ResourcePicker => {}
             Effect::RunShell { command } => {
                 self.spawn(async move {
-                    let _ = tokio::process::Command::new("/bin/sh").arg("-c").arg(&command).stdin(std::process::Stdio::null()).status().await;
+                    let mut c = tokio::process::Command::new("/bin/sh");
+                    mmux_core::connector::process::apply_login_env(&mut c);
+                    let _ = c.arg("-c").arg(&command).stdin(std::process::Stdio::null()).status().await;
                 });
             }
+            Effect::SystemEvent { event } => crate::autoconnect::nudge(self, &event),
             Effect::Notify { text } => {
                 self.send(Out::Toast(json!({"id": 0, "text": text, "level": "notify"}).to_string()));
                 self.emit_event(json!({"type": "notify", "text": text}));
@@ -1580,7 +1591,7 @@ impl Inner {
                 v
             })
             .collect();
-        let hosts: serde_json::Map<String, Value> = app.hosts.values().map(|h| (h.name.clone(), json!({"id": h.id, "state": h.state.name(), "latency_ms": h.latency_ms, "local": h.local}))).collect();
+        let hosts: serde_json::Map<String, Value> = app.hosts.values().map(|h| (h.name.clone(), json!({"id": h.id, "state": h.state.name(), "latency_ms": h.latency_ms, "local": h.local, "label": app.host_label(h).0}))).collect();
         let v = json!({
             "windows": tv(&app.windows),
             "focused_window": app.focused_window,

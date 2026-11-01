@@ -88,7 +88,7 @@ impl Connector for LocalConnector {
         }
         // No live socket: `mmuxd bridge` starts the daemon and proxies.
         let mmuxd = self.mmuxd_path();
-        let mut c = tokio::process::Command::new(&mmuxd);
+        let mut c = tokio::process::Command::new(process::program(&mmuxd.to_string_lossy()));
         // R-SINGLE: the `mmux` binary runs the daemon CLI as `mmux daemon …`
         let daemon = mmuxd.file_name().is_some_and(|n| n == "mmux");
         if daemon {

@@ -184,6 +184,9 @@ pub enum Command {
     /// R-SINGLE: copy the bundled `mmux` to ~/.local/bin (+ `mmuxd` link).
     InstallCli,
     ExecAndForget(String),
+    /// R-AUTOCONNECT: `system wake|network`, posted by the app on NSWorkspace
+    /// didWake / an NWPathMonitor change: retry offline hosts now.
+    System(String),
     Notify(String),
     Plugin { id: String, cmd: String, args: Vec<String> },
     Inspector(InspectorCmd),
@@ -628,6 +631,10 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             }
             Command::ExecAndForget(rest.join(" "))
         }
+        "system" => match rest.first().map(|s| s.as_str()) {
+            Some(e @ ("wake" | "network")) if rest.len() == 1 => Command::System(e.into()),
+            _ => return cerr("usage: system wake|network"),
+        },
         "notify" => {
             if rest.is_empty() {
                 return cerr("usage: notify <text>");
@@ -838,6 +845,7 @@ impl fmt::Display for Command {
             InstallCli => f.write_str("install-cli"),
             ExecAndForget(s) => write!(f, "exec-and-forget {}", quote(s)),
             Notify(s) => write!(f, "notify {}", quote(s)),
+            System(e) => write!(f, "system {e}"),
             Say(s) => write!(f, "say {}", quote(s)),
             Plugin { id, cmd, args } => {
                 write!(f, "plugin {id}.{cmd}")?;
@@ -908,6 +916,7 @@ impl Command {
             InstallCli => "install-cli",
             ExecAndForget(_) => "exec-and-forget",
             Notify(_) => "notify",
+            System(_) => "system",
             Say(_) => "say",
             Plugin { .. } => "plugin",
             Inspector(_) => "inspector",
@@ -991,6 +1000,7 @@ impl Command {
             InstallCli => "Install command-line tool".into(),
             ExecAndForget(s) => format!("Run {s}"),
             Notify(s) => format!("Notify {s}"),
+            System(e) => format!("System {e}: reconnect offline hosts"),
             Say(s) => format!("Say {s}"),
             Plugin { id, cmd, .. } => format!("{id}: {cmd}"),
             Inspector(InspectorCmd::Toggle) => "Show or hide inspector".into(),

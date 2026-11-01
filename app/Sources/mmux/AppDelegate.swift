@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     var root: RootView!
     var driver: Driver?
+    var systemWatch: SystemWatch?
 
     init(args: Args) { self.args = args }
 
@@ -38,6 +39,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             exit(2)
         }
         root.sink = bridge
+        if args.fixture == nil {
+            systemWatch = SystemWatch { [weak self] event in
+                self?.bridge.dispatch(#"{"intent":"command","text":"system \#(event)"}"#)
+            }
+        }
         root.frameSource = bridge
         root.fetcher = bridge
         root.reportViewport()

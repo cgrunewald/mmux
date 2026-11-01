@@ -59,6 +59,7 @@ pub trait PromptUi: Send + Sync {
 /// Run `/bin/sh -c cmd` with inherited stdio (the controlling terminal).
 pub async fn run_on_tty(cmd: &str, env: &BTreeMap<String, String>) -> std::io::Result<i32> {
     let mut c = tokio::process::Command::new("/bin/sh");
+    super::process::apply_login_env(&mut c);
     c.arg("-c").arg(cmd).envs(env).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
     let st = c.status().await?;
     Ok(super::process::exit_code(&st))
@@ -75,7 +76,9 @@ impl PromptUi for NullUi {
     fn notify(&self, _: &str) {}
     async fn run_interactive(&self, cmd: &str, env: &BTreeMap<String, String>) -> std::io::Result<i32> {
         // No terminal: run it anyway with stdin closed.
-        let st = tokio::process::Command::new("/bin/sh")
+        let mut c = tokio::process::Command::new("/bin/sh");
+        super::process::apply_login_env(&mut c);
+        let st = c
             .arg("-c")
             .arg(cmd)
             .envs(env)
