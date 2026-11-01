@@ -1,0 +1,26 @@
+{"agent":"claude","args":{"keys":"<Esc>"},"cmd":"keys","pid":27707,"ts_ms":1796083196670}
+{"agent":"claude","args":{"el":"sidebar.host:prod-box"},"cmd":"click","pid":27707,"ts_ms":1796083197992}
+{"agent":"claude","args":{"el":"sidebar.host:prod-box"},"cmd":"click","pid":27707,"ts_ms":1796083201060}
+{"agent":"claude","args":{"keys":"echo hi<CR>","pane":"atlas"},"cmd":"send-keys","pid":27707,"ts_ms":1796083203806}
+{"agent":"claude","args":{"keys":"echo hi<CR>","pane":"atlas"},"cmd":"send-keys","pid":27707,"ts_ms":1796083204629}
+{"agent":"claude","args":{"keys":"<D-k>"},"cmd":"keys","pid":27707,"ts_ms":1796083214788}
+{"agent":"claude","args":{"text":"rename tab"},"cmd":"type","pid":27707,"ts_ms":1796083215200}
+{"agent":"claude","args":{"keys":"<CR>"},"cmd":"keys","pid":27707,"ts_ms":1796083215613}
+{"agent":"claude","args":{"keys":"<Esc>"},"cmd":"keys","pid":27707,"ts_ms":1796083216951}
+{"agent":"claude","args":{"keys":"<D-k>"},"cmd":"keys","pid":27707,"ts_ms":1796083217364}
+{"agent":"claude","args":{"text":"new worktree"},"cmd":"type","pid":27707,"ts_ms":1796083217777}
+{"agent":"claude","args":{"keys":"<CR>"},"cmd":"keys","pid":27707,"ts_ms":1796083218799}
+{"agent":"claude","args":{"keys":"<Esc>"},"cmd":"keys","pid":27707,"ts_ms":1796083220124}
+{"agent":"claude","args":{"keys":"<D-k>"},"cmd":"keys","pid":27707,"ts_ms":1796083220536}
+{"agent":"claude","args":{"text":"split right on"},"cmd":"type","pid":27707,"ts_ms":1796083220948}
+{"agent":"claude","args":{"keys":"<CR>"},"cmd":"keys","pid":27707,"ts_ms":1796083221363}
+{"agent":"claude","args":{"text":"forge"},"cmd":"type","pid":27707,"ts_ms":1796083222694}
+{"agent":"claude","args":{"keys":"<CR>"},"cmd":"keys","pid":27707,"ts_ms":1796083223099}
+{"agent":"claude","args":{"el":"plugin.field:title"},"cmd":"click","pid":27707,"ts_ms":1796083225456}
+{"agent":"claude","args":{"keys":"Milk"},"cmd":"keys","pid":27707,"ts_ms":1796083225869}
+{"agent":"claude","args":{"keys":"<CR>"},"cmd":"keys","pid":27707,"ts_ms":1796083226282}
+{"agent":"claude","args":{"keys":"<C-s>"},"cmd":"keys","pid":27707,"ts_ms":1796083228574}
+{"agent":"claude","args":{"keys":"<Esc>"},"cmd":"keys","pid":27707,"ts_ms":1796083230190}
+{"agent":"claude","args":{"el":"plugin.field:pri"},"cmd":"click","pid":27707,"ts_ms":1796083230603}
+{"agent":"claude","args":{"keys":"abc"},"cmd":"keys","pid":27707,"ts_ms":1796083231015}
+{"agent":"claude","args":{"keys":"<Tab>"},"cmd":"keys","pid":27707,"ts_ms":1796083232031}

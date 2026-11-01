@@ -1,0 +1,75 @@
+K5 — Nested-mux passthrough (logic)        run 2026-11-30 8:40 AM MST
+=====================================================================
+Crate: crates/mmux-model (pure: no I/O, no async in our code; mmux-core re-exports it).
+Commands
+  cargo test -p mmux-model                       -> 158 passed, 0 failed (11 test binaries)
+  cargo clippy -p mmux-model --all-targets       -> 0 warnings
+Spec: §13 "herdr, tmux, zellij inside a pane", K5 row
+Code: config.rs DEFAULT_CONFIG [[keys.when]] label=nested-mux; keymap.rs PassKeys::AllButCmd + active_passthrough;
+      store.rs status keys_to + `pane mark <program>`
+Tests: tests/keymap.rs::nested_mux_all_but_cmd, nested_mux_rule_can_be_overridden, passthrough_lists_for_nvim;
+       tests/store.rs::nested_mux_status_and_passthrough
+
+What was built
+  Built-in rule: when = "pane.program in ['herdr','tmux','zellij','screen'] || pane.title =~ /herdr/", passthrough
+  "all-but-cmd": every ctrl/alt key incl. ⌃S goes to the pane; ⌘ bindings (⌘⌥hjkl, ⌘1..9, ⌘T, ⌘K) still reach mmux.
+  Overridable by a user [[keys.when]] with the same when (e.g. passthrough = []). Status bar: "keys → herdr|tmux|…".
+  `pane mark herdr` sets pane.program by hand (ssh case); the daemon-reported program wins when present.
+Remaining for I/O layer: pane.program detection (tcgetpgrp + title heuristics) is daemon/core-side.
+
+Test output (cargo test -p mmux-model --test <name> -- --test-threads=1)
+
+--- tests/keymap.rs
+test aerospace_chain_and_g_g_sequences ... ok
+test char_layout_matches_by_character ... ok
+test custom_prefix_moves_prefix_bindings ... ok
+test double_prefix_sends_literal ... ok
+test focus_context_bindings ... ok
+test herdr_defaults_work ... ok
+test keys_list_export ... ok
+test lookup_and_display_bindings ... ok
+test mode_fallthrough_and_one_shot ... ok
+test modes_resize_repeat_and_exit ... ok
+test nested_mux_all_but_cmd ... ok
+test nested_mux_rule_can_be_overridden ... ok
+test none_unbinds_and_user_overrides_default ... ok
+test passthrough_lists_for_nvim ... ok
+test prefix_sequences ... ok
+test prefix_timeout_and_which_key ... ok
+test ranges_pass_key_as_argument ... ok
+test repeat_last_command ... ok
+test shell_commands_and_ranges ... ok
+test timeout_zero_waits_forever ... ok
+test unbound_after_prefix_cancels ... ok
+test when_bindings_most_specific_first ... ok
+test when_prefix_binding_does_not_hide_plain_prefix_bindings ... ok
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+--- tests/store.rs
+test agent_driving_and_take_back ... ok
+test auto_light_dark ... ok
+test close_and_exit ... ok
+test config_reload_keeps_last_good ... ok
+test connect_sheet ... ok
+test directional_focus_and_mru_through_commands ... ok
+test drag_split_intent ... ok
+test errors_become_toasts_not_panics ... ok
+test first_pane_new_tab_then_splits_across_hosts ... ok
+test hooks_run ... ok
+test inspector_follow_focus_and_pinning ... ok
+test keys_drive_the_store ... ok
+test layout_commands_via_store ... ok
+test machine_color_is_the_focus_cue ... ok
+test nested_mux_status_and_passthrough ... ok
+test notify_delivery ... ok
+test palette_bindings_lookup_and_recents ... ok
+test persistence_roundtrip_and_effect ... ok
+test repeat_via_store ... ok
+test resize_effects_follow_layout ... ok
+test resize_mode_status_bar ... ok
+test sidebar_rows_status_glyphs_and_host_dots ... ok
+test state_diff_sections ... ok
+test tabs ... ok
+test wait_expressions_over_state ... ok
+test workspaces_and_back_and_forth ... ok
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s

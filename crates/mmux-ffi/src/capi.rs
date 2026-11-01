@@ -1,0 +1,393 @@
+#![allow(clippy::missing_safety_doc)] // the safety contract is include/mmux_core.h
+//! The C ABI (include/mmux_core.h). Thin: converts C types and calls [`Core`].
+
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr;
+use std::sync::Arc;
+
+use crate::core::{Core, Observer};
+use crate::types::{Button, CoreMode, ElementFrame, KeyInput, MouseInput, MouseKind};
+
+pub const MMUX_OK: i32 = 0;
+pub const MMUX_ERR_INVALID_ARG: i32 = -1;
+pub const MMUX_ERR_SHUTDOWN: i32 = -2;
+pub const MMUX_ERR_NOT_FOUND: i32 = -3;
+pub const MMUX_ERR_INTERNAL: i32 = -4;
+
+#[repr(C)]
+pub struct MmuxBytes {
+    pub ptr: *mut u8,
+    pub len: usize,
+    pub cap: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MmuxObserver {
+    pub ctx: *mut c_void,
+    pub on_state: Option<extern "C" fn(*mut c_void, *const c_char)>,
+    pub on_pane_frame: Option<extern "C" fn(*mut c_void, *const c_char, *const c_char)>,
+    pub on_ctl_request: Option<extern "C" fn(*mut c_void, u64, *const c_char)>,
+    pub on_toast: Option<extern "C" fn(*mut c_void, *const c_char)>,
+    pub on_open_url: Option<extern "C" fn(*mut c_void, *const c_char)>,
+    pub release: Option<extern "C" fn(*mut c_void)>,
+}
+
+// The ctx is owned by the app; it promises thread-safety of its callbacks (header contract).
+unsafe impl Send for MmuxObserver {}
+unsafe impl Sync for MmuxObserver {}
+
+struct CObserver(MmuxObserver);
+
+fn cs(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+impl Observer for CObserver {
+    fn on_state(&self, diff_json: &str) {
+        if let Some(f) = self.0.on_state {
+            let a = cs(diff_json);
+            f(self.0.ctx, a.as_ptr());
+        }
+    }
+    fn on_pane_frame(&self, pane: &str, frame_json: &str) {
+        if let Some(f) = self.0.on_pane_frame {
+            let (a, b) = (cs(pane), cs(frame_json));
+            f(self.0.ctx, a.as_ptr(), b.as_ptr());
+        }
+    }
+    fn on_ctl_request(&self, id: u64, req_json: &str) {
+        if let Some(f) = self.0.on_ctl_request {
+            let a = cs(req_json);
+            f(self.0.ctx, id, a.as_ptr());
+        }
+    }
+    fn on_toast(&self, toast_json: &str) {
+        if let Some(f) = self.0.on_toast {
+            let a = cs(toast_json);
+            f(self.0.ctx, a.as_ptr());
+        }
+    }
+    fn on_open_url(&self, url: &str) {
+        if let Some(f) = self.0.on_open_url {
+            let a = cs(url);
+            f(self.0.ctx, a.as_ptr());
+        }
+    }
+}
+
+impl Drop for CObserver {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.release {
+            f(self.0.ctx);
+        }
+    }
+}
+
+/// Opaque handle.
+pub struct MmuxCore {
+    core: Core,
+}
+
+unsafe fn s<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() {
+        None
+    } else {
+        CStr::from_ptr(p).to_str().ok()
+    }
+}
+
+fn out_string(v: String) -> *mut c_char {
+    cs(&v).into_raw()
+}
+
+unsafe fn set_err(err_out: *mut *mut c_char, msg: &str) {
+    if !err_out.is_null() {
+        *err_out = out_string(msg.to_string());
+    }
+}
+
+fn guard<T>(dflt: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(dflt)
+}
+
+unsafe fn core<'a>(p: *mut MmuxCore) -> Option<&'a Core> {
+    p.as_ref().map(|c| &c.core)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_string_free(p: *mut c_char) {
+    if !p.is_null() {
+        drop(CString::from_raw(p));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_bytes_free(b: MmuxBytes) {
+    if !b.ptr.is_null() {
+        drop(Vec::from_raw_parts(b.ptr, b.len, b.cap));
+    }
+}
+
+static VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), " (ffi 1)\0").as_bytes();
+
+#[no_mangle]
+pub extern "C" fn mmux_core_version() -> *const c_char {
+    VERSION.as_ptr() as *const c_char
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_new(
+    config_dir: *const c_char,
+    data_dir: *const c_char,
+    mode_json: *const c_char,
+    observer: MmuxObserver,
+    error_out: *mut *mut c_char,
+) -> *mut MmuxCore {
+    let obs: Arc<dyn Observer> = Arc::new(CObserver(observer));
+    let (Some(cfg), Some(data)) = (s(config_dir), s(data_dir)) else {
+        set_err(error_out, "config_dir and data_dir are required");
+        return ptr::null_mut();
+    };
+    let mode = match s(mode_json) {
+        None | Some("") => CoreMode::live(),
+        Some(j) => match serde_json::from_str::<CoreMode>(j) {
+            Ok(m) => m,
+            Err(e) => {
+                set_err(error_out, &format!("bad mode_json: {e}"));
+                return ptr::null_mut();
+            }
+        },
+    };
+    match catch_unwind(AssertUnwindSafe(|| Core::new(cfg.into(), data.into(), mode, obs))) {
+        Ok(Ok(core)) => Box::into_raw(Box::new(MmuxCore { core })),
+        Ok(Err(e)) => {
+            set_err(error_out, &e);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            set_err(error_out, "panic in mmux_core_new");
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_shutdown(p: *mut MmuxCore) {
+    if let Some(c) = core(p) {
+        guard((), || c.shutdown());
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_free(p: *mut MmuxCore) {
+    if p.is_null() {
+        return;
+    }
+    let b = Box::from_raw(p);
+    guard((), || b.core.shutdown());
+    drop(b); // drops the observer → release(ctx)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_dispatch(p: *mut MmuxCore, intent_json: *const c_char, error_out: *mut *mut c_char) -> i32 {
+    let Some(c) = core(p) else { return MMUX_ERR_INVALID_ARG };
+    let Some(j) = s(intent_json) else { return MMUX_ERR_INVALID_ARG };
+    match guard(Err(MMUX_ERR_INTERNAL.to_string()), || c.dispatch_json(j)) {
+        Ok(()) => MMUX_OK,
+        Err(e) => {
+            set_err(error_out, &e);
+            if c.is_shutdown() {
+                MMUX_ERR_SHUTDOWN
+            } else {
+                MMUX_ERR_INVALID_ARG
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_command(p: *mut MmuxCore, text: *const c_char) -> i32 {
+    let Some(c) = core(p) else { return MMUX_ERR_INVALID_ARG };
+    let Some(t) = s(text) else { return MMUX_ERR_INVALID_ARG };
+    if c.is_shutdown() {
+        return MMUX_ERR_SHUTDOWN;
+    }
+    guard((), || c.command(t));
+    MMUX_OK
+}
+
+#[repr(C)]
+pub struct MmuxKeyEvent {
+    pub keycode: u16,
+    pub chars: *const c_char,
+    pub text: *const c_char,
+    pub mods: u8,
+    pub is_repeat: bool,
+    pub is_release: bool,
+    pub synthetic: bool,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_key_event(p: *mut MmuxCore, ev: *const MmuxKeyEvent) -> i32 {
+    let (Some(c), Some(ev)) = (core(p), ev.as_ref()) else { return MMUX_ERR_INVALID_ARG };
+    if c.is_shutdown() {
+        return MMUX_ERR_SHUTDOWN;
+    }
+    let k = KeyInput {
+        keycode: ev.keycode,
+        chars: s(ev.chars).unwrap_or("").to_string(),
+        text: s(ev.text).map(str::to_string),
+        mods: ev.mods,
+        is_repeat: ev.is_repeat,
+        is_release: ev.is_release,
+        synthetic: ev.synthetic,
+    };
+    guard(MMUX_ERR_INTERNAL, || c.key_event(&k) as i32)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_paste(p: *mut MmuxCore, pane: *const c_char, text: *const c_char) -> i32 {
+    let Some(c) = core(p) else { return MMUX_ERR_INVALID_ARG };
+    let Some(t) = s(text) else { return MMUX_ERR_INVALID_ARG };
+    let pane = s(pane);
+    guard(MMUX_ERR_INTERNAL, || match c.paste(pane, t) {
+        Ok(()) => MMUX_OK,
+        Err(_) => MMUX_ERR_NOT_FOUND,
+    })
+}
+
+#[repr(C)]
+pub struct MmuxMouseEvent {
+    pub window: u64,
+    pub x: f64,
+    pub y: f64,
+    pub kind: i32,
+    pub button: i32,
+    pub mods: u8,
+    pub click_count: u8,
+    pub dx: f64,
+    pub dy: f64,
+    pub precise: bool,
+    pub synthetic: bool,
+    pub element: *const c_char,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_mouse_event(p: *mut MmuxCore, ev: *const MmuxMouseEvent) -> i32 {
+    let (Some(c), Some(ev)) = (core(p), ev.as_ref()) else { return MMUX_ERR_INVALID_ARG };
+    let Some(kind) = MouseKind::from_raw(ev.kind) else { return MMUX_ERR_INVALID_ARG };
+    let m = MouseInput {
+        window: ev.window,
+        x: ev.x,
+        y: ev.y,
+        kind,
+        button: Button::from_raw(ev.button),
+        mods: ev.mods,
+        click_count: ev.click_count.max(1),
+        dx: ev.dx,
+        dy: ev.dy,
+        precise: ev.precise,
+        synthetic: ev.synthetic,
+        element: s(ev.element).map(str::to_string),
+    };
+    guard(MMUX_ERR_INTERNAL, || {
+        c.mouse_event(&m);
+        MMUX_OK
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_viewport(p: *mut MmuxCore, window: u64, w: f64, h: f64, cell_w: f64, cell_h: f64, scale: f64) {
+    if let Some(c) = core(p) {
+        guard((), || c.viewport(window, w, h, cell_w, cell_h, scale));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_frames(p: *mut MmuxCore, window: u64, frames_json: *const c_char) -> i32 {
+    let Some(c) = core(p) else { return MMUX_ERR_INVALID_ARG };
+    let Some(j) = s(frames_json) else { return MMUX_ERR_INVALID_ARG };
+    let Ok(v) = serde_json::from_str::<Vec<ElementFrame>>(j) else { return MMUX_ERR_INVALID_ARG };
+    guard(MMUX_ERR_INTERNAL, || {
+        c.frames(window, v);
+        MMUX_OK
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_request_full_frame(p: *mut MmuxCore, pane: *const c_char) {
+    if let Some(c) = core(p) {
+        let pane = s(pane);
+        guard((), || c.request_full_frame(pane));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_view_json(p: *mut MmuxCore) -> *mut c_char {
+    match core(p) {
+        Some(c) => out_string(guard(String::new(), || c.view_json())),
+        None => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_state_json(p: *mut MmuxCore, path: *const c_char) -> *mut c_char {
+    match core(p) {
+        Some(c) => {
+            let path = s(path);
+            out_string(guard(String::new(), || c.state_json(path).unwrap_or_else(|e| serde_json::json!({ "error": e }).to_string())))
+        }
+        None => ptr::null_mut(),
+    }
+}
+
+/// Text of a pane's mouse selection (core-owned, PaneFrame.selection); NULL when none.
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_selection_text(p: *mut MmuxCore, pane: *const c_char) -> *mut c_char {
+    match (core(p), s(pane)) {
+        (Some(c), Some(pane)) => match guard(None, || c.selection_text(pane)) {
+            Some(t) => out_string(t),
+            None => ptr::null_mut(),
+        },
+        _ => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_tree_json(p: *mut MmuxCore, window: u64) -> *mut c_char {
+    match core(p) {
+        Some(c) => out_string(guard(String::new(), || c.tree_json(window))),
+        None => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_ctl_socket_path(p: *mut MmuxCore) -> *mut c_char {
+    match core(p) {
+        Some(c) => out_string(c.ctl_socket_path().unwrap_or_default()),
+        None => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_scheme_fetch(p: *mut MmuxCore, url: *const c_char, body_out: *mut MmuxBytes, mime_out: *mut *mut c_char) -> i32 {
+    let (Some(c), Some(u)) = (core(p), s(url)) else { return MMUX_ERR_INVALID_ARG };
+    let r = guard(None, || Some(c.scheme_fetch(u)));
+    let Some(r) = r else { return MMUX_ERR_INTERNAL };
+    if !body_out.is_null() {
+        let mut v = std::mem::ManuallyDrop::new(r.body);
+        *body_out = MmuxBytes { ptr: v.as_mut_ptr(), len: v.len(), cap: v.capacity() };
+    }
+    if !mime_out.is_null() {
+        *mime_out = out_string(r.mime);
+    }
+    r.status
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_core_ctl_reply(p: *mut MmuxCore, id: u64, result_json: *const c_char) -> i32 {
+    let (Some(c), Some(j)) = (core(p), s(result_json)) else { return MMUX_ERR_INVALID_ARG };
+    guard(MMUX_ERR_INTERNAL, || if c.ctl_reply(id, j) { MMUX_OK } else { MMUX_ERR_NOT_FOUND })
+}

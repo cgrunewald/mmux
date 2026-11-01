@@ -1,0 +1,28 @@
+Z2 (partial: pure part) — Element tree + frames        run 2026-11-30 8:40 AM MST
+=====================================================================
+Crate: crates/mmux-model (pure: no I/O, no async in our code; mmux-core re-exports it).
+Commands
+  cargo test -p mmux-model                       -> 158 passed, 0 failed (11 test binaries)
+  cargo clippy -p mmux-model --all-targets       -> 0 warnings
+Spec: §14 tree/find/click --el/shot --marks, "Element tree (Rust-owned)"
+Code: src/element.rs (build, hit_test, find/parse_query/glob, marks, center, ingest_frames), AppState::element_tree, Intent::Frames
+Tests: tests/element.rs
+
+What was built
+  Semantic ids from the view model: window:N, sidebar, sidebar.ws:N, sidebar.session:<name>, sidebar.host:<name>, tabs,
+  tab:N, panes, pane:<host>/<pane-id>, handle:<path>-<b>, insp, insp.tab:diff|doc|file|log|url|pr|plugin-x (".n" when a
+  kind repeats), insp.content, status, whichkey(.item:N), palette(.input, .item:N), picker, sheet.connect(.otp, .step:N),
+  toast:N. Roles + labels + state (focused, dimmed, active, pinned, following, waiting, …).
+  Frames from Swift (Intent::Frames) override/insert rects; core-computed rects for panes/handles/chrome regions.
+  hit_test: deepest, top-most (popovers last); find: role:, id:<glob>, label~=, label=, state:, plain text; marks: numbered
+  visible elements -> id map; center() for click --el.
+Remaining for I/O/app layer: ctl socket server (Z1), Swift frame reporting, NSEvent synthesis (Z4), rendering marks (Z5).
+
+--- tests/element.rs
+test connect_sheet_and_whichkey_elements ... ok
+test find_queries ... ok
+test frames_and_hit_testing ... ok
+test marks_label_visible_elements ... ok
+test popovers_are_on_top ... ok
+test semantic_ids_roles_labels ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s

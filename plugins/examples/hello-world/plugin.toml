@@ -1,0 +1,16 @@
+name = "hello-world"
+version = "0.1.0"
+description = "Greets you and counts greetings (example Rust plugin)"
+exec = ["./bin/hello-world"]
+activation = ["command:hello-world.*", "view:hello-world.*"]
+permissions = []
+
+[[contributes.commands]]
+id = "hello-world.greet"
+title = "Say hello"
+
+[[contributes.views]]
+id = "hello-world.panel"
+title = "Hello"
+location = "sidebar.worktree"
+kind = "markdown"

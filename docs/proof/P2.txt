@@ -1,0 +1,54 @@
+P2 — mmux-proto CTRL envelope + typed methods/events   run 2026-11-30 7:54 AM MST (rev 2: + resource.portfwd.open, subscribe globs)
+=====================================================================
+Spec: design.html §4 model, §6 methods/events/handshake, §8 git, §9 nvim, §10 plugin, §11 resource
+Code: crates/mmux-proto/src/{envelope.rs,methods.rs,events.rs,model.rs,ids.rs,handshake.rs,error.rs,value.rs}
+Tests: crates/mmux-proto/tests/envelope.rs
+
+Command
+  cargo test -p mmux-proto --test envelope
+
+Coverage gate: every_method_roundtrips / every_event_roundtrips assert the tested set == METHODS / TOPICS,
+so adding a method or topic without a round-trip case fails the build.
+Each case: typed -> Request/Event -> CTRL frame -> bytes -> decode -> Call/EventData (not Unknown) -> back
+to identical Request; typed result -> Response -> frame -> decode::<M>() == original.
+
+Methods (44): hello, host.info, host.subscribe, repo.list, repo.add, repo.remove, worktree.list,
+  worktree.create, worktree.remove, session.list, session.create, session.rename, session.kill,
+  session.respawn, layout.get, layout.put, pane.spawn, pane.attach (snapshot|resumed), pane.detach,
+  pane.resize, pane.focus, pane.kill, pane.snapshot, git.status, git.diff, git.log, git.stage,
+  git.unstage, git.commit, git.checkout, git.fetch, nvim.open, nvim.exec, nvim.list, plugin.list,
+  plugin.install, plugin.enable, plugin.disable, plugin.command, plugin.view, resource.list,
+  resource.open, resource.close, resource.portfwd.open{resource|port} -> {channel}
+Topics (17): session.changed, pane.spawned, pane.exited, pane.title, pane.cwd, pane.bell,
+  pane.command_started, pane.command_finished, pane.resync, pane.program, pane.focus_request,
+  worktree.changed, git.changed, nvim.attached, plugin.view_updated, plugin.notify, resource.changed
+
+Other tests
+  unknown_method_passthrough        unknown method + unknown topic keep raw msgpack Value, re-encode identically
+  error_response_roundtrip_and_codes  all ErrorCodes; snake_case strings; unknown code -> ErrorCode::Unknown
+  invalid_params_detected           missing required field -> ProtoError::Decode -> invalid_params
+  nil_params_accepted_for_empty_methods / forward_compatible_fields (extra fields ignored, optional default)
+  wire_shapes_are_named_and_stringy  map encoding, enum strings, ULID strings, "plugin:<view>" kind
+  hunk_ids_are_stable               FNV-1a-64 pinned to an independently computed value
+  hello_version_check               proto mismatch -> incompatible
+  portfwd_open_targets              {port} / {resource} forms; neither/both -> invalid_params
+  subscribe_topic_patterns          host.subscribe exact, `pane.*` trailing glob, `*` = all
+
+Flow control: PORTFWD (one channel per forwarded TCP connection) uses CREDIT like pane DATA;
+FETCH has no credit (request/response, bodies split with `more`).
+
+Test summary (pasted)
+     Running tests/envelope.rs (target/debug/deps/envelope-fcb5c87f9d41fd4d)
+test subscribe_topic_patterns ... ok
+test hunk_ids_are_stable ... ok
+test hello_version_check ... ok
+test wire_shapes_are_named_and_stringy ... ok
+test nil_params_accepted_for_empty_methods ... ok
+test invalid_params_detected ... ok
+test forward_compatible_fields ... ok
+test portfwd_open_targets ... ok
+test unknown_method_passthrough ... ok
+test error_response_roundtrip_and_codes ... ok
+test every_event_roundtrips ... ok
+test every_method_roundtrips ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s

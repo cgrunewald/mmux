@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scp analog of corp-ssh: corp-scp [--bastion X] [scp-opts] src... dst   (remote: target:path)
+set -euo pipefail
+source "$(dirname "$0")/corp-gate.sh"
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bastion) shift 2 ;;
+    --bastion=*) shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+corp_gate
+exec scp -F "$SSH_CFG" -J bastion "${args[@]}"

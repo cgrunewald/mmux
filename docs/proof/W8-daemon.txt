@@ -1,0 +1,88 @@
+W8-daemon — wave 8 daemon follow-ups                                    run 2026-11-30 11:15 AM MST
+=====================================================================
+Machine: Apple M5 Max, macOS 26.6.2, rustc 1.95.0; nvim v0.12.5 (/opt/homebrew/bin/nvim).
+Host safety: no app launched, no input synthesized, no herdr/tmux/zellij. Test daemons are in-process or
+private (temp HOME, /tmp/mmd*/ sockets) and exit with the tests; bench daemons are killed by the bench.
+
+1. git.discard (hunk + file), typed in mmux-proto, wire-compatible
+   - mmux-proto methods.rs: new `methods::raw` module: `raw::GitDiscard` (Method marker, NAME "git.discard",
+     Params = GitStageParams {worktree, paths, hunks}, Result = Empty) + `raw::decode::<M>(&Call)`.
+     Deliberately NOT a `Call` variant yet: mmux-core's fake host matches `Call::Unknown{method=="git.discard"}`;
+     a new variant would silently break it. Wire shape is unchanged from what mmux-ffi sends via call_raw.
+   - mmux-git service.rs: `GitService::git_discard` — paths: `git clean -f -q -- paths` (untracked only) then
+     `git checkout -q -- <tracked paths>` (restore from index; staged changes kept); hunks: looked up in the
+     unstaged diff (same HUNK_CONTEXTS search as stage) and `git apply -R` to the worktree. Emits git.changed.
+   - mmuxd daemon.rs/wire.rs: `Call::Unknown` + raw::decode → git_call → git_discard; bad params → InvalidParams.
+2. layout.put → session.changed with the layout blob (already emitted; now proven with two clients + LWW race).
+3. nvim plugin bridge
+   - nvim.rs: broker calls `nvim_set_client_info("mmux", {}, "remote", {}, {})` on connect; msgpack-rpc
+     notifications `[2, method, params]` go to a sink; `plugin_event()` maps mmux_buffer / mmux_cursor /
+     mmux_diagnostics → events nvim.buffer / nvim.cursor / nvim.diagnostics (pane id set by the broker,
+     a plugin-sent "pane" is overwritten; junk payloads dropped).
+   - mmux-proto events.rs: NvimBuffer, NvimCursor, NvimDiagnostics (+ NvimDiagCounts, NvimDiagnostic), topics added.
+4. Idle CPU (see docs/proof/H3.txt "W8 re-run")
+   - Profile (`sample` of the bench daemon, 100 idle panes): hot stacks kevent / __ioctl (tcgetpgrp) / __wait4 =
+     every pane actor's 100 ms `interval` (poll_program + check_exit + maybe_save) → 1000 wakeups/s.
+   - pane.rs: no fixed tick. The actor sleeps until its next deadline: 100 ms polling only while hot (≤3 s after
+     output/input, or startup input pending), else a 10 s safety net; screen-save and startup-input deadlines
+     kept; exit detection via a SIGCHLD stream (+ EOF path). Past deadlines clamp to +5 ms (no spin).
+   - daemon.rs: journal fsync tick skips the blocking-pool hop when the journal is clean (Journal::is_dirty).
+   Result: 100 idle panes 3.20 % → 0.00–0.10 % of a core; with Core attached 5.40 % → 0.20 %.
+   Throughput unchanged (h3_d 1 GiB: 76.6 MB/s vs 78.5 before, within run-to-run noise).
+
+Commands
+  cargo test -p mmux-proto --test envelope
+  cargo test -p mmuxd --test w8
+  cargo test -p mmuxd
+  cargo check --workspace --tests
+  cargo build --release -p mmuxd && cargo test --release -p mmux-ffi --test bench_s3 --no-run
+  (cd crates/mmux-ffi; BENCH_C_CORE=0 <bench_s3> --ignored --nocapture --exact h3_c_100_idle_panes_cpu)   # before + after
+  (cd crates/mmux-ffi; <bench_s3> --ignored --nocapture --exact h3_c_100_idle_panes_cpu)
+  (cd crates/mmux-ffi; <bench_s3> --ignored --nocapture --exact h3_d_cat_1gib_throughput)
+
+Tests (crates/mmuxd/tests/w8.rs)
+  git_discard_hunk_and_paths              typed raw::GitDiscard hunk discard (only 2nd hunk reverted); raw-map path
+                                          discard: tracked restored from index, staged kept, untracked dir deleted,
+                                          unlisted untracked kept; unknown hunk → error; bad params → InvalidParams
+  layout_put_reaches_other_clients_lww    a puts → b gets session.changed with blob; b puts → a gets it; racing
+                                          puts: both converge on layout.get's blob; one event per put
+  nvim_plugin_notifications_become_host_events
+                                          real `nvim --headless --clean` pane with plugins/nvim on rtp: plugin finds
+                                          the "mmux" channel; attach snapshot → nvim.buffer(enter, path, filetype),
+                                          nvim.cursor, nvim.diagnostics; cursor move, vim.diagnostic.set, :write
+  nvim_plugin_payload_mapping             map → typed event, pane spoof overwritten, junk → None
+  idle_pane_exit_detected_by_sigchld      child exits after 4.5 s of silence with a grandchild holding the PTY:
+                                          pane.exited < 6.5 s (SIGCHLD, not the 10 s net)
+  program_detected_after_idle_input       interactive sh idle 3.5 s, then `sleep 30` → pane.program "sleep" < 2 s
+  mmux-proto envelope: git_discard_raw_typed_roundtrip (typed ↔ raw map, decodes as Unknown, bad params Err)
+                       every_event_roundtrips (now incl. nvim.buffer/cursor/diagnostics)
+
+Output
+  cargo test -p mmuxd --test w8
+    test nvim_plugin_payload_mapping ... ok
+    test layout_put_reaches_other_clients_lww ... ok
+    test nvim_plugin_notifications_become_host_events ... ok
+    test git_discard_hunk_and_paths ... ok
+    test program_detected_after_idle_input ... ok
+    test idle_pane_exit_detected_by_sigchld ... ok
+    test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.64s
+  cargo test -p mmux-proto --test envelope
+    test git_discard_raw_typed_roundtrip ... ok
+    test every_event_roundtrips ... ok
+    test every_method_roundtrips ... ok
+    test result: ok. 13 passed; 0 failed; ...
+  cargo test -p mmuxd (all suites): 83 passed, 0 failed, 1 ignored
+    lib 17 · bridge 4 (+1 ignored) · handoff 2 · nvim 2 · pty 8 · restore 5 · review 5 · review2 9 · server 16 ·
+    shell 3 · w8 6 · wire 6
+  cargo test -p mmux-git --test writes: 8 passed
+  cargo check --workspace --tests: clean
+  h3_c before:  METRIC h3.c.mmuxd_cpu_pct: 3.20
+  h3_c after:   METRIC h3.c.mmuxd_cpu_pct: 0.00 / 0.10 (two runs, BENCH_C_CORE=0)
+                METRIC h3.c.mmuxd_cpu_pct: 0.00  METRIC h3.c.core.mmuxd_cpu_pct: 0.20  METRIC h3.c.core_process_cpu_pct: 0.04
+
+Follow-ups (not mine)
+  - mmux-core conn/fake.rs + mmux-ffi services.rs: switch to typed `raw::GitDiscard` (ffi: `h.conn.call::<raw::GitDiscard>`).
+    Once fake.rs matches by `raw::decode`, git.discard can move into the main `methods!` table / `Call`.
+  - mmux-plugin-host policy.rs: "git.discard" is Denied for plugins (default); add to GitWrite if plugins should
+    discard. nvim.buffer/cursor/diagnostics topics are likewise not routed to plugins (event default-deny).
+  - mmux-core: consume nvim.buffer / nvim.cursor / nvim.diagnostics (inspector / status bar).

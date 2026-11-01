@@ -1,0 +1,65 @@
+A6 Reconnect overlay & states — PARTIAL (view only)
+PaneView draws an overlay line for exited panes and for ext fields conn/overlay/overlay_color. Core does not
+yet send stale/dead state per pane (FFI request listed in the report).
+
+Commands (all from repo root, macOS, Xcode 27.2):
+  scripts/build-xcframework.sh          # Rust core -> app/Frameworks (runtime agent's script)
+  scripts/build-app.sh                  # swift build -c release -> app/build/mmux.app
+  (cd app && swift test)                # MmuxUI unit tests (no core needed)
+  scripts/ui-test.sh                    # ctl-driven golden images vs app/Tests/approved
+
+Unit tests (cd app && swift test): Executed 22 tests, with 0 failures
+  PASS ColorTests testBuiltinThemesHaveAllTokens
+  PASS ColorTests testParse
+  PASS CtlDecodeTests testDecode
+  PASS CtlDecodeTests testImageCompare
+  PASS GlyphTests testCacheAndFallback
+  PASS GlyphTests testMetricsSnapToPixels
+  PASS GridBufferTests testCursorMoveMarksRows
+  PASS GridBufferTests testFullThenPartial
+  PASS GridBufferTests testWideRunsAndResize
+  PASS MergerTests testDecodesCoreShapeWithoutExtFields
+  PASS MergerTests testFullThenSectionDiff
+  PASS PaneViewTests testSubscribesAndRendersFramesFromSource
+  PASS RendererTests testBackgroundsGlyphsUnderlineCursor
+  PASS RendererTests testUnfocusedCursorIsHollowAndSelectionDrawn
+  PASS RootViewTests testEveryMockStateAndThemeRenders
+  PASS RootViewTests testKeysGoToCoreRaw
+  PASS RootViewTests testLayoutFollowsCoreRectsAndReportsElementFrames
+  PASS RootViewTests testPaletteFieldEditsLocallyAndSendsQueryIntent
+  PASS RootViewTests testPopoverElements
+  PASS RootViewTests testResizeModeOutlinesFocusedPane
+  PASS RootViewTests testShotWithCropAndMarks
+  PASS RootViewTests testSynthesizedClickReachesCoreAsSynthetic
+
+UI tests (scripts/ui-test.sh, real app + real core, fixture three-hosts.json, offscreen):
+  ui-test: 12/12 passed
+  PASS default: compare: mean=0.000 differing=0.0000% OK
+  PASS palette: compare: mean=0.000 differing=0.0000% OK
+  PASS picker: compare: mean=0.000 differing=0.0000% OK
+  PASS resize: compare: mean=0.000 differing=0.0000% OK
+  PASS prefix: compare: mean=0.000 differing=0.0000% OK
+  PASS focus: compare: mean=0.000 differing=0.0000% OK
+  PASS connect: compare: mean=0.000 differing=0.0000% OK
+  PASS agent: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-graphite: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-dracula: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-nightfall: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-paper: compare: mean=0.000 differing=0.0000% OK
+
+
+== Wave 12 (2026-11-30): stale / dead / exited / reconnecting pane states ==
+Built:
+- mmux-model: PaneInfo exit_code/exit_signal/dead; AppState::pane_state_view -> PaneView {conn, overlay, overlay_color,
+  content_alpha}. dead "pane lost · <reason>" (err, 0.4); exited "exited · status N" / "killed · signal N" (err) or
+  "exited" (muted); host reconnecting "reconnecting to <h>…" (warn, 0.55); disconnected/failed "<h> offline · last output" (0.45).
+- mmux-ffi: PaneExited carries status; Closed with code -> pane_dead; Failed -> pane_stale (host state drives the overlay).
+- app PaneView: pill in the header's right slot (path truncates with …), grid faded by content_alpha.
+- fixture switches + ui-test states pane-stale, pane-dead, pane-exited, reconnecting.
+Commands: cargo test -p mmux-model; cargo test -p mmux-ffi; (app) swift test --filter 'Wave12Tests|…'; VM ui-test.
+Tests: mmux-model all suites ok (store 29 incl. a6_pane_state_overlays); mmux-ffi fixture 12 (fixture_switch_pane_states),
+  ctl 6, capi 2, config_journal 4, frames 4, wave7 12; swift 26 tests 0 failures (Wave12Tests 3).
+VM: all 4 states reviewed + APPROVED, PASS in final run.
+Polish (same wave): right split ratio 0.555->0.57 (fixture; cell snapping put it ~8pt high vs mock); diff sub-header dot
+  already matched mock (no change); nvim long lines clip at pane width (mock clips, no "…") via fixture clip_nowrap — fixes
+  overflow chars stacking in the last column.

@@ -1,0 +1,33 @@
+@intent {"intent":"connect_cancel"}
+{"cmd":"keys","args":{"keys":"<C-s>o"}}
+SHOT 01-picker
+TREE
+{"cmd":"type","args":{"text":"design"}}
+SHOT 02-design
+{"cmd":"keys","args":{"keys":"<Down>"}}
+SHOT 03-down
+{"cmd":"click","args":{"el":"picker.host:atlas"}}
+SHOT 04-host-filter-atlas
+{"cmd":"click","args":{"el":"picker.host:atlas"}}
+SHOT 05-host-filter-toggle
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SLEEP 1
+SHOT 06-opened
+STATE workspaces.1.inspector
+{"cmd":"keys","args":{"keys":"<C-s>o"}}
+{"cmd":"type","args":{"text":"qqqqzzzz"}}
+SHOT 07-no-results
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 08-enter-no-results
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+SHOT 09-esc
+STATE
+# open picker via + button
+{"cmd":"find","args":{"query":"+"}}
+{"cmd":"click","args":{"x":1458,"y":21}}
+SHOT 10-plus
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# open picker, then palette on top
+{"cmd":"keys","args":{"keys":"<C-s>o<D-k>"}}
+SHOT 11-picker-then-palette
+STATE

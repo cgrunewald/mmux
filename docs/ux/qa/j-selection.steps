@@ -1,0 +1,27 @@
+@intent {"intent":"connect_cancel"}
+{"cmd":"drag","args":{"x":262,"y":188,"to_x":520,"to_y":206}}
+SHOT 01-drag
+{"cmd":"read-pane","args":{"pane":"atlas"}}
+{"cmd":"drag","args":{"x":520,"y":300,"to_x":262,"to_y":150}}
+SHOT 02-drag-backwards
+{"cmd":"click","args":{"x":400,"y":400}}
+SHOT 03-click-clears
+{"cmd":"drag","args":{"x":262,"y":188,"to_x":900,"to_y":600}}
+SHOT 04-drag-across-panes
+STATE focused_pane
+{"cmd":"drag","args":{"x":262,"y":188,"to_x":520,"to_y":206,"mods":"shift"}}
+SHOT 05-shift-drag
+# nvim pane (mouse reporting?) drag vs shift-drag
+{"cmd":"drag","args":{"x":760,"y":60,"to_x":950,"to_y":120}}
+SHOT 06-drag-nvim
+{"cmd":"drag","args":{"x":760,"y":60,"to_x":950,"to_y":120,"mods":"shift"}}
+SHOT 07-shift-drag-nvim
+{"cmd":"click","args":{"x":400,"y":250,"double":true}}
+SHOT 08-double-click
+{"cmd":"scroll","args":{"x":400,"y":300,"dx":0,"dy":-10}}
+SHOT 09-scroll
+{"cmd":"drag","args":{"x":262,"y":188,"to_x":262,"to_y":-50}}
+SHOT 10-drag-out-of-window
+{"cmd":"drag","args":{"x":-10,"y":-10,"to_x":5000,"to_y":5000}}
+{"cmd":"click","args":{"x":99999,"y":-5}}
+{"cmd":"click","args":{"el":"nonexistent:el"}}

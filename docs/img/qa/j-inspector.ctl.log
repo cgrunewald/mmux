@@ -1,0 +1,33 @@
+{"agent":"claude","args":{"el":"insp.tab:doc"},"cmd":"click","pid":27812,"ts_ms":1796083236944}
+{"agent":"claude","args":{"el":"insp.tab:pr"},"cmd":"click","pid":27812,"ts_ms":1796083239980}
+{"agent":"claude","args":{"el":"insp.tab:log"},"cmd":"click","pid":27812,"ts_ms":1796083242326}
+{"agent":"claude","args":{"el":"insp.tab:diff"},"cmd":"click","pid":27812,"ts_ms":1796083244678}
+{"agent":"claude","args":{"command":"inspector layout split"},"cmd":"run","pid":27812,"ts_ms":1796083245596}
+{"agent":"claude","args":{"command":"inspector layout toggle"},"cmd":"run","pid":27812,"ts_ms":1796083246621}
+{"agent":"claude","args":{"command":"inspector layout toggle"},"cmd":"run","pid":27812,"ts_ms":1796083247643}
+{"agent":"claude","args":{"command":"inspector layout unified"},"cmd":"run","pid":27812,"ts_ms":1796083248663}
+{"agent":"claude","args":{"command":"inspector select next"},"cmd":"run","pid":27812,"ts_ms":1796083249075}
+{"agent":"claude","args":{"command":"inspector select next"},"cmd":"run","pid":27812,"ts_ms":1796083249480}
+{"agent":"claude","args":{"command":"inspector select next"},"cmd":"run","pid":27812,"ts_ms":1796083250810}
+{"agent":"claude","args":{"command":"inspector select next"},"cmd":"run","pid":27812,"ts_ms":1796083251219}
+{"agent":"claude","args":{"command":"inspector select next"},"cmd":"run","pid":27812,"ts_ms":1796083251632}
+{"agent":"claude","args":{"command":"inspector select next"},"cmd":"run","pid":27812,"ts_ms":1796083252044}
+{"agent":"claude","args":{"command":"inspector select next"},"cmd":"run","pid":27812,"ts_ms":1796083252458}
+{"agent":"claude","args":{"command":"inspector select prev"},"cmd":"run","pid":27812,"ts_ms":1796083253183}
+{"agent":"claude","args":{"el":"insp.diff.hunk:444a5e71eb7005f0"},"cmd":"hover","pid":27812,"ts_ms":1796083254211}
+{"agent":"claude","args":{"el":"insp.diff.stage:444a5e71eb7005f0"},"cmd":"click","pid":27812,"ts_ms":1796083255224}
+{"agent":"claude","args":{"el":"insp.diff.stage_all"},"cmd":"click","pid":27812,"ts_ms":1796083257387}
+{"agent":"claude","args":{"el":"insp.diff.unstage_all"},"cmd":"click","pid":27812,"ts_ms":1796083259225}
+{"agent":"claude","args":{"command":"inspector select hunk:f966b7eec3c4899e"},"cmd":"run","pid":27812,"ts_ms":1796083261074}
+{"agent":"claude","args":{"command":"git discard hunk"},"cmd":"run","pid":27812,"ts_ms":1796083261486}
+{"agent":"claude","args":{"el":"insp.content"},"cmd":"click","pid":27812,"ts_ms":1796083263318}
+{"agent":"claude","args":{"keys":"s"},"cmd":"keys","pid":27812,"ts_ms":1796083264043}
+{"agent":"claude","args":{"keys":"u"},"cmd":"keys","pid":27812,"ts_ms":1796083265062}
+{"agent":"claude","args":{"el":"insp.diff.hunk:0f21e90c123e6b43"},"cmd":"click","pid":27812,"ts_ms":1796083266808}
+{"agent":"claude","args":{"double":true,"el":"insp.diff.file:crates/mmuxd/src/pty/fanout.rs"},"cmd":"click","pid":27812,"ts_ms":1796083269468}
+{"agent":"claude","args":{"command":"inspector close"},"cmd":"run","pid":27812,"ts_ms":1796083271817}
+{"agent":"claude","args":{"command":"inspector close"},"cmd":"run","pid":27812,"ts_ms":1796083273150}
+{"agent":"claude","args":{"command":"inspector close"},"cmd":"run","pid":27812,"ts_ms":1796083273562}
+{"agent":"claude","args":{"command":"inspector close"},"cmd":"run","pid":27812,"ts_ms":1796083273975}
+{"agent":"claude","args":{"command":"inspector close"},"cmd":"run","pid":27812,"ts_ms":1796083274387}
+{"agent":"claude","args":{"command":"inspector close"},"cmd":"run","pid":27812,"ts_ms":1796083275414}

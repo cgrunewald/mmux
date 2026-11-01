@@ -1,0 +1,314 @@
+//! Hosts: connect through mmux-core's [`HostConn`] (Live: connectors from config;
+//! Fixture: in-process fake daemons), feed connection state, events and connect-sheet
+//! steps into the store, attach restored panes.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use mmux_core::conn::{ConnectOpts, HostConn};
+use mmux_core::connector::{DynConnector, PromptUi, Registry, StepState, Ui, UiPrompt};
+use mmux_model::store::{ConnState, ConnectStep, Intent, PaneInfo};
+use mmux_model::view::Status;
+use mmux_proto::events::EventData;
+use mmux_proto::ids::HostId;
+use mmux_proto::model::Size;
+use serde_json::json;
+
+use crate::core::{conn_state, host_id_for, HostHandle, Inner, Out};
+
+/// The connect sheet (§7): connector steps + prompts → `Intent::ConnectProgress`.
+pub struct AppUi {
+    pub i: Weak<Inner>,
+    pub host_id: HostId,
+    pub name: String,
+    pub steps: Mutex<Vec<ConnectStep>>,
+}
+
+impl AppUi {
+    fn push(&self, prompt: Option<String>, secret: bool) {
+        let Some(i) = self.i.upgrade() else { return };
+        let steps = self.steps.lock().unwrap().clone();
+        i.apply(Intent::ConnectProgress { host_id: self.host_id, steps: steps.clone(), prompt, secret, digits: None });
+        i.emit_event(json!({"type": "connector", "host": self.name, "steps": steps}));
+    }
+}
+
+#[async_trait]
+impl PromptUi for AppUi {
+    fn step(&self, step: &str, state: StepState) {
+        let st = match state {
+            StepState::Running | StepState::Other => "active",
+            StepState::Ok => "done",
+            StepState::Failed => "failed",
+        };
+        {
+            let mut s = self.steps.lock().unwrap();
+            match s.iter_mut().find(|x| x.name == step) {
+                Some(x) => x.state = st.into(),
+                None => s.push(ConnectStep { name: step.into(), state: st.into(), detail: None }),
+            }
+        }
+        self.push(None, false);
+    }
+
+    async fn prompt(&self, p: &UiPrompt) -> Option<String> {
+        let i = self.i.upgrade()?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        i.prompts.lock().unwrap().insert(self.host_id, tx);
+        drop(i);
+        self.push(Some(p.text.clone()), p.secret);
+        rx.await.ok().flatten()
+    }
+
+    async fn open_url(&self, url: &str) {
+        if let Some(i) = self.i.upgrade() {
+            i.send(Out::Url(url.to_string()));
+        }
+    }
+
+    fn notify(&self, text: &str) {
+        if let Some(i) = self.i.upgrade() {
+            i.send(Out::Toast(json!({"id": 0, "text": text, "level": "info"}).to_string()));
+        }
+    }
+
+    async fn run_interactive(&self, cmd: &str, env: &BTreeMap<String, String>) -> std::io::Result<i32> {
+        // TODO(app): run in a temporary local pane (§7); for now without a terminal.
+        mmux_core::connector::ui::NullUi.run_interactive(cmd, env).await
+    }
+}
+
+/// Short local host name (`mbp`).
+pub fn local_name() -> String {
+    let mut buf = [0u8; 256];
+    let n = unsafe {
+        if libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) != 0 {
+            return "local".into();
+        }
+        buf.iter().position(|b| *b == 0).unwrap_or(buf.len())
+    };
+    let s = String::from_utf8_lossy(&buf[..n]).to_string();
+    let short = s.split('.').next().unwrap_or("local").to_ascii_lowercase();
+    if short.is_empty() {
+        "local".into()
+    } else {
+        short
+    }
+}
+
+/// Live mode: connect the local daemon + every `[hosts.*]` from config.
+pub fn start_live(i: &Arc<Inner>) {
+    let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
+    let cfg = mmux_core::connector::Config::parse(&text).unwrap_or_default();
+    let reg = Registry::new(cfg.clone());
+    let mut hosts: Vec<(String, bool, Result<DynConnector, String>)> = Vec::new();
+    let local = reg.host("local");
+    hosts.push((local_name(), true, reg.connector_for(&local).map_err(|e| e.to_string())));
+    for h in reg.hosts() {
+        if h.name == "local" || h.connect == "local" {
+            continue;
+        }
+        let c = reg.connector_for(&h).map_err(|e| e.to_string());
+        hosts.push((h.name.clone(), false, c));
+    }
+    for (name, local, c) in hosts {
+        match c {
+            Ok(c) => connect_host(i, name, local, c, ConnectOpts::default(), None, None),
+            Err(e) => {
+                let id = host_id_for(&name);
+                i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Failed, latency_ms: None, local });
+                i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": e}));
+            }
+        }
+    }
+}
+
+/// Connect one host in the background; on success register it and attach its panes.
+pub fn connect_host(
+    i: &Arc<Inner>,
+    name: String,
+    local: bool,
+    connector: DynConnector,
+    mut opts: ConnectOpts,
+    latency_ms: Option<u32>,
+    fake: Option<mmux_core::conn::fake::FakeDaemon>,
+) {
+    let id = host_id_for(&name);
+    i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Connecting, latency_ms, local });
+    opts.client_name = "mmux-app".into();
+    if local || fake.is_some() {
+        opts.bootstrap = None;
+    }
+    let ui: Ui = Arc::new(AppUi { i: Arc::downgrade(i), host_id: id, name: name.clone(), steps: Mutex::default() });
+    let w = Arc::downgrade(i);
+    i.spawn(async move {
+        let r = HostConn::connect(&name, connector, ui, opts).await;
+        let Some(i) = w.upgrade() else { return };
+        match r {
+            Ok(conn) => {
+                let h = Arc::new(HostHandle { name: name.clone(), id, local, conn, session: tokio::sync::Mutex::new(None), fake });
+                i.hosts.lock().unwrap().insert(id, h.clone());
+                i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Connected, latency_ms, local });
+                i.apply(Intent::ConnectDone { host_id: id });
+                i.emit_event(json!({"type": "host", "host": name, "state": "connected"}));
+                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string()]).await;
+                watch_host(&i, h.clone(), latency_ms);
+                attach_restored(&i, &h).await;
+                crate::services::reload_host(&i, &h);
+            }
+            Err(f) => {
+                i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Failed, latency_ms: None, local });
+                i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": f.to_string()}));
+            }
+        }
+    });
+}
+
+/// Connection state + daemon events → intents.
+fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
+    let w = Arc::downgrade(i);
+    let h2 = h.clone();
+    i.spawn(async move {
+        let mut st = h2.conn.state();
+        while st.changed().await.is_ok() {
+            let s = conn_state(&st.borrow().clone());
+            let Some(i) = w.upgrade() else { return };
+            i.apply(Intent::HostUpdate { host_id: h2.id, name: h2.name.clone(), state: s, latency_ms, local: h2.local });
+            i.emit_event(json!({"type": "host", "host": h2.name, "state": s.name()}));
+        }
+    });
+    let w = Arc::downgrade(i);
+    i.spawn(async move {
+        let mut ev = h.conn.events();
+        loop {
+            let e = match ev.recv().await {
+                Ok(e) => e,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            };
+            let Some(i) = w.upgrade() else { return };
+            let Ok(d) = EventData::decode(&e.topic, &e.data) else { continue };
+            on_event(&i, &h, d);
+        }
+    });
+}
+
+fn update_info(i: &Arc<Inner>, h: &HostHandle, pane: mmux_proto::ids::PaneId, f: impl FnOnce(&mut PaneInfo)) {
+    let p = mmux_model::layout::PaneRef::new(h.id, pane);
+    let info = i.st.lock().unwrap().app.panes.get(&p).cloned();
+    if let Some(mut info) = info {
+        f(&mut info);
+        i.apply(Intent::PaneUpdate { pane: p, info });
+    }
+}
+
+fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
+    match d {
+        EventData::PaneExited(x) => {
+            let p = mmux_model::layout::PaneRef::new(h.id, x.pane);
+            update_info(i, h, x.pane, |n| {
+                n.exit_code = x.status.code;
+                n.exit_signal = x.status.signal;
+            });
+            i.apply(Intent::PaneExited { pane: p });
+            i.emit_event(json!({"type": "pane_exited", "pane": crate::core::pane_key(&p), "status": x.status}));
+        }
+        EventData::PaneTitle(x) => update_info(i, h, x.pane, |n| n.title = x.title),
+        EventData::PaneCwd(x) => update_info(i, h, x.pane, |n| n.cwd = x.cwd),
+        EventData::PaneProgram(x) => update_info(i, h, x.pane, |n| n.program = x.program),
+        EventData::PaneCommandStarted(x) => update_info(i, h, x.pane, |n| n.status = Status::Running),
+        EventData::PaneCommandFinished(x) => {
+            update_info(i, h, x.pane, |n| n.status = Status::Done);
+            i.emit_event(json!({"type": "command_finished", "host": h.name, "pane": x.pane, "exit": x.exit}));
+        }
+        EventData::SessionChanged(x) => {
+            if let Some(s) = x.session.clone().filter(|s| s.layout_blob.is_some()) {
+                let (i2, h2) = (i.clone(), i.host(&h.id));
+                if let Some(h2) = h2 {
+                    i.spawn(async move { crate::services::on_remote_layout(&i2, &h2, &s).await });
+                }
+            }
+            if let Some(s) = x.session {
+                // read-modify-write under one lock: a concurrent app-side SessionUpdate
+                // (fixture status/branch) must not be overwritten with stale defaults
+                let hid = h.id;
+                i.mutate(|app| match app.sessions.iter_mut().find(|o| o.host_id == hid && o.id == s.id) {
+                    Some(o) => o.name = s.name.clone(),
+                    None => app.sessions.push(crate::core::session_info(hid, s.id, &s.name, None, Status::Idle)),
+                });
+            }
+        }
+        EventData::GitChanged(x) => {
+            i.emit_event(json!({"type": "git_changed", "host": h.name, "worktree": x.worktree}));
+            if let Some(h2) = i.host(&h.id) {
+                crate::services::on_git_changed(i, &h2, x.worktree);
+            }
+        }
+        EventData::PluginViewUpdated(x) => {
+            if let Some(h2) = i.host(&h.id) {
+                crate::services::on_view_updated(i, &h2, &x.view);
+            }
+        }
+        // mmux.nvim (typed daemon events): header label `nvim · file` + diagnostics badge
+        EventData::NvimBuffer(x) => update_info(i, h, x.pane, |n| {
+            n.kind = mmux_proto::model::PaneKind::Nvim;
+            n.nvim.get_or_insert_with(Default::default).on_buffer(&x.event, x.buf, x.path, x.modified)
+        }),
+        EventData::NvimCursor(x) => update_info(i, h, x.pane, |n| n.nvim.get_or_insert_with(Default::default).on_cursor(x.buf, x.path, x.line, x.col)),
+        EventData::NvimDiagnostics(x) => update_info(i, h, x.pane, |n| {
+            let c = x.counts;
+            n.nvim.get_or_insert_with(Default::default).on_diagnostics(x.buf, mmux_model::view::DiagBadge { error: c.error, warn: c.warn, info: c.info, hint: c.hint })
+        }),
+        EventData::PaneFocusRequest(x) => {
+            let p = mmux_model::layout::PaneRef::new(h.id, x.pane);
+            let shown = i.st.lock().unwrap().app.workspaces.values().any(|w| w.tabs.iter().any(|t| t.layout.contains(p)));
+            if shown {
+                i.apply(Intent::Focus { pane: p });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Re-attach panes of restored layouts on this host; drop the ones that are gone.
+async fn attach_restored(i: &Arc<Inner>, h: &Arc<HostHandle>) {
+    let want: Vec<(mmux_model::layout::PaneRef, u16, u16)> = {
+        let s = i.st.lock().unwrap();
+        s.app.all_panes().into_iter().filter(|p| p.host_id == h.id).map(|p| {
+            let (c, r) = s.app.sizes.get(&p).copied().unwrap_or((80, 24));
+            (p, c, r)
+        }).collect()
+    };
+    for (p, c, r) in want {
+        if i.pane(&p).is_some() {
+            continue;
+        }
+        match tokio::time::timeout(Duration::from_secs(10), h.conn.attach(p.pane_id, Some(Size { cols: c, rows: r }))).await {
+            Ok(Ok(ap)) => {
+                i.attach_pane(p, c, r, ap);
+                if !i.st.lock().unwrap().app.panes.contains_key(&p) {
+                    i.apply(Intent::PaneUpdate { pane: p, info: PaneInfo { pane: Some(p), ..Default::default() } });
+                }
+            }
+            _ => i.apply(Intent::PaneClosed { pane: p }),
+        }
+    }
+}
+
+/// R2 N9: reconnect a host that is signed out / offline / failed (sidebar host click):
+/// fixture hosts reopen their connect sheet, live hosts run their connector again.
+pub fn reconnect(i: &Arc<Inner>, name: &str) -> Result<(), String> {
+    let id = host_id_for(name);
+    if i.fixture.lock().unwrap().is_some() {
+        return if crate::fixture::reopen_connect(i, id) { Ok(()) } else { Err(format!("{name}: nothing to reconnect")) };
+    }
+    let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
+    let cfg = mmux_core::connector::Config::parse(&text).unwrap_or_default();
+    let reg = Registry::new(cfg);
+    let h = reg.hosts().into_iter().find(|h| h.name == name).ok_or_else(|| format!("no [hosts.{name}] in config"))?;
+    let c = reg.connector_for(&h).map_err(|e| e.to_string())?;
+    connect_host(i, name.to_string(), false, c, ConnectOpts::default(), None, None);
+    Ok(())
+}

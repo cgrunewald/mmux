@@ -1,0 +1,22 @@
+Z8 — ⌃S wait-message context, say/notify, `mmux skill install`        run 2026-11-30 10:59 AM MST
+======================================================================
+Built
+- Intent::Selection{pane,text}; wait-message reply carries {text, pane, pane_text, selection, inspector}.
+- mmux-model/src/skill.rs: SKILL.md generated from CTL_COMMANDS + command registry + approval groups.
+- `mmux skill install [--dir D] [--print]` (default ~/.claude/skills/mmux).
+
+Commands
+cargo test -p mmux-model --test wave7
+cargo test -p mmux-ffi --test wave7   (headless core: fixture mode + in-process FakeDaemon; no app, no host input)
+cargo test -p mmux-cli --test app_socket
+
+Output
+test skill_md_covers_the_registry_and_ctl ... ok
+test selection_is_kept_for_messages ... ok
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+test wait_message_carries_selection_and_inspector ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+test skill_install_writes_skill_md ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s

@@ -1,0 +1,40 @@
+R9 — Nested-mux fidelity e2e (herdr + tmux over ssh, all inside docker)   run 2026-11-30 11:18 AM MST
+=====================================================================
+Host safety: herdr/tmux/zellij run only in the docker hosts. The Mac test process only speaks the mmux
+protocol to atlas over ssh. The old host-herdr test (m_e2_nested_herdr_local_mac) was removed.
+herdr: release binary v0.9.5 (herdr-linux-<arch>, static) fetched in e2e/docker/Dockerfile; no source read.
+Fixture: an atlas pane runs `ssh -tt forge <inner>` (inner = bash | tmux (prefix C-s, mouse on, allow-passthrough)
+| herdr (prefix ctrl+s)); /tmp/fx.py on forge = mouse/Kitty probe (raw tty, SGR mouse, Kitty query + a=T image,
+tmux passthrough-wrapped under $TMUX).
+Test: crates/mmux-cli/tests/matrix.rs m_e2_nested_herdr_tmux_over_ssh_fidelity (matrix case e)
+Command: e2e/matrix/run.sh e   (or cargo test -p mmux-cli --test matrix -- --ignored --exact m_e2_nested_herdr_tmux_over_ssh_fidelity --nocapture)
+Output:
+  CHECK PASS e.herdr binary in the forge image: herdr 0.9.5
+  CHECK PASS e.plain keys: typed command runs inside: KEYS-42 on screen
+  CHECK PASS e.plain mouse: click at outer (3,2) reaches the program inside: MOUSE-GOT b=0 x=3 y=2 M
+  CHECK PASS e.plain resize: inner tty follows 100x30: inner stty size 30x100
+  CHECK PASS e.plain kitty: image reaches the outer emulator: 1 placement(s) [42]
+  CHECK PASS e.plain kitty: query reply round-trips: KITTY-REPLY OK
+  CHECK PASS e.plain reattach: new client sees the inner mux: forge:~$
+  CHECK PASS e.plain reattach: input still reaches the inner shell: AGAIN-7
+  CHECK PASS e.tmux keys: typed command runs inside: KEYS-42 on screen
+  CHECK PASS e.tmux keys: ⌃S prefix + c → window 1: [inner] 0:zsh- 1:zsh*                                                                            "forge" 17:52 30-Nov-26
+  CHECK PASS e.tmux mouse: click at outer (3,2) reaches the program inside: MOUSE-GOT b=0 x=3 y=2 M
+  CHECK PASS e.tmux resize: inner tty follows 100x30: inner stty size 29x100
+  CHECK PASS e.tmux kitty: image reaches the outer emulator: 1 placement(s) [42]
+  CHECK PASS e.tmux kitty: query reply round-trips: KITTY-REPLY OK
+  CHECK PASS e.tmux reattach (inner detach/attach): status line back
+  CHECK PASS e.tmux reattach: new client sees the inner mux: [inner] 0:zsh* 1:zsh-                                                        "forge" 17:52 30-Nov-26
+  CHECK PASS e.tmux reattach: input still reaches the inner shell: AGAIN-7
+  CHECK PASS e.herdr keys: typed command runs inside: KEYS-42 on screen
+  CHECK PASS e.herdr keys: ⌃S enters PREFIX mode: «│ PREFIX  esc cancel  ctrl+s send prefix  w workspace nav  ? keybinds
+  CHECK PASS e.herdr mouse: click at outer (29,3) reaches the program inside: │MOUSE-GOT b=0 x=3 y=2 M
+  CHECK PASS e.herdr resize: inner tty follows 100x30: inner stty size 29x73
+  CHECK PASS e.herdr kitty: image re-emitted into the outer emulator: 1 placement(s), ids [1413418093] (probe id 42 remapped)
+  CHECK PASS e.herdr kitty: query reply round-trips: · ~                     │KITTY-REPLY OK
+  CHECK PASS e.herdr reattach: new client sees the inner mux: «│
+  CHECK PASS e.herdr reattach: input still reaches the inner shell: AGAIN-7
+  test result: ok. 1 passed
+Notes: herdr re-emits Kitty images under its own image id (the probe's id 42 is remapped), so the herdr image check
+matches the 1x1 image rather than the id. herdr's inner size is 29x73 at 100x30 (its sidebar + tab bar).
+Reattach = mmux client reconnect (new HostConn, snapshot, input) for all three; tmux also detach + `tmux attach`.

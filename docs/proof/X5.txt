@@ -1,0 +1,92 @@
+X5 proof
+Recorded 2026-11-30 9:22 AM MST. Hosts: macOS aarch64 (dev box); Linux aarch64 musl in docker
+(`mmux-e2e-machine:plugins-node` = e2e/docker/Dockerfile incl. the new `nodejs` package; and live host `atlas`, which has no node yet).
+
+Commands:
+  cargo test -p mmux-plugin-sdk -p mmux-plugin-host --features mmux-plugin-sdk/tokio
+    (workspace briefly unloadable due to another agent's half-written crates/mmux-ffi, so the already-built
+     test binaries in target/debug/deps were run directly; same sources)
+  (cd plugins/examples/hello-world && cargo test)
+  (cd sdk/ts && npm run build && npm test) ; (cd plugins/examples/pr-status && npm run build)
+  Linux: mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmux-plugin-host -p mmux-plugin-sdk \
+           --features mmux-plugin-sdk/tokio --tests --bins ; plugins/examples/hello-world/build.sh --target aarch64-unknown-linux-musl
+         copy binaries + plugin.toml/dist/fixtures -> container; run with MMUX_TEST_PLUGIN_BIN / MMUX_HELLO_WORLD_BIN / MMUX_REPO_ROOT
+         docker build -t mmux-e2e-machine:plugins-node e2e/docker ; docker run ... run.sh      (node v20.15.1)
+         scp -> atlas:~/plugin-test ; ssh atlas ~/plugin-test/run.sh                           (pr-status tests SKIP: no node)
+
+What was built:
+SDKs + examples: crates/mmux-plugin-sdk (framing, jsonrpc, protocol, view schema + validator, blocking Plugin runtime,
+README documents wire + view schema); sdk/ts (@mmux/plugin-sdk, src/index.ts -> dist, node --test); plugins/examples/
+hello-world (Rust SDK: command + markdown view, build.sh -> bin/) and pr-status (TypeScript, node, tree view of a fixture
+PR for the worktree branch via git.status; MMUX_PR_FIXTURE=fixtures/prs.json, no network).
+
+== macOS (relevant tests) ==
+test protocol::tests::permission_strings ... ok
+test view::tests::builders_produce_valid_views ... ok
+test protocol::tests::context_keeps_extra ... ok
+test plugin::tests::call_waits_for_its_response_and_queues_others ... ok
+test plugin::tests::serves_initialize_command_view_and_shutdown ... ok
+test view::tests::good_views_of_every_kind ... ok
+test view::tests::rejects_invalid_views ... ok
+test view::tests::depth_and_node_limits ... ok
+test pr_status_without_git_read_is_denied ... ok
+test pr_status_example_with_node ... ok
+test hello_world_example ... ok
+
+-- hello-world crate (cargo test)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test greet_and_render_over_stdio ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+-- sdk/ts (npm test, node v26)
+✔ framing: encode uses byte length, decoder handles split + coalesced chunks (1.751625ms)
+✔ framing: rejects missing/bad Content-Length (0.283291ms)
+✔ topicMatches (0.069667ms)
+✔ plugin: initialize, command, view, event, host call, shutdown (1.382042ms)
+✔ plugin: host error on a call rejects with RpcError (1.08ms)
+ℹ tests 5
+ℹ pass 5
+ℹ fail 0
+
+
+== Linux aarch64 musl, docker mmux-e2e-machine:plugins-node (relevant tests) ==
+test protocol::tests::context_keeps_extra ... ok
+test plugin::tests::call_waits_for_its_response_and_queues_others ... ok
+test view::tests::builders_produce_valid_views ... ok
+test protocol::tests::permission_strings ... ok
+test plugin::tests::serves_initialize_command_view_and_shutdown ... ok
+test view::tests::good_views_of_every_kind ... ok
+test view::tests::depth_and_node_limits ... ok
+test view::tests::rejects_invalid_views ... ok
+test hello_world_example ... ok
+test pr_status_without_git_read_is_denied ... ok
+test pr_status_example_with_node ... ok
+
+-- sdk/ts on node v20.15.1 (TAP): tests 5, pass 5, fail 0
+
+== Full suite totals ==
+macOS:
+-- mmux_plugin_sdk-73e6c4d95d676894
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+-- mmux_plugin_host-910ebb27a2824735
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+-- host-444e3616edbefbac
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.50s
+-- examples-b52c1e655d51d91d
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+Linux docker (node 20):
+== unit-sdk
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+== unit-host
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== host
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+== examples
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+== sdk/ts (node --test)
+Linux atlas (no node; pr-status tests skip):
+uname: Linux aarch64  node: none
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

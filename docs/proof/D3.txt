@@ -1,0 +1,84 @@
+mmuxd D3 proof — socket server, peer uid, handshake, channel mux, credit (§6, §16)
+Recorded 2026-11-30 8:27 AM MST. Hosts: macOS aarch64 (dev box) + Linux aarch64 musl in docker host `atlas`
+(e2e harness). No copyleft code read or used. Crate: crates/mmuxd (new).
+
+== Built ==
+crates/mmuxd/src/paths.rs — socket: $MMUX_SOCKET | $XDG_RUNTIME_DIR/mmux/mmuxd.sock | macOS ~/Library/Application
+  Support/mmux/mmuxd.sock | ~/.local/state/mmux/mmuxd.sock; dirs forced 0700.
+crates/mmuxd/src/server.rs — bind (dir 0700, live socket -> AddrInUse, stale socket replaced, socket 0600);
+  accept -> peer uid via peer_cred() (SO_PEERCRED / getpeereid) must equal Config.allowed_uid (daemon uid) else dropped;
+  first request must be Request("hello"): proto mismatch -> err{code: incompatible} then the connection is closed after
+  the error is flushed; non-hello first -> invalid_params + close. Welcome{proto 1, daemon_version, host_id (persisted in
+  state_dir/host_id), os, arch, caps:[resume], ghostty_rev (vendor/ghostty/MMUX_PINNED_REV)}.
+  Per connection: reader task (CTRL requests dispatched concurrently, INPUT -> pane, CREDIT -> outq, CLOSE -> detach),
+  writer task (CTRL first, then DATA within each channel's credit, 256 KiB fairness budget per round), event task
+  (bus -> host.subscribe filter via HostSubscribeParams::matches), resync router. Channel ids from
+  mmux_proto::ChannelAllocator (from 1, never reused). Unknown/out-of-scope methods -> unknown_method; bad params ->
+  invalid_params.
+
+== Commands ==
+macOS:
+  cargo test -p mmuxd                         # from repo root (lib 6, bridge 4 (+1 ignored ssh e2e), pty 7, server 16, shell 3)
+  cargo clippy -p mmuxd --all-targets         # 0 warnings
+  ./target/debug/mmuxd --selftest             # PASS
+Linux (aarch64-unknown-linux-musl, statically linked):
+  mise exec zig@0.16.0 -- cargo zigbuild -p mmuxd --target aarch64-unknown-linux-musl --bins --tests
+  scp mmuxd + test binaries -> atlas:~/mmuxd-test/   (isolated dir; another agent's daemon was using ~/.local/bin/mmuxd)
+  ssh -F e2e/.state/ssh_config atlas 'cd ~/mmuxd-test && MMUXD_BIN=$PWD/mmuxd ./<unit|pty|server|shell|bridge>'
+  ssh -F e2e/.state/ssh_config atlas '~/mmuxd-test/mmuxd --selftest'
+Real ssh transport:
+  MMUX_E2E_SSH_CONFIG=e2e/.state/ssh_config MMUX_E2E_HOST=atlas MMUX_E2E_REMOTE_MMUXD=/home/dev/mmuxd-test/mmuxd \
+    cargo test -p mmuxd --test bridge -- --ignored ssh_bridge_to_remote_host
+
+== Test output ==
+-- macOS: tests/server.rs (server subset)
+test peer_uid_check_unit ... ok
+test first_request_must_be_hello ... ok
+test socket_and_dir_permissions ... ok
+test peer_uid_enforced_on_socket ... ok
+test handshake_major_mismatch_is_rejected_and_closed ... ok
+test unknown_and_out_of_scope_methods ... ok
+test handshake_welcome_and_host_info ... ok
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.55s
+-- Linux (atlas): same binary set, server
+test handshake_major_mismatch_is_rejected_and_closed ... ok
+test first_request_must_be_hello ... ok
+test handshake_welcome_and_host_info ... ok
+test peer_uid_check_unit ... ok
+test peer_uid_enforced_on_socket ... ok
+test socket_and_dir_permissions ... ok
+test unknown_and_out_of_scope_methods ... ok
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+-- selftest
+$ ./target/debug/mmuxd --selftest            (macOS)
+selftest: welcome proto=1 version=0.1.0 os=macos arch=aarch64 ghostty=ec3e384d2d7d86206fc3c71aa23a76b7bdb5eae9
+selftest: pane output ok, pane.exited code=3 ok
+selftest: PASS
+$ ssh atlas '~/mmuxd-test/mmuxd --version; ~/mmuxd-test/mmuxd --selftest'   (Linux aarch64 musl, static)
+mmuxd 0.1.0
+selftest: welcome proto=1 version=0.1.0 os=linux arch=aarch64 ghostty=ec3e384d2d7d86206fc3c71aa23a76b7bdb5eae9
+selftest: pane output ok, pane.exited code=3 ok
+selftest: PASS
+
+== Coverage ==
+Coverage: handshake ok + host.info + host_id persistence; major mismatch -> incompatible + closed; non-hello first;
+peer uid: unit (peer_allowed) and enforced on the real socket (daemon configured for uid+1 drops our connection
+without a welcome); socket 0600 / dir 0700 / second bind refused; unknown method + invalid params. Credit flow control
+is exercised by every DATA test (client grants 512 KiB, tops up per 128 KiB) and by the no-credit lagging test (D2).
+
+== Update 2026-11-30 ~8:35 AM MST: CTRL limits + review-1 fixes (F1, F7, F8, F15, F16, F21, F22) ==
+- CTRL rate limit: token bucket per connection (Config.ctrl_rate, default 500/s burst 1000) -> err busy.
+- In-flight requests per connection capped at 64 (semaphore) -> err busy.
+- Control queue: events dropped past 8 MiB queued (counted; next accepted event is preceded by
+  host.events_lagged{dropped}); responses past 32 MiB close the connection.
+- Writer: any encode/write error kills the connection (reader stops, socket closed) -> client reconnects (F1b).
+  Responses over the frame cap become err internal "response too large".
+- Snapshots > 512 KiB chunked (F1a): carrying message keeps the first 512 KiB in snapshot.bytes plus total_len and
+  chunk_id; rest follows as CTRL events snapshot.chunk{chunk_id, offset, bytes, last} right after it (queued atomically
+  with the response / in the channel queue for pane.resync), before any DATA of that channel.
+- Pane input bounded at 1 MiB per pane (F8): reader stalls up to 2 s, then drops the frame and sends
+  pane.input_dropped{pane, channel, bytes}.
+- F15 dead channels pruned; F16 size re-applied on disconnect; F21 round-robin DATA; F22 attach serialized per conn.
+Tests: review::{f1_big_snapshot_is_chunked_and_connection_stays_usable (400x120 truecolor, >1 MiB snapshot),
+  f1_writer_failure_closes_connection, f7_ctrl_rate_limited_and_queues_bounded, f7_event_queue_cap_and_lagged_marker,
+  f8_pane_input_queue_bounded}, snapwire::tests::split_annotate_and_reassemble. All pass on macOS + atlas.

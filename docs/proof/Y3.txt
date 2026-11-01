@@ -1,0 +1,21 @@
+Y3 — Ghostty passthrough, per-host settings, worktree root, [hooks]        run 2026-11-30 10:59 AM MST
+======================================================================
+Built
+- mmux-model/src/ghostty.rs: Ghostty config parser (repeatable keys, empty resets) → ViewModel.terminal
+  (TerminalSettings; [font] overrides; unknown keys in options). ghostty_config path in config; loaded by config_watch.
+- [hosts.<name>] (or "local"): shell → argv, env, default_session applied in spawn_pane; MMUX_CTL only on local panes.
+- [repos."<path>"] worktree_root → worktree new path <root>/<branch>; worktree.create{create_session}; new session tab.
+- Fixed a self-deadlock in spawn_pane's host-config lookup (double st lock; found by the S3 bench agent).
+
+Commands
+cargo test -p mmux-model --test wave7
+cargo test -p mmux-ffi --test wave7   (headless core: fixture mode + in-process FakeDaemon; no app, no host input)
+
+Output
+test per_host_and_repo_settings_parse ... ok
+test ghostty_config_passthrough_and_font_override ... ok
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+test per_host_shell_env_and_ghostty_settings ... ok
+test worktree_new_uses_repo_root_and_opens_a_session_tab ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s

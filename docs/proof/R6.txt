@@ -1,0 +1,51 @@
+R6 — Connector trait + registry + config + templates   run 2026-11-30 8:25 AM MST
+=====================================================================
+Spec: design.html §7 "Connectors" (trait, kinds, [hosts.X]/[connectors.X], template vars, login env), §13 config path.
+Code: crates/mmux-core/src/connector/{mod.rs,config.rs,template.rs,classify.rs,prepare.rs,process.rs,registry.rs,ui.rs}
+
+Built
+  - trait Connector { prepare(ui, Need), exec(argv, stdin), upload(data, dst), open_stream(ui), classify(&Failure) }
+    (async_trait; Stream = io + process diagnostics → Failure{stage, exit, stderr tail}).
+  - Config: $MMUX_CONFIG else ~/.config/mmux/config.toml; [hosts.X] (connect, target, user, ssh_args,
+    remote_mmuxd, any extra keys) and [connectors.X] kinds local|ssh|command|script; validation errors
+    name the table. Unknown host names = implicit ssh target; "local" = local connector.
+  - Templates: {target} {user} {remote_mmuxd} {cmd} {src} {dst} {host.<key>} {env.VAR}, {{ }} escapes,
+    values inserted as ONE shell word; {raw.X} unquoted. Commands run via /bin/sh -c in a new session
+    (setsid, no controlling TTY) with the login env (inherited in the CLI; capture_login_env() for the app).
+  - Classification: reauth_on rules (OR across the list; `&&` joins conditions inside a rule:
+    exit:N, stderr~=REGEX); ssh defaults (auth/hostkey/config/127 → Fatal, rest Retry); script codes.
+  - Shared prepare per connector name with session_ttl (PrepareCache; Need::Cached | Need::Fresh{since}).
+  - PromptUi trait (step/prompt/open_url/notify/log/run_interactive) + TerminalUi (CLI), ScriptedUi (tests), NullUi.
+
+Commands
+  cargo test -p mmux-core -p mmux-cli          # unit + in-process (fake daemon / pty) tests
+
+Results (unit, crates/mmux-core/src/connector/*)
+  test connector::config::tests::durations ... ok
+  test connector::classify::tests::rule_errors ... ok
+  test connector::classify::tests::script_exit_codes ... ok
+  test connector::template::tests::errors ... ok
+  test connector::template::tests::expands_spec_examples ... ok
+  test connector::template::tests::host_env_and_braces ... ok
+  test connector::config::tests::errors ... ok
+  test connector::config::tests::parses_spec_example ... ok
+  test connector::classify::tests::ssh_defaults ... ok
+  test connector::classify::tests::spec_rules_are_or ... ok
+  test connector::classify::tests::and_rules ... ok
+  test connector::template::tests::quoting_roundtrips_through_sh ... ok
+  test connector::prepare::tests::shared_and_ttl ... ok
+
+Deviations (with reason)
+  - {cmd} / {remote_mmuxd} are shell-quoted as one word: makes ssh-style wrappers (`corp-ssh … -- {cmd}`)
+    correct (remote shell parses the command once; `~` expands remotely). Templates that already quote
+    (the spec's AWS SSM example `command='{remote_mmuxd} bridge'`) must use {raw.remote_mmuxd}.
+  - reauth_on: list = OR (spec form), plus `&&` inside one rule so "exit:255 && stderr~=token expired"
+    doesn't send every network blip (ssh also exits 255) through Reauth.
+  - prepare takes Need instead of nothing, so a Reauth on one host reuses a re-login another host just did.
+
+REVIEW-1 fixes — run 2026-11-30 9:32 AM MST (unit: cargo test -p mmux-core -p mmux-cli = 73 passed; e2e: scripts/e2e-run.sh = 6/6 passed)
+  - F6 PgGuard: SIGTERM then SIGKILL to the whole process group (setsid leader) on drop / finish / cancelled exec:
+    process::tests::dropped_stream_kills_wrapper_children (sh wrapper + 2 children), finish_and_cancelled_run_kill_group.
+  - F14 context-aware template quoting (bare word / inside '…' / inside "…"): template::tests::ssm_spec_templates_quote_correctly
+    (spec SSM templates + real PROBE_SCRIPT through /bin/sh -n and executed), command::tests::spec_ssm_templates_with_fake_aws
+    (fake aws stub runs command= like SSM: probe, nasty argv, default upload, stream).

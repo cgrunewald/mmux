@@ -1,0 +1,14 @@
+mmux: ctl /var/folders/d2/cndgr02j083cw6875vd85pc80000gn/T/tmp.ANSHCpa5M9/data/ctl.sock
+{"ok":true,"result":{"intent":{"intent":"connect_cancel"}}}
+{"id":null,"ok":true,"result":{"steps":2,"switch":"plugin-form"}}
+{"id":null,"ok":true,"result":{"hit":"plugin.field:title","label":"Title","point":[1270.5,115.0],"rect":{"h":26.0,"w":387.0,"x":1077.0,"y":102.0},"role":"textfield","state_after":{"driving":true,"focus":"plugin:todo","inspector_tab":"Add todo","mode":"main","palette_open":false,"pane":"atlas/01M8QGDXNX0JMFRAT7RC03WF9Y","pending_prefix":null,"tab":"1","workspace":"1"},"target":"plugin.field:title"}}
+{"id":null,"ok":true,"result":{"hit":"plugin.field:title","state_after":{"driving":true,"focus":"plugin:todo","inspector_tab":"Add todo","mode":"main","palette_open":false,"pane":"atlas/01M8QGDXNX0JMFRAT7RC03WF9Y","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"hit":"text_field","state_after":{"driving":true,"focus":"plugin:todo","inspector_tab":"Add todo","mode":"main","palette_open":false,"pane":"atlas/01M8QGDXNX0JMFRAT7RC03WF9Y","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"id":"plugin.field:title","input":"text","key":"title","label":"Title","max":null,"min":null,"multiline":false,"options":[],"placeholder":"What needs doing?","required":true,"value":""}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-r3form/01-after-bs.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"text_field","state_after":{"driving":false,"focus":"plugin:todo","inspector_tab":"Add todo","mode":"main","palette_open":false,"pane":"atlas/01M8QGDXNX0JMFRAT7RC03WF9Y","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"id":"plugin.field:title","input":"text","key":"title","label":"Title","max":null,"min":null,"multiline":false,"options":[],"placeholder":"What needs doing?","required":true,"value":""}}
+{"id":null,"ok":true,"result":{"hit":"text_field","state_after":{"driving":false,"focus":"plugin:todo","inspector_tab":"Add todo","mode":"main","palette_open":false,"pane":"atlas/01M8QGDXNX0JMFRAT7RC03WF9Y","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"hit":"plugin.field:title","state_after":{"driving":false,"focus":"plugin:todo","inspector_tab":"Add todo","mode":"main","palette_open":false,"pane":"atlas/01M8QGDXNX0JMFRAT7RC03WF9Y","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"id":"plugin.field:title","input":"text","key":"title","label":"Title","max":null,"min":null,"multiline":false,"options":[],"placeholder":"What needs doing?","required":true,"value":""}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-r3form/02-after-edit.png","w":1480}}

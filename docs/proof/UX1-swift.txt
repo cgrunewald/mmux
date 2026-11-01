@@ -1,0 +1,123 @@
+UX1-swift — Swift rendering fixes for UX pass 1 (docs/ux/UX-1.md [S] items)
+==========================================================================
+
+What was built (app/ only; no core/crate edits)
+1. app/Sources/MmuxUI/CoreAdapter.swift (new): reshapes core's real view-model JSON
+   (crates/mmux-model/src/view.rs, docs/ffi-api.md) into MmuxUI's structs before decode. Wired in
+   ViewModelMerger.apply. Covers:
+   - inspector.content {type: diff|text|page|plugin|loading|error} → InspectorContent
+     (diff: sub-header "● atlas · feat/fanout   2 files +14 −3 [Stage all]", files/hunks/lines,
+     element ids pass through: insp.diff.file:*, insp.diff.hunk:*, insp.diff.stage:*, stage_all_id)   [#10 render side]
+   - sidebar.groups → sessions per workspace; row second line = core `detail` (branch · needs input)  [#12, #14]
+   - sidebar.hosts label → right text ("local", "18 ms", "corp · signed out"), off → dimmed             [#13]
+   - pane header path/right ("nvim · fanout.rs", no right label for editors; forge "bench")            [#8]
+   - status ahead (u32) → "↑2"; status.context drawn on the right; mode_label on the left                [#16]
+     (before this, core's `ahead: 2` (int) would have failed decoding of the whole view model)
+   - palette section → group label, key_chips → right-aligned binding                                   [#17]
+2. InspectorView: tab strip 11.5pt + 1px machine-colour underline [#11]; core element ids for files,
+   hunks and per-hunk "Stage hunk" hit areas.
+3. StatusBarView: draws status.context / mode_label.
+4. scripts/ui-test.sh: state `prefix` is shot right after ⌃S (mock = status pill + hints only);
+   new state `whichkey` keeps the 400 ms which-key popover shot (§13; no mock image).
+   scripts/ux-compare.sh: MONTAGE_ONLY=1 (host-safe: montage existing shots, never launches the app).
+5. Tests: app/Tests/MmuxUITests/CoreAdapterTests.swift (3 tests) against core-vm.json = the
+   fixture view model exactly as crates/mmux-ffi emits it (three-hosts.json); GlyphTests cell-height
+   bound relaxed to >= 18 (12.5pt × 1.45 snapped).
+
+Commands (host: build + window-free unit tests only; all app/GUI runs in the VM)
+  REBUILD_CORE=1 scripts/build-app.sh
+  cd app && swift test --filter 'CoreAdapterTests|ColorTests|GridBufferTests|GlyphTests'
+  scripts/vm-run.sh --gui 'scripts/ui-test.sh' && MONTAGE_ONLY=1 scripts/ux-compare.sh
+
+Test output (host, window-free suites)
+  Test Case '-[MmuxUITests.ColorTests testBuiltinThemesHaveAllTokens]' passed
+  Test Case '-[MmuxUITests.ColorTests testParse]' passed
+  Test Case '-[MmuxUITests.CoreAdapterTests testInspectorDiffContent]' passed
+  Test Case '-[MmuxUITests.CoreAdapterTests testRealCoreViewModelDecodes]' passed
+  Test Case '-[MmuxUITests.CoreAdapterTests testStatusAheadAndPaletteChips]' passed
+  Test Case '-[MmuxUITests.GlyphTests testCacheAndFallback]' passed
+  Test Case '-[MmuxUITests.GlyphTests testMetricsSnapToPixels]' passed
+  Test Case '-[MmuxUITests.GridBufferTests testCursorMoveMarksRows]' passed
+  Test Case '-[MmuxUITests.GridBufferTests testFullThenPartial]' passed
+  Test Case '-[MmuxUITests.GridBufferTests testWideRunsAndResize]' passed
+  => 10 tests, 0 failures
+
+VM capture (09:5x MST, 2026-11-30): scripts/vm-run.sh 'scripts/ui-test.sh' → 13 shots in docs/img/app/
+(0/13 "pass" = differs from the stale approved set; nothing re-approved because no state matches the mock yet),
+then MONTAGE_ONLY=1 scripts/ux-compare.sh → final montages (left app, right mock):
+  docs/ux/compare/{default,palette,picker,resize,prefix,focus,connect,agent,
+                   theme-graphite,theme-dracula,theme-nightfall,theme-paper}.png
+  (whichkey.png shot exists in docs/img/app; no mock → no montage)
+
+Now matching the mock: inspector Changes diff (header, summary, Stage all, file/hunk headers, tinted +/- rows,
+gutter numbers), inspector tabs, sidebar groups/rows/"needs …"/host labels+order+colours, pane headers
+(nvim · fanout.rs, forge "bench"), focus line in machine colour + 62% dimming, status right side
+"● atlas · feat/fanout · ↑2", resize outline, connect sheet OTP boxes + pink Verify + scrim, palette geometry.
+
+Remaining gaps (all core/fixture data or geometry; Swift draws what it gets):
+  C1 panes start 30pt low: core reserves tabs_rect (30pt) with 1 tab; mock panes start at the window top.
+  C2 status_rect spans the full width; mock sidebar is full height and the status bar starts at the sidebar edge.
+  C3 pane padding not in geometry: cols/rows ignore 14pt side / 6pt top padding → last column(s)/row clipped.
+  C4 fixture nvim statusline still "\e[7m NORMAL \e[0m" (white inverse block); mock is dim text (#9).
+  C5 theme-paper: PaneFrame default_fg/default_bg stay the dark theme's → default-colour text invisible on paper.
+  C6 picker: no picker view model in core (⌃S o shows nothing).
+  C7 palette: subtitle is the raw command ("split right") not "on atlas"; no row icons; extra rows vs mock.
+  C8 status hints after ⌃S list every binding; mock: h j k l focus · c tab · \ split · o open · r resize.
+  C9 connect: no `via` line / step details (corp-vpn, valid 10h, corp-ssh); fixture types no digits.
+  C10 agent: name "agent" (mock "claude"), driving text lacks "opening design.html from forge"; ui-test
+      clicks the tab whereas the mock shows the pointer hovering before the click.
+
+== Wave 7 (2026-11-30 ~10:20 AM MST) ==
+Diff G8/N3, plugin X4, terminal Y3 (font family fallback, size, adjust-cell-height, cursor-style, padding, opacity,
+font-thicken), mmux:// pages I4, approve wording for all 8 ctl groups (ApprovalText), Z8 selection intent
+(frame selection or local drag selection → {"intent":"selection","pane","text"}; plain click clears).
+New ui-test states: diff-split diff-cursor plugin-tree plugin-table plugin-form plugin-md plugin-invalid page terminal selection
+Shots: docs/img/app-wave7/*.png (separate dir: concurrent ui-test runs were deleting docs/img/app).
+Commands (host: build + window-free unit tests; GUI shots only in the VM):
+  REBUILD_CORE=1 scripts/build-app.sh
+  cd app && swift test --filter 'Wave7Tests|CoreAdapterTests|ColorTests|GridBufferTests|GlyphTests'   → 20 tests, 0 failures
+  scripts/vm-run.sh "MMUX_SHOT_DIR=$PWD/docs/img/app-wave7 ONLY='diff-split diff-cursor plugin-tree plugin-table plugin-form plugin-md plugin-invalid page terminal selection' scripts/ui-test.sh"
+  Test Case '-[MmuxUITests.ColorTests testBuiltinThemesHaveAllTokens]' passed
+  Test Case '-[MmuxUITests.ColorTests testParse]' passed
+  Test Case '-[MmuxUITests.CoreAdapterTests testInspectorDiffContent]' passed
+  Test Case '-[MmuxUITests.CoreAdapterTests testRealCoreViewModelDecodes]' passed
+  Test Case '-[MmuxUITests.CoreAdapterTests testStatusAheadAndPaletteChips]' passed
+  Test Case '-[MmuxUITests.GlyphTests testCacheAndFallback]' passed
+  Test Case '-[MmuxUITests.GlyphTests testMetricsSnapToPixels]' passed
+  Test Case '-[MmuxUITests.GridBufferTests testCursorMoveMarksRows]' passed
+  Test Case '-[MmuxUITests.GridBufferTests testFullThenPartial]' passed
+  Test Case '-[MmuxUITests.GridBufferTests testWideRunsAndResize]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testApproveParsesForEveryCtlGroup]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testDragSpansAndRootSendsSelectionIntent]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testPluginActionIntent]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testPluginFormEditsCheckboxSelectAndSubmitsValues]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testPluginTreeListTableMarkdownInvalid]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testSelectionTextAndIntent]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testSplitLayoutAlignsOldAndNewAndMarksCursorFile]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testStagedDiffOffersUnstage]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testTerminalSettingsDecodeAndApply]' passed
+  Test Case '-[MmuxUITests.Wave7Tests testUnifiedDiffCarriesActionIdsAndOldNumbers]' passed
+
+== Round 3 (final Swift UX round) ==
+Built
+- agent state hovers insp.tab:doc (ctl move), Changes diff stays (matches mock)
+- connect: ctl type "482" -> core keys request -> Swift OTP field; RootView sends text_field_focus
+  ("sheet.connect.otp" / plugin.field:<key> / null) on every field-focus change
+- core-owned selection: PaneFrame.selection {start,end} + mouse_reporting decoded (FFI wrapper + PaneFrameModel);
+  local drag selection + selection echo removed; raw mouse to core; I-beam vs arrow cursor rect by mouse_reporting
+- BUG FIX: an old PaneView's deinit unsubscribed the replacement view's frame sink (same pane key), so live
+  partial frames stopped reaching panes after view replacement; per-pane owner token (testReplacedPaneViewKeepsNewViewsFrameSink)
+- header.diagnostics badge (err/warn, info/hint fallback); "nvim · file ●" modified dot
+- palette subtitles: fuzzy highlight (contiguous first, else subsequence)
+- terminal line-height 1.45 -> 1.5 (mock .scr 12.5px/1.5); rows now line up with the mock
+- live diffs: same CoreAdapter path for fixture and live (no fixture-only branch)
+Commands
+  swift test --filter 'Wave7Tests|CoreAdapterTests|ColorTests|GridBufferTests|GlyphTests'  -> 23 passed (host, window-free)
+  REBUILD_CORE=1 scripts/build-app.sh                       -> ok
+  scripts/vm-run.sh 'bash scripts/ui-test.sh' (fresh copy)  -> 23 shot
+  MONTAGE_ONLY=1 scripts/ux-compare.sh (host)               -> docs/ux/compare/*.png
+  scripts/vm-run.sh 'APPROVE=1 ONLY="…18 states…" …'        -> 18/18 approved
+Approved: default palette picker resize prefix focus connect agent theme-{graphite,dracula,nightfall,paper}
+          whichkey diff-split diff-cursor page terminal selection
+Not approved: plugin-tree plugin-table plugin-form plugin-md plugin-invalid (tab strip still says "Changes"
+          because the @vm overlay injects plugin content without a plugin tab; needs a fixture plugin tab from core)

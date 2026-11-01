@@ -1,0 +1,95 @@
+R7 — command + script connectors   run 2026-11-30 8:25 AM MST
+=====================================================================
+Spec: design.html §7: stream/exec/upload templates, before steps (interactive), reauth_on, session_ttl,
+shared prepare; script protocol fd 3 (host JSON) / fd 4 (JSON lines out) / fd 5 (answers), exit 0/75/77.
+Code: crates/mmux-core/src/connector/{command.rs,script.rs,prepare.rs,classify.rs,ui.rs}
+Fixtures: crates/mmux-core/tests/fixtures/fake-connector, crates/mmux-cli/tests/fixtures/corp-mfa
+
+Built
+  - CommandConnector: before steps in order (non-interactive: sh -c, output to ui.log; interactive:
+    PromptUi::run_interactive — CLI runs it on the controlling TTY; the app hook can run it in a temporary
+    pane); first failing step stops with its exit + stderr. upload template gets a 0600 temp file as {src}
+    (dst without "~/", scp-style). Prepare shared per connector name, cached for session_ttl.
+  - ScriptConnector: `<path> stream|exec|prepare` (exec also gets `-- argv` + $MMUX_CMD), host table JSON
+    on fd 3 (then EOF), fd 4 JSON lines → step/prompt/open_url/notify, answers on fd 5
+    ({"id","value"} or {"id","cancelled":true}). Env MMUX_HOST/MMUX_TARGET/MMUX_REMOTE_MMUXD. The fd 4/5
+    loop lives as long as the stream (prompts can arrive during the handshake). Exit 75 Retry, 77 Reauth,
+    other Fatal; a drop of an established stream is Retry; reauth_on rules also apply.
+
+Commands
+  cargo test -p mmux-core -p mmux-cli          # unit + in-process (fake daemon / pty) tests
+  scripts/e2e-run.sh        # = e2e-up.sh; dist.sh --target aarch64-unknown-linux-musl; cargo test -p mmux-cli --test e2e -- --ignored --test-threads=1
+  (run here with --no-dist after a separate scripts/dist.sh --target aarch64-unknown-linux-musl)
+
+Results
+  test connector::command::tests::before_failure_stops ... ok
+  test connector::command::tests::exec_upload_stream_via_local_wrapper ... ok
+  test cancelled_prompt_is_fatal ... ok
+  test stream_after_prompt ... ok
+  test prepare_reports_steps_urls_notes ... ok
+  test exec_gets_host_json_prompt_answer_and_cmd ... ok
+  test exit_codes_classify ... ok
+
+e2e (docker, prod-box reachable only via e2e/bin/corp-ssh: VPN + OTP + bastion)
+  test e2e_3_prod_box_script_connector_otp ... corp-vpn: disconnected
+  [
+      "step Checking VPN Running",
+      "step Checking VPN Ok",
+      "notify corp VPN connected",
+      "step Probe host Running",
+      "prompt otp secret=true Okta verification code",
+      "step Probe host: Linux aarch64 · mmuxd missing Ok",
+      "log install: mmuxd not installed",
+      "step Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB) Running",
+      "prompt otp secret=true Okta verification code",
+      "prompt otp secret=true Okta verification code",
+      "prompt otp secret=true Okta verification code",
+      "prompt otp secret=true Okta verification code",
+      "step Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB) Ok",
+      "notify installed mmuxd 0.1.0 (aarch64-unknown-linux-musl)",
+      "step Service: None Ok",
+      "notify no user service manager; the bridge starts mmuxd on demand",
+      "log stream: script /Users/me/src/mmux/crates/mmux-cli/tests/fixtures/corp-mfa stream (prod-box)",
+      "prompt otp secret=true Okta verification code",
+      "step Opening corp-ssh stream Ok",
+      "log welcome: mmuxd 0.1.0 linux/aarch64 host_id=01M8PGZ5H4FA8NAK9PGQHXTBBN",
+  ]
+  ok
+  test e2e_4_command_connector_token_expired_reauth ... corp-vpn: disconnected
+  Stats { connects: 2, reauths: 1, retries: 0, last_failure: Some("handshake: connection closed: EOF: corp-ssh: token expired; re-authenticate (run corp-vpn up and enter a new OTP)"), last_class: Some("Reauth") }
+  [
+      "step corp VPN Running",
+      "log corp-vpn: connected",
+      "step corp VPN Ok",
+      "step corp re-login (clears expired token) Running",
+      "step corp re-login (clears expired token) Ok",
+      "step Probe host Running",
+      "step Probe host: Linux aarch64 · mmuxd 0.1.0 Ok",
+      "log stream: [connectors.corp] prod-box",
+      "log welcome: mmuxd 0.1.0 linux/aarch64 host_id=01M8PGZ5H4FA8NAK9PGQHXTBBN",
+      "log prod-box-cmd: connection lost: drop: EOF",
+      "log prepare for [connectors.corp] shared/cached",
+      "log stream: [connectors.corp] prod-box",
+      "log prod-box-cmd: handshake: connection closed: EOF: corp-ssh: token expired; re-authenticate (run corp-vpn up and enter a new OTP) → Reauth",
+      "step prod-box-cmd: re-authenticating Running",
+      "step corp VPN Running",
+      "step corp VPN Ok",
+      "step corp re-login (clears expired token) Running",
+      "step corp re-login (clears expired token) Ok",
+      "log stream: [connectors.corp] prod-box",
+      "log welcome: mmuxd 0.1.0 linux/aarch64 host_id=01M8PGZ5H4FA8NAK9PGQHXTBBN",
+      "step prod-box-cmd: reconnected Ok",
+  ]
+  corp-vpn: disconnected
+  ok
+  e2e_3 also drives `mmux ls prod-box` on a pty: the OTP prompt appears on the terminal, is answered,
+  is not echoed, and the command exits 0.
+
+Notes
+  - Connector::exec has no UI parameter (spec trait), so ScriptConnector::exec uses the UI from the last
+    prepare/open_stream (ScriptConnector::exec_ui takes one explicitly).
+  - The fake corp-ssh asks for an OTP per process, so bootstrap via the script prompts once per exec
+    (4 execs + stream above); real scripts would cache a token.
+
+REVIEW-1 fixes — run 2026-11-30 9:32 AM MST (unit: cargo test -p mmux-core -p mmux-cli = 73 passed; e2e: scripts/e2e-run.sh = 6/6 passed)
+  - classify_script: incompatible/upgrade failures are Fatal (was Retry → reconnect storm); command/ssh likewise.

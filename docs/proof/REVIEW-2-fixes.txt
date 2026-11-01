@@ -1,0 +1,90 @@
+REVIEW-2 fixes: daemon / plugin-host / git. Run 2026-11-30, about 9:40 AM MST.
+Finding -> fix -> regression test(s). Every test passes after the fix. The "fails before" column says how that was shown.
+
+F1 (High) a stuck plugin wedged the event fan-out
+  fix:  mmux-plugin-host host.rs. One writer task per plugin is the only thing that writes its stdin, in order.
+        Events, requests and responses all go through it. At most HostConfig.event_queue (256) events wait in a
+        plugin's queue; past that the event is dropped for that plugin only, the plugin is marked lagging, and a
+        plugin.notify is sent. Each write has a time limit (write_timeout, 5 s); a plugin that stops reading is
+        killed ("wedged") and the crash rules apply. dispatch_event never waits on a running plugin.
+        mmuxd wire.rs: on_event (cwd -> worktree, git refresh) now has its own bus receiver, separate from the
+        plugin fan-out.
+  tests: mmux-plugin-host tests/review2.rs::wedged_plugin_never_blocks_event_fanout
+           (301 events; the slowest dispatch must stay under 250 ms; the spy plugin gets 301/301; the wedged
+           plugin drops events and is lagging, then is killed)
+         mmuxd tests/review2.rs::wedged_plugin_does_not_block_daemon_reactions (python plugin, 300 x 4 KiB events)
+  fails before: matches DEMO-E. The old send() had no time limit, so dispatch hung.
+F2 (High) events reached plugins without a permission check
+  fix:  policy.rs event_access(), deny by default.
+        pane.*, session.*, nvim.*: need pane.read. git.*, worktree.*, repo.*: need git.read.
+        resource.*, plugin.*, snapshot.*, host.* and unknown topics: never delivered to plugins.
+  tests: policy::tests::event_perms, review2.rs::events_are_gated_by_permission_default_deny,
+         mmuxd review2.rs::plugin_events_are_permission_gated_end_to_end (a plugin with permissions=[] gets 0 events,
+         including resource.changed for an opened file).
+         host.rs::lazy_activation_on_matching_event was updated: session.changed now needs pane.read.
+F3 session.create{worktree} without a cwd -> now starts in the worktree path
+  test: mmuxd review2.rs::session_create_with_worktree_starts_in_worktree
+F4 worktree removed -> its sessions are marked Dead, their panes are stopped, and session.changed is sent.
+   This covers worktree.remove and an outside removal (worktree.changed with worktree = None).
+   pane.spawn into a Dead session is refused. A restart keeps the session Dead and starts nothing in it.
+  test: mmuxd review2.rs::worktree_remove_marks_sessions_dead_and_restore_keeps_them_dead
+F5 hunk ids depended on the context size -> git.stage/unstage{hunks} now also searches the diff at other context
+   sizes [3,0,1,2,4..8,10,12,20], taking the first that has every requested id. Context 0 uses git apply --unidiff-zero.
+  test: mmux-git tests/writes.rs::stage_hunk_from_non_default_context_diff (context 0, 1, 5).
+        Fails before: verified by swapping the old service.rs back in.
+F6 pane.write / pane.read permissions
+  fix:  pane.write (input) and pane.rerun need pane.write. pane.attach and pane.detach need pane.read.
+        A plugin's pane.attach streams the pane's output as pane.output{pane, seq, bytes} events through the
+        plugin's bounded queue; the current screen is sent first as snapshot:true. Daemon: plugin_attach / plugin_detach.
+  tests: policy::tests::pane_permissions_cover_their_methods, review2.rs::pane_write_and_read_permissions_reach_their_methods,
+         mmuxd review2.rs::plugin_pane_write_and_attach_stream (python plugin types into cat and reads the echo back)
+F8 restore re-ran one-shot commands -> a {argv} rule now applies only when the line is resumable
+   (config::argv_resumable). It must be one plain call of the program: no ; & | < > ` $ ( ), no env prefix,
+   nothing redacted. For ssh there must be no remote command and none of -O/-W/-f/-s.
+  tests: config::tests::actions (8 new ssh cases),
+         mmuxd review2.rs::restore_never_reruns_one_shots_redacts_secrets_and_keeps_login_shells
+         (real /usr/bin/ssh with a private config whose ProxyCommand logs each run; no network).
+         Fails before: verified, the screen shows "resuming:" and the remote command ran twice.
+F9 secrets in journal/state -> journal_pane writes last_command and title through config::redact_command.
+   Redacted: env assignment values, --password/--token/... values, mysql -pX, URL credentials, Bearer tokens,
+   ghp_/github_pat_/glpat-/sk-/xox?-/AKIA tokens, JWTs.
+   After a restore, pane.rerun refuses a redacted line with InvalidParams.
+  tests: config::tests::redaction; the same restore test checks journal.log and state.snap contain no
+         ghp_/hunter2, and that the banner shows "GITHUB_TOKEN=‹redacted›".
+F10 restored default shells were not login shells -> respawn passes argv=None when the saved argv is the default
+    shell, so spawn_pane adds the -zsh arg0 again.
+  test: the same restore test ($0 is "-zsh" before and after). Fails before: verified, it showed "AFTER0=/bin/zs…".
+F12 (extra) a plugin could set any pane.decorate source -> the host now always sets it to the plugin's name.
+  test: host.rs::notify_view_update_and_decorate
+Missing items:
+  F14 daemon.toml [git] watch_budget, poll_interval_ms, [git.worktree_roots] (~ is expanded, keys are canonicalized)
+      -> mmux_git::Config.
+      tests: config::tests::git_section, mmuxd review2.rs::git_settings_from_daemon_toml
+  pr resource kind: gh pr view [N] --json ... runs in the worktree; the result is inline application/json.
+      uri forms: <wt>, <wt>#N, <wt>?number=N.
+      If gh is missing: NotFound "pr resources need the GitHub CLI ...".
+      mmux_git::Config.gh_program can override the gh binary.
+      test: mmux-git tests/resource.rs::open_pr_via_gh_or_clear_error
+  F18 Client model: new client.list extension method -> {clients:[Client{id,name,attached_panes,active_pane,focused_at}]}
+      test: mmuxd review2.rs::client_list_reports_attached_clients
+  exit_empty (F19): mmuxd review2.rs::exit_empty_exits_only_when_enabled_and_empty
+      (real binary in temp dirs; checked with the setting on and off)
+
+Commands and results:
+  cargo test -p mmux-git -p mmux-plugin-host -p mmuxd --no-fail-fast
+    mmux-git        lib 5, diff 10, resource 11, status 10, watcher 9, worktree 7, writes 8      = 60 passed
+    mmux-plugin-host lib 15, examples 3, host 17, review2 3                                      = 38 passed
+    mmuxd           lib 16, bridge 4 (+1 ignored), handoff 2, nvim 2, pty 7, restore 5, review 5,
+                    review2 9, server 16, shell 3, wire 6                                       = 75 passed, 1 ignored
+  cargo build --workspace --tests: no errors.
+
+Wave 9 (H2 brief item 6) — plugin policy, run 2026-11-30 10:44 AM MST
+  crates/mmux-plugin-host/src/policy.rs
+  - events nvim.buffer / nvim.cursor / nvim.diagnostics → need pane.read, listed explicitly in event_access
+    (they carry buffer paths, cursor positions and diagnostics text: screen content). No other permission
+    alone delivers them.
+  - method git.discard → git.write (was not in the table, so it fell through to Denied).
+  test: policy::tests::nvim_events_need_pane_read_and_discard_needs_git_write (each topic is a real
+        mmux_proto TOPICS entry; allowed with only pane.read; refused for each of the other 6 permissions;
+        git.discard = Needs(GitWrite)).
+  cargo test -p mmux-plugin-host → lib 16, examples 3, host 17, review2 3 = 39 passed.

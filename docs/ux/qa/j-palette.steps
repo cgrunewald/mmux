@@ -1,0 +1,82 @@
+# palette search → run split right/down, zoom, balance, close; invalid queries
+@intent {"intent":"connect_cancel"}
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+SHOT 01-open
+{"cmd":"type","args":{"text":"split right"}}
+SHOT 02-split-right-query
+STATE palette
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SLEEP 0.5
+SHOT 03-after-split-right
+STATE panes
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"split down"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SLEEP 0.5
+SHOT 04-after-split-down
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"zoom"}}
+SHOT 05-zoom-query
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 06-zoomed
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"zoom"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 07-unzoomed
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"balance"}}
+SHOT 08-balance-query
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 09-balanced
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"close"}}
+SHOT 10-close-query
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 11-closed
+STATE panes
+# invalid query, enter on empty results
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"zzqqxxj"}}
+SHOT 12-no-results
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 13-enter-no-results
+STATE palette
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# arrow navigation past ends, backspace
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"keys","args":{"keys":"<Up><Up><Up>"}}
+STATE palette
+{"cmd":"keys","args":{"keys":"<Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down>"}}
+SHOT 14-down-past-end
+STATE palette
+{"cmd":"type","args":{"text":"spl"}}
+{"cmd":"keys","args":{"keys":"<BS><BS><BS><BS><BS>"}}
+SHOT 15-backspace-empty
+STATE palette
+# type a key sequence in the palette (spec: shows what it does)
+{"cmd":"keys","args":{"keys":"<C-s>h"}}
+SHOT 16-prefix-in-palette
+STATE palette
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+STATE
+# palette open twice, cmd+k toggles?
+{"cmd":"keys","args":{"keys":"<D-k><D-k>"}}
+SHOT 17-cmdk-twice
+STATE palette
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# palette panes: focus a pane by name
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"bench"}}
+SHOT 18-pane-search
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 19-focused-bench
+STATE focused_pane
+# click a palette row
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"click","args":{"el":"palette.item:2"}}
+SHOT 20-click-row
+# click outside palette
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"click","args":{"x":300,"y":700}}
+SHOT 21-click-outside
+STATE palette

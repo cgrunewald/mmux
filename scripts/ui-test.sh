@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Z7 UI tests: ctl-driven golden images of mmux.app (no XCUITest).
+# For each mock state (docs/mocks.html #state=…) and each theme: launch the real app offscreen against
+# crates/mmux-ffi/fixtures/three-hosts.json, drive it over ctl (--drive, JSON lines), `shot` to
+# docs/img/app/<name>.png, and compare with app/Tests/approved/<name>.png.
+#   scripts/ui-test.sh            # run + compare (missing approvals are reported, not created)
+#   APPROVE=1 scripts/ui-test.sh  # copy the new shots into app/Tests/approved (after looking at them!)
+#   ONLY="palette agent" scripts/ui-test.sh
+set -uo pipefail
+[[ "${MMUX_IN_VM:-0}" == 1 ]] || { echo "refusing: GUI tests run only in the macOS VM: scripts/vm-run.sh --gui '$0'" >&2; exit 2; }
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+APPBIN="${APPBIN:-$ROOT/app/build/mmux.app/Contents/MacOS/mmux}"
+FIX="${MMUX_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/three-hosts.json}"
+OUT="${MMUX_SHOT_DIR:-$ROOT/docs/img/app}"
+APPROVED="$ROOT/app/Tests/approved"
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$OUT" "$APPROVED"
+[[ -x "$APPBIN" ]] || "$ROOT/scripts/build-app.sh"
+
+j() { printf '{"cmd":"%s","args":%s}\n' "$1" "$2"; }
+# The fixture starts with prod-box's connect sheet open; close it with the intent the Cancel button sends.
+CANCEL_SHEET='@intent {"intent":"connect_cancel"}'
+
+steps_for() {
+  case "$1" in
+    default|theme-*) echo "$CANCEL_SHEET" ;;
+    palette) echo "$CANCEL_SHEET"; j keys '{"keys":"<D-k>"}'; j type '{"text":"spl"}' ;;
+    picker)  echo "$CANCEL_SHEET"; j keys '{"keys":"<C-s>o"}'; j type '{"text":"design"}' ;;
+    resize)  echo "$CANCEL_SHEET"; j keys '{"keys":"<C-s>r"}' ;;
+    # mock state=prefix is the instant after ⌃S (status bar pill + hints); which-key pops at 400 ms (§13)
+    prefix)  echo "$CANCEL_SHEET"; echo "FAST $(j keys '{"keys":"<C-s>"}')" ;;
+    whichkey) echo "$CANCEL_SHEET"; j keys '{"keys":"<C-s>"}'; echo "SLEEP 0.9" ;;
+    focus)   echo "$CANCEL_SHEET"; j keys '{"keys":"<C-s>i"}' ;;
+    connect) j type '{"text":"482"}' ;;   # mock: 3 of 6 OTP digits typed
+    # mock: the pointer hovers the design.html tab (Changes diff still showing), it has not clicked yet
+    agent)   echo "$CANCEL_SHEET"; j move '{"el":"insp.tab:doc"}' ;;
+    # wave 7 (G8/N3/Y3/Z8/I4): `@vm` overlays (core-shaped JSON, see app Driver) where core has no source yet;
+    # X4 plugin tabs and A6 pane states come from fixture switches (ctl `fixture`, fixtures/three-hosts.json).
+    diff-split)   echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"inspector layout split"}'; echo '@intent {"intent":"command","text":"inspector select next"}' ;;
+    diff-cursor)  echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"inspector select next"}'; echo '@intent {"intent":"command","text":"inspector select next"}' ;;
+    plugin-tree)  echo "$CANCEL_SHEET"; j fixture '{"switch":"plugin-tree"}' ;;
+    plugin-table) echo "$CANCEL_SHEET"; j fixture '{"switch":"plugin-table"}' ;;
+    plugin-form)  echo "$CANCEL_SHEET"; j fixture '{"switch":"plugin-form"}'; echo "SLEEP 0.6"; j click '{"el":"plugin.field:title"}'; j keys '{"keys":"Buy oat milk"}'; echo '@intent {"intent":"user_input"}' ;;
+    plugin-md)    echo "$CANCEL_SHEET"; j fixture '{"switch":"plugin-md"}' ;;
+    plugin-invalid) echo "$CANCEL_SHEET"; j fixture '{"switch":"plugin-invalid"}' ;;
+    # human-input paths (user_input = the person took over) so the golden shows the state, not the agent overlay
+    page)         echo "$CANCEL_SHEET"; j click '{"el":"insp.tab:doc"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 2" ;;
+    # Y3 via core (ffi-api §7.1 #8): Ghostty config text → term_rect padding, font, cursor, opacity. The config is
+    # global; the shot shows only the focused atlas shell (zoomed), which re-wraps — V-r3 N9: the nvim fixture
+    # screen can't redraw at a new width, so it must not be in this golden
+    terminal)     echo "$CANCEL_SHEET"; echo '@intent {"intent":"ghostty_config","path":"g","text":"font-family = Menlo\nfont-size = 13.5\ncursor-style = bar\nwindow-padding-x = 20\nwindow-padding-y = 10\nbackground-opacity = 0.92\nfont-thicken = true\nadjust-cell-height = 5%\n"}'; j keys '{"keys":"<C-s>z"}'; echo "SLEEP 0.6" ;;
+    selection)    echo "$CANCEL_SHEET"; j drag '{"x":262,"y":188,"to_x":520,"to_y":206}'; echo '@intent {"intent":"user_input"}' ;;
+    # A6 (§7 reconnect): pane liveness overlays computed by core from host + pane state
+    pane-stale)   echo "$CANCEL_SHEET"; j fixture '{"switch":"pane-stale"}' ;;
+    pane-dead)    echo "$CANCEL_SHEET"; j fixture '{"switch":"pane-dead"}' ;;
+    pane-exited)  echo "$CANCEL_SHEET"; j fixture '{"switch":"pane-exited"}' ;;
+    reconnecting) echo "$CANCEL_SHEET"; j fixture '{"switch":"reconnecting"}' ;;
+    # theme coverage (§12 all four themes): <theme>-<state> = that state under paper / dracula
+    paper-*|dracula-*|nightfall-*) steps_for "${1#*-}" ;;
+  esac
+}
+
+run_one() {
+  local name="$1" cfg="$WORK/cfg-$1"; mkdir -p "$cfg"
+  case "$name" in
+    theme-*) printf '[theme]\nname = "%s"\n' "${name#theme-}" > "$cfg/config.toml" ;;
+    paper-*|dracula-*|nightfall-*) printf '[theme]\nname = "%s"\n' "${name%%-*}" > "$cfg/config.toml" ;;
+  esac
+  local png="$OUT/$name.png"; rm -f "$png"
+  {
+    sleep 1.5
+    steps_for "$name" | while IFS= read -r l; do
+      if [[ "$l" == SLEEP* ]]; then sleep "${l#SLEEP }"
+      elif [[ "$l" == @vm\ * ]]; then echo "$l"; sleep 0.3
+      elif [[ "$l" == FAST\ * ]]; then echo "${l#FAST }"; sleep 0.1
+      else echo "$l"; sleep 0.4; fi
+    done
+    j shot "{\"out\":\"$png\",\"scale\":2}"
+    sleep 1.5
+    echo quit
+  } | MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$FIX" --drive --config "$cfg" --data "$WORK/data-$name" \
+      > "$WORK/$name.log" 2>&1
+  if [[ ! -f "$png" ]]; then echo "FAIL $name: no shot"; sed 's/^/    /' "$WORK/$name.log" | tail -5; return 1; fi
+  if grep -q '"ok":false' "$WORK/$name.log"; then echo "WARN $name: a ctl step failed:"; grep '"ok":false' "$WORK/$name.log" | sed 's/^/    /'; fi
+  if [[ "${APPROVE:-0}" == 1 ]]; then cp "$png" "$APPROVED/$name.png"; echo "APPROVED $name"; return 0; fi
+  if [[ ! -f "$APPROVED/$name.png" ]]; then echo "NEW  $name (no approved image; review $png, then APPROVE=1)"; return 1; fi
+  local r; r="$("$APPBIN" --compare "$png" "$APPROVED/$name.png")"; local rc=$?
+  echo "$([[ $rc == 0 ]] && echo PASS || echo FAIL) $name: $r"
+  return $rc
+}
+
+ALL="default palette picker resize prefix whichkey focus connect agent theme-graphite theme-dracula theme-nightfall theme-paper"
+WAVE7="diff-split diff-cursor plugin-tree plugin-table plugin-form plugin-md plugin-invalid page terminal selection"
+A6="pane-stale pane-dead pane-exited reconnecting"
+THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
+[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED"
+fail=0; n=0
+for s in ${ONLY:-$ALL}; do n=$((n+1)); run_one "$s" || fail=$((fail+1)); done
+echo "ui-test: $((n-fail))/$n passed"
+exit $(( fail > 0 ))

@@ -1,0 +1,141 @@
+mmux e2e harness proof
+generated: 2026-11-30 7:49 AM MST  host: Darwin arm64, Docker 29.3.0 (linux/arm64), Docker Compose version v5.1.0
+
+== cold start (containers + networks removed first) ==
+$ scripts/e2e-down.sh
+ Container mmux-e2e-prod-box Stopping 
+ Container mmux-e2e-atlas Stopping 
+ Container mmux-e2e-forge Stopping 
+ Container mmux-e2e-bastion Stopping 
+ Container mmux-e2e-prod-box Stopped 
+ Container mmux-e2e-prod-box Removing 
+ Container mmux-e2e-prod-box Removed 
+ Container mmux-e2e-atlas Stopped 
+ Container mmux-e2e-atlas Removing 
+ Container mmux-e2e-atlas Removed 
+ Container mmux-e2e-bastion Stopped 
+ Container mmux-e2e-bastion Removing 
+ Container mmux-e2e-bastion Removed 
+ Container mmux-e2e-forge Stopped 
+ Container mmux-e2e-forge Removing 
+ Container mmux-e2e-forge Removed 
+ Network mmux-e2e_corp Removing 
+ Network mmux-e2e_public Removing 
+ Network mmux-e2e_corp Removed 
+ Network mmux-e2e_public Removed 
+[exit 0]
+
+$ scripts/e2e-up.sh
+image   mmux-e2e-machine:latest built in 255ms (41MB compressed)
+compose up+healthy in 5801ms
+ready in 6816ms total
+atlas     running/healthy    127.0.0.1:2201   ok bash Linux aarch64
+forge     running/healthy    127.0.0.1:2202   ok zsh Linux aarch64
+bastion   running/healthy    127.0.0.1:2203   ok bash Linux aarch64
+prod-box  running/healthy    via bastion      ok bash Linux aarch64
+corp: vpn=down token=valid otp-file=/Users/me/src/mmux/e2e/.state/otp
+[exit 0]
+
+== idempotent re-run (image cache hit, containers kept: StartedAt unchanged) ==
+atlas StartedAt before: 2026-11-30T14:49:37.024026834Z
+$ scripts/e2e-up.sh
+image   mmux-e2e-machine:latest built in 208ms (41MB compressed)
+compose up+healthy in 614ms
+ready in 1566ms total
+atlas     running/healthy    127.0.0.1:2201   ok bash Linux aarch64
+forge     running/healthy    127.0.0.1:2202   ok zsh Linux aarch64
+bastion   running/healthy    127.0.0.1:2203   ok bash Linux aarch64
+prod-box  running/healthy    via bastion      ok bash Linux aarch64
+corp: vpn=down token=valid otp-file=/Users/me/src/mmux/e2e/.state/otp
+[exit 0]
+
+atlas StartedAt after:  2026-11-30T14:49:37.024026834Z
+
+== image ==
+$ docker images mmux-e2e-machine
+IMAGE                     ID             DISK USAGE   CONTENT SIZE   EXTRA
+mmux-e2e-machine:latest   53fa469ddde0        185MB         41.4MB   U    
+[exit 0]
+
+== smoke ==
+$ e2e/smoke.sh
+## 1. plain ssh (atlas, forge)
+  PASS  ssh atlas -> atlas bash dev
+  PASS  ssh forge -> forge zsh dev
+  PASS  tools present: bash zsh fish git nvim tmux python3 ps
+  PASS  fixture repo: 2 worktrees, 3 commits, dirty+untracked
+  PASS  upload via 'cat > file' + sha256 matches
+## 2. prod-box is only reachable through the corp path
+  PASS  direct ssh prod-box without jump fails (rc=255, "ssh: Could not resolve hostname prod-box: nodename nor servname provided, or not known")
+  PASS  atlas cannot reach prod-box (rc=1)
+  PASS  corp-ssh without VPN (rc=255, "corp-ssh: connect to bastion: Network is unreachable (VPN is not connected; run corp-vpn up)")
+  PASS  corp-vpn status after up (rc=0)
+  PASS  corp-ssh VPN up, no OTP, no tty (rc=255, "corp-ssh: OTP required: set CORP_OTP or run on a terminal")
+  PASS  corp-ssh VPN up, wrong OTP (rc=255, "corp-ssh: invalid OTP")
+  PASS  corp-ssh VPN up + right OTP -> prod-box dev
+  PASS  design §7 form: corp-ssh --bastion bastion.corp prod-box-17.internal -- hostname -> prod-box
+  PASS  corp-ssh stdin stream (3 bytes round-trip)
+  PASS  OTP prompted on /dev/tty (script pty) -> prod-box
+  PASS  corp-scp upload to prod-box
+## 3. reauth: token expired
+  PASS  corp-ssh with token-expired (rc=255, "corp-ssh: token expired; re-authenticate (run corp-vpn up and enter a new OTP)")
+  PASS  corp-scp with token-expired (rc=255, "corp-scp: token expired; re-authenticate (run corp-vpn up and enter a new OTP)")
+  PASS  corp-ssh after re-auth (rc=0)
+## 4. netcut (default mode: drop)
+  PASS  ssh atlas while cut (rc=255, "Connection timed out during banner exchange")
+  PASS  live session dropped by keepalive (rc=255, +32ms after probe)
+  PASS  forge unaffected while atlas cut (rc=0)
+  PASS  ssh atlas after up (rc=0)
+  PASS  corp-ssh prod-box while disconnected (rc=255, "stdio forwarding failed")
+  PASS  corp-ssh prod-box after reconnect (rc=0)
+  PASS  ssh forge while paused (rc=255, "Connection timed out during banner exchange")
+  PASS  ssh forge after unpause (rc=0)
+
+smoke: 27 passed, 0 failed
+[exit 0]
+
+== netcut by hand ==
+$ scripts/e2e-netcut.sh atlas down
+atlas network DOWN (drop)
+[exit 0]
+
+$ scripts/e2e-status.sh
+atlas     running/healthy    127.0.0.1:2201   FAIL rc=255 Connection timed out during banner exchange [netcut: drop]
+forge     running/healthy    127.0.0.1:2202   ok zsh Linux aarch64
+bastion   running/healthy    127.0.0.1:2203   ok bash Linux aarch64
+prod-box  running/healthy    via bastion      ok bash Linux aarch64
+corp: vpn=down token=valid otp-file=/Users/me/src/mmux/e2e/.state/otp
+[exit 1]
+
+$ scripts/e2e-netcut.sh atlas up
+atlas network UP (was drop)
+[exit 0]
+
+== corp path by hand ==
+$ e2e/bin/corp-vpn up
+corp-vpn: connected
+[exit 0]
+
+$ env CORP_OTP=482913 e2e/bin/corp-ssh -- hostname; cd ~/src/mmux-fixture && git worktree list
+prod-box
+/home/dev/src/mmux-fixture          6b17eb3 [main]
+/home/dev/src/mmux-fixture-feature  56e21cb [feature]
+[exit 0]
+
+$ e2e/bin/corp-vpn down
+corp-vpn: disconnected
+[exit 0]
+
+== build-linux (workspace has no crates yet) ==
+$ scripts/build-linux.sh
+build-linux: nothing to build (no binary crates in the workspace yet; mmuxd not created)
+[exit 0]
+
+== build-linux against a scratch workspace with a dummy mmuxd crate, then upload+run on forge ==
+$ (scratch ws) scripts/build-linux.sh && cat target/aarch64-unknown-linux-musl/release/mmuxd | ssh -F e2e/.state/ssh_config forge 'cat > ~/.local/bin/mmuxd && chmod +x ~/.local/bin/mmuxd && ~/.local/bin/mmuxd'
+build-linux: mmuxd -> aarch64-unknown-linux-musl
+    Finished `release` profile [optimized] target(s) in 0.19s
+build-linux: built with zig 0.16.0 (zig@0.16.0)
+352K  target/aarch64-unknown-linux-musl/release/mmuxd
+release/mmuxd: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, stripped
+mmuxd-dummy linux aarch64

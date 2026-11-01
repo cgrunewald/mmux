@@ -1,0 +1,37 @@
+[package]
+name = "mmux-plugin-host"
+description = "mmux plugin host: manifest/registry, process host (JSON-RPC over stdio), permission-gated API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mmux-proto = { path = "../mmux-proto" }
+mmux-plugin-sdk = { path = "../mmux-plugin-sdk", features = ["tokio"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+libc = { workspace = true }
+rmpv = { workspace = true }
+# WASM plugins (task H4), behind the `wasm` feature.
+wasmtime = { version = "48", default-features = false, optional = true, features = ["runtime", "cranelift", "component-model", "std"] }
+wasmtime-wasi = { version = "48", default-features = false, optional = true, features = ["p2"] }
+mmux-plugin-wit = { path = "../mmux-plugin-wit", optional = true }
+
+[features]
+default = []
+# wasmtime component-model host for sandboxed plugins (`runtime = "wasm"`).
+wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:mmux-plugin-wit"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[[bin]]
+name = "mmux-plugin-fixture"
+path = "src/bin/fixture.rs"
+test = false
+doc = false

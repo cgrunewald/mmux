@@ -1,0 +1,6 @@
+{"agent":"claude","args":{"el":"plugin.field:title"},"cmd":"click","pid":31857,"ts_ms":1796085317479}
+{"agent":"claude","args":{"text":"abcd"},"cmd":"type","pid":31857,"ts_ms":1796085317891}
+{"agent":"claude","args":{"keys":"<BS><BS>"},"cmd":"keys","pid":31857,"ts_ms":1796085318307}
+{"agent":"claude","args":{"keys":"<Left>X<Del>"},"cmd":"keys","pid":31857,"ts_ms":1796085319645}
+{"agent":"claude","args":{"keys":"<D-a>"},"cmd":"keys","pid":31857,"ts_ms":1796085320362}
+{"agent":"claude","args":{"text":"Z"},"cmd":"type","pid":31857,"ts_ms":1796085320775}

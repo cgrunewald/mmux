@@ -1,0 +1,630 @@
+//! View models handed to Swift (§11 "Swift is the view layer only", §12 UX rules).
+//! Swift draws these; it never branches on domain state. Every field a screen needs
+//! is computed here.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::layout::{Axis, PaneRef, RectF};
+use crate::palette::PaletteItem;
+use crate::theme::{Color, Theme};
+
+/// Fixed chrome metrics in points (the mocks' proportions).
+pub mod metrics {
+    pub const SIDEBAR_W: f64 = 232.0;
+    pub const INSPECTOR_W: f64 = 420.0;
+    pub const STATUS_H: f64 = 26.0;
+    pub const TABS_H: f64 = 30.0;
+    /// Pane header line (mock: 26pt, 11.5pt text).
+    pub const PANE_HEADER_H: f64 = 26.0;
+    /// Terminal grid padding inside a pane (mock: 14pt sides, 6pt under the header).
+    pub const PANE_PAD_X: f64 = 14.0;
+    pub const PANE_PAD_TOP: f64 = 6.0;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineDot {
+    pub name: String,
+    /// Already dimmed when the host is not connected (one source for every surface).
+    pub color: Color,
+    /// The host is not connected (reconnecting / offline / signed out).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+}
+
+/// An empty area's quiet text (M11 empty workspace, m9 empty inspector).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmptyView {
+    /// `No panes in ledger-api`
+    pub title: String,
+    /// `2 sessions on forge, atlas · click one in the sidebar to open it`
+    #[serde(default)]
+    pub detail: String,
+    /// Keys that fill it (`⌃S \` split, `⌃S c` new tab, `⌘K` commands).
+    #[serde(default)]
+    pub hints: Vec<KeyHint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneHeader {
+    pub machine: String,
+    pub machine_color: Color,
+    pub cwd: String,
+    pub branch: Option<String>,
+    pub title: String,
+    /// Left label after the machine name: the cwd, or `program · file` for editors
+    /// (mock: `nvim · fanout.rs`).
+    #[serde(default)]
+    pub path: String,
+    /// Right-aligned label: the branch, or the pane's title when the pane is off its
+    /// session's branch (mock: forge `bench`). None for editors.
+    #[serde(default)]
+    pub right: Option<String>,
+    /// Editor diagnostics badge for the open buffer (`nvim.diagnostics`); None when clean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<DiagBadge>,
+}
+
+/// Diagnostic counts for a pane header badge (mock: red `2` / amber `1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiagBadge {
+    pub error: u32,
+    pub warn: u32,
+    pub info: u32,
+    pub hint: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneView {
+    /// Element id `pane:<host>/<pane-id>`.
+    pub id: String,
+    pub pane: PaneRef,
+    /// Whole pane (header line + terminal).
+    pub rect: RectF,
+    /// Header line (one cell row).
+    pub header_rect: RectF,
+    /// Terminal grid area.
+    pub term_rect: RectF,
+    pub cols: u16,
+    pub rows: u16,
+    pub focused: bool,
+    /// Non-focused panes are drawn at ~60%.
+    pub dimmed: bool,
+    pub zoomed: bool,
+    /// 2px line above the focused pane, in its machine colour.
+    pub focus_line: Option<Color>,
+    pub header: PaneHeader,
+    pub exited: bool,
+    /// A6: `live` | `reconnecting` | `stale` | `dead` | `exited`.
+    #[serde(default = "live")]
+    pub conn: String,
+    /// A6: one line over the pane (`reconnecting to atlas…`, `exited · status 1`).
+    #[serde(default)]
+    pub overlay: Option<String>,
+    /// A6: theme token for the overlay text and edge (`warn`, `err`, `muted`).
+    #[serde(default)]
+    pub overlay_color: Option<String>,
+    /// A6: opacity of the terminal contents (stale screens fade; 1 = live).
+    #[serde(default = "one")]
+    pub content_alpha: f64,
+    /// Exited / dead panes: what the user can do (`⏎ restart · ⌃S x close`), drawn as
+    /// one quiet line (Swift: at the pane bottom). Keys are live (⏎ restarts) and each
+    /// `id` (`pane.restart:<host>/<pane>`, `pane.close:<host>/<pane>`) is clickable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PaneAction>,
+}
+
+/// An exited / dead pane's next step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneAction {
+    pub id: String,
+    pub key: String,
+    pub title: String,
+}
+
+fn live() -> String {
+    "live".into()
+}
+fn one() -> f64 {
+    1.0
+}
+
+/// A6 pane state fields (the tail of [`PaneView`]), computed by `AppState::pane_state_view`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneStateView {
+    pub conn: String,
+    pub overlay: Option<String>,
+    pub overlay_color: Option<String>,
+    pub content_alpha: f64,
+    #[serde(default)]
+    pub actions: Vec<PaneAction>,
+}
+
+impl Default for PaneStateView {
+    fn default() -> Self {
+        PaneStateView { conn: live(), overlay: None, overlay_color: None, content_alpha: 1.0, actions: vec![] }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HandleView {
+    pub path: Vec<usize>,
+    pub boundary: usize,
+    pub axis: Axis,
+    pub rect: RectF,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TabView {
+    pub id: String,
+    pub name: String,
+    pub index: usize,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowView {
+    pub id: u64,
+    pub workspace: String,
+    pub tabs: Vec<TabView>,
+    pub panes: Vec<PaneView>,
+    pub handles: Vec<HandleView>,
+    pub sidebar_rect: Option<RectF>,
+    pub inspector_rect: Option<RectF>,
+    pub status_rect: RectF,
+    pub tabs_rect: RectF,
+    pub pane_area: RectF,
+    /// M11: the workspace has no panes — quiet text centred in `pane_area`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<EmptyView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceRow {
+    pub id: String,
+    pub index: String,
+    pub name: String,
+    pub active: bool,
+    pub panes: usize,
+    pub color: Option<Color>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Running,
+    Waiting,
+    Done,
+    #[default]
+    Idle,
+}
+
+impl Status {
+    /// ● running, ◆ needs input, ✓ done, ○ idle (§12).
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Status::Running => "●",
+            Status::Waiting => "◆",
+            Status::Done => "✓",
+            Status::Idle => "○",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRow {
+    pub id: String,
+    pub glyph: String,
+    pub status: Status,
+    /// Colour for the glyph (meaning colour for waiting; else None = text colour).
+    pub status_color: Option<Color>,
+    /// Running dot pulses (respecting reduced motion is Swift's job).
+    pub pulse: bool,
+    pub name: String,
+    pub branch: Option<String>,
+    pub host_dots: Vec<MachineDot>,
+    pub active: bool,
+    /// Second line: `branch · attention`, or the cwd when there is no branch.
+    #[serde(default)]
+    pub detail: String,
+    /// e.g. "needs input" (waiting sessions).
+    #[serde(default)]
+    pub attention: Option<String>,
+    /// Workspace index the session is grouped under.
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
+/// One sidebar section: a workspace and its sessions (mock: mmux / ledger-api / dotfiles).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidebarGroup {
+    /// Same id as the workspace row (`sidebar.ws:<index>`).
+    pub id: String,
+    pub index: String,
+    pub name: String,
+    pub active: bool,
+    /// Key chip for selecting it (`⌃⌥1`), if bound.
+    pub key: Option<String>,
+    pub color: Option<Color>,
+    pub sessions: Vec<SessionRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostRow {
+    pub id: String,
+    pub name: String,
+    pub color: Color,
+    pub state: String,
+    pub latency: Option<String>,
+    /// Right label: `local`, `18 ms`, `corp · signed out`, `connecting…`, `offline`.
+    #[serde(default)]
+    pub label: String,
+    /// Not connected (draw dimmed).
+    #[serde(default)]
+    pub off: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SidebarView {
+    pub visible: bool,
+    pub right: bool,
+    pub workspaces: Vec<WorkspaceRow>,
+    pub sessions: Vec<SessionRow>,
+    pub hosts: Vec<HostRow>,
+    /// Sessions grouped by workspace, in workspace order (draw these; `sessions` is
+    /// the same rows flat).
+    #[serde(default)]
+    pub groups: Vec<SidebarGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeyHint {
+    pub key: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatusView {
+    /// Mode name when not main.
+    pub mode: Option<String>,
+    /// Pending key sequence, e.g. `⌃S`.
+    pub pending: Option<String>,
+    /// Next keys (pending prefix or mode keys).
+    pub hints: Vec<KeyHint>,
+    /// "keys → herdr" when a nested multiplexer owns ctrl/alt keys.
+    pub keys_to: Option<String>,
+    /// "claude is driving · esc to stop".
+    pub driving: Option<String>,
+    /// One line from `say`.
+    pub say: Option<String>,
+    pub machine: Option<MachineDot>,
+    pub branch: Option<String>,
+    /// Commits ahead/behind upstream for the focused pane's worktree.
+    #[serde(default)]
+    pub ahead: Option<u32>,
+    #[serde(default)]
+    pub behind: Option<u32>,
+    /// Ready-made right side: `atlas · feat/fanout · ↑2` (draw after a dot in `machine.color`).
+    #[serde(default)]
+    pub context: Option<String>,
+    /// Left side: the current mode's name, always set (`main`, `resize`, …).
+    #[serde(default)]
+    pub mode_label: String,
+    /// m8: the focused tab is zoomed (a `⌃S z unzoom` hint is in `hints`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zoomed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WhichKeyGroup {
+    pub title: String,
+    pub entries: Vec<KeyHint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WhichKeyView {
+    pub sequence: String,
+    pub groups: Vec<WhichKeyGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaletteView {
+    pub query: String,
+    pub items: Vec<PaletteRowView>,
+    pub selected: usize,
+    /// Input placeholder (prompt mode: `New name for tab 1`); None = the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// `commands` (default) | `prompt` (M10: the input is the answer) | `confirm` (B2).
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaletteRowView {
+    pub id: String,
+    #[serde(flatten)]
+    pub item: PaletteItem,
+    pub color: Option<Color>,
+    /// Section label (`Commands`, `Panes`, `Worktrees`, `Key`); rows arrive grouped.
+    #[serde(default)]
+    pub section: String,
+    /// First row of its section (draw the label above it).
+    #[serde(default)]
+    pub section_start: bool,
+    /// Key chips, one per chord (`["⌃S", "\\"]`); `then` sequences flatten in order.
+    #[serde(default)]
+    pub key_chips: Vec<String>,
+    /// Char indices of `title` matched by the query (bold them).
+    #[serde(default)]
+    pub matches: Vec<usize>,
+}
+
+/// Resource picker (mock: query, machine chips, rows `icon title / path … kind`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PickerView {
+    pub id: String,
+    pub query: String,
+    pub placeholder: String,
+    /// Connected machines; element ids `picker.host:<name>`.
+    pub hosts: Vec<PickerHostView>,
+    /// Element ids `picker.item:<i>`.
+    pub items: Vec<PickerItemView>,
+    pub selected: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PickerHostView {
+    pub id: String,
+    pub name: String,
+    pub color: Color,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PickerItemView {
+    pub id: String,
+    pub icon: String,
+    pub title: String,
+    pub path: String,
+    pub kind: String,
+    pub host: String,
+    pub uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InspectorTabView {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub host: String,
+    pub color: Color,
+    pub pinned: bool,
+    pub follow: bool,
+    pub active: bool,
+    pub uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InspectorView {
+    pub visible: bool,
+    pub tabs: Vec<InspectorTabView>,
+    /// Body of the active tab.
+    #[serde(default)]
+    pub content: Option<InspectorContentView>,
+    /// m9: no tabs open — quiet text (`+ or ⌃S o opens a diff, file, page or log`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<EmptyView>,
+}
+
+/// Active inspector tab body.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InspectorContentView {
+    Diff(DiffView),
+    /// File / log text.
+    Text { header: String, mime: String, text: String },
+    /// Page or forwarded URL: load `url` (an `mmux://` or `http://127.0.0.1:<port>` URL) in a web view.
+    Page { header: String, url: String },
+    /// Plugin view (SDK view JSON, rendered natively). `model` = the normalized view
+    /// model (X4): render this; `view` stays for older renderers.
+    Plugin {
+        header: String,
+        view: serde_json::Value,
+        #[serde(default)]
+        model: Option<crate::pluginview::PluginViewModel>,
+    },
+    Loading { header: String },
+    Error { header: String, message: String },
+}
+
+/// Inspector "Changes" body (mock: `atlas · feat/fanout   2 files · +14 −3  [Stage all]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffView {
+    /// `atlas · feat/fanout`
+    pub header: String,
+    pub machine: MachineDot,
+    pub files_count: usize,
+    pub added: u32,
+    pub deleted: u32,
+    /// `2 files · +14 −3`
+    pub summary: String,
+    /// Element id of the "Stage all" button.
+    pub stage_all_id: String,
+    pub staged: bool,
+    pub files: Vec<DiffFileView>,
+    /// G8: `unified` | `split` (draw `hunks[].rows` side by side).
+    #[serde(default)]
+    pub layout: String,
+    /// Diff cursor: `hunk:<id>` | `file:<path>` (also `selected` on the item).
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// Element id of "Unstage all" (`insp.diff.unstage_all`), for staged diffs.
+    #[serde(default)]
+    pub unstage_all_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffFileView {
+    pub id: String,
+    pub path: String,
+    pub status: String,
+    pub added: u32,
+    pub deleted: u32,
+    pub binary: bool,
+    pub hunks: Vec<DiffHunkView>,
+    #[serde(default)]
+    pub old_path: Option<String>,
+    #[serde(default)]
+    pub selected: bool,
+    /// Buttons: `insp.diff.file_stage:<path>`, `insp.diff.file_discard:<path>`.
+    /// Double-clicking `id` opens the file in nvim (N3).
+    #[serde(default)]
+    pub stage_id: String,
+    #[serde(default)]
+    pub discard_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffHunkView {
+    /// `insp.diff.hunk:<hunk id>`
+    pub id: String,
+    pub hunk: String,
+    pub header: String,
+    /// Element id of this hunk's "Stage hunk" button (`insp.diff.stage:<hunk id>`).
+    pub stage_id: String,
+    pub lines: Vec<DiffLineView>,
+    #[serde(default)]
+    pub old_start: u32,
+    #[serde(default)]
+    pub new_start: u32,
+    #[serde(default)]
+    pub selected: bool,
+    /// `insp.diff.discard:<hunk id>` (unstaged diffs) / `insp.diff.unstage:<hunk id>` (staged).
+    #[serde(default)]
+    pub discard_id: String,
+    #[serde(default)]
+    pub unstage_id: String,
+    /// Aligned side-by-side rows; filled only when `DiffView.layout == "split"`.
+    #[serde(default)]
+    pub rows: Vec<crate::diffrows::SplitRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffLineView {
+    /// `ctx` | `add` | `del`
+    pub kind: String,
+    /// Gutter number (new side; none for deletions).
+    pub no: Option<u32>,
+    pub text: String,
+    /// Old-side number (none for additions).
+    #[serde(default)]
+    pub old_no: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToastView {
+    pub id: u64,
+    pub text: String,
+    pub level: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrivingView {
+    pub agent: String,
+    pub pointer: Option<(f64, f64)>,
+    pub ripple: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectStepView {
+    pub name: String,
+    pub state: String,
+    /// Right-aligned dim detail (`corp-vpn`, `valid 10h`).
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectView {
+    pub id: String,
+    pub host: String,
+    pub color: Color,
+    pub steps: Vec<ConnectStepView>,
+    pub prompt: Option<String>,
+    pub secret: bool,
+    /// Sub-line under the title: `via corp connector · prod-box-17.internal`.
+    #[serde(default)]
+    pub via: Option<String>,
+    /// m3: the answer is a code of exactly this many digits (accept digits only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digits: Option<u32>,
+    /// m3: why the last answer was refused (`Enter the 6-digit code`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// R2 N2: label color on `color` (Verify button), ≥ 4.5:1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_color: Option<Color>,
+}
+
+/// Everything Swift draws.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewModel {
+    pub windows: Vec<WindowView>,
+    pub sidebar: SidebarView,
+    pub status: StatusView,
+    pub which_key: Option<WhichKeyView>,
+    pub palette: Option<PaletteView>,
+    /// Inspector resource picker (`⌃S o` / the inspector's `+`).
+    #[serde(default)]
+    pub picker: Option<PickerView>,
+    pub inspector: InspectorView,
+    pub toasts: Vec<ToastView>,
+    pub driving: Option<DrivingView>,
+    pub connect: Option<ConnectView>,
+    pub theme: Theme,
+    pub host_colors: BTreeMap<String, Color>,
+    pub focus: String,
+    pub mode: String,
+    /// Y3: terminal settings (Ghostty config passthrough + `[font]`).
+    #[serde(default)]
+    pub terminal: crate::ghostty::TerminalSettings,
+}
+
+/// Changed top-level sections of the view model (JSON values), sent to Swift.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateDiff {
+    pub seq: u64,
+    pub full: bool,
+    pub changed: BTreeMap<String, serde_json::Value>,
+}
+
+impl StateDiff {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty()
+    }
+}
+
+/// Section-level diff. `prev = None` → full snapshot.
+pub fn diff(prev: Option<&ViewModel>, next: &ViewModel, seq: u64) -> StateDiff {
+    let n = serde_json::to_value(next).unwrap_or_default();
+    let nm = n.as_object().cloned().unwrap_or_default();
+    let mut changed = BTreeMap::new();
+    match prev {
+        None => {
+            changed.extend(nm);
+            StateDiff { seq, full: true, changed }
+        }
+        Some(p) => {
+            let pv = serde_json::to_value(p).unwrap_or_default();
+            let pm = pv.as_object().cloned().unwrap_or_default();
+            for (k, v) in nm {
+                if pm.get(&k) != Some(&v) {
+                    changed.insert(k, v);
+                }
+            }
+            StateDiff { seq, full: false, changed }
+        }
+    }
+}

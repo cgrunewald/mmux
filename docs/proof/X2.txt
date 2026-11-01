@@ -1,0 +1,99 @@
+X2 proof
+Recorded 2026-11-30 9:22 AM MST. Hosts: macOS aarch64 (dev box); Linux aarch64 musl in docker
+(`mmux-e2e-machine:plugins-node` = e2e/docker/Dockerfile incl. the new `nodejs` package; and live host `atlas`, which has no node yet).
+
+Commands:
+  cargo test -p mmux-plugin-sdk -p mmux-plugin-host --features mmux-plugin-sdk/tokio
+    (workspace briefly unloadable due to another agent's half-written crates/mmux-ffi, so the already-built
+     test binaries in target/debug/deps were run directly; same sources)
+  (cd plugins/examples/hello-world && cargo test)
+  (cd sdk/ts && npm run build && npm test) ; (cd plugins/examples/pr-status && npm run build)
+  Linux: mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmux-plugin-host -p mmux-plugin-sdk \
+           --features mmux-plugin-sdk/tokio --tests --bins ; plugins/examples/hello-world/build.sh --target aarch64-unknown-linux-musl
+         copy binaries + plugin.toml/dist/fixtures -> container; run with MMUX_TEST_PLUGIN_BIN / MMUX_HELLO_WORLD_BIN / MMUX_REPO_ROOT
+         docker build -t mmux-e2e-machine:plugins-node e2e/docker ; docker run ... run.sh      (node v20.15.1)
+         scp -> atlas:~/plugin-test ; ssh atlas ~/plugin-test/run.sh                           (pr-status tests SKIP: no node)
+
+What was built:
+Process host + JSON-RPC: LSP framing (sdk framing.rs, sync+tokio), JSON-RPC messages (jsonrpc.rs), lazy activation
+(policy.rs activation grammar), initialize handshake, 5 s RPC timeout (configurable), process group + RLIMIT_CPU +
+RSS watchdog (process.rs), crash-loop disable (3 in 60 s -> disabled, persisted, plugin.notify error).
+
+== macOS (relevant tests) ==
+test jsonrpc::tests::proto_code_mapping_roundtrips ... ok
+test jsonrpc::tests::null_id_is_notification_and_missing_params_is_null ... ok
+test framing::tests::missing_length ... ok
+test jsonrpc::tests::rejects_garbage ... ok
+test framing::tests::bad_and_oversize_headers ... ok
+test framing::tests::length_is_bytes_not_chars ... ok
+test framing::tests::roundtrip_many ... ok
+test framing::tests::byte_at_a_time ... ok
+test framing::tests::extra_headers_and_case ... ok
+test framing::tests::truncated_body_and_header ... ok
+test jsonrpc::tests::classify_roundtrip ... ok
+test framing::tests::async_roundtrip_over_duplex ... ok
+test process::tests::rss_of_self_is_plausible ... ok
+test policy::tests::globs ... ok
+test policy::tests::activation ... ok
+test default_timeout_is_5s ... ok
+test initialize_handshake ... ok
+test command_round_trip ... ok
+test single_crash_notifies_and_restarts_lazily ... ok
+test lazy_activation_on_matching_event ... ok
+test crash_loop_disables_plugin ... ok
+test rlimit_memory_hog_is_killed ... ok
+test rpc_timeout ... ok
+test rlimit_cpu_hog_is_killed ... ok
+
+== Linux aarch64 musl, docker mmux-e2e-machine:plugins-node (relevant tests) ==
+test framing::tests::missing_length ... ok
+test framing::tests::roundtrip_many ... ok
+test framing::tests::extra_headers_and_case ... ok
+test jsonrpc::tests::classify_roundtrip ... ok
+test framing::tests::length_is_bytes_not_chars ... ok
+test framing::tests::byte_at_a_time ... ok
+test framing::tests::truncated_body_and_header ... ok
+test framing::tests::bad_and_oversize_headers ... ok
+test jsonrpc::tests::null_id_is_notification_and_missing_params_is_null ... ok
+test jsonrpc::tests::proto_code_mapping_roundtrips ... ok
+test jsonrpc::tests::rejects_garbage ... ok
+test framing::tests::async_roundtrip_over_duplex ... ok
+test policy::tests::activation ... ok
+test policy::tests::globs ... ok
+test process::tests::rss_of_self_is_plausible ... ok
+test default_timeout_is_5s ... ok
+test initialize_handshake ... ok
+test crash_loop_disables_plugin ... ok
+test lazy_activation_on_matching_event ... ok
+test command_round_trip ... ok
+test single_crash_notifies_and_restarts_lazily ... ok
+test rlimit_memory_hog_is_killed ... ok
+test rlimit_cpu_hog_is_killed ... ok
+test rpc_timeout ... ok
+
+== Full suite totals ==
+macOS:
+-- mmux_plugin_sdk-73e6c4d95d676894
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+-- mmux_plugin_host-910ebb27a2824735
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+-- host-444e3616edbefbac
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.50s
+-- examples-b52c1e655d51d91d
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+Linux docker (node 20):
+== unit-sdk
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+== unit-host
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== host
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+== examples
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+== sdk/ts (node --test)
+Linux atlas (no node; pr-status tests skip):
+uname: Linux aarch64  node: none
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

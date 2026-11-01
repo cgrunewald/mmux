@@ -1,0 +1,33 @@
+[package]
+name = "mmux-core"
+description = "mmux app logic: daemon connections, connectors, bootstrap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# In-process fake daemon + connector for tests (conn::fake).
+fake = []
+
+[dependencies]
+mmux-proto = { path = "../mmux-proto" }
+mmux-quic = { path = "../mmux-quic" }
+async-trait = "0.1"
+bytes = { workspace = true }
+futures = { workspace = true }
+libc = { workspace = true }
+nix = { workspace = true }
+regex = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+mmux-core = { path = ".", features = ["fake"] }
+tempfile = { workspace = true }

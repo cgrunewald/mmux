@@ -1,0 +1,36 @@
+SHOT 01-sheet
+{"cmd":"type","args":{"text":"482"}}
+SHOT 02-three-digits
+{"cmd":"keys","args":{"keys":"<BS>"}}
+SHOT 03-backspace
+{"cmd":"type","args":{"text":"abc"}}
+SHOT 04-letters
+{"cmd":"type","args":{"text":"91736"}}
+SHOT 05-overflow
+STATE connect
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SLEEP 1.5
+SHOT 06-after-enter
+STATE connect
+STATE hosts
+SLEEP 2
+SHOT 07-later
+# while the sheet is up, try global keys
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+SHOT 08-cmdk-under-sheet
+{"cmd":"keys","args":{"keys":"<C-A-2>"}}
+STATE current_workspace
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+SHOT 09-esc
+STATE connect
+# reopen connect for prod-box via sidebar host click
+{"cmd":"click","args":{"el":"sidebar.host:prod-box"}}
+SHOT 10-click-prodbox
+STATE connect
+{"cmd":"find","args":{"query":"sheet"}}
+{"cmd":"click","args":{"el":"sheet.connect.cancel"}}
+SHOT 11-cancel-btn
+STATE connect
+{"cmd":"run","args":{"command":"connect prod-box"}}
+SHOT 12-run-connect
+STATE connect

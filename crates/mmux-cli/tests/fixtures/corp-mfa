@@ -1,0 +1,32 @@
+#!/bin/sh
+# e2e script connector (design.html §7 protocol) for the docker corp path:
+# prepare brings the fake VPN up; stream/exec ask for the Okta OTP over fd 4/5
+# and exec corp-ssh with it. corp-vpn / corp-ssh must be on PATH (e2e/bin).
+mode=$1; shift
+cat <&3 >/dev/null                      # host table JSON (we use $MMUX_TARGET)
+say() { printf '%s\n' "$1" >&4; }
+otp() {
+  say '{"prompt":"Okta verification code","secret":true,"id":"otp"}'
+  IFS= read -r ans <&5
+  v=$(printf '%s' "$ans" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+  [ -n "$v" ] || { echo "corp-mfa: OTP prompt cancelled" >&2; exit 1; }
+  CORP_OTP=$v; export CORP_OTP
+}
+case "$mode" in
+  prepare)
+    say '{"step":"Checking VPN","state":"running"}'
+    if corp-vpn status >/dev/null 2>&1; then :; else corp-vpn up 2>/dev/null || { say '{"step":"Checking VPN","state":"failed"}'; exit 77; }; fi
+    say '{"step":"Checking VPN","state":"ok"}'
+    say '{"notify":"corp VPN connected"}'
+    ;;
+  stream)
+    otp
+    say '{"step":"Opening corp-ssh stream","state":"ok"}'
+    exec corp-ssh --bastion bastion.corp "$MMUX_TARGET" -- "$MMUX_REMOTE_MMUXD" bridge
+    ;;
+  exec)
+    otp
+    exec corp-ssh --bastion bastion.corp "$MMUX_TARGET" -- "$MMUX_CMD"
+    ;;
+  *) echo "usage: corp-mfa prepare|stream|exec" >&2; exit 2 ;;
+esac

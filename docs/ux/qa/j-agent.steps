@@ -1,0 +1,47 @@
+@intent {"intent":"connect_cancel"}
+{"cmd":"move","args":{"el":"insp.tab:doc"}}
+SHOT 01-ghost
+STATE driving
+{"cmd":"click","args":{"el":"insp.tab:doc"}}
+SLEEP 0.3
+SHOT 02-ghost-click
+STATE driving
+{"cmd":"say","args":{"text":"running tests on atlas"}}
+SHOT 03-say
+# real user esc should stop driving: synthesize via @intent user_input
+@intent {"intent":"user_input"}
+SHOT 04-user-input
+STATE driving
+{"cmd":"click","args":{"el":"insp.tab:diff"}}
+STATE driving
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+SHOT 05-esc-via-ctl
+STATE driving
+{"cmd":"notify","args":{"text":"build finished"}}
+SHOT 06-notify
+STATE view.toasts
+{"cmd":"wait","args":{"for":"focus.pane.host == 'atlas'","timeout_ms":1000}}
+{"cmd":"wait","args":{"for":"host('prod-box').state == 'connected'","timeout_ms":1000}}
+{"cmd":"wait","args":{"for":"this is not (valid","timeout_ms":500}}
+{"cmd":"run","args":{"command":"bogus-command --x"}}
+SHOT 07-bogus
+STATE view.toasts
+{"cmd":"run","args":{"command":"split right --host nosuchhost"}}
+SHOT 08-badhost
+STATE view.toasts
+{"cmd":"run","args":{"command":"workspace 2; workspace 1"}}
+STATE current_workspace
+{"cmd":"keys","args":{"keys":"<C-q-z>"}}
+{"cmd":"keys","args":{"keys":"<Foo>"}}
+{"cmd":"keys","args":{"keys":""}}
+{"cmd":"type","args":{"text":""}}
+{"cmd":"nosuchcmd","args":{}}
+not json at all {
+{"cmd":"shot","args":{"out":"/nonexistent/dir/x.png"}}
+{"cmd":"shot","args":{"out":"/tmp/qa-el.png","el":"insp.tab:doc","marks":true}}
+{"cmd":"read-pane","args":{"pane":"nope"}}
+{"cmd":"send-keys","args":{"pane":"atlas","keys":"echo hi<CR>"}}
+SHOT 09-sendkeys
+{"cmd":"panes","args":{}}
+{"cmd":"find","args":{"query":"role:tab label~=design"}}
+{"cmd":"shot","args":{"out":"/Users/lume/mmux/docs/img/qa/j-agent/10-marks.png","marks":true}}

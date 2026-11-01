@@ -1,0 +1,140 @@
+// A7 Sidebar (herdr-style): workspaces › sessions (status glyph, name + branch, machine dots),
+// hosts with latency at the bottom. G5: when core sends `tree` rows they are drawn instead.
+import AppKit
+
+public final class SidebarView: ChromeView {
+    public var model: SidebarModel? { didSet { if oldValue != model { needsDisplay = true } } }
+    /// Offscreen windows have no system title bar; draw the traffic lights so shots match the window.
+    public var drawsTrafficLights = false
+    /// Pulse phase 0…1 for running glyphs (driven by RootView's animator; 0 = full opacity).
+    public var pulse: CGFloat = 0 { didSet { if oldValue != pulse { needsDisplay = true } } }
+
+    static let lightsH: CGFloat = 44
+    static let wsHeadH: CGFloat = 27
+    static let rowH: CGFloat = 42
+    static let hostH: CGFloat = 23.5
+
+    public override func draw(_ dirty: NSRect) {
+        let t = theme
+        Draw.fill(bounds, t["term"])
+        Draw.fill(bounds, t["side"])
+        Draw.fill(CGRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height), t["line"])
+        if drawsTrafficLights {
+            for (i, c) in ["#ff5f57", "#febc2e", "#28c840"].enumerated() {
+                Draw.dot(CSSColor.parse(c), center: CGPoint(x: 22 + CGFloat(i) * 20, y: 22), d: 12)
+            }
+        }
+        guard let m = model else { elements = []; return }
+        var els: [(String, CGRect)] = [("sidebar", bounds)]
+        let right = bounds.width - 16
+        var y = SidebarView.lightsH + 6
+        // the host footer owns the bottom: the workspace list is clipped above it (small windows)
+        let footTop = bounds.height - (10 + CGFloat(m.hosts.count) * SidebarView.hostH + 8)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: CGRect(x: 0, y: 0, width: bounds.width, height: max(0, footTop))).addClip()
+
+        if let tree = m.tree, !tree.isEmpty {
+            for r in tree {
+                let rr = CGRect(x: 8, y: y, width: bounds.width - 16, height: 30)
+                if r.active == true { Draw.fill(rr, t["sel"], radius: 6) }
+                let x = 16 + CGFloat(r.depth) * 14
+                var tx = x
+                if let g = r.glyph {
+                    Draw.text(g, x: x, midY: rr.midY, font: UITheme.sans(10), color: r.color.map(CSSColor.parse) ?? t["muted"])
+                    tx += 18
+                }
+                let end = Draw.text(r.title, x: tx, midY: rr.midY, font: UITheme.sans(12.5, r.depth == 0 ? .semibold : .regular),
+                                    color: r.depth == 0 ? t["muted"] : t["fg"], maxWidth: right - tx - 30)
+                if let s = r.subtitle {
+                    Draw.text(s, x: end + 6, midY: rr.midY, font: UITheme.mono(11), color: t["faint"], maxWidth: max(0, right - end - 40))
+                }
+                if let b = r.badge { Draw.textRight(b, right: right, midY: rr.midY, font: UITheme.mono(11), color: t["faint"]) }
+                els.append((r.id, rr))
+                y += 30
+            }
+        } else {
+            for ws in m.workspaces {
+                let head = CGRect(x: 8, y: y, width: bounds.width - 16, height: SidebarView.wsHeadH)
+                Draw.text(ws.index, x: 16, midY: head.midY, font: UITheme.mono(11, .medium), color: t["faint"])
+                Draw.text(ws.name, x: 36, midY: head.midY, font: UITheme.sans(12, .semibold),
+                          color: ws.active ? t["fg"] : t["muted"], maxWidth: right - 36 - 40)
+                if let c = ws.color { Draw.dot(CSSColor.parse(c), center: CGPoint(x: right - 3.5, y: head.midY), d: 5) }
+                els.append((ws.id, head))
+                y += SidebarView.wsHeadH
+                let rows = m.sessions.filter { $0.workspace == ws.id || ($0.workspace == nil && ws.active) }
+                for r in rows {
+                    let rr = CGRect(x: 8, y: y, width: bounds.width - 16, height: SidebarView.rowH)
+                    drawSession(r, in: rr)
+                    els.append((r.id, rr))
+                    y += SidebarView.rowH
+                }
+                y += 10
+            }
+        }
+
+        NSGraphicsContext.restoreGraphicsState()
+        els = els.filter { $0.0 == "sidebar" || $0.1.minY < footTop }
+        // hosts footer
+        let footH = 10 + CGFloat(m.hosts.count) * SidebarView.hostH + 8
+        let fy = bounds.height - footH
+        Draw.fill(CGRect(x: 0, y: fy, width: bounds.width - 1, height: 1), t["line"])
+        var hy = fy + 10
+        for h in m.hosts {
+            let hr = CGRect(x: 8, y: hy, width: bounds.width - 16, height: SidebarView.hostH)
+            // light surfaces: a pale machine colour at 50% vanishes, so dim less there (#27)
+            let alpha: CGFloat = h.dim == true ? (t.isLight ? 0.7 : 0.5) : 1
+            Draw.dot(CSSColor.parse(h.color).withAlphaComponent(alpha), center: CGPoint(x: 19.5, y: hr.midY))
+            let ne = Draw.text(h.name, x: 31, midY: hr.midY, font: UITheme.sans(12), color: t["muted"].withAlphaComponent(alpha), maxWidth: right - 31)
+            if let l = h.latency {
+                // QA-r2 N10: the detail yields to the name on narrow sidebars (truncated, then dropped) — never overprints
+                let lf = UITheme.mono(11)
+                let lc = t.color(h.latency_color ?? (t.isLight ? "muted" : "faint")).withAlphaComponent(alpha)
+                let avail = right - ne - 10
+                if Draw.width(l, lf) <= avail { Draw.textRight(l, right: right, midY: hr.midY, font: lf, color: lc) }
+                else if avail >= 28 { Draw.text(l, x: right - avail, midY: hr.midY, font: lf, color: lc, maxWidth: avail) }
+            }
+            els.append((h.id, hr))
+            hy += SidebarView.hostH
+        }
+        elements = els
+    }
+
+    func drawSession(_ r: SessionRowModel, in rr: CGRect) {
+        let t = theme
+        if r.active { Draw.fill(rr, t["sel"], radius: 6) }
+        let mid = rr.midY
+        var gc = r.status_color.map { t.color($0) } ?? (r.pulse ? t["muted"] : t["faint"])
+        if r.pulse { gc = gc.withAlphaComponent(1 - 0.65 * pulse) }
+        let gf = UITheme.sans(10)
+        let gw = Draw.width(r.glyph, gf)
+        Draw.text(r.glyph, x: rr.minX + 28 + (14 - gw) / 2, midY: mid, font: gf, color: gc)
+        let tx = rr.minX + 28 + 14 + 8
+        let dotsW = CGFloat(r.host_dots.count) * 10 - 3
+        let maxW = rr.maxX - 8 - dotsW - 8 - tx
+        Draw.text(r.name, x: tx, midY: mid - 8, font: UITheme.sans(13, .medium), color: t["fg"], maxWidth: maxW)
+        var sub = r.branch ?? ""
+        if let d = r.detail, !d.isEmpty { sub = sub.isEmpty ? d : "\(sub) · \(d)" }
+        let mf = UITheme.mono(11)
+        if let a = r.attention, !a.isEmpty {
+            // V-r2 N1: attention first in the status colour, then the branch muted (dropped first when narrow)
+            // core's detail already carries it (`needs input · feat/keymap`): keep only the other parts
+            sub = sub.components(separatedBy: " · ").filter { $0 != a }.joined(separator: " · ")
+            let ac = r.status_color.map { t.color($0) } ?? t["warn"]
+            let ae = Draw.text(a, x: tx, midY: mid + 8.5, font: mf, color: ac, maxWidth: maxW)
+            if !sub.isEmpty, ae + Draw.width(" · ", mf) + 24 < tx + maxW {
+                Draw.text(" · " + sub, x: ae, midY: mid + 8.5, font: mf, color: t["faint"], maxWidth: tx + maxW - ae)
+            }
+        } else {
+            // attention ("needs input") outranks the branch: drop the branch before truncating it
+            if Draw.width(sub, mf) > maxW, let sep = sub.range(of: " · ", options: .backwards), r.glyph == "◆" || r.status == "waiting" {
+                sub = String(sub[sep.upperBound...])
+            }
+            Draw.text(sub, x: tx, midY: mid + 8.5, font: mf, color: t["faint"], maxWidth: maxW)
+        }
+        var dx = rr.maxX - 8 - dotsW
+        for d in r.host_dots {
+            Draw.dot(CSSColor.parse(d.color), center: CGPoint(x: dx + 3.5, y: mid))
+            dx += 10
+        }
+    }
+}

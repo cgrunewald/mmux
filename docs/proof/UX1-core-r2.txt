@@ -1,0 +1,31 @@
+UX1-core round 2 (+ Swift-agent core gaps, git.discard, nvim events)
+
+Built
+- C1 tabs_rect.h=0 with one tab; C2 full-height sidebar, status spans the content side
+- C3 pane_geom: 26pt header, term inset 14pt x / 6pt top; PTY cols/rows from the inset
+- C4 fixture nvim dim statusline; panes use \e[?7l; fixture panes repaint on resize
+- C5 PaneFrame default_fg/bg from the theme's text/term tokens
+- C6 PickerView + picker_* intents; fixture picker catalog
+- C7 palette icon/search/ChooseHost rows, matching the mock
+- C8 prefix hints = short mock set; resize mode = "h j k l resize · = balance · esc done"
+- C9 ConnectView.via + step detail; host label "connecting…"
+- C10 fixture agent "claude"; driving "{agent} is driving · {doing}"
+- (a) Intent text_field_focus{id?}: plain keys → Ignored (Swift field); ctl keys/type → Swift keys request
+- (b) fixture resources[].html served on mmux:// (design.html); resources[].view → plugin tabs (ws 2)
+- (c) core drag selection: PaneFrame.selection, PaneFrame.mouse_reporting, mmux_core_selection_text
+- git.discard promoted to Call::GitDiscard (proto, mmuxd, fake host, ffi services); wire format unchanged
+- nvim.buffer/cursor/diagnostics → PaneInfo.nvim; header path "nvim · file[ ●]", header.diagnostics badge
+
+Commands / results
+  cargo test -p mmux-model                     → 190 passed
+  cargo test -p mmux-core                      → 70 passed
+  cargo test -p mmux-proto                     → 27 passed
+  cargo test -p mmuxd --test w8                → 6 passed
+  cargo test -p mmux-ffi --lib --test fixture --test capi --test frames --test config_journal --test wave7
+                                               → 31 passed (fixture 9, capi 2, frames 4, config 4, wave7 12)
+  scripts/build-xcframework.sh && scripts/build-app.sh  → ok
+  scripts/vm-run.sh --gui 'scripts/ui-test.sh'  (VM; 23 states shot)
+  MONTAGE_ONLY=1 scripts/ux-compare.sh          (host; montage only, the VM lacks ImageMagick)
+
+Montages: default, palette, picker, prefix, resize, focus, connect, theme-* match the mock.
+page.png renders the design.html body. selection.png shows the core selection highlight.

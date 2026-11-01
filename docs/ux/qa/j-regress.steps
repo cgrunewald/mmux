@@ -1,0 +1,124 @@
+@intent {"intent":"connect_cancel"}
+# --- B2 confirm flow: cancel, esc, confirm; then palette Enter on confirm via click
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"close"}}
+SHOT 01-close-query
+STATE palette
+{"cmd":"keys","args":{"keys":"<Down><CR>"}}
+SHOT 02-close-tab-confirm
+STATE palette
+TREE
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+STATE panes
+SHOT 03-esc-kept
+# confirm prompt then type text (should not run)
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"close tab"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+{"cmd":"type","args":{"text":"xyz"}}
+SHOT 04-confirm-then-type
+STATE palette
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# keybinding ⌃S X (close tab) should also confirm?
+{"cmd":"keys","args":{"keys":"<C-s>X"}}
+STATE palette.confirm
+SHOT 05a-prefix-X-confirm
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 05-prefix-X
+STATE panes
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# ⌘W close pane (single pane close is fine)
+# --- M1 min size: split until refused
+{"cmd":"keys","args":{"keys":"<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\"}}
+SHOT 06-split-until-refused
+STATE view.toasts
+STATE view.windows.0.panes
+{"cmd":"keys","args":{"keys":"<C-s>r"}}
+{"cmd":"keys","args":{"keys":"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"}}
+SHOT 07-resize-to-min
+{"cmd":"keys","args":{"keys":"HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH"}}
+SHOT 08-resize-to-min-left
+{"cmd":"keys","args":{"keys":"x"}}
+STATE mode
+{"cmd":"keys","args":{"keys":"<C-s>"}}
+STATE mode
+SHOT 09-prefix-in-resize
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# min size vs inspector/sidebar toggles: shrink window by hiding sidebar (more room) then show inspector
+{"cmd":"keys","args":{"keys":"<C-s>i<C-s>i"}}
+SHOT 10-after-toggle
+STATE view.windows.0.panes
+# --- M14 toasts expire
+{"cmd":"run","args":{"command":"bogus-a"}}
+{"cmd":"run","args":{"command":"bogus-a"}}
+{"cmd":"run","args":{"command":"bogus-b"}}
+STATE view.toasts
+SLEEP 9
+STATE view.toasts
+SHOT 11-toasts-expired
+# --- M4 driving clears
+{"cmd":"click","args":{"el":"insp.tab:doc"}}
+STATE driving
+SLEEP 1.6
+STATE driving
+SHOT 12-driving-cleared
+{"cmd":"say","args":{"text":"hello there"}}
+SLEEP 7
+STATE say
+# --- M10 prompts
+{"cmd":"keys","args":{"keys":"<C-s>,"}}
+SHOT 13-rename-prompt
+{"cmd":"type","args":{"text":"build"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+STATE workspaces.1.tabs
+SHOT 14-renamed
+{"cmd":"keys","args":{"keys":"<C-s>,"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 15-rename-empty
+STATE workspaces.1.tabs
+{"cmd":"keys","args":{"keys":"<C-s>wn"}}
+SHOT 16-worktree-prompt
+{"cmd":"type","args":{"text":"feat/qa-x"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SLEEP 1
+SHOT 17-worktree-created
+STATE view.toasts
+# --- M11 empty state + session click
+{"cmd":"keys","args":{"keys":"<C-A-3>"}}
+SHOT 18-ws3-empty
+TREE
+{"cmd":"click","args":{"el":"sidebar.session:migrate invoices"}}
+SLEEP 1
+SHOT 19-session-click
+STATE current_workspace
+STATE focused_pane
+{"cmd":"keys","args":{"keys":"<C-A-9>"}}
+{"cmd":"keys","args":{"keys":"<C-A-1>"}}
+STATE workspaces
+SHOT 20-no-phantom
+# --- M13 prefix in palette
+{"cmd":"keys","args":{"keys":"<D-k><C-s>h"}}
+SHOT 21-palette-prefix-lookup
+STATE palette
+STATE pending_prefix
+{"cmd":"keys","args":{"keys":"<CR>"}}
+STATE focused_pane
+# --- m6 outside click
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"click","args":{"x":400,"y":700}}
+STATE palette.open
+{"cmd":"keys","args":{"keys":"<D-k><C-A-2>"}}
+STATE palette.open
+STATE current_workspace
+{"cmd":"keys","args":{"keys":"<C-A-1>"}}
+# --- close all panes -> empty states, inspector follow
+{"cmd":"keys","args":{"keys":"<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x"}}
+SHOT 22-all-closed
+STATE panes
+STATE workspaces.1.inspector
+{"cmd":"keys","args":{"keys":"<C-s>r"}}
+STATE mode
+STATE view.toasts
+{"cmd":"keys","args":{"keys":"<C-s>\\"}}
+SHOT 23-split-from-empty
+STATE panes

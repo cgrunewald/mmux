@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rmp-serde = "1"
+bytes = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+futures = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ulid = { version = "1", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+toml = "0.8"
+nix = { version = "0.29", features = ["term", "process", "signal", "fs", "ioctl", "user", "socket", "uio"] }
+libc = "0.2"
+proptest = "1"
+tempfile = "3"
+rmpv = { version = "1", features = ["with-serde"] }
+serde_bytes = "0.11"
+
+# Shipped mmuxd binaries (scripts/dist.sh): size-optimised release. panic stays unwind (the default) —
+# tokio relies on it to isolate a panicking task. MMUX_DIST_OPT=<level> in dist.sh overrides opt-level.
+[profile.dist]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false

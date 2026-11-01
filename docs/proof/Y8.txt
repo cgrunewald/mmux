@@ -1,0 +1,24 @@
+Y8 — app journal (windows, workspaces, tabs, inspector tabs)        run 2026-11-30 9:53 AM MST
+============================================================
+Commands
+  cargo test -p mmux-ffi                         -> 24 passed, 0 failed (5 test binaries; 3 consecutive clean runs)
+  cargo clippy -p mmux-ffi --all-targets         -> 0 warnings in mmux-ffi
+  VERIFY=1 scripts/build-xcframework.sh          -> app/Frameworks/MmuxCore.xcframework (release, aarch64-apple-darwin)
+                                                    + swift build + swift test: 2 XCTest passed (SmokeTests, FixtureTests)
+Crate: crates/mmux-ffi src/journal.rs
+What was built
+  <data>/journal/app.log append-only (one Persisted JSON per line, fsync batched 250 ms, from Effect::Persist and
+  key-driven changes) + app.json compacted snapshot (log > 1 MiB, clean shutdown); dir 0700, files 0600
+  Restore on start (Live/offline modes): last valid log line else snapshot → Intent::Restore; torn last line dropped;
+  restored panes are re-attached when their host connects (pane.attach), missing ones → PaneClosed
+  Host ids derived from host names (stable across runs) so restored PaneRefs resolve
+Tests: tests/config_journal.rs (app_journal_round_trip, journal_torn_last_line_is_discarded, fixture_layout_is_journaled)
+
+Test output (cargo test -p mmux-ffi)
+
+--- tests/config_journal.rs
+test journal_torn_last_line_is_discarded ... ok
+test fixture_layout_is_journaled ... ok
+test app_journal_round_trip ... ok
+test config_hot_reload_and_bad_config_keeps_last_good ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s

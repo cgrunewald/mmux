@@ -1,0 +1,53 @@
+@intent {"intent":"connect_cancel"}
+# palette click right after open
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"click","args":{"el":"palette.item:4"}}
+STATE palette.open
+STATE focused_pane
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+SLEEP 1.5
+{"cmd":"find","args":{"query":"palette.item:4"}}
+{"cmd":"click","args":{"el":"palette.item:4"}}
+STATE palette.open
+STATE focused_pane
+SHOT 01-palette-click-after-wait
+{"cmd":"click","args":{"el":"palette.item:0"}}
+# picker no results shot x3
+{"cmd":"keys","args":{"keys":"<C-s>o"}}
+{"cmd":"type","args":{"text":"qqqqzzzz"}}
+SHOT 02-picker-none-a
+SHOT 02-picker-none-b
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# inspector focus + keys
+{"cmd":"click","args":{"el":"insp.tab:diff"}}
+{"cmd":"find","args":{"query":"role:hunk"}}
+{"cmd":"click","args":{"el":"insp.diff.hunk:444a5e71eb7005f0"}}
+STATE focus
+STATE view.inspector.content.cursor
+{"cmd":"keys","args":{"keys":"s"}}
+STATE view.inspector.content.summary
+STATE view.inspector.content.staged
+STATE focused_pane
+SHOT 03-hunk-s
+{"cmd":"keys","args":{"keys":"u"}}
+STATE view.inspector.content.staged
+{"cmd":"click","args":{"el":"insp.diff.hunk:444a5e71eb7005f0","double":true}}
+STATE focus
+SHOT 04-hunk-dbl
+# + button, unbound ]
+{"cmd":"find","args":{"query":"role:button label~=New"}}
+{"cmd":"find","args":{"query":"insp"}}
+{"cmd":"keys","args":{"keys":"<C-s>]"}}
+{"cmd":"keys","args":{"keys":"<C-s>"}}
+SLEEP 1.5
+SHOT 05-whichkey
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# reload feedback
+{"cmd":"keys","args":{"keys":"<C-s>R"}}
+STATE view.toasts
+# signed-out host click
+{"cmd":"approve","args":{"group":"pointer"}}
+{"cmd":"click","args":{"el":"sidebar.host:prod-box"}}
+STATE connect
+SHOT 06-prodbox-click

@@ -1,0 +1,122 @@
+mmux-vt V1 proof — libghostty-vt (MIT, vendor/ghostty) wrapped as a safe Rust crate
+Recorded 2026-11-30 8:05 AM MST. Host: macOS aarch64. No copyleft code read or used.
+
+== Commands ==
+1. Build + tests (macOS host)
+   cargo test -p mmux-vt
+   cargo clippy -p mmux-vt --all-targets          # 0 warnings
+   PROPTEST_CASES=4000 cargo test -p mmux-vt --test vt proptests   # run 3x, all pass (12k extra cases)
+2. Cross-compile (aarch64 Linux musl)
+   cargo build -p mmux-vt --target aarch64-unknown-linux-musl                 # OK (rlib; zig builds libghostty-vt.a for aarch64-linux-musl)
+   mise exec zig@0.16.0 -- cargo zigbuild -p mmux-vt --target aarch64-unknown-linux-musl --tests   # OK: links
+     -> target/aarch64-unknown-linux-musl/debug/deps/vt-*: ELF 64-bit LSB executable, ARM aarch64, statically linked
+   docker run --rm -v <that binary>:/vt:ro alpine:3.20 /vt                     # 31 passed; 0 failed (on Linux)
+   Note: plain `cargo zigbuild` without mise fails ("empty string, expected a semver version") because
+   zig is only reachable through mise; wrap it in `mise exec zig@0.16.0 --`.
+3. Bindings regen: crates/mmux-vt/scripts/gen-vt-bindings.sh  (bindgen 0.73, allowlist ghostty_.*|Ghostty.*|GHOSTTY_.*)
+4. Prebuilt lib: MMUX_GHOSTTY_VT_PREBUILT=<prefix with lib/libghostty-vt.a> skips zig. ZIG=<path> overrides zig.
+
+Workspace caveat at recording time: `cargo test -p mmux-vt` in the repo root failed to load the
+workspace because crates/mmux-cli (another work stream) had no Cargo.toml yet. The runs above used
+an identical scratch workspace (same root Cargo.toml/Cargo.lock, members = ["crates/mmux-vt"],
+symlinked crate + vendor, same target dir). Re-run from the root once mmux-cli has a manifest.
+
+== Test summary (cargo test -p mmux-vt) ==
+test binary_snapshot_roundtrip ... ok
+test feed_text_sgr_cursor_moves ... ok
+test key_encoding_kitty ... ok
+test key_encoding_legacy_and_modes ... ok
+test kitty_images_listed ... ok
+test mouse_paste_focus_encoding ... ok
+test proptests::snapshot_roundtrip_random ... ok
+test replies_cpr_da_decrqm ... ok
+test resize_reflows_and_sets_pixels ... ok
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+test scrollback_text_last_n ... ok
+test snap_alternate_screen_vim_like ... ok
+test snap_bracketed_paste_on ... ok
+test snap_cursor_position_and_shape ... ok
+test snap_empty ... ok
+test snap_hyperlink ... ok
+test snap_kitty_image_survives_vt_snapshot ... ok
+test snap_kitty_keyboard_and_charsets ... ok
+test snap_line_wrapping ... ok
+test snap_modes ... ok
+test snap_pending_wrap ... ok
+test snap_plain_lines ... ok
+test snap_scroll_region_and_origin ... ok
+test snap_scrollback_200_lines ... ok
+test snap_scrollback_cap ... ok
+test snap_scrollback_with_blank_tail ... ok
+test snap_sgr_colors ... ok
+test snap_title_pwd_palette ... ok
+test snap_wide_chars_and_emoji ... ok
+test styles_and_wide_cells_render ... ok
+test terminal_is_send ... ok
+test title_pwd_and_flags ... ok
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+Coverage map (brief -> tests)
+- feed text/SGR/cursor: feed_text_sgr_cursor_moves, styles_and_wide_cells_render, title_pwd_and_flags
+- snapshot invariant corpus (feed X to A; feed A.snapshot_vt() to fresh B; compare viewport+history
+  text, every rendered cell incl. RGB/attrs/wide, cursor incl. pending-wrap, modes, title, pwd, kitty
+  placements; then feed more output to both and compare again):
+    plain lines (snap_plain_lines), SGR 256/truecolor (snap_sgr_colors), alt screen vim-like
+    (snap_alternate_screen_vim_like), cursor pos/shape (snap_cursor_position_and_shape), OSC 2 title +
+    OSC 7 + palette (snap_title_pwd_palette), bracketed paste (snap_bracketed_paste_on), 200-line
+    scrollback (snap_scrollback_200_lines, _with_blank_tail, _cap), wide/emoji (snap_wide_chars_and_emoji),
+    wrapping (snap_line_wrapping, snap_pending_wrap), modes, scroll region + DECOM, kitty keyboard +
+    charsets, OSC 8 hyperlink, kitty image (snap_kitty_image_survives_vt_snapshot)
+- proptest: proptests::snapshot_roundtrip_random — 256 cases/run of random printable ASCII, CJK/emoji,
+  SGR (attrs, 16/256/truecolor fg+bg), CRLF, CUP, EL, ED, ECH, IL on 24x8
+- binary roundtrip: binary_snapshot_roundtrip (scrollback, title, modes, kitty image on primary while
+  alt active, unfinished CSI mid-sequence, effects re-installed: CPR answered after decode)
+- CPR reply: replies_cpr_da_decrqm (CSI 6n -> CSI r;c R, DA1/DA2, DECRQM)
+- key encoding: key_encoding_legacy_and_modes (Enter=\r, Ctrl-C=0x03, arrows CSI A vs SS3 A under DECCKM),
+  key_encoding_kitty (after CSI > 1 u: kitty CSI-u encodings)
+- mouse/paste/focus: mouse_paste_focus_encoding; Send: terminal_is_send
+
+== Public API (crate mmux_vt) ==
+Terminal (Send, Drop frees all C handles)
+  new(cols, rows, scrollback_lines) / feed(&[u8]) / reset()
+  resize(cols, rows) / resize_px(cols, rows, cell_w, cell_h) / cols() rows() cell_size_px()
+  take_replies() -> Vec<u8>   (DA1/DA2, DSR/CPR, DECRQM, XTVERSION, CSI 14/16/18 t, kitty replies)
+  take_bells() take_title_changed() take_pwd_changed()
+  title() pwd() cursor() -> Cursor{x,y,visible,blinking,style,pending_wrap}
+  modes() -> Modes{alt_screen, bracketed_paste, mouse_tracking, mouse_format, kitty_keyboard_flags,
+                   cursor_visible, focus_reporting, cursor_keys_application, keypad_application, ...}
+  mode(m) / set_mode(m, v) / is_alt_screen()      (mode ids: mmux_vt::modes::*, mode(value, ansi))
+  text(TextRange::Viewport | Scrollback{last_n}) -> String
+  render() -> Frame (dirty rows only) / render_full() -> Frame
+    Frame{cols, rows, full, dirty_rows, rows_data:[FrameRow{y, cells:[Cell]}], cursor, default_fg/bg,
+          cursor_color}; Cell{text, fg, bg (resolved Rgb), *_default, underline_color, bold, faint,
+          italic, underline, strikethrough, overline, inverse, invisible, blink, wide}; all serde
+  encode_key(&KeyEvent) / set_option_as_alt(OptionAsAlt)   (KeyEvent::press(Key).mods(..).text(..))
+  encode_mouse(&MouseEvent) / cell_center_px(col,row) / encode_paste(&str) / encode_focus(bool)
+  images() -> Vec<ImagePlacement>  (kitty placements: ids, z, image size, viewport col/row, grid size)
+  snapshot_vt(scrollback: bool) / snapshot_vt_capped(lines) -> Vec<u8>   (attach VT stream)
+  snapshot_encode() -> Vec<u8> / snapshot_decode(&[u8]) -> Terminal / try_clone()
+  as_raw() -> ffi::GhosttyTerminal (escape hatch); pub mod ffi (bindgen output)
+Types: Error{Ghostty{op,code}, Snapshot}, Result, Rgb, CursorStyle, Cursor, MouseTracking, MouseFormat,
+  Modes, UnderlineKind, Wide, Cell, FrameRow, FrameCursor, Frame, TextRange, KeyAction, Mods, Key (176
+  variants), KeyEvent, MouseAction, MouseButton, MouseEvent, OptionAsAlt, ImagePlacement
+
+== Limitations / notes ==
+1. Ghostty snapshot v1 omits kitty image payloads. mmux-vt appends a VT epilogue (re-transmit a=t +
+   re-place a=p) for both screens. Only placements visible in the viewport (plus virtual U=1
+   placements) are replayed; placements scrolled into history are dropped. Same for snapshot_vt.
+2. snapshot_encode while the alt screen is active briefly switches to primary (DEC mode 47) to read its
+   kitty images, then restores the screen and mode flags. It is invisible to callers but touches C state
+   under &self (Terminal is !Sync).
+3. After a VT snapshot, blank cells may come back as written spaces (" " vs ""). They render the same,
+   and the tests treat them as equal. Blanks with a full style (not just a background) are re-created as
+   styled spaces.
+4. OSC 8 hyperlinks keep their URI but not their id= parameter.
+5. libghostty-vt defaults scrollback to 0 lines and kitty storage to 0 bytes. mmux-vt always sets
+   scrollback, a 64 MiB kitty limit and 4 MiB continuation capture.
+6. The formatter's OSC 7 output contains a NUL byte, so mmux-vt emits pwd itself. The formatter's row
+   text is also not used (it paints blanks with the previous SGR), so rows are serialized from cells.

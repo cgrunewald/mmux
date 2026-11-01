@@ -1,0 +1,1234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mmux — multi-machine terminal mux · Design</title>
+<style>
+:root {
+  --bg: #0f1115; --panel: #161a21; --panel2: #1c212a; --line: #2a303b;
+  --fg: #e6e8ec; --muted: #9aa3b2; --dim: #6b7383;
+  --accent: #7aa2f7; --green: #9ece6a; --yellow: #e0af68; --red: #f7768e; --purple: #bb9af7; --cyan: #7dcfff;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root { --bg:#fafaf9; --panel:#ffffff; --panel2:#f3f4f6; --line:#e3e5e8; --fg:#1d2128; --muted:#59606d; --dim:#8a919e;
+    --accent:#3b63c4; --green:#3f7d1c; --yellow:#9a6700; --red:#c4314b; --purple:#7c4dcc; --cyan:#0b7a99; }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.55 var(--sans); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre, .mono { font-family: var(--mono); font-size: 13px; }
+code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px 16px; overflow-x:auto; line-height:1.45; }
+pre code { background:none; padding:0; }
+
+.layout { display:grid; grid-template-columns: 250px minmax(0,1fr); min-height:100vh; }
+nav.toc { position:sticky; top:0; height:100vh; overflow-y:auto; border-right:1px solid var(--line); padding:22px 16px; background:var(--panel); }
+nav.toc .brand { font-weight:700; font-size:17px; margin-bottom:2px; }
+nav.toc .sub { color:var(--muted); font-size:12px; margin-bottom:18px; }
+nav.toc ol { list-style:none; padding:0; margin:0; counter-reset: s; }
+nav.toc li { counter-increment: s; }
+nav.toc li a { display:block; padding:4px 8px; border-radius:6px; color:var(--muted); font-size:13.5px; }
+nav.toc li a::before { content: counter(s) ". "; color:var(--dim); }
+nav.toc li a:hover, nav.toc li a.active { background:var(--panel2); color:var(--fg); text-decoration:none; }
+nav.toc .progress-mini { margin-top:18px; font-size:12px; color:var(--muted); }
+
+main { padding: 36px 48px 120px; max-width: 1100px; }
+h1 { font-size: 30px; margin: 0 0 6px; letter-spacing:-.01em; }
+h2 { font-size: 21px; margin: 56px 0 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+h2 .n { color: var(--dim); font-weight: 500; margin-right: 6px; }
+h3 { font-size: 16px; margin: 26px 0 8px; }
+.lede { color: var(--muted); font-size: 16px; margin: 0 0 18px; }
+.meta { display:flex; gap:8px; flex-wrap:wrap; margin-bottom: 10px; }
+.chip { display:inline-block; font-size:11.5px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); background:var(--panel); }
+.chip.accent { color:var(--accent); border-color:color-mix(in srgb, var(--accent) 40%, transparent); }
+.chip.green { color:var(--green); border-color:color-mix(in srgb, var(--green) 40%, transparent); }
+.chip.yellow { color:var(--yellow); border-color:color-mix(in srgb, var(--yellow) 40%, transparent); }
+.chip.red { color:var(--red); border-color:color-mix(in srgb, var(--red) 40%, transparent); }
+.chip.purple { color:var(--purple); border-color:color-mix(in srgb, var(--purple) 40%, transparent); }
+
+.callout { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+.callout.warn { border-color: var(--yellow); }
+.callout.risk { border-color: var(--red); }
+.callout b:first-child { display:block; margin-bottom:2px; }
+
+table { border-collapse: collapse; width: 100%; margin: 10px 0 16px; font-size: 14px; }
+th, td { text-align:left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight:600; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; }
+td code { white-space: nowrap; }
+
+ol.dense, ul.dense { padding-left: 22px; margin: 6px 0 12px; }
+ol.dense li, ul.dense li { margin: 3px 0; }
+ol.dense ol, ol.dense ul, ul.dense ul { margin: 2px 0; }
+
+.grid2 { display:grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+.card h4 { margin:0 0 6px; font-size:14px; }
+.card p, .card ul { margin: 4px 0; font-size: 14px; }
+
+/* ---------- Task board ---------- */
+.board-head { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin: 10px 0 14px; }
+.board-head .bar { flex:1; min-width:200px; height:8px; background:var(--panel2); border-radius:99px; overflow:hidden; }
+.board-head .bar > div { height:100%; background: linear-gradient(90deg, var(--accent), var(--green)); width:0; transition: width .3s; }
+.board-head .pct { font: 600 13px var(--mono); color: var(--muted); min-width: 110px; text-align:right; }
+.filters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom: 14px; }
+.filters button, .filters select { font: 12.5px var(--sans); background: var(--panel); color: var(--fg); border:1px solid var(--line); border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+.filters button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.milestone { background:var(--panel); border:1px solid var(--line); border-radius: 12px; margin: 14px 0; overflow:hidden; }
+.milestone > header { display:flex; align-items:center; gap:10px; padding: 12px 16px; cursor:pointer; user-select:none; }
+.milestone > header .mid { font: 700 13px var(--mono); color: var(--accent); }
+.milestone > header .mt { font-weight: 650; }
+.milestone > header .mg { color: var(--muted); font-size: 13px; flex:1; }
+.milestone > header .mp { font: 12px var(--mono); color: var(--muted); }
+.milestone > header .caret { color: var(--dim); transition: transform .15s; }
+.milestone.closed > header .caret { transform: rotate(-90deg); }
+.milestone.closed .tasks { display:none; }
+.milestone .exit { padding: 0 16px 10px; font-size: 13px; color: var(--muted); }
+.tasks { border-top:1px solid var(--line); }
+.task { display:grid; grid-template-columns: 26px 64px minmax(0,1fr) auto; gap: 10px; align-items:start; padding: 9px 16px; border-bottom:1px solid var(--line); }
+.task:last-child { border-bottom: none; }
+.task .st { width:20px; height:20px; border-radius:6px; border:1.5px solid var(--dim); cursor:pointer; display:grid; place-items:center; font-size:12px; margin-top:1px; background:transparent; color:transparent; padding:0; }
+.task.doing .st { border-color: var(--yellow); color: var(--yellow); }
+.task.doing .st::after { content:"◐"; }
+.task.done .st { border-color: var(--green); background: var(--green); color: var(--bg); }
+.task.done .st::after { content:"✓"; font-weight:800; }
+.task .tid { font: 600 12px var(--mono); color: var(--dim); padding-top:2px; }
+.task .tt { font-weight: 560; }
+.task.done .tt { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--dim); }
+.task .td { color: var(--muted); font-size: 13.5px; margin-top: 2px; }
+.task .deps { font: 11.5px var(--mono); color: var(--dim); margin-top: 3px; }
+.task .tags { display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; }
+.task.hidden { display:none; }
+
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.toc { position:static; height:auto; }
+  main { padding: 24px 18px 80px; }
+  .grid2 { grid-template-columns: 1fr; }
+  .task { grid-template-columns: 26px 1fr; }
+  .task .tid, .task .tags { grid-column: 2; justify-content:flex-start; }
+}
+
+.gallery { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 18px; margin: 14px 0 8px; }
+.gallery figure { margin: 0; }
+.gallery figure.wide { grid-column: 1 / -1; }
+.gallery a.shot { display: block; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); line-height: 0; transition: border-color .15s; }
+.gallery a.shot:hover { border-color: var(--accent); }
+.gallery img { width: 100%; height: auto; display: block; }
+.gallery figcaption { font-size: 13px; color: var(--muted); margin-top: 7px; }
+.gallery figcaption b { color: var(--fg); font-weight: 600; }
+.themes4 { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; }
+.themes4 figcaption { text-align: center; }
+.task .mock { font: 11.5px var(--sans); margin-left: 6px; }
+@media (max-width: 900px) { .gallery, .themes4 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="toc">
+  <div class="brand">mmux</div>
+  <div class="sub">multi-machine terminal mux · design v0.1</div>
+  <ol id="toc">
+    <li><a href="#summary">Summary</a></li>
+    <li><a href="#decisions">Decisions</a></li>
+    <li><a href="#arch">Architecture</a></li>
+    <li><a href="#model">Data model</a></li>
+    <li><a href="#pty">PTY &amp; emulation</a></li>
+    <li><a href="#protocol">Protocol</a></li>
+    <li><a href="#transport">Transport &amp; bootstrap</a></li>
+    <li><a href="#git">Worktrees &amp; git</a></li>
+    <li><a href="#nvim">Neovim</a></li>
+    <li><a href="#plugins">Plugins</a></li>
+    <li><a href="#app">Mac app</a></li>
+    <li><a href="#ux">UX</a></li>
+    <li><a href="#keys">Keybindings &amp; config</a></li>
+    <li><a href="#ctl">Agent control (mmux ctl)</a></li>
+    <li><a href="#lifecycle">Lifecycle &amp; persistence</a></li>
+    <li><a href="#security">Security</a></li>
+    <li><a href="#repo">Repo layout</a></li>
+    <li><a href="#testing">Testing</a></li>
+    <li><a href="#risks">Risks &amp; open questions</a></li>
+    <li><a href="#tasks">Task board</a></li>
+  </ol>
+  <div class="progress-mini" id="mini-progress"></div>
+</nav>
+
+<main>
+<h1>mmux design</h1>
+<p class="lede">A Mac app that muxes terminal sessions across many machines. Each session understands its git worktree, streams live git state, and can drive Neovim. Plugins can extend it. Each machine runs a daemon shaped like tmux, and the Mac app is the front end.</p>
+<div class="meta">
+  <span class="chip accent">Rust daemon + core</span>
+  <span class="chip purple">Swift / AppKit app</span>
+  <span class="chip green">libghostty (render) + libghostty-vt (headless)</span>
+  <span class="chip">transport: ssh stdio</span>
+  <span class="chip yellow">status: draft</span>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="summary"><span class="n">1</span>Summary</h2>
+<ol class="dense">
+  <li><b>mmuxd</b> runs on each machine as a Rust daemon. It owns:
+    <ol>
+      <li>the PTYs and a headless libghostty-vt emulator for each pane;</li>
+      <li>the session, worktree and git model;</li>
+      <li>a broker for talking to Neovim;</li>
+      <li>the plugin host.</li>
+    </ol></li>
+  <li><b>mmux-core</b> is a Rust library that holds <i>all of the app's logic</i>:
+    <ol>
+      <li>connections, ssh and bootstrap;</li>
+      <li>the protocol;</li>
+      <li>workspaces, tabs and layout geometry;</li>
+      <li>the keymap engine and command language;</li>
+      <li>config parsing and hot reload;</li>
+      <li>view models for git, diffs and plugins;</li>
+      <li>persistence.</li>
+    </ol>
+    The <code>mmux</code> CLI links it too.</li>
+  <li><b>mmux.app</b> is <b>Swift for the UI only</b>. It draws the state mmux-core publishes, hosts the libghostty surfaces, forwards input events to mmux-core, and contains no domain logic.</li>
+  <li><b>Keybindings</b> follow herdr and aerospace: a prefix key, modes, chained commands, ranges, custom shell commands. Every binding is a command in the same language the CLI, palette and plugins use. See §13.</li>
+  <li><b>Agent control:</b> <code>mmux ctl</code> (like <code>stet ctl</code>) lets agents and tests read state, list elements, press keys, move and click the pointer, and screenshot the running app. It is local only, for agents running on the Mac. See §14.</li>
+  <li><b>Wire:</b> the app runs <code>ssh host mmuxd bridge</code>. The bridge connects ssh's stdio to the daemon's Unix socket, and messages are framed, multiplexed channels. The app installs and upgrades the daemon on remote hosts automatically.</li>
+  <li><b>Core idea:</b> each pane's screen state lives in the daemon. Attaching gives you a snapshot followed by a live byte stream. A client that falls behind gets a fresh snapshot, and the daemon never buffers without limit.</li>
+</ol>
+
+<h3>Goals</h3>
+<ul class="dense">
+  <li>Panes from different machines side by side in one window, with sub-second reconnects.</li>
+  <li>Sessions are tied to worktrees, and git status and diffs stay live without polling from the app.</li>
+  <li>From a diff hunk, open or jump inside the Neovim running in that worktree.</li>
+  <li>Plugins in any language, run on the daemon, with UI they declare.</li>
+  <li>Shells survive client disconnects and network changes, and later on daemon upgrades too.</li>
+  <li><b>Restarts and reboots restore as much as possible</b>, like herdr: sessions, layouts, cwds, scrollback, Neovim sessions, and programs that can resume. Only the processes themselves are new.</li>
+  <li><b>herdr (or tmux) runs well inside a pane:</b> ssh to a machine, run herdr, and get the full herdr experience in that terminal.</li>
+</ul>
+<h3>Non-goals (v1)</h3>
+<ul class="dense">
+  <li>Keeping processes alive through a reboot (impossible). mmux restores everything else and respawns them (§15).</li>
+  <li>Integrating with herdr's API or server. mmux is a separate product. herdr is just a program that runs well in a pane (§13).</li>
+  <li>Profiles and layout templates for new sessions. New sessions get one terminal. Profiles come later.</li>
+  <li>Remote <code>mmux ctl</code>: agents on other machines can't drive the app.</li>
+  <li>Several users sharing one daemon, or permissions per user.</li>
+  <li>Windows hosts. Drawing Neovim's UI natively (<code>--embed</code>). Clients other than macOS (the CLI aside).</li>
+  <li>Exposing the daemon on the network directly. v1 is ssh-only.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="decisions"><span class="n">2</span>Decisions</h2>
+<table>
+  <tr><th>#</th><th>Decision</th><th>Choice</th><th>Why / rejected alternative</th></tr>
+  <tr><td>D1</td><td>Daemon vs tmux</td><td>Our own daemon</td><td>Wrapping tmux in control mode means two layers of emulation, tmux's layout model, and a second daemon for git and plugins anyway.</td></tr>
+  <tr><td>D2</td><td>Screen state</td><td>In the daemon (libghostty-vt)</td><td>Gives attach snapshots, resync for slow clients, and events like title, cwd and prompt marks.</td></tr>
+  <tr><td>D3</td><td>Layout</td><td>In the client</td><td>Makes mixed-host layouts easy. The daemon stores layout as an opaque blob to sync it between Macs.</td></tr>
+  <tr><td>D4</td><td>Transport</td><td><b>Pluggable connectors</b>, with ssh stdio → Unix socket as the default</td><td>A connector is anything that produces a byte stream to <code>mmuxd bridge</code>. Built-in ssh covers most hosts. Corporate access (VPN, kinit, MFA, bastion scripts, SSM, IAP, kubectl) uses command or script connectors without changing mmux. QUIC comes later (M8).</td></tr>
+  <tr><td>D5</td><td>Wire format</td><td>Length-prefixed frames + MessagePack</td><td>Compact, quick to change while the protocol settles, and fine with serde. Protobuf was rejected: no schema-evolution need yet.</td></tr>
+  <tr><td>D6</td><td>App ↔ Rust</td><td>UniFFI over <code>mmux-core</code></td><td>One implementation shared by the app and the CLI, with Swift async support. The pane-byte hot path uses a raw C callback if UniFFI turns out to be slow (R5).</td></tr>
+  <tr><td>D11</td><td>Where app logic lives</td><td><b>Rust everywhere. Swift is views only.</b></td><td>The whole app can be tested headless in Rust, and a future Linux or TUI client gets it for free. Swift renders state snapshots and sends intents back. Rejected: logic in SwiftUI view models.</td></tr>
+  <tr><td>D12</td><td>Keybindings</td><td>herdr/aerospace-style TOML, every binding a command</td><td>Matches the user's existing configs. Modes, prefix and chains give maximum configurability. The same command language serves keys, palette, CLI and plugins.</td></tr>
+  <tr><td>D13</td><td>Agent/test control</td><td><code>mmux ctl</code> socket + in-app NSEvent synthesis</td><td>Stet's proven shape. Elements come from Rust, so agents click by id, not pixels. In-app events need no OS permissions. XCUITest was rejected because it's slow, can't be scripted by agents, and is Swift-bound.</td></tr>
+  <tr><td>D7</td><td>Git</td><td>gix to read, <code>git</code> CLI to write</td><td>Reads are fast and in-process. Writes behave exactly like the user's git (hooks, config).</td></tr>
+  <tr><td>D8</td><td>Plugins</td><td>Subprocess + JSON-RPC over stdio, on the daemon</td><td>Any language, and a plugin crash is contained. WASM is postponed until we need sandboxing.</td></tr>
+  <tr><td>D9</td><td>Neovim</td><td>nvim in a pane + <code>--listen</code> RPC broker</td><td>No custom UI needed, and the app can still open files and jump to lines.</td></tr>
+  <tr><td>D14</td><td>Persistence</td><td>Journal + snapshots, restore on restart and reboot</td><td>Matches herdr. Processes are respawned, and screens, scrollback and program sessions are restored. Running commands are never re-run automatically.</td></tr>
+  <tr><td>D15</td><td>herdr relationship</td><td>Separate product. Runs herdr well in a pane</td><td>Nested-mux passthrough, ⌘ alternatives, terminal fidelity including kitty graphics. No herdr API coupling.</td></tr>
+  <tr><td>D16</td><td>Client renderer (R1 outcome)</td><td>libghostty-vt in mmux-core + Swift grid renderer</td><td>Spike S1: libghostty's embedding API always runs its own process (no external-IO surface). libghostty-vt has render state, key, mouse and paste encoders, snapshots and kitty graphics, so core runs the emulator and encodes input, and Swift only draws the cells. This fits D11 better than patching libghostty.</td></tr>
+  <tr><td>D17</td><td>Copyleft</td><td>None, clean-room instead</td><td>See <code>THIRD_PARTY.md</code>. Ghostty's GPLv3 shell-integration scripts and the LGPL libintl were removed from vendor. herdr (AGPL) is never read, only run as a program in tests.</td></tr>
+  <tr><td>D18</td><td>WASM plugins</td><td>Built, off by default (opt-in <code>--features wasm</code>)</td><td>wasmtime adds 5.6–7.7 MB, so mmuxd would exceed the 15 MB budget. Process plugins cover v1. Decided 2026-11-30.</td></tr>
+  <tr><td>D19</td><td>All clients lag</td><td>Resync (drop backlog, send a fresh snapshot)</td><td>Never stall the program. Pausing PTY reads like tmux was considered and rejected. Decided 2026-11-30.</td></tr>
+  <tr><td>D10</td><td>Upgrades</td><td>v1: restart kills panes. M8: re-exec that keeps the PTY fds</td><td>Keep the PTY-owning code behind a clean boundary from day one.</td></tr>
+</table>
+<div class="callout"><b>Confirmed decisions (2026-11-30)</b>
+<ol class="dense">
+  <li><b>Multi-Mac sizing:</b> letterbox. The pane takes the size of the most recently active client.</li>
+  <li><b>New sessions:</b> one terminal. No layout templates. Profiles come later.</li>
+  <li><b>Plugins:</b> on the daemon only in v1, with UI as a declared schema. No app plugins.</li>
+  <li><b>Name:</b> <code>mmux</code> / <code>mmuxd</code>.</li>
+  <li><b>Persistence:</b> restore as much as possible after daemon restarts and reboots, like herdr. A journal on disk (§15).</li>
+  <li><b>Install:</b> per-user. The binary goes in <code>~/.local/bin</code> and runs as a user service (launchd agent or systemd <code>--user</code>). Never root. One user per daemon. The socket is 0600 and the peer uid is checked.</li>
+  <li><b>Remote OS:</b> Linux (x86_64 and aarch64, musl static) and macOS (universal).</li>
+  <li><b><code>mmux ctl</code>:</b> local only, for agents on the client Mac. Not reachable from remote panes.</li>
+  <li><b>Inspector:</b> the Changes tab follows the focused pane unless pinned.</li>
+  <li><b>Prefix:</b> <code>⌃S</code>, with which-key hints and a palette that's easy to use from the keyboard (§13).</li>
+  <li><b>herdr:</b> mmux is a separate product. It must run herdr (and tmux, zellij) inside a pane without problems (§13).</li>
+</ol></div>
+
+<!-- ============================================================ -->
+<h2 id="arch"><span class="n">3</span>Architecture</h2>
+<pre><code>┌──────────────────────────────── mmux.app ────────────────────────────────────────┐
+│ Swift (UI ONLY): windows · SwiftUI chrome · PaneView(libghostty surface, Metal)   │
+│                  NSEvent capture → core · render AppState snapshots               │
+│     intents ▼ (key_event, dispatch, pane_input, viewport)  ▲ state diffs, bytes   │
+│ ─────────────────────────── UniFFI / C ABI ─────────────────────────────────────  │
+│ mmux-core (Rust): AppState store · Workspaces/Tabs/LayoutTree + geometry          │
+│   Keymap engine (modes, prefix, chains) · Command language · Palette (fuzzy)      │
+│   Config load/watch/validate · Git/diff/plugin view models · Persistence          │
+│   ConnectionManager (ssh, bootstrap, reconnect) · Codec · Channel mux             │
+└───────────┬───────────────────────────────┬──────────────────────────┬────────────┘
+            │ unix socket (local)           │ ssh -T a mmuxd bridge    │ ssh -T b …
+┌───────────▼─────────────── mmuxd (Rust, tokio, per machine) ─────────────────────┐
+│  server: accept · handshake · per-client ChannelMux · auth(peer uid)             │
+│  ┌─────────────┐ ┌──────────────┐ ┌─────────────┐ ┌──────────────┐ ┌───────────┐ │
+│  │ pty         │ │ session      │ │ git         │ │ nvim         │ │ plugin    │ │
+│  │ forkpty     │ │ repos        │ │ gix reads   │ │ --listen     │ │ manifests │ │
+│  │ pane actor  │ │ worktrees    │ │ git writes  │ │ msgpack-rpc  │ │ JSON-RPC  │ │
+│  │ ghostty-vt  │ │ sessions     │ │ fs watch    │ │ broker       │ │ subproc   │ │
+│  │ snapshot    │ │ layout blobs │ │ diff model  │ │              │ │ perms     │ │
+│  └─────────────┘ └──────────────┘ └─────────────┘ └──────────────┘ └───────────┘ │
+│  event bus (tokio broadcast)  ·  state store (~/.local/state/mmux/state.json)     │
+└──────────────────────────────────────────────────────────────────────────────────┘
+            │ master fd                                    │ nvim.sock
+       ┌────▼────┐ slave ┌──────────┐                ┌──────▼──────┐
+       │ PTY     │──────►│ zsh/vim… │                │ nvim (pane) │
+       └─────────┘       └──────────┘                └─────────────┘</code></pre>
+<p>Ownership in one line: <b>the daemon owns processes and state; the client owns pixels and arrangement.</b></p>
+
+<!-- ============================================================ -->
+<h2 id="model"><span class="n">4</span>Data model</h2>
+<pre><code>Host        { id, name, ssh_target?, os, arch, daemon_version }     // known to the app; daemon knows itself as host_id
+Repo        { id, path (main worktree), name, remotes[] }
+Worktree    { id, repo_id, path, branch?, head_oid, is_main, dirty, ahead, behind }
+Session     { id, name, worktree_id?, cwd, panes[], layout_blob?, created_at, state: live|dead }
+Pane        { id, session_id, kind: shell|nvim|command|plugin, argv, cwd, env_overrides,
+              size {cols,rows}, title, osc7_cwd, pid, exit_status?, last_activity }
+Client      { id, name, attached_panes[], active_pane?, focused_at }
+
+// app-side (mmux-core), not on any one daemon
+Workspace   { id, name, index (1..9, a..z), tabs[], active_tab, last_focused }   // aerospace/herdr workspaces
+Tab         { id, name, layout: LayoutNode, focused: PaneRef, zoomed?: PaneRef }
+LayoutNode  = Split { dir: h|v, ratios[], children[] } | Leaf { PaneRef { host_id, pane_id } }</code></pre>
+<ol class="dense">
+  <li>IDs are ULIDs, unique on each daemon. The app addresses things as <code>(host_id, id)</code>.</li>
+  <li>A session tied to a worktree gets <code>cwd = worktree.path</code> by default. New panes start there.</li>
+  <li>Sessions can exist without a worktree (plain shells), so the git features are optional.</li>
+  <li><b>Pane size policy:</b> the <i>latest active</i> client decides (like tmux <code>window-size latest</code>). Other clients show the pane letterboxed.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="pty"><span class="n">5</span>PTY &amp; emulation</h2>
+<h3>Pane actor (one tokio task per pane)</h3>
+<pre><code>spawn:   posix_openpt → grantpt → unlockpt → open(slave) → TIOCSWINSZ → fork
+         child:  setsid → TIOCSCTTY → dup2 0/1/2 → close fds → env(TERM=xterm-ghostty, MMUX_*) → chdir → execve
+         parent: close(slave) → O_NONBLOCK master → AsyncFd
+
+loop:    master readable → read ≤64 KiB → vt.feed(bytes) → seq += n → fan-out to subscribers
+         input frame     → write master (queued, nonblocking)
+         resize          → vt.resize + ioctl(TIOCSWINSZ) → kernel SIGWINCH
+         EIO/EOF on read → waitpid → emit pane.exited{status}</code></pre>
+
+<h3>Headless emulator: <code>mmux-vt</code></h3>
+<ol class="dense">
+  <li>A safe Rust wrapper over libghostty-vt's C API, generated with bindgen and built from a pinned Ghostty revision in <code>build.rs</code> with <code>zig build</code>.</li>
+  <li>Surface: <code>feed(&amp;[u8])</code>, <code>resize(cols, rows)</code>, <code>snapshot() -&gt; Vec&lt;u8&gt;</code>, <code>title()</code>, <code>pwd()</code>, <code>modes()</code>, plus prompt marks (OSC 133).</li>
+  <li><b>Snapshot = a VT byte stream that rebuilds the screen</b> in an empty emulator: alternate screen, scrollback (capped, default 5k lines), cursor, SGR attributes, modes (bracketed paste, mouse, kitty keyboard flags), title.
+    <ul><li>The client's libghostty surface just consumes bytes, so attaching is "reset + snapshot + live bytes". It needs no special API.</li></ul></li>
+  <li>Invariant, checked by a property test: <code>feed(X); S = snapshot(); fresh.feed(S)</code> gives a <i>visible screen and modes</i> equal to the original.</li>
+  <li>Fallback if libghostty-vt can't serialize: <code>alacritty_terminal</code> plus our own serializer behind the same trait <code>trait Vt</code>.</li>
+</ol>
+
+<h3>Fan-out &amp; backpressure</h3>
+<ol class="dense">
+  <li>Each subscriber has a bounded queue (default 1 MiB of bytes).</li>
+  <li>When a queue overflows, <b>don't block the PTY</b>. Mark the subscriber <i>lagging</i>, drop its queue, and once it drains send <code>pane.resync{seq}</code> followed by a fresh snapshot.</li>
+  <li>The PTY reader never waits on a client, so a slow ssh link can't stall a <code>cargo build</code>.</li>
+  <li>Byte frames carry <code>seq</code>, the pane's running byte offset, so a reconnecting client can ask to resume from a seq. If that seq has already left the daemon's replay buffer (default 256 KiB), it gets a snapshot.</li>
+</ol>
+
+<h3>Shell integration (optional, recommended)</h3>
+<ul class="dense">
+  <li>Inject mmux's own clean-room shell integration (Ghostty's scripts are GPLv3, so they aren't used) through <code>ZDOTDIR</code>/<code>--rcfile</code> wrappers. They emit OSC 7 (cwd) and OSC 133 (prompt start/end, command exit code).</li>
+  <li>Daemon events: <code>pane.cwd</code>, <code>pane.command_started</code>, <code>pane.command_finished{exit}</code>. These feed git refresh, notifications and plugins.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="protocol"><span class="n">6</span>Protocol</h2>
+<h3>Framing</h3>
+<pre><code>frame   = len:u32be  kind:u8  channel:u32be  payload[len-5]
+kind    = 0x01 CTRL      payload = msgpack(Envelope)          channel = 0
+          0x02 DATA      payload = seq:u64be bytes            channel = pane channel (server→client output)
+          0x03 INPUT     payload = bytes                      channel = pane channel (client→server keystrokes)
+          0x04 CREDIT    payload = bytes:u32be                flow-control grant for channel
+          0x05 CLOSE     payload = reason:msgpack             channel
+max frame = 1 MiB</code></pre>
+
+<h3>Envelope (CTRL)</h3>
+<pre><code>Request  { id: u64, method: str, params: map }
+Response { id: u64, ok: map | err: { code, message, data? } }
+Event    { topic: str, data: map }                   // only for topics the client subscribed to</code></pre>
+
+<h3>Handshake</h3>
+<ol class="dense">
+  <li>Client → <code>hello { proto: 1, client_name, client_id, caps: [..] }</code></li>
+  <li>Server → <code>welcome { proto: 1, daemon_version, host_id, os, arch, caps: [..] }</code></li>
+  <li>Major version mismatch → the server closes the connection with <code>err.incompatible</code> and the app re-bootstraps the daemon.</li>
+  <li><code>caps</code> are feature flags such as <code>git</code>, <code>nvim</code>, <code>plugins</code>, <code>resume</code>.</li>
+</ol>
+
+<h3>Methods</h3>
+<table>
+  <tr><th>Area</th><th>Methods</th></tr>
+  <tr><td>host</td><td><code>host.info</code> <code>host.subscribe{topics[]}</code></td></tr>
+  <tr><td>repo / worktree</td><td><code>repo.list</code> <code>repo.add{path}</code> <code>repo.remove</code> <code>worktree.list{repo}</code> <code>worktree.create{repo, branch, base?, path?}</code> <code>worktree.remove{id, force?}</code></td></tr>
+  <tr><td>session</td><td><code>session.list</code> <code>session.create{name, worktree?, cwd?}</code> <code>session.rename</code> <code>session.kill</code> <code>session.respawn</code> <code>layout.get/put{session, blob}</code></td></tr>
+  <tr><td>pane</td><td><code>pane.spawn{session, kind, argv?, cwd?, env?, size}</code> → <code>{pane, channel}</code> · <code>pane.attach{pane, resume_seq?}</code> → <code>{channel, snapshot | resumed}</code> · <code>pane.detach</code> <code>pane.resize{cols, rows}</code> <code>pane.focus</code> <code>pane.kill{signal?}</code> <code>pane.snapshot</code></td></tr>
+  <tr><td>git</td><td><code>git.status{worktree}</code> <code>git.diff{worktree, scope: unstaged|staged|ref, paths?, context?}</code> <code>git.log{worktree, limit}</code> <code>git.stage/unstage{paths | hunks}</code> <code>git.commit{message}</code> <code>git.checkout</code> <code>git.fetch</code></td></tr>
+  <tr><td>nvim</td><td><code>nvim.open{worktree, path, line?, col?}</code> <code>nvim.exec{pane, cmd}</code> <code>nvim.list</code></td></tr>
+  <tr><td>plugin</td><td><code>plugin.list</code> <code>plugin.install{source}</code> <code>plugin.enable/disable</code> <code>plugin.command{plugin, command, args}</code> <code>plugin.view{plugin, view}</code></td></tr>
+</table>
+
+<h3>Events (topics)</h3>
+<p><code>session.changed</code> · <code>pane.spawned</code> · <code>pane.exited</code> · <code>pane.title</code> · <code>pane.cwd</code> · <code>pane.bell</code> · <code>pane.command_finished</code> · <code>pane.resync</code> · <code>worktree.changed</code> · <code>git.changed{worktree, summary}</code> · <code>nvim.attached</code> · <code>plugin.view_updated</code> · <code>plugin.notify</code></p>
+
+<h3>Flow control</h3>
+<ol class="dense">
+  <li>Credit-based, as in SSH channels. The client grants each pane channel a window (default 512 KiB) and tops it up with CREDIT frames once it has consumed bytes.</li>
+  <li>When the server runs out of credit for a client, that's treated the same as a full queue: the client is marked lagging and later resynced (§5).</li>
+  <li>CTRL has no credit limit but is rate-limited. Big results (diffs) are paged, ≤256 KiB per response.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="transport"><span class="n">7</span>Transport &amp; bootstrap</h2>
+<pre><code>App ──spawn──► /usr/bin/ssh -T -o ServerAliveInterval=15 host -- ~/.local/bin/mmuxd bridge
+                   stdin/stdout ⇄ mmuxd bridge ⇄ $RUNTIME/mmux/mmuxd.sock ⇄ mmuxd
+local host:    App ⇄ unix socket directly (no ssh, no bridge)</code></pre>
+<ol class="dense">
+  <li><b>Use the system <code>ssh</code></b>, not a Rust ssh library, so <code>~/.ssh/config</code>, agents, ProxyJump, ControlMaster and 1Password/Secretive all work unchanged.</li>
+  <li><b>Bridge</b> (<code>mmuxd bridge</code>):
+    <ol>
+      <li>It finds the socket at <code>$XDG_RUNTIME_DIR/mmux/</code>, falling back to <code>~/.local/state/mmux/</code> (and <code>~/Library/Application Support/mmux/</code> on macOS).</li>
+      <li>If the daemon isn't running, it starts it (<code>mmuxd serve --daemonize</code>) and waits for the socket. This is tmux's start-on-demand model.</li>
+      <li>Then it copies bytes in both directions until EOF. It contains no logic of its own.</li>
+    </ol></li>
+  <li><b>Bootstrap</b> (app, per host):
+    <ol>
+      <li><code>ssh host 'uname -sm; ~/.local/bin/mmuxd --version 2&gt;/dev/null'</code></li>
+      <li>If the daemon is missing or older than the app's bundled version: pick the binary for that target from the app bundle, upload it with <code>ssh host 'cat &gt; ~/.local/bin/mmuxd.new'</code>, check its sha256, <code>mv</code> it into place, and <code>mmuxd upgrade</code>.</li>
+      <li>The app ships binaries for <code>x86_64/aarch64-unknown-linux-musl</code> and <code>universal-apple-darwin</code>.</li>
+    </ol></li>
+  <li><b>Reconnect:</b> exponential backoff (0.25s → 10s), then re-handshake, re-subscribe, and <code>pane.attach{resume_seq}</code> for each visible pane. Panes show a "reconnecting" overlay with the stale contents still visible.</li>
+  <li><b>Pluggable:</b> everything in this section is the built-in <code>ssh</code> connector. See <i>Connectors</i> below for corporate setups.</li>
+  <li><b>Later (M8):</b> a QUIC transport (quinn) over Tailscale/WireGuard with mTLS. Connections can move between networks, like mosh. The protocol stays the same.</li>
+</ol>
+
+<h3>Connectors: pluggable ways to reach a machine</h3>
+<p>Reaching a machine is a <b>connector</b>'s job. The rest of mmux only needs two things from it: a way to run a one-off command (for probing and installing), and a byte stream to <code>mmuxd bridge</code>. Built-in <code>ssh</code> is just the default connector. Connectors live in mmux-core (Rust). Swift only shows their prompts.</p>
+<pre><code>trait Connector {
+    async fn prepare(&amp;self, ui: &amp;PromptUi) -&gt; Result&lt;()&gt;;          // VPN up, kinit, MFA, fetch short-lived cert… (optional)
+    async fn exec(&amp;self, argv: &amp;[&amp;str], stdin: Option&lt;Bytes&gt;) -&gt; Result&lt;Output&gt;;  // probe + bootstrap upload
+    async fn open_stream(&amp;self) -&gt; Result&lt;Box&lt;dyn AsyncReadWrite&gt;&gt;;   // stdio ⇄ `mmuxd bridge`
+    fn classify(&amp;self, failure: &amp;Failure) -&gt; Retry | Reauth | Fatal;   // drives reconnect vs re-running prepare
+}</code></pre>
+
+<table>
+  <tr><th>Kind</th><th>Use for</th><th>How</th></tr>
+  <tr><td><code>local</code></td><td>this Mac</td><td>Connects to the Unix socket directly.</td></tr>
+  <tr><td><code>ssh</code> (default)</td><td>normal hosts, including ProxyJump/ProxyCommand</td><td>System <code>ssh -T</code>, with any extra options. Prefer <code>~/.ssh/config</code> when it's enough.</td></tr>
+  <tr><td><code>command</code></td><td>wrappers: <code>corp-ssh</code>, <code>tailscale ssh</code>, <code>aws ssm start-session</code>, <code>gcloud … --tunnel-through-iap</code>, <code>kubectl exec</code>, <code>docker exec</code>, <code>coder ssh</code></td><td>Command templates for <code>stream</code>, <code>exec</code> and optional <code>upload</code>, plus <code>before</code> steps.</td></tr>
+  <tr><td><code>script</code></td><td>anything stranger: MFA prompts, tokens fetched from an API, hosts picked dynamically</td><td>An executable that follows the connector protocol (below). Can ship as a plugin.</td></tr>
+</table>
+
+<h3>Config</h3>
+<pre><code>[hosts.atlas]                       # plain ssh
+connect = "ssh"
+target  = "atlas"
+
+[hosts.prod-box]                    # corporate: VPN + kerberos + bastion wrapper
+connect = "corp"
+target  = "prod-box-17.internal"
+color   = "#ff8fb1"
+
+[connectors.corp]
+kind = "command"
+before = [                          # run in order before connecting; any can be interactive
+  { run = "corp-vpn status || corp-vpn up", interactive = true },   # opens a local pane for Okta/Yubikey
+  { run = "klist -s || kinit",              interactive = true },
+]
+stream = "corp-ssh --bastion bastion.corp {target} -- {remote_mmuxd} bridge"
+exec   = "corp-ssh --bastion bastion.corp {target} -- {cmd}"
+upload = "corp-scp {src} {target}:{dst}"          # optional; default is exec + `cat &gt; dst`
+reauth_on = ["exit:255", "stderr~=(?i)token expired|kerberos"]
+session_ttl = "10h"                 # re-run `before` proactively after this
+
+[connectors.ssm]                    # AWS SSM, no ssh at all
+kind = "command"
+stream = "aws ssm start-session --target {target} --document-name AWS-StartInteractiveCommand --parameters command='{remote_mmuxd} bridge'"
+exec   = "aws ssm start-session --target {target} --document-name AWS-StartInteractiveCommand --parameters command='{cmd}'"
+
+[connectors.vault-mfa]              # script connector
+kind = "script"
+path = "~/.config/mmux/connectors/vault-mfa"</code></pre>
+<p>Template variables: <code>{target}</code>, <code>{user}</code>, <code>{remote_mmuxd}</code>, <code>{cmd}</code>, <code>{src}</code>, <code>{dst}</code>, <code>{host.&lt;key&gt;}</code> (any field in the <code>[hosts.X]</code> table), <code>{env.VAR}</code>. Commands run through <code>/bin/sh -c</code> with the user's login environment, so corporate tools on <code>PATH</code> work.</p>
+
+<h3>Script connector protocol</h3>
+<ol class="dense">
+  <li>It's invoked as <code>&lt;path&gt; stream|exec|prepare</code>, with the host table as JSON on fd 3.</li>
+  <li><b>stream:</b> after setup, the process's stdin/stdout <i>is</i> the byte stream to <code>mmuxd bridge</code>. Most scripts end with <code>exec some-tool … mmuxd bridge</code>.</li>
+  <li><b>Prompts and progress:</b> the script writes JSON lines to fd 4 and reads answers on fd 5:
+    <pre><code>{"step":"Checking VPN","state":"ok"}
+{"prompt":"Okta verification code","secret":true,"id":"otp"}   → app shows a native sheet → {"id":"otp","value":"482913"}
+{"open_url":"https://login.corp/device?code=WXYZ"}              → app opens the browser, waits on the next step
+{"notify":"Cert valid until 18:40"}</code></pre></li>
+  <li>stderr is captured and shown on failure. Exit codes: 0 ok, 75 retry, 77 reauth, anything else fatal.</li>
+</ol>
+
+<h3>Connect flow (in mmux-core)</h3>
+<pre><code>connect(host)
+ ├─ prepare: run `before` steps / script prepare  ──► progress + prompts → sheet in app
+ ├─ exec: probe (uname, mmuxd --version) → bootstrap/upload if needed
+ └─ open_stream → handshake → attach panes
+on drop: classify(failure)
+ ├─ Retry  → backoff, open_stream again (no prompts)
+ ├─ Reauth → prepare again (prompts shown), then open_stream
+ └─ Fatal  → host marked failed; sidebar shows the reason + "Reconnect"</code></pre>
+<ul class="dense">
+  <li>Interactive <code>before</code> steps run in a temporary local pane, in a real PTY, so MFA tools that need a terminal work. The pane closes on success.</li>
+  <li>Several hosts using the same connector share one <code>prepare</code> (one VPN login and one kinit for all <code>corp</code> hosts). Results are cached for <code>session_ttl</code>.</li>
+  <li><code>mmux host test &lt;name&gt;</code> runs prepare, exec and stream with verbose output, for debugging corporate setups.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="git"><span class="n">8</span>Worktrees &amp; git</h2>
+<h3>Worktree model</h3>
+<ol class="dense">
+  <li><code>repo.add{path}</code> resolves the main worktree with gix and lists the linked ones with <code>git worktree list --porcelain</code>.</li>
+  <li><code>worktree.create</code> runs <code>git worktree add -b &lt;branch&gt; &lt;root&gt;/&lt;branch&gt; &lt;base&gt;</code>. The root defaults to <code>&lt;repo&gt;/../&lt;repo&gt;.worktrees/</code> and can be configured per repo.</li>
+  <li>Creating a worktree can optionally create a session for it, with one terminal. This is the main "new task" flow.</li>
+  <li><code>worktree.remove</code> refuses if the worktree is dirty or has live panes, unless <code>force</code> is set. Sessions bound to it become dead.</li>
+</ol>
+
+<h3>Live git service</h3>
+<pre><code>notify (fsevents/inotify) on: worktree tree (respect .gitignore) + &lt;gitdir&gt;/{HEAD,index,refs/**,logs/HEAD}
+   └─ debounce 150 ms, coalesce per worktree
+      └─ gix status (index vs HEAD, worktree vs index) → GitSummary
+         └─ if changed: emit git.changed{worktree, summary}
+also triggered by: pane.command_finished in that worktree, git.* writes</code></pre>
+<ol class="dense">
+  <li><b>GitSummary:</b> branch, upstream, ahead/behind, counts (staged, unstaged, untracked, conflicted), per-file status list (capped at 2k entries, then <code>truncated: true</code>).</li>
+  <li><b>Diffs are fetched when needed:</b> the app pulls <code>git.diff</code> when a panel is visible or a file is selected. Structured output:
+    <pre><code>FileDiff { path, old_path?, status, binary, hunks: [ Hunk { id, header, old_start, old_lines, new_start, new_lines,
+           lines: [ { kind: ctx|add|del, old_no?, new_no?, text } ] } ] }</code></pre></li>
+  <li>Hunk ids are stable (hash of path + header + content), so <code>git.stage{hunks}</code> can stage parts of a file by applying a generated patch with <code>git apply --cached</code>.</li>
+  <li>Large repos: the watcher has a budget. Above a configured file count (default 200k) it switches to polling <code>git status</code> every 5s, with fsmonitor when available.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="nvim"><span class="n">9</span>Neovim</h2>
+<ol class="dense">
+  <li><code>pane.spawn{kind: nvim}</code> runs <code>nvim --listen $RUNTIME/mmux/nvim-&lt;pane&gt;.sock</code> inside the PTY, so it draws like any other pane.</li>
+  <li>The broker connects with the <code>nvim-rs</code> crate (msgpack-rpc) once the socket appears, then emits <code>nvim.attached</code>.</li>
+  <li><code>nvim.open{worktree, path, line}</code>:
+    <ol>
+      <li>Find an nvim pane in a session bound to that worktree, preferring the most recently focused one.</li>
+      <li>If there's none, spawn one in the worktree's session (or a new one).</li>
+      <li>Run <code>:drop &lt;path&gt; | &lt;line&gt;</code> over RPC, and emit <code>pane.focus_request</code> so the app shows that pane.</li>
+    </ol></li>
+  <li>Opening from the diff panel: clicking a hunk calls <code>nvim.open</code> with the hunk's <code>new_start</code>.</li>
+  <li>Inside panes, <code>$NVIM</code> is set, so <code>nvim</code> started from a shell in an nvim terminal reuses the parent nvim through its own remote features.</li>
+  <li>Later: a small Lua plugin (<code>mmux.nvim</code>) that sends buffer, cursor and diagnostic events back through RPC notifications, for plugins and the app's status bar.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="plugins"><span class="n">10</span>Plugins</h2>
+<h3>Manifest: <code>~/.local/share/mmux/plugins/&lt;name&gt;/plugin.toml</code></h3>
+<pre><code>name = "pr-status"
+version = "0.1.0"
+exec = ["./pr-status"]                      # any language; run from the plugin dir
+activation = ["worktree:*", "command:pr-status.*"]
+permissions = ["git.read", "pane.read", "net"]   # user approves on enable
+
+[[contributes.commands]]
+id = "pr-status.open"   title = "Open PR in browser"
+
+[[contributes.views]]
+id = "pr-status.panel"  title = "Pull request"  location = "sidebar.worktree"  kind = "tree"</code></pre>
+
+<h3>Runtime</h3>
+<ol class="dense">
+  <li>The plugin is a subprocess speaking JSON-RPC 2.0 over stdio with <code>Content-Length</code> framing (LSP style). It starts lazily on its first activation event.</li>
+  <li><b>Host → plugin:</b> <code>initialize{host, api_version}</code>, <code>event{topic, data}</code> for subscribed topics, <code>command{id, args, context}</code>, <code>view.render{id, context}</code>, <code>shutdown</code>.</li>
+  <li><b>Plugin → host:</b> it can call any daemon method its permissions allow (the same method names as §6), plus <code>view.update{id}</code>, <code>notify{level, text}</code> and <code>pane.decorate{pane, badge}</code>.</li>
+  <li><b>Declared UI:</b> views use a small schema (<code>tree</code> | <code>list</code> | <code>table</code> | <code>markdown</code> | <code>form</code>) with actions bound to commands. The app draws it with native views. WKWebView views are a later step (M8+).</li>
+  <li><b>Containment:</b> each plugin gets a memory and CPU limit (rlimit) and a 5s RPC timeout. After 3 crashes in 60s it's disabled and a notification is raised.</li>
+  <li><b>Permissions:</b> <code>git.read</code>, <code>git.write</code>, <code>pane.read</code> (output stream), <code>pane.write</code> (input), <code>pane.spawn</code>, <code>fs.read</code> (limited to the worktree), <code>net</code> (advisory in v1, since there's no sandbox).</li>
+  <li><b>SDK:</b> a <code>mmux-plugin-sdk</code> crate (Rust) and a small TypeScript package. Both are thin typed wrappers over the JSON-RPC.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="app"><span class="n">11</span>Mac app</h2>
+<div class="callout"><b>Rule: Swift is the view layer only.</b>Anything that would still be true if the UI were a TUI goes in <code>mmux-core</code> (Rust): state, decisions, geometry, parsing, I/O, persistence. A Swift <code>if</code> that branches on domain state is a bug. Move it into a view-model field that Rust computes.</div>
+
+<h3>The split</h3>
+<table>
+  <tr><th>mmux-core (Rust)</th><th>mmux.app (Swift)</th></tr>
+  <tr><td>
+    <ol class="dense">
+      <li><b>AppState store</b> (Elm-style): <code>dispatch(Intent)</code> → reducer + effects → publishes <code>StateDiff</code>.</li>
+      <li>Workspaces, tabs and the layout tree. <b>Geometry:</b> computes pane rects for a given viewport and cell size, and handles directional focus/move/resize, zoom and balance.</li>
+      <li>Keymap engine, command parser and executor, palette fuzzy matching (nucleo).</li>
+      <li>Config: TOML load, file watch, hot reload, diagnostics. It also translates theme and font settings into libghostty config.</li>
+      <li>Connections: spawning ssh, bootstrap, reconnect, the protocol, pane channels.</li>
+      <li><b>View models:</b> sidebar tree rows, diff display rows (including aligned side-by-side), plugin views, notifications, status bar items.</li>
+      <li>Persistence for workspaces and UI state, written to disk by Rust.</li>
+    </ol>
+  </td><td>
+    <ol class="dense">
+      <li>NSWindow/NSView hierarchy, SwiftUI chrome, drawing view models.</li>
+      <li><code>PaneView</code>: hosts the libghostty surface and places it at the rect core computed.</li>
+      <li>Captures <code>NSEvent</code>s (keys, mouse, scroll, drags) and forwards them to core as raw events.</li>
+      <li>Hands bytes core gives it to the surface, and the surface's encoded input back to core.</li>
+      <li>Animations, focus rings, menus. The menu bar is generated from core's command list.</li>
+      <li>Makes no decisions.</li>
+    </ol>
+  </td></tr>
+</table>
+
+<h3>FFI surface (UniFFI, one object)</h3>
+<pre><code>Core.new(config_dir, observer: CoreObserver)
+core.dispatch(intent: Intent)                     // Command(String) | Focus(PaneRef) | DragSplit{..} | ...
+core.key_event(ev: KeyEvent) -&gt; KeyResult           // KeyEvent { keycode, chars, mods, repeat }; Consumed | Passthrough
+core.pane_input(pane: PaneRef, bytes: Data)         // encoded by libghostty from a Passthrough key
+core.viewport(window: WindowId, w, h, cell_w, cell_h)
+CoreObserver.on_state(diff: StateDiff)              // view models, layout rects, modes, toasts
+CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw C callback (R5)</code></pre>
+
+<h3>Key event flow</h3>
+<pre><code>NSEvent ─► Swift PaneView.keyDown ─► core.key_event()
+                                        ├─ matches binding / pending prefix / mode ─► Consumed ─► commands run in Rust
+                                        └─ no match ─► Passthrough ─► Swift: ghostty_surface_key()
+                                                                           └─ encoded bytes ─► core.pane_input() ─► INPUT frame</code></pre>
+<p>Key encoding stays inside libghostty, which knows the pane's kitty-keyboard and mouse modes. Rust decides <i>whether</i> a key belongs to mmux. libghostty decides <i>how</i> a key that passes through is encoded.</p>
+
+<div class="grid2">
+  <div class="card"><h4>Layout</h4><ul class="dense">
+    <li>Window › Workspace (indexed 1..9, a..z) › Tab › split tree. Leaves are <code>PaneRef{host_id, pane_id}</code>, so a tab can mix hosts.</li>
+    <li>Saved by core to <code>~/Library/Application Support/mmux/workspaces/*.json</code>. Layouts confined to one session are also <code>layout.put</code> to the daemon to sync between Macs.</li>
+    <li>Commands for zoom, swap, join-with, move to workspace, balance, and resizing (smart or directional).</li>
+  </ul></div>
+  <div class="card"><h4>Panels</h4><ul class="dense">
+    <li><b>Sidebar</b> (like herdr): workspaces 1–9, then sessions. Each session row shows status (running, needs input, done, idle), branch, and colored dots for the machines its panes are on. Connected hosts with latency at the bottom.</li>
+    <li><b>Inspector</b> (right): tabs of resources pulled from any machine (see below).</li>
+    <li><b>Palette:</b> every command including plugin ones. Fuzzy search over panes and worktrees on all hosts.</li>
+  </ul></div>
+</div>
+
+<div class="callout"><b>UX mocks</b>Open <a href="mocks.html">mocks.html</a> to click through: the main workspace, command palette, resource picker, resize mode, pending prefix, inspector hidden, four themes, and per-machine colors.</div>
+
+<h3>Inspector: resources from any machine</h3>
+<ol class="dense">
+  <li>A <b>resource</b> is <code>{ host_id, kind, uri }</code>. Kinds:
+    <ul>
+      <li><code>diff</code> (a worktree and a scope);</li>
+      <li><code>page</code> (an HTML file, rendered in a WKWebView);</li>
+      <li><code>file</code> (syntax-highlighted, read-only);</li>
+      <li><code>log</code> (follows the end of the file);</li>
+      <li><code>url</code> (a dev-server port on the host, forwarded);</li>
+      <li><code>pr</code> (through <code>gh</code> on that host);</li>
+      <li><code>plugin:&lt;view&gt;</code>.</li>
+    </ul></li>
+  <li>Daemon methods:
+    <ul>
+      <li><code>resource.list{kind?, query}</code> searches files, worktrees, logs and listening ports;</li>
+      <li><code>resource.open{kind, uri}</code> returns <code>{id, content | stream}</code>;</li>
+      <li><code>resource.close</code>.</li>
+    </ul>
+    Content updates arrive as <code>resource.changed</code> events, so watched files stay live.</li>
+  <li><b>Pages:</b> the daemon serves the page's directory over a new channel kind, <code>FETCH</code> (path → bytes). The app's WKWebView uses a custom URL scheme (<code>mmux://&lt;host&gt;/&lt;path&gt;</code>) that core answers by fetching from the daemon, so relative CSS, JS and images load. Nothing on the host is exposed to the network.</li>
+  <li><b>Dev-server URLs</b> use a <code>PORTFWD</code> channel to <code>127.0.0.1:&lt;port&gt;</code> on the host, through the same ssh connection.</li>
+  <li><b>Following:</b> the Changes tab follows the focused pane's worktree by default. Pinning a tab stops that. Opened tabs are saved with each workspace.</li>
+  <li>Keys: <code>⌃S o</code> opens the picker, <code>⌃S i</code> shows or hides the inspector, <code>⌃S [ / ]</code> switches tabs. In the inspector, <code>when focus == 'inspector:diff'</code> bindings apply.</li>
+</ol>
+
+<h3>Color &amp; themes</h3>
+<ol class="dense">
+  <li><b>Machine color is the main color cue:</b> the line over the focused pane, the pane header dot, sidebar dots, inspector tabs, the status bar.</li>
+  <li><code>[theme] name = "graphite" | "dracula" | "nightfall" | "paper" | "&lt;file&gt;"</code>. A theme is one set of named colors: surfaces, text, lines, a machine palette, diff colors and the 16 terminal colors. Core passes the terminal colors on to libghostty.</li>
+  <li><code>[theme] ghostty = "Dracula"</code> imports a Ghostty theme for the terminal colors. Interface colors are derived from it when the theme doesn't set them.</li>
+  <li><code>[hosts.&lt;name&gt;] color = "#f0b36a"</code> overrides a machine's color. Otherwise colors are taken in order from the theme's machine palette, stable per host_id.</li>
+  <li><code>[theme] auto = { light = "paper", dark = "graphite" }</code> follows the macOS appearance.</li>
+  <li>Optional: <code>[workspaces.&lt;n&gt;] color</code>, plus colors for session status (running, waiting, done).</li>
+</ol>
+
+<h3>Terminal rendering (D16, the result of spike S1)</h3>
+<ol class="dense">
+  <li>libghostty's embedding API always runs its own process, so it can't show a pane whose bytes come from mmuxd. Instead <b>mmux-core runs a libghostty-vt <code>Terminal</code> for each attached pane</b>. It's the same pinned revision as the daemon, so both emulators behave the same.</li>
+  <li>Core takes the render state (rows, cells, styles, cursor, selection, kitty graphics placements) and passes Swift a compact <code>PaneFrame</code> containing only the rows that changed.</li>
+  <li><b>Swift draws the cell grid</b> with Core Text into a layer-backed view: glyph cache, ligatures off by default, box-drawing done in code. Metal can come later if profiling calls for it.</li>
+  <li><b>Input encoding happens in Rust:</b> libghostty-vt's key, mouse, paste and focus encoders know the pane's modes (kitty keyboard, SGR mouse, bracketed paste). Swift sends raw key and mouse events to core.</li>
+  <li>Fonts and themes are set in mmux's config. A Ghostty theme can be imported.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="ux"><span class="n">12</span>UX</h2>
+<p class="lede" style="font-size:15px">Minimal and quiet. The machine is the only color. Click any screen to open that state in the <a href="mocks.html">interactive mock</a>.</p>
+
+<div class="gallery">
+  <figure class="wide"><a class="shot" href="mocks.html#state=default"><img src="img/default.png" alt="Main workspace: herdr-style sidebar, three panes from atlas, mbp and forge, inspector showing a diff"></a>
+    <figcaption><b>Workspace.</b> Sidebar shows workspaces, then sessions. Panes from three machines share one tab, and the focused pane (atlas) has an amber line above it. The inspector shows that pane's worktree diff.</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#state=palette"><img src="img/palette.png" alt="Command palette"></a>
+    <figcaption><b>Command palette</b> (⌘K). Fuzzy search over commands, panes and worktrees on every machine. Shortcuts shown come from your config.</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#state=picker"><img src="img/picker.png" alt="Resource picker"></a>
+    <figcaption><b>Open resource</b> (<code>+</code> or <code>⌃S o</code>). Pick a machine, then search its pages, files, diffs and dev servers.</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#state=resize"><img src="img/resize.png" alt="Resize mode"></a>
+    <figcaption><b>Resize mode</b> (<code>⌃S r</code>). An aerospace-style mode: the mode name and its keys show in the status bar.</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#state=prefix"><img src="img/prefix.png" alt="Prefix pending"></a>
+    <figcaption><b>Prefix pending.</b> After <code>⌃S</code>, the status bar lists the next keys. Pressing <code>⌃S</code> again sends it to the pane.</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#state=focus"><img src="img/focus.png" alt="Inspector hidden"></a>
+    <figcaption><b>Inspector hidden</b> (<code>⌃S i</code>). Panes take the full width.</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#state=agent"><img src="img/agent.png" alt="Agent driving the app with a ghost pointer"></a>
+    <figcaption><b>Agent driving</b> through <code>mmux ctl click --el insp.tab:doc</code>. A ghost pointer and the status line show it happening, and Esc takes control back. See §14.</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#state=connect"><img src="img/connect.png" alt="Connect sheet for a corporate host"></a>
+    <figcaption><b>Connecting</b> to a corporate host through a <code>corp</code> connector. VPN and kinit steps are done, and the Okta code is asked for in a native sheet. See <a href="#transport">Connectors</a>.</figcaption></figure>
+</div>
+
+<h3>Themes</h3>
+<div class="gallery themes4">
+  <figure><a class="shot" href="mocks.html#theme=graphite"><img src="img/default.png" alt="Graphite theme"></a><figcaption>Graphite (default)</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#theme=dracula"><img src="img/theme-dracula.png" alt="Dracula theme"></a><figcaption>Dracula</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#theme=nightfall"><img src="img/theme-nightfall.png" alt="Nightfall theme"></a><figcaption>Nightfall</figcaption></figure>
+  <figure><a class="shot" href="mocks.html#theme=paper"><img src="img/theme-paper.png" alt="Paper theme"></a><figcaption>Paper (light)</figcaption></figure>
+</div>
+
+<h3>UX rules (things a UI review should check)</h3>
+<ol class="dense">
+  <li><b>The machine is the only accent color.</b> Every place a machine appears (focus line, pane header, sidebar dot, inspector tab, status bar, picker) uses that machine's color. Nothing else is colored except the meaning colors: diff add/remove, test pass/fail, and waiting.</li>
+  <li><b>No chrome inside panes.</b> A pane header is one line of quiet text: machine, cwd, branch. The focused pane gets a 2px line in its machine's color, and the other panes are dimmed to about 60%.</li>
+  <li><b>Text instead of cards.</b> No boxes, no drop shadows inside the window, labels in sentence case. Only popovers (palette, picker) float.</li>
+  <li><b>The status bar always shows the keyboard state:</b> the mode, a pending prefix and the next keys. Hints on the left, focused pane's machine and branch on the right.</li>
+  <li><b>Sidebar rows have three parts:</b> a status glyph (● running, ◆ needs input, ✓ done, ○ idle), name and branch, and machine dots. Workspace numbers appear only because <code>⌃⌥N</code> uses them.</li>
+  <li><b>Inspector tabs are resources, not panels.</b> Each one says which machine it came from. Changes follows focus unless pinned. Pages are live.</li>
+  <li><b>Native type:</b> SF Pro for the interface, SF Mono for terminals and code, both set by the theme or config. In the inspector, HTML pages render with their own styles.</li>
+  <li><b>Motion only in response to an action:</b> popovers open, focus moves, the mode changes. The only motion without an action is the pulse on a running session's dot, and it respects reduced motion.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="keys"><span class="n">13</span>Keybindings &amp; config</h2>
+<p>Bindings combine <b>herdr's</b> style (<code>action = key | [keys]</code>, a <code>prefix</code> key, ranges, <code>[[keys.command]]</code>) with <b>aerospace's</b> (<code>[mode.X.binding]</code> tables, string commands, arrays that run in order). Both forms compile to the same thing: <b>key sequence → list of commands</b>, scoped to a mode and an optional <code>when</code> condition. Everything is in <code>~/.config/mmux/config.toml</code>, hot-reloaded and validated by <code>mmux config check</code>.</p>
+
+<h3>Example (defaults mirror your herdr config)</h3>
+<pre><code>[keys]
+prefix = "ctrl+s"
+prefix_timeout_ms = 1500           # 0 = wait forever
+key_notation = "both"              # "ctrl+alt+h" (herdr) and "ctrl-alt-h" (aerospace) both parse
+layout = "qwerty"                  # match keys by physical position (keycode) or by character: keycode|char
+
+# --- herdr form: action = key | [keys]; ranges become the action's argument ---
+focus_pane_left  = ["ctrl+alt+h", "prefix+h"]
+focus_pane_down  = ["ctrl+alt+j", "prefix+j"]
+focus_pane_up    = ["ctrl+alt+k", "prefix+k"]
+focus_pane_right = ["ctrl+alt+l", "prefix+l"]
+switch_workspace = "ctrl+alt+1..9"          # → workspace 1 … workspace 9
+new_tab          = ["ctrl+alt+t", "prefix+c"]
+next_tab         = "prefix+n"
+previous_tab     = ["ctrl+alt+p", "prefix+p"]
+split_right      = "prefix+backslash"
+split_down       = "prefix+minus"
+zoom_pane        = "prefix+z"
+palette          = "cmd+k"
+detach_pane      = "none"                   # "none" unbinds a default
+
+# --- custom commands (herdr form) ---
+[[keys.command]]
+key = "ctrl+alt+q"
+type = "shell"                              # shell | mmux
+command = "mmux workspace focus --position 10"
+description = "switch workspace 10"
+
+[[keys.command]]
+key = "prefix+g"
+type = "mmux"
+command = ["panel toggle git", "focus panel git"]   # chain
+when = "pane.worktree != null"
+
+# --- aerospace form: modes, key = command | [commands] ---
+[mode.main.binding]
+alt-shift-semicolon = "mode service"
+prefix-r            = "mode resize"
+
+[mode.resize.binding]
+h = "resize left 2"       # repeatable while in mode
+j = "resize down 2"
+k = "resize up 2"
+l = "resize right 2"
+equal = "balance-sizes"
+esc = "mode main"
+enter = "mode main"
+
+[mode.service.binding]
+esc = ["reload-config", "mode main"]
+r   = ["flatten-tab", "mode main"]
+w   = ["worktree new --prompt", "mode main"]
+
+# --- context-specific overrides ---
+[[keys.when]]
+when = "pane.kind == 'nvim'"
+passthrough = ["ctrl+h", "ctrl+j", "ctrl+k", "ctrl+l"]   # let nvim have these
+[[keys.when]]
+when = "focus == 'git-panel'"
+binding = { s = "git stage hunk", u = "git unstage hunk", "shift+s" = "git stage file", o = "nvim open hunk" }</code></pre>
+
+<h3>Engine rules (mmux-core)</h3>
+<ol class="dense">
+  <li><b>Compilation.</b> Both forms become <code>Binding { mode, seq: [Chord], when: Expr?, commands: [Command] }</code>. A config with conflicts (the same mode, sequence and <code>when</code>) fails <code>config check</code>, which shows file:line for both. On reload, the last good config stays active.</li>
+  <li><b>Matching order</b> for each key event:
+    <ol>
+      <li>a pending sequence (after the prefix);</li>
+      <li>the current mode's bindings with a <code>when</code> condition, most specific first;</li>
+      <li>the mode's plain bindings;</li>
+      <li><code>passthrough</code> lists;</li>
+      <li>otherwise pass the key to the pane.</li>
+    </ol>
+    Modes other than <code>main</code> don't fall through by default (<code>fallthrough = true</code> enables it).</li>
+  <li><b>Prefix:</b> after the prefix, the next chord completes a sequence or cancels it. Pressing the prefix twice sends the prefix key itself to the pane (like tmux <code>send-prefix</code>). A status-bar indicator shows the pending prefix or the current mode.</li>
+  <li><b>Sequences</b> of any length are allowed: <code>"prefix+w n"</code>, <code>"g g"</code> in non-main modes.</li>
+  <li><b>Ranges</b> <code>a..b</code> over digits or letters expand into one binding per key, passing the key as the action's argument.</li>
+  <li><b><code>when</code> expressions</b> are small and checked at load. Fields:
+    <ul>
+      <li><code>focus</code>: <code>pane</code>, <code>sidebar</code>, <code>git-panel</code>, <code>palette</code> or <code>plugin:&lt;id&gt;</code></li>
+      <li><code>pane.kind</code>, <code>pane.program</code>, <code>pane.title</code>, <code>pane.host</code>, <code>pane.worktree</code>, <code>pane.alt_screen</code></li>
+      <li><code>mode</code>, <code>workspace</code></li>
+    </ul>
+    Operators: <code>== != &amp;&amp; || !</code>, <code>in [..]</code>, regex with <code>=~</code>.</li>
+  <li><b>App-level and system keys:</b> <code>cmd+q</code>, <code>cmd+w</code> and similar can be bound like any other key. Swift sends <i>every</i> key to core first, so nothing is hardcoded in Swift.</li>
+  <li><b>Global hotkeys</b> (app not focused): <code>[keys.global]</code> are registered through a small Swift shim that calls back into core. Optional.</li>
+</ol>
+
+<h3>Prefix ergonomics</h3>
+<ol class="dense">
+  <li><b>Which-key:</b> if nothing follows <code>⌃S</code> within 400 ms, a small popover above the status bar lists every binding available next, grouped (focus, layout, tabs, inspector, modes). Each entry shows its key and name, so you can learn the keys as you use them.</li>
+  <li><b>Palette and prefix together:</b>
+    <ul>
+      <li><code>⌃S space</code> (or <code>⌘K</code>) opens the palette.</li>
+      <li>Every result shows its binding, including chained ones like <code>⌃S r</code> then <code>h</code>.</li>
+      <li>Typing a key sequence in the palette (<code>⌃S h</code>) shows what it does.</li>
+      <li>Recent and frequent commands come first.</li>
+    </ul></li>
+  <li><b>Repeat:</b> <code>⌃S .</code> repeats the last command. In modes, <code>repeat = true</code> keeps the mode active while you keep pressing keys.</li>
+  <li><b>Literal prefix:</b> pressing <code>⌃S ⌃S</code> sends <code>⌃S</code> to the pane. XON/XOFF flow control is disabled in mmux PTYs by default, so <code>⌃S</code> never freezes a shell.</li>
+</ol>
+
+<h3>herdr, tmux, zellij inside a pane</h3>
+<p>mmux has to get out of the way when a pane runs another multiplexer, for example <code>ssh devbox</code> then <code>herdr</code>.</p>
+<ol class="dense">
+  <li><b>Program detection:</b> the daemon reads the pane's foreground process with <code>tcgetpgrp(master)</code>, then its pid, then its name, and emits <code>pane.program</code> (e.g. <code>herdr</code>, <code>tmux</code>, <code>nvim</code>, <code>ssh</code>).
+    <ul><li>Across ssh the local process is <code>ssh</code>. The remote program is found from OSC 2 titles or shell integration, or set by hand with <code>mmux ctl run "pane mark herdr"</code>.</li></ul></li>
+  <li><b>Built-in nested-mux rule</b> (can be overridden):
+    <pre><code>[[keys.when]]
+when = "pane.program in ['herdr','tmux','zellij','screen'] || pane.title =~ /herdr/"
+passthrough = "all-but-cmd"        # every ctrl/alt key, ⌃S included, goes to the inner mux
+# mmux stays reachable through ⌘ bindings and the palette (⌘K). The status bar says "keys → herdr".</code></pre></li>
+  <li><b>Default ⌘ alternatives</b> for the core actions (<code>⌘⌥h/j/k/l</code> focus, <code>⌘1..9</code> workspaces, <code>⌘T</code> tab, <code>⌘K</code> palette). Inner multiplexers can't see ⌘, so mmux can always be controlled.</li>
+  <li><b>Terminal fidelity</b> herdr depends on: kitty keyboard protocol, mouse reporting (SGR and pixel), bracketed paste, focus events, true color, OSC 52 clipboard, OSC 8 links, and <b>kitty graphics</b> (your herdr config enables it).
+    <ul>
+      <li>libghostty handles these in the app.</li>
+      <li>The daemon's libghostty-vt has to keep images in snapshots so they survive reattaching (risk R11).</li>
+    </ul></li>
+  <li><b>Test:</b> an end-to-end script runs herdr and tmux over ssh in a fixture pane and checks keys, mouse, resize, a graphics round-trip, and reattaching.</li>
+</ol>
+
+<h3>Command language (one language everywhere)</h3>
+<p>Each command is <code>verb [subverb] [args] [--flags]</code>, parsed by clap in Rust. The same string works in a keybinding, the palette, <code>mmux &lt;cmd&gt;</code> on the CLI (sent to the running app over its control socket), and plugin <code>command</code> calls.</p>
+<table>
+  <tr><th>Group</th><th>Commands</th></tr>
+  <tr><td>focus / move</td><td><code>focus left|down|up|right|next|prev|last</code> · <code>focus pane &lt;ref&gt;</code> · <code>focus panel &lt;name&gt;</code> · <code>move left|…</code> · <code>swap left|…</code> · <code>join-with left|…</code></td></tr>
+  <tr><td>layout</td><td><code>split right|down [--host h] [--cmd …]</code> · <code>resize left|…|smart ±n</code> · <code>balance-sizes</code> · <code>zoom</code> · <code>flatten-tab</code> · <code>layout tiles|accordion horizontal|vertical</code></td></tr>
+  <tr><td>workspace / tab</td><td><code>workspace &lt;n|name&gt;</code> · <code>workspace-back-and-forth</code> · <code>move-pane-to-workspace &lt;n&gt;</code> · <code>tab new|next|prev|close|rename</code></td></tr>
+  <tr><td>pane / session</td><td><code>pane new [--host] [--kind nvim]</code> · <code>pane close|kill|respawn</code> · <code>session new|attach|rename</code> · <code>send-keys &lt;keys&gt;</code> · <code>send-prefix</code></td></tr>
+  <tr><td>git / worktree / nvim</td><td><code>worktree new [--branch] [--base] [--prompt]</code> · <code>git stage hunk|file</code> · <code>git commit --prompt</code> · <code>nvim open [hunk|file]</code></td></tr>
+  <tr><td>ui / meta</td><td><code>palette</code> · <code>panel toggle &lt;name&gt;</code> · <code>mode &lt;name&gt;</code> · <code>reload-config</code> · <code>exec-and-forget &lt;sh&gt;</code> · <code>notify &lt;text&gt;</code> · <code>plugin &lt;id&gt;.&lt;cmd&gt; [args]</code></td></tr>
+</table>
+<p>herdr-style action names (<code>focus_pane_left</code>, <code>switch_workspace</code>, …) are fixed aliases for these commands. The full alias table is generated from the Rust registry with <code>mmux keys --list</code>, so docs, palette and config check never disagree.</p>
+
+<h3>Other config</h3>
+<ul class="dense">
+  <li><code>[theme]</code>, <code>[font]</code>: passed through to libghostty. A <code>ghostty_config = "~/.config/ghostty/config"</code> import is optional.</li>
+  <li><code>[hosts.&lt;name&gt;]</code>: ssh target, default session, plus <code>env</code> and <code>shell</code> overrides.</li>
+  <li><code>[repos."&lt;path&gt;"]</code>: worktree root. (Layout templates and profiles come later.)</li>
+  <li><code>[ui]</code>: sidebar position, toast delivery (<code>app|system|off</code>), gaps, and focus-follows-mouse.</li>
+  <li><code>[hooks]</code> (aerospace-style): <code>after-startup</code>, <code>on-focus-changed</code>, <code>on-worktree-created</code>. Each is a list of commands.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="ctl"><span class="n">14</span>Agent control: <code>mmux ctl</code></h2>
+<p class="lede" style="font-size:15px">Agents (and test scripts) drive the <b>running Mac app</b> the way a person does: read its state, take screenshots, press keys, move the pointer and click. It follows the same pattern as <code>stet ctl</code>: a local socket, one command per call, JSON replies.</p>
+
+<pre><code>agent / test ──► mmux ctl &lt;cmd&gt; ──► ~/Library/Application Support/mmux/ctl.sock ──► mmux-core (Rust)
+                                                                                   ├─ state, element tree, commands
+                                                                                   └─ input/shot requests ──► Swift (synthesize NSEvent / render)</code></pre>
+
+<h3>Commands</h3>
+<table>
+  <tr><th>Group</th><th>Command</th><th>Reply / effect</th></tr>
+  <tr><td rowspan="5">read</td><td><code>state [--path P]</code></td><td>AppState as JSON: windows, workspaces, tabs, layout rects, focus, mode, pending prefix, inspector tabs, hosts and their connection state. <code>--path</code> narrows it (<code>workspaces.1.tabs</code>).</td></tr>
+  <tr><td><code>tree [--window W] [--visible]</code></td><td>Element tree: <code>{id, role, label, rect, state, children}</code>. Ids are stable and semantic: <code>sidebar.session:01JD7</code>, <code>pane:atlas/01JD7</code>, <code>insp.tab:diff</code>, <code>palette.item:0</code>, <code>sheet.connect.otp</code>.</td></tr>
+  <tr><td><code>find &lt;query&gt;</code></td><td>Elements matching <code>role:tab label~=design</code>, <code>id:pane:*</code> or plain text. Returns ids and rects.</td></tr>
+  <tr><td><code>panes</code> · <code>read-pane &lt;ref&gt; [--lines A-B] [--scrollback N]</code></td><td>Pane list, and a pane's text from its emulator (visible area plus scrollback), with cursor, title, cwd and last command exit status.</td></tr>
+  <tr><td><code>events [--follow] [--topics …]</code></td><td>A stream of JSON lines: state changes, focus, mode, pane exited, git changed, connector steps.</td></tr>
+  <tr><td rowspan="2">act</td><td><code>run "&lt;command&gt;"</code></td><td>Runs a command from the command language (§13): <code>split right --host forge</code>, <code>workspace 2</code>, <code>inspector open page forge:~/src/mmux/docs/design.html</code>.</td></tr>
+  <tr><td><code>keys &lt;notation&gt;</code> · <code>type &lt;text&gt;</code> · <code>send-keys &lt;pane&gt; &lt;keys&gt;</code></td><td>Keys go through the keymap engine exactly as if pressed (<code>&lt;C-s&gt;h</code>, <code>&lt;D-k&gt;spl&lt;CR&gt;</code>). <code>send-keys</code> skips the keymap and writes straight to a pane.</td></tr>
+  <tr><td rowspan="3">pointer</td><td><code>click X Y [--right] [--double] [--mods cmd,shift]</code></td><td>Clicks at a point in the window, in points from its top left.</td></tr>
+  <tr><td><code>click --el &lt;id&gt;</code> · <code>hover --el &lt;id&gt;</code></td><td>Clicks or hovers the element's center. Its position comes from core, so the agent never guesses coordinates.</td></tr>
+  <tr><td><code>move X Y</code> · <code>drag X Y TO_X TO_Y</code> · <code>scroll X Y DX DY</code></td><td>Pointer move, press-move-release (split handles, tab reordering), and scrolling.</td></tr>
+  <tr><td rowspan="2">see</td><td><code>shot &lt;out.png&gt; [--window W | --el &lt;id&gt; | --pane &lt;ref&gt;] [--scale 2]</code></td><td>A picture of what the window shows, rendered by the app (no Screen Recording permission). <code>--el</code> crops to an element.</td></tr>
+  <tr><td><code>shot … --marks</code></td><td>Draws each visible element's short label (<code>[12] insp.tab:doc</code>) on the image and returns the label → id map, so an agent can say "click 12".</td></tr>
+  <tr><td rowspan="2">sync</td><td><code>wait --for &lt;expr&gt; [--timeout 10s]</code></td><td>Blocks until an expression is true: <code>focus.pane.host == 'atlas'</code>, <code>pane('atlas/01JD7').text =~ /test result/</code>, <code>host('prod-box').state == 'connected'</code>, <code>idle</code>. Uses the same expression language as <code>when</code> in keybindings.</td></tr>
+  <tr><td><code>call</code></td><td>One raw JSON request read from stdin, for scripts.</td></tr>
+  <tr><td rowspan="2">talk</td><td><code>wait-message [--name NAME]</code></td><td>Connects as an assistant (like <code>stet ctl wait</code>). Blocks until the user sends a message from mmux (<code>⌃S a</code>), then prints it with its context: the focused pane's text, the selection, and the inspector resource.</td></tr>
+  <tr><td><code>say --text T</code> · <code>notify --text T</code></td><td>One line in the status bar, or a notification.</td></tr>
+</table>
+
+<h3>How pointer input works</h3>
+<ol class="dense">
+  <li><b>Default: in-app events.</b> Core resolves the target (a point or an element), and Swift builds a real <code>NSEvent</code> and sends it through the window's normal event handling. Clicks, hovers and drags hit the same code paths as a real mouse.
+    <ul>
+      <li>No Accessibility permission is needed.</li>
+      <li>It works while the app is in the background or covered.</li>
+      <li>It doesn't move your real cursor.</li>
+    </ul></li>
+  <li><b>Visible agent pointer.</b> While an agent is driving, a ghost pointer is drawn at the synthetic position, with a short ripple on click. The status bar shows <i>"claude is driving · esc to stop"</i>. Any real key or mouse input from the user takes control back immediately.</li>
+  <li><b>Optional: OS-level events</b> (<code>--os</code>). <code>CGEvent</code> moves the real cursor and clicks system-wide. This is for end-to-end tests that cross app boundaries (file dialogs, browser handoff). It needs the Accessibility permission and is off by default.</li>
+  <li>Every pointer and key command returns what it hit: <code>{hit: "insp.tab:doc", rect, state_after}</code>. Agents can confirm the click landed without a second call.</li>
+</ol>
+
+<h3>Element tree (Rust-owned, matching D11)</h3>
+<ol class="dense">
+  <li>Core already owns every view model, so it assigns element ids, roles and labels.</li>
+  <li>After each layout pass Swift reports frames only: <code>core.frames(window, [(id, rect)])</code>. Hit-testing, <code>find</code>, <code>--marks</code> and <code>click --el</code> are all handled in Rust.</li>
+  <li>Ids are stable across runs (based on ULIDs and resource ids), so test scripts don't break on layout changes.</li>
+</ol>
+
+<h3>Headless and test modes</h3>
+<ul class="dense">
+  <li><code>mmux app --offscreen --fixture fixtures/three-hosts.json</code> starts the real app with an invisible window, connected to fake in-memory daemons with scripted panes, git state and connectors. <code>shot</code> and the input commands work the same as on a visible window.</li>
+  <li><code>mmux app --drive</code> reads ctl commands from stdin, one per line (like <code>stet --drive</code>). Used for UI tests in CI and for regenerating the screenshots in §12.</li>
+  <li>A test is a short script (<code>ctl keys … ; ctl wait …; ctl shot …</code>) whose images are compared to approved ones. It replaces XCUITest.</li>
+</ul>
+
+<h3>Scope: local only</h3>
+<ul class="dense">
+  <li><code>mmux ctl</code> is for agents running <b>on the client Mac</b>: Claude Code in a local terminal, test runners, scripts. It connects to the app's local socket.</li>
+  <li>It can't be reached from panes on remote machines. No channel carries it over a connection, and remote panes don't get <code>MMUX_CTL</code>. Local panes do (it's the socket path), so a local agent running inside an mmux pane can use it.</li>
+</ul>
+
+<h3>Safety</h3>
+<ul class="dense">
+  <li>The socket is 0600 and the peer uid is checked, as for the daemon. <code>[ctl] enabled = true</code> by default, local only.</li>
+  <li>Pointer, key and type actions are logged (who did what, when) and visible while they happen (the ghost pointer and status line).</li>
+  <li>Esc or any real input stops a driving agent. <code>[ctl] require_approval = ["pointer", "send-keys"]</code> makes the user confirm the first use of each.</li>
+</ul>
+
+<h3>Agent skill</h3>
+<p><code>mmux skill install</code> writes a <code>SKILL.md</code> for Claude Code and other agents, like Stet's. It's generated from the command registry, so it always matches the app version.</p>
+
+<!-- ============================================================ -->
+<h2 id="lifecycle"><span class="n">15</span>Lifecycle &amp; persistence</h2>
+<ol class="dense">
+  <li><b>Per-user install (default):</b> bootstrap puts <code>mmuxd</code> in <code>~/.local/bin</code> and registers a user service: a launchd agent on macOS, a systemd <code>--user</code> unit on Linux. No root, ever.
+    <ul>
+      <li>On Linux, bootstrap checks <code>loginctl show-user</code> and offers <code>enable-linger</code>, so the daemon starts (and restores) at boot, before anyone logs in.</li>
+      <li>If no service manager is available, the bridge starts the daemon on demand, as before.</li>
+    </ul></li>
+  <li><b>Exit:</b> it keeps running when no clients are attached. <code>exit-empty</code> is configurable and defaults to off.</li>
+  <li><b>Journal</b> in <code>~/.local/state/mmux/</code>, mode 0700:
+    <pre><code>journal.log     append-only, one line per state change (session/pane/layout/worktree/inspector), fsync batched 250 ms
+state.snap      compacted state, rewritten when journal.log &gt; 4 MiB or on clean shutdown
+panes/&lt;id&gt;.vt  libghostty-vt snapshot (screen + scrollback, zstd), written when the pane goes idle (2 s) and at most every 30 s
+nvim/&lt;id&gt;.vim  :mksession through the nvim broker, on idle and before shutdown</code></pre>
+    Recovery after a crash = <code>state.snap</code> + replay <code>journal.log</code>. A torn last line is discarded.</li>
+  <li><b>Restore</b> after a daemon restart or reboot, like herdr:
+    <ol>
+      <li>Rebuild sessions, panes, sizes and layouts from the journal.</li>
+      <li>Respawn each pane in its last cwd, with its env overrides and argv.</li>
+      <li>Load the saved screen and scrollback into the pane's emulator <i>before</i> the new process starts. A faint divider marks <i>restored · 07:42</i>, so history is never lost.</li>
+      <li><b>Programs:</b> programs that can resume resume:
+        <pre><code>[restore.programs]
+nvim   = "nvim -S {session_file}"                 # from the broker's :mksession
+claude = "claude --continue"
+herdr  = "herdr"                                   # herdr restores its own state
+ssh    = "{argv}"                                  # reconnect; the remote herdr/tmux restores itself
+"*"    = "shell"                                   # anything else: shell in cwd, last command shown, not re-run</code></pre></li>
+      <li>Commands that were running are <b>never re-run automatically</b>. The pane shows "was running: <code>cargo test -p mmuxd</code>". <code>⌃S R</code> runs it again.</li>
+    </ol></li>
+  <li><b>Privacy:</b> saved scrollback can contain secrets.
+    <ul>
+      <li>Files are 0600 and the directory 0700.</li>
+      <li><code>[restore] scrollback = true | false</code> and <code>max_lines = 10000</code> can be set globally, per host, or per session.</li>
+      <li>Panes marked private (<code>pane private</code>) are never written.</li>
+      <li><code>mmux forget &lt;session&gt;</code> deletes everything saved for a session.</li>
+    </ul></li>
+  <li><b>App side:</b> mmux-core keeps its own journal of the same kind for windows, workspaces, tabs and inspector tabs, so the Mac app reopens exactly as you left it.</li>
+  <li><b>Upgrade v1:</b> <code>mmuxd upgrade</code> warns if panes are live, then restarts. Panes die.</li>
+  <li><b>Upgrade v2 (M8), re-exec handoff:</b>
+    <ol>
+      <li>Stop accepting connections and pause pane readers.</li>
+      <li>Write the state plus each pane's <code>{master_fd, pid, vt_snapshot, seq}</code> to a handoff file.</li>
+      <li>Clear CLOEXEC on the master fds, then <code>execve(new mmuxd, --resume handoff)</code>.</li>
+      <li>The new process rebuilds the emulators from the snapshots and takes back the fds.</li>
+    </ol>
+    The shells never notice. Clients reconnect and resume.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="security"><span class="n">16</span>Security</h2>
+<ol class="dense">
+  <li>The socket directory is 0700 and the socket 0600. Each connection's peer uid is checked with <code>SO_PEERCRED</code>/<code>getpeereid</code> and must equal the daemon's uid.</li>
+  <li>There's no network listener in v1. Authentication is left entirely to ssh.</li>
+  <li>Plugins: permissions are declared and approved per host. Every plugin RPC is checked against its granted permissions. They aren't sandboxed in v1, and the UI says so.</li>
+  <li>Bootstrap: binaries are checked against hashes embedded in the signed app before the <code>mv</code> into place.</li>
+  <li>No secrets in the state file. Environment overrides that look like secrets (<code>*_TOKEN</code>, <code>*_KEY</code>) aren't saved.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="repo"><span class="n">17</span>Repo layout</h2>
+<pre><code>mmux/
+├── Cargo.toml                 # workspace
+├── crates/
+│   ├── mmux-proto/            # frames, envelope, method/event types (serde + rmp), codec, tests
+│   ├── mmux-vt/               # libghostty-vt FFI (bindgen, build.rs → zig build) + `trait Vt` + snapshot
+│   ├── mmuxd/                 # daemon bin: server/ pty/ session/ git/ nvim/ plugin/ bridge/ state/
+│   ├── mmux-core/             # ALL app logic: connections, AppState store, layout+geometry, keymap,
+│   │                          #   commands, config, view models, persistence, app control socket; UniFFI exports
+│   ├── mmux-cli/              # `mmux` CLI: ls, new, attach (raw-mode passthrough), git, plugin
+│   └── mmux-plugin-sdk/       # Rust SDK for plugins
+├── sdk/ts/                    # TypeScript plugin SDK
+├── app/                       # Xcode project: mmux.app — Swift UI ONLY; links MmuxCore + GhosttyKit xcframeworks
+├── vendor/ghostty/            # git submodule, pinned rev
+├── plugins/examples/          # hello-world, pr-status
+├── scripts/                   # build-xcframework.sh, cross-build.sh (cargo-zigbuild), e2e.sh
+└── docs/design.html           # this file</code></pre>
+<ul class="dense">
+  <li>Cross-compiling: <code>cargo-zigbuild</code> for the musl Linux targets, since zig is already a build dependency for Ghostty.</li>
+  <li><code>mmux attach</code> in any terminal: set raw mode, print the snapshot and then the live bytes to stdout, send stdin as INPUT frames. The user's own terminal acts as the renderer. This allows end-to-end testing before the app exists.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="testing"><span class="n">18</span>Testing</h2>
+<table>
+  <tr><th>Layer</th><th>What</th></tr>
+  <tr><td>proto</td><td>Codec round-trip (proptest), golden frames, fuzzing the frame decoder (cargo-fuzz)</td></tr>
+  <tr><td>vt</td><td>Snapshot invariant (§5) over a corpus: vttest output, vim/htop/less recordings, random SGR</td></tr>
+  <tr><td>pty</td><td>Spawn <code>sh -c</code> scripts: exit codes, resize → <code>stty size</code>, SIGINT through <code>^C</code>, EIO on exit</td></tr>
+  <tr><td>daemon</td><td>In-process server + client: attach, detach, multiple clients, a lagging client resynced, resume_seq</td></tr>
+  <tr><td>git</td><td>Temp-repo fixtures: worktree create/remove, status after edits/commits/rebases, stage per hunk</td></tr>
+  <tr><td>e2e</td><td><code>scripts/e2e.sh</code>: Docker sshd target, app-less bootstrap with the CLI, kill the ssh connection, check resume</td></tr>
+  <tr><td>core</td><td><b>The app runs headless in Rust:</b> scripted key events → expected commands, layout rects and view models. Covers keymap (modes, prefix, ranges, <code>when</code>), geometry (directional focus), and config diagnostics with golden outputs.</td></tr>
+  <tr><td>app</td><td>UI tests are <code>mmux ctl</code> scripts run against <code>mmux app --offscreen --fixture</code>: keys, clicks on element ids, <code>wait</code>, then <code>shot</code> compared to approved images. The same scripts regenerate the §12 gallery. There are no logic tests in Swift because there's no logic there.</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="risks"><span class="n">19</span>Risks &amp; open questions</h2>
+<table>
+  <tr><th>#</th><th>Risk</th><th>Impact</th><th>Mitigation</th></tr>
+  <tr><td>R1</td><td>libghostty surface can't take external I/O</td><td><span class="chip green">resolved</span></td><td>It can't. Resolved by D16: libghostty-vt in core plus a Swift renderer.</td></tr>
+  <tr><td>R2</td><td>libghostty-vt C API unstable or missing serialization</td><td><span class="chip yellow">med</span></td><td>Pin the revision. <code>trait Vt</code> with an alacritty_terminal fallback. Our own serializer.</td></tr>
+  <tr><td>R3</td><td>Daemon and client emulators drift (different revisions)</td><td><span class="chip yellow">med</span></td><td>The same pinned Ghostty revision is used on both sides, and the handshake checks it. Resync on mismatch.</td></tr>
+  <tr><td>R4</td><td>fs watching on huge monorepos</td><td><span class="chip yellow">med</span></td><td>Watcher budget, fsmonitor, polling fallback (§8).</td></tr>
+  <tr><td>R5</td><td>UniFFI throughput on the byte hot path</td><td><span class="chip">low</span></td><td>Batch per frame and benchmark in S3. A raw C ABI callback is the fallback.</td></tr>
+  <tr><td>R7</td><td>An FFI hop on every keystroke adds latency</td><td><span class="chip">low</span></td><td>The match is in-memory and under 50µs. Benchmark key → INPUT frame p99 in S3.</td></tr>
+  <tr><td>R8</td><td>libghostty intercepts keys before Swift can send them to core</td><td><span class="chip yellow">med</span></td><td>Covered by S1: confirm the host app can route every key to core first, or patch it.</td></tr>
+  <tr><td>R9</td><td>Corporate access can't be reached via stdio (e.g. it needs a GUI client)</td><td><span class="chip yellow">med</span></td><td>Script connectors can do anything locally first (open_url, launch a GUI, wait). Last resort: the user starts the tunnel by hand and uses <code>kind = "command"</code> against <code>localhost</code>.</td></tr>
+  <tr><td>R10</td><td>Synthetic NSEvents behave differently from real ones (tracking areas, drags into libghostty)</td><td><span class="chip yellow">med</span></td><td>Send them through <code>NSApp.sendEvent</code>, not straight to a view. Keep the <code>--os</code> CGEvent path for tests that need real input. Cover in spike S5.</td></tr>
+  <tr><td>R11</td><td>Kitty graphics and other rich state can't be captured in libghostty-vt snapshots</td><td><span class="chip yellow">med</span></td><td>Check in S2. Fallback: keep image placements and data next to the snapshot, and send them again on attach.</td></tr>
+  <tr><td>R12</td><td>Restored scrollback leaks secrets</td><td><span class="chip yellow">med</span></td><td>0600 files, private panes, per-host opt-out, <code>mmux forget</code>. Consider at-rest encryption with a key in the login keychain on macOS.</td></tr>
+  <tr><td>R6</td><td>Unsandboxed plugins</td><td><span class="chip">low</span></td><td>Single user, approved permissions, clearly labeled. WASM later.</td></tr>
+</table>
+<h3>Open questions</h3>
+<p>None right now. Everything is settled in <a href="#decisions">Confirmed decisions</a>. Planned for later: profiles and layout templates for new sessions.</p>
+
+<!-- ============================================================ -->
+<h2 id="tasks"><span class="n">20</span>Task board</h2>
+<p class="lede" style="font-size:14px">Status and proof come from <code>docs/proof.js</code> (the feature → proof ledger, updated as work lands). A task counts as <b>done</b> only when it lists proof: passing tests, end-to-end runs or screenshots. Tasks not in the ledger can be cycled by hand (saved in this browser).</p>
+<div class="board-head">
+  <div class="bar"><div id="bar"></div></div>
+  <div class="pct" id="pct"></div>
+</div>
+<div class="filters" id="filters"></div>
+<div id="board"></div>
+
+</main>
+</div>
+
+<script src="proof.js"></script>
+<script>
+const MILESTONES = [
+  { id:"M0", title:"Spikes", goal:"Retire the riskiest unknowns before writing the real code.", exit:"Exit: each spike has a written yes/no with a branch or demo; a fallback is chosen if needed." },
+  { id:"M1", title:"Local core", goal:"Daemon + CLI on one machine.", exit:"Exit: two terminals run `mmux attach` on the same pane; detach and reattach keep the screen; vim/htop render correctly." },
+  { id:"M2", title:"Remote", goal:"ssh bridge, bootstrap, reconnect/resume.", exit:"Exit: `mmux attach host:pane` over ssh; killing the ssh process → auto-resume with no lost output." },
+  { id:"M3", title:"Mac app MVP", goal:"Rust core (state, layout, keymap, config) + thin Swift UI with libghostty panes.", exit:"Exit: one window shows panes from 2 hosts side by side; your herdr keybindings work unchanged; config hot-reloads; core runs headless in tests." },
+  { id:"M4", title:"Worktrees & git", goal:"Repo/worktree model, live git, diff panel.", exit:"Exit: create a worktree + session from the app; edits in the shell update the diff panel within 300ms; stage a single hunk." },
+  { id:"M5", title:"Neovim", goal:"Broker and open-from-diff.", exit:"Exit: clicking a hunk focuses (or spawns) nvim in that worktree at the right line." },
+  { id:"M6", title:"Plugins", goal:"Plugin host, SDKs, declared UI.", exit:"Exit: the example pr-status plugin shows a sidebar view and a palette command on a remote host." },
+  { id:"M7", title:"Persistence & polish", goal:"Journal, restore after restart and reboot (like herdr), settings.", exit:"Exit: reboot a host → the daemon starts at boot and restores sessions, layouts, scrollback and nvim sessions; the app reopens exactly as it was; nothing is re-run without asking." },
+  { id:"M8", title:"Hardening", goal:"Upgrades that keep shells alive, QUIC, perf.", exit:"Exit: upgrading mmuxd with live panes keeps the shells; a QUIC connection moving between networks keeps working." },
+];
+
+const TASKS = [
+  // M0
+  ["S1","M0","app","libghostty surface fed by external I/O","Embed a GhosttyKit surface in a test app; feed bytes from a file and capture encoded input; confirm host can intercept all keys first (R8). Decide: works as-is / needs patch / fall back.",[]],
+  ["S2","M0","vt","libghostty-vt from Rust + snapshot","bindgen + build.rs (zig build) for libghostty-vt; feed vim recording; prototype snapshot serializer and round-trip invariant.",[]],
+  ["S3","M0","core","UniFFI async + byte throughput","Swift app calls Rust async fn; benchmark 50 MB/s callback stream of Data into Swift; key_event round-trip p99.",[]],
+  ["S5","M0","app","Synthetic input spike","NSEvent via NSApp.sendEvent: click/drag/scroll reach SwiftUI + a libghostty surface (selection, mouse reporting); offscreen window render to PNG.",["S1"]],
+  ["S4","M0","infra","Cross-build pipeline","cargo-zigbuild to x86_64/aarch64 musl + universal darwin; one static `mmuxd` binary < 15 MB.",[]],
+  // M1
+  ["P1","M1","proto","mmux-proto: frames + codec","Frame types, msgpack envelope, tokio-util Codec, max-frame guard; proptest round-trip + fuzz target.",[]],
+  ["P2","M1","proto","Method & event types","serde types for host/session/pane methods and events; version constant; error codes.",["P1"]],
+  ["V1","M1","vt","mmux-vt crate","Safe wrapper, `trait Vt`, snapshot(), title/pwd/modes, OSC 133 marks; corpus round-trip tests.",["S2"]],
+  ["D1","M1","daemon","PTY spawn","forkpty sequence (§5), env/TERM, cwd, close-fds, AsyncFd master; tests for exit/resize/SIGINT.",[]],
+  ["D2","M1","daemon","Pane actor + fan-out","Reader → vt.feed → bounded per-subscriber queues; lagging → resync; replay ring buffer with seq.",["D1","V1"]],
+  ["D3","M1","daemon","Server + handshake","Unix socket, peer-uid check, hello/welcome, per-client channel mux, credit flow control.",["P2"]],
+  ["D4","M1","daemon","Session model + methods","session.* and pane.* methods; size policy (latest-active); events on the bus.",["D2","D3"]],
+  ["C1","M1","core","mmux-core: connection layer","Connect, request/response correlation, event subscription, pane channel API, credit management.",["P2"]],
+  ["L1","M1","cli","mmux CLI: ls/new/attach","attach = raw mode + snapshot + passthrough, detach key (C-\\ d), SIGWINCH → pane.resize.",["C1","D4"]],
+  // M2
+  ["R1","M2","daemon","mmuxd bridge","stdio ⇄ socket proxy; spawn daemon if absent (daemonize + wait for socket).",["D3"]],
+  ["R6","M2","core","Connector trait + registry","Connector trait (prepare/exec/open_stream/classify), [hosts]/[connectors] config, template vars, login-env shell.",["C1"]],
+  ["R2","M2","core","ssh + local connectors","System ssh -T with keepalives + stderr capture; local socket fast path; both as Connector impls.",["R6","R1"]],
+  ["R7","M2","core","command + script connectors","Templates for stream/exec/upload, before steps (incl. interactive in a local PTY), reauth_on rules, session_ttl, shared prepare per connector; script protocol over fd 3/4/5.",["R6"]],
+  ["R8","M2","cli","mmux host test","Run prepare/exec/stream for a host with verbose step output; exit codes for CI.",["R7"]],
+  ["R3","M2","core","Bootstrap/install (per-user)","Via Connector.exec/upload: uname probe, version compare, upload to ~/.local/bin with sha256 verify, atomic mv, register launchd agent / systemd --user unit, offer linger; `mmuxd upgrade`.",["R6","S4"]],
+  ["R4","M2","core","Reconnect + resume","classify → Retry (backoff) | Reauth (re-run prepare) | Fatal; re-handshake, re-subscribe, pane.attach{resume_seq}.",["R6","D2"]],
+  ["R9","M2","infra","Nested-mux fidelity e2e","herdr + tmux over ssh in a fixture pane: keys, mouse, resize, kitty graphics round-trip, reattach.",["R5","K5"]],
+  ["R5","M2","infra","e2e harness","Docker sshd target; scripts/e2e.sh runs CLI bootstrap/attach/kill-ssh/resume checks.",["R3","R4"]],
+  // M3
+  ["Q1","M3","core","AppState store + FFI","Intent → reducer/effects → StateDiff; Core object, CoreObserver, on_pane_bytes; UniFFI xcframework build.",["C1","S3"]],
+  ["Q2","M3","core","Workspaces/tabs/layout geometry","Split tree, rects from viewport+cell size, directional focus/move/swap/join, zoom, balance, resize; persistence.",["Q1"]],
+  ["Q3","M3","core","Command registry + parser","clap-based command language, herdr alias table, exec pipeline (chains), `mmux keys --list` generator.",["Q1"]],
+  ["Q4","M3","core","Config load/watch/check","TOML schema, file watch + hot reload, last-good fallback, diagnostics with file:line, `mmux config check`.",["Q3"]],
+  ["K1","M3","core","Keymap engine","Compile herdr + aerospace forms → bindings; modes, prefix (+timeout, double-prefix send), sequences, ranges, when-exprs, passthrough; conflict detection.",["Q3","Q4"],"state=prefix"],
+  ["K2","M3","core","Default keymap","Ship defaults mirroring the user's herdr config (ctrl+s prefix, ctrl+alt hjkl/1..9) + resize/service modes.",["K1"]],
+  ["K4","M3","core","Which-key + prefix ergonomics","400ms which-key popover model, palette shows bindings + key-sequence lookup, recents/frequency ranking, ⌃S . repeat, ⌃S ⌃S literal, IXON off in PTYs.",["K1"],"state=prefix"],
+  ["K5","M3","core","Nested-mux passthrough","pane.program detection (tcgetpgrp + title heuristics), built-in rule for herdr/tmux/zellij/screen, ⌘ alternates, 'keys → herdr' status.",["K1","D4"]],
+  ["K3","M3","core","Palette + app control socket","nucleo fuzzy over commands/panes/worktrees; CLI → running app socket so `mmux <cmd>` drives the UI.",["Q3"]],
+  ["A1","M3","app","Xcode project + Swift shell","App skeleton links MmuxCore + GhosttyKit; windows render core view models; zero domain logic.",["S1","Q1"]],
+  ["A2","M3","app","PaneView","NSView hosting libghostty surface at core-computed rect; keyDown → core.key_event → passthrough → surface → core.pane_input.",["A1","K1"],"state=default"],
+  ["A3","M3","app","Hosts & connections views","Render host list/status/bootstrap progress from core; add-host form sends intent.",["A1","R3"]],
+  ["A4","M3","app","Layout & chrome views","Render tab/split rects, focus ring, mode/prefix indicator, status bar, drag handles → DragSplit intents.",["A2","Q2"],"state=resize"],
+  ["A5","M3","app","Palette view","SwiftUI palette rendering core results; menu bar generated from command registry.",["K3"],"state=palette"],
+  ["T1","M3","core","Theme system","Theme files (named colors + 16 terminal colors), built-ins graphite/dracula/nightfall/paper, Ghostty theme import, per-host colors, auto light/dark; hot reload.",["Q4"],"theme=dracula"],
+  ["A7","M3","app","Sidebar (herdr-style)","Workspaces 1–9 › sessions with status glyphs, branch, machine dots; host list with latency; renders core view model.",["A1","T1"],"state=default"],
+  ["A8","M3","app","UX rules pass","Check every screen against the §12 UX rules: machine color is the only accent, no chrome in panes, status bar keyboard state, all four themes.",["A4","A7","T1"],"state=default"],
+  ["A9","M3","app","Connect sheet","Render connector steps, prompts (secret fields), open_url, failures with stderr; interactive before-steps as a temporary pane.",["R7","A1"],"state=connect"],
+  ["Z1","M3","core","ctl server + protocol","ctl.sock, peer uid, JSON request/reply, `call`, error codes; `mmux ctl` CLI (shared with K3 control socket).",["Q1","K3"]],
+  ["Z2","M3","core","Element tree + frames","Semantic ids/roles/labels from view models; Swift reports frames per layout; tree/find/hit-test in Rust.",["Q1","A1"]],
+  ["Z3","M3","core","state / read-pane / events","AppState JSON with --path, pane text + scrollback + cursor, JSONL event stream.",["Z1"]],
+  ["Z4","M3","app","Input synthesis + ghost pointer","keys/type via keymap engine; click/move/drag/scroll (point or --el) as NSEvents; ghost pointer + 'driving' status; user input takes back control; replies include hit + state_after.",["Z2","S5"],"state=agent"],
+  ["Z5","M3","app","shot + marks","Render window/element/pane to PNG offscreen; --marks overlay with label→id map.",["Z2","S5"]],
+  ["Z6","M3","core","wait --for","when-expr evaluation over state/pane text/hosts with timeout; `idle` detector.",["Z3","K1"]],
+  ["Z7","M3","app","Offscreen + fixtures + --drive","mmux app --offscreen --fixture (fake daemons/connectors), stdin drive mode; golden-image UI test runner; regenerates §12 gallery.",["Z4","Z5"]],
+  ["A6","M3","app","Reconnect overlay & states","Render stale/dead/exited pane states from core view model.",["A2","R4"]],
+  // M4
+  ["G1","M4","git","Repo/worktree model","repo.add/list, worktree.list/create/remove with safety checks; session binding.",["D4"]],
+  ["G2","M4","git","Watcher + GitSummary","notify + debounce + gix status; git.changed events; budgets/polling fallback.",["G1"]],
+  ["G3","M4","git","Structured diff + paging","git.diff (unstaged/staged/ref), stable hunk ids, 256 KiB pages.",["G1"]],
+  ["G4","M4","git","Writes","stage/unstage (files + hunks via git apply --cached), commit, checkout, fetch via git CLI.",["G3"]],
+  ["I1","M4","daemon","resource.* methods","resource.list (files, worktrees, logs, listening ports), open/close, resource.changed via fs watch.",["G2"]],
+  ["I2","M4","daemon","FETCH + PORTFWD channels","Serve page directories by path; forward 127.0.0.1:port streams over the mux.",["I1","D3"]],
+  ["I3","M4","core","Inspector model","Tabs, pinning, follow-focus, persistence per workspace; mmux:// URL scheme handler backed by FETCH.",["I1","Q1"],"state=focus"],
+  ["I4","M4","app","Inspector views","Tab strip with machine color, diff/page(WKWebView)/file/log/pr views, resource picker popover.",["I3","A1"],"state=picker"],
+  ["G8","M4","core","Git/sidebar view models","Sidebar rows w/ badges; diff display rows incl. aligned side-by-side; hunk actions as intents.",["G2","G3","Q1"]],
+  ["G5","M4","app","Sidebar tree + badges","Render Hosts › Repos › Worktrees › Sessions rows from core; new worktree flow.",["G8","A3"]],
+  ["G6","M4","app","Git panel views","Render file list + diff rows from core; git-panel focus context for `when` bindings.",["G8","G4"],"state=default"],
+  ["G7","M4","daemon","Shell integration","Inject OSC 7/133 scripts (zsh/bash/fish); pane.cwd + command_finished events → git refresh.",["V1"]],
+  // M5
+  ["N1","M5","nvim","nvim pane kind","Spawn with --listen socket path; nvim-rs connect; nvim.attached.",["D4"]],
+  ["N2","M5","nvim","nvim.open routing","Find/spawn nvim for worktree, :drop path | line, pane.focus_request.",["N1","G1"]],
+  ["N3","M5","app","Open from diff","Hunk click / file double-click → nvim.open; focus pane in layout (or insert split).",["N2","G6"]],
+  ["N4","M5","nvim","mmux.nvim (Lua)","Optional: buffer/cursor/diagnostics notifications back to daemon.",["N1"]],
+  // M6
+  ["X1","M6","plugin","Manifest + registry","plugin.toml parse, install from dir/git URL, enable/disable, permission grants persisted.",["D4"]],
+  ["X2","M6","plugin","Process host + JSON-RPC","Lazy activation, LSP framing, timeouts, rlimits, crash-loop disable.",["X1"]],
+  ["X3","M6","plugin","Permission-gated API","Expose daemon methods/events to plugins with permission checks; view.update/notify/decorate.",["X2"]],
+  ["X4","M6","app","Declared UI renderer","core normalizes plugin view schema → view model; Swift renders tree/list/table/markdown/form; actions → intents.",["X3","A1"]],
+  ["Z8","M6","core","Agent conversation","wait-message (⌃S a) with context (pane text, selection, inspector resource), say/notify; `mmux skill install` generated from registry.",["Z3"]],
+  ["X5","M6","plugin","SDKs + examples","mmux-plugin-sdk (Rust), sdk/ts, examples: hello-world, pr-status.",["X3"]],
+  // M7
+  ["Y1","M7","daemon","Journal + compaction","journal.log (batched fsync) + state.snap compaction; crash recovery with torn-line handling.",["D4"]],
+  ["Y5","M7","daemon","Pane snapshots + restore","Idle/30s vt snapshots (zstd); restore = rebuild sessions, prefill emulator, respawn in cwd, 'restored' divider, 'was running' + ⌃S R.",["Y1","V1"]],
+  ["Y6","M7","daemon","Program restore","[restore.programs] rules; nvim :mksession via broker; claude --continue; ssh reconnect; never auto-rerun commands.",["Y5","N1"]],
+  ["Y7","M7","daemon","Restore privacy","0600/0700, per-host/session scrollback opt-out, private panes, `mmux forget`; optional keychain-encrypted snapshots on macOS.",["Y5"]],
+  ["Y8","M7","core","App-side journal","Windows/workspaces/tabs/inspector restored exactly on relaunch.",["Q2","I3"]],
+  ["Y3","M7","core","Settings & theming","Ghostty config passthrough, per-host settings, worktree root config, [hooks].",["Q4"]],
+  ["Y4","M7","app","Layout sync","layout.get/put for session-scoped layouts; conflict = last-write-wins.",["A4"]],
+  // M8
+  ["H1","M8","daemon","Re-exec upgrade handoff","Serialize state + fds + vt snapshots; execve new binary; resume.",["Y1","V1"]],
+  ["H2","M8","core","QUIC transport","quinn + mTLS over Tailscale; connection migration; same protocol.",["R4"]],
+  ["H3","M8","infra","Perf pass","Benchmarks: throughput (cat 1GB), keystroke latency p99 over ssh, 100 panes idle CPU.",["A2"]],
+  ["Z10","M8","app","OS-level input (--os)","CGEvent pointer/keys with Accessibility permission for cross-app e2e.",["Z4"]],
+  ["H4","M8","plugin","WASM plugins (optional)","wasmtime component-model host for sandboxed plugins.",["X3"]],
+].map(([id,m,area,title,detail,deps,mock]) => ({id,m,area,title,detail,deps,mock}));
+
+const AREA_COLORS = { app:"purple", daemon:"accent", vt:"green", proto:"yellow", core:"accent", cli:"", git:"red", nvim:"green", plugin:"purple", infra:"" };
+const KEY = "mmux-design-tasks-v1";
+const STATES = ["todo","doing","done"];
+let status = JSON.parse(localStorage.getItem(KEY) || "{}");
+let filter = { area: "all", st: "all" };
+let closed = JSON.parse(localStorage.getItem(KEY+"-closed") || "{}");
+
+function save(){ localStorage.setItem(KEY, JSON.stringify(status)); localStorage.setItem(KEY+"-closed", JSON.stringify(closed)); }
+const PROOF = window.MMUX_PROOF || {};
+function st(id){ return (PROOF[id] && PROOF[id].status) || status[id] || "todo"; }
+function proofHtml(id){
+  const p = PROOF[id]; if (!p) return "";
+  const items = (p.proof||[]).map(x => x.href ? `<a href="${x.href}">${x.label}</a>` : `<code>${x.label}</code>`).join(" · ");
+  return `<div class="deps" style="color:var(--muted)">${p.note ? p.note + (items ? "<br>" : "") : ""}${items ? "proof: " + items : ""}</div>`;
+}
+
+function renderFilters(){
+  const areas = ["all", ...new Set(TASKS.map(t=>t.area))];
+  const f = document.getElementById("filters");
+  f.innerHTML = "";
+  areas.forEach(a => {
+    const b = document.createElement("button");
+    b.textContent = a; if (filter.area===a) b.className="on";
+    b.onclick = () => { filter.area=a; render(); };
+    f.appendChild(b);
+  });
+  const sel = document.createElement("select");
+  ["all","todo","doing","done","open"].forEach(s => { const o=document.createElement("option"); o.value=s; o.textContent="status: "+s; if(filter.st===s) o.selected=true; sel.appendChild(o); });
+  sel.onchange = e => { filter.st = e.target.value; render(); };
+  f.appendChild(sel);
+}
+
+function render(){
+  renderFilters();
+  const board = document.getElementById("board");
+  board.innerHTML = "";
+  MILESTONES.forEach(m => {
+    const tasks = TASKS.filter(t => t.m===m.id);
+    const done = tasks.filter(t => st(t.id)==="done").length;
+    const sec = document.createElement("section");
+    sec.className = "milestone" + (closed[m.id] ? " closed" : "");
+    sec.innerHTML = `<header><span class="caret">▾</span><span class="mid">${m.id}</span><span class="mt">${m.title}</span><span class="mg">${m.goal}</span><span class="mp">${done}/${tasks.length}</span></header><div class="exit">${m.exit}</div>`;
+    sec.querySelector("header").onclick = () => { closed[m.id] = !closed[m.id]; save(); render(); };
+    const list = document.createElement("div"); list.className="tasks";
+    tasks.forEach(t => {
+      const s = st(t.id);
+      const visible = (filter.area==="all"||filter.area===t.area) && (filter.st==="all"||filter.st===s||(filter.st==="open"&&s!=="done"));
+      const row = document.createElement("div");
+      row.className = `task ${s}` + (visible ? "" : " hidden");
+      const depsHtml = t.deps.length ? `<div class="deps">needs: ${t.deps.map(d => { const ds = st(d); return `<span style="color:var(--${ds==='done'?'green':'dim'})">${d}</span>`; }).join(", ")}</div>` : "";
+      row.innerHTML = `<button class="st" title="cycle status"></button><div class="tid">${t.id}</div><div><div class="tt">${t.title}${t.mock ? ` <a class="mock" href="mocks.html#${t.mock}" title="Open the mock">mock</a>` : ""}</div><div class="td">${t.detail}</div>${depsHtml}${proofHtml(t.id)}</div><div class="tags"><span class="chip ${AREA_COLORS[t.area]||''}">${t.area}</span>${s==="doing"?'<span class="chip yellow">doing</span>':''}</div>`;
+      row.querySelector(".st").onclick = () => { if (PROOF[t.id]) return; status[t.id] = STATES[(STATES.indexOf(s)+1)%3]; save(); render(); };
+      list.appendChild(row);
+    });
+    sec.appendChild(list);
+    board.appendChild(sec);
+  });
+  const total = TASKS.length, done = TASKS.filter(t=>st(t.id)==="done").length, doing = TASKS.filter(t=>st(t.id)==="doing").length;
+  document.getElementById("bar").style.width = (100*done/total)+"%";
+  document.getElementById("pct").textContent = `${done}/${total} done · ${doing} doing`;
+  document.getElementById("mini-progress").textContent = `Tasks: ${done}/${total} done`;
+}
+render();
+
+// TOC active highlighting
+const links = [...document.querySelectorAll("#toc a")];
+const obs = new IntersectionObserver(es => es.forEach(e => {
+  if (e.isIntersecting) { links.forEach(l => l.classList.toggle("active", l.getAttribute("href")==="#"+e.target.id)); }
+}), { rootMargin: "-10% 0px -80% 0px" });
+document.querySelectorAll("h2[id]").forEach(h => obs.observe(h));
+</script>
+</body>
+</html>

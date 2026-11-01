@@ -1,0 +1,135 @@
+H4 proof — WASM plugins (wasmtime component-model host)
+Recorded 2026-11-30 12:05 PM MST. Hosts: macOS aarch64 (dev box); Linux aarch64 musl in a throwaway docker
+container (`docker run --rm mmux-e2e-machine:latest`, removed after the run).
+
+What was built:
+- crates/mmux-plugin-wit (new): wit/plugin.wit, world `mmux:plugin/plugin@0.1.0`.
+    imports host.call(method, params-json) -> result<json, rpc-error>, host.log(line)
+    exports initialize / on-event(topic, data) / command / render-view (same JSON docs as the process protocol)
+  guest-example/: tiny wit-bindgen guest built to wasm32-wasip2 (215 KB component) by the tests.
+- crates/mmux-plugin-host, feature `wasm` (wasmtime 48 + wasmtime-wasi p2; 48 = newest whose MSRV fits rustc 1.95):
+    manifest `runtime = "wasm"`, `exec = ["<plugin-relative>.wasm"]` (validated: relative, no `..`, one entry).
+    src/host/wasm.rs: one worker thread per plugin owns the Store and drains the SAME bounded out-queue a process
+    plugin's stdin writer drains -> same Running state, initialize handshake, lagging/drop accounting, crash-loop
+    disable, and the same plugin_call permission gate (policy.rs) for host.call.
+    Sandbox: WASI with no env/args/stdin; fs only if fs.read granted (worktree roots pre-opened READ-ONLY);
+    TCP/UDP/DNS denied unless net granted; epoch interruption (10 ms ticker, per-call deadline = rpc_timeout,
+    host kill flag); ResourceLimiter memory cap = [limits] memory_mb or host default. A trap poisons the
+    instance -> exit -> crash accounting (reason: "interrupted: `command wx.spin` ran past its 800ms deadline",
+    "memory limit exceeded during `command wx.bomb`").
+  Without the feature a wasm plugin is listed but refuses to start ("built without the `wasm` feature").
+- Refactor: Running.writer optional + Running::kill() (process group SIGKILL or wasm interrupt), activate() split
+  into start_process / wasm::start + shared initialize(). Process-plugin tests unchanged and green.
+
+Dist size (aarch64-unknown-linux-musl, dist-equivalent: opt z, fat LTO, cgu 1, stripped; separate target dir):
+  mmuxd base           10,055,608 bytes
+  mmuxd + wasm         15,735,456 bytes  (+5.68 MB)  > 15,000,000 budget (scripts/dist.sh)
+  => feature `wasm` is OFF by default; mmuxd not touched. Enable: cargo build -p mmuxd --features mmux-plugin-host/wasm
+
+Licenses: wasmtime/cranelift/wasmtime-wasi Apache-2.0 WITH LLVM-exception (already in deny.toml allow);
+  all 221 normal deps of mmux-plugin-host+wasm scanned against the allow list: 0 outside. Recorded in THIRD_PARTY.md.
+  (cargo-deny not installed on this box.)
+
+Commands:
+  rustup target add wasm32-wasip2
+  cargo test -p mmux-plugin-host --features wasm          (builds the guest via cargo into target/wasm-guest)
+  cargo test -p mmux-plugin-host -p mmux-plugin-wit       (feature off)
+  cargo clippy -p mmux-plugin-host --features wasm --tests ; cargo clippy -p mmux-plugin-host -p mmux-plugin-wit --tests  (clean)
+  for i in 1..5: cargo test -q -p mmux-plugin-host --features wasm --test wasm   (5/5 green, under concurrent LTO build load)
+  Linux: mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmux-plugin-host --features wasm --tests
+         docker run --rm -v <dir>:/t -e MMUX_TEST_WASM_GUEST=/t/guest.wasm --entrypoint /t/wasm-tests mmux-e2e-machine:latest
+
+== macOS: tests/wasm.rs + new unit tests ==
+test declared_ui_round_trips ... ok
+test wasi_net_only_with_net ... ok
+test permitted_method_is_forwarded_and_unpermitted_is_denied ... ok
+test initialize_and_sandboxed_environment ... ok
+test wasi_fs_only_with_fs_read_and_only_worktree_roots ... ok
+test receives_only_gated_events ... ok
+test crash_loop_disables_wasm_plugin ... ok
+test memory_bomb_is_stopped ... ok
+test disable_stops_instance ... ok
+test infinite_loop_is_interrupted ... ok
+test disable_interrupts_a_spinning_guest ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.53s
+test host::wasm::tests::parse_result_maps_errors ... ok
+test manifest::tests::wasm_runtime ... ok
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== macOS: whole crate, feature on ==
+unittests 18 passed; examples 3 passed; host 17 passed; review2 3 passed; wasm 11 passed
+== macOS: feature off ==
+unittests 17 passed; examples 3; host 17; review2 3; wasm_disabled 1 passed (wasm_runtime_needs_the_feature); mmux-plugin-wit 1 passed
+
+== Linux aarch64 musl (docker) ==
+test declared_ui_round_trips ... ok
+test disable_stops_instance ... ok
+test initialize_and_sandboxed_environment ... ok
+test crash_loop_disables_wasm_plugin ... ok
+test permitted_method_is_forwarded_and_unpermitted_is_denied ... ok
+test receives_only_gated_events ... ok
+test memory_bomb_is_stopped ... ok
+test wasi_net_only_with_net ... ok
+test wasi_fs_only_with_fs_read_and_only_worktree_roots ... ok
+test infinite_loop_is_interrupted ... ok
+test disable_interrupts_a_spinning_guest ... ok
+test result: ok. 11 passed; 0 failed
+
+Brief item -> test:
+  gated events            receives_only_gated_events (pane.bell only; git.* w/o grant, resource.*, plugin.* never)
+  permitted method        permitted_method_is_forwarded_and_unpermitted_is_denied (git.status -> daemon -> branch)
+  denied method           same test (pane.snapshot w/o pane.read, plugin.install -> PermissionDenied; daemon log only git.status)
+  infinite loop           infinite_loop_is_interrupted, disable_interrupts_a_spinning_guest
+  memory bomb             memory_bomb_is_stopped (16 MiB cap), crash_loop_disables_wasm_plugin
+  declared UI round-trip  declared_ui_round_trips (render-view -> validated markdown w/ action -> refresh -> plugin.view_updated)
+  WASI sandbox            initialize_and_sandboxed_environment (0 env/args), wasi_fs_only_with_fs_read_and_only_worktree_roots,
+                          wasi_net_only_with_net
+
+Deviations:
+  - `[limits] cpu_secs` is not applied to wasm plugins; CPU is bounded per call by the epoch deadline (rpc_timeout).
+  - `net` is now enforced for wasm plugins (still advisory for process plugins).
+  - wasm feature default-off: dist binary would be 15.74 MB > 15 MB budget.
+
+== H4 size pass (recorded 2026-11-30 11:30 AM MST) ==
+Goal: mmuxd + wasm under the 15 MB dist budget, then default-on. Result: NOT achievable within the brief's
+constraints (panic stays unwind) -> `wasm` stays default-OFF for mmuxd; a forwarding feature now exists.
+
+Changes:
+  - crates/mmux-plugin-host/Cargo.toml: wasmtime drops `parallel-compilation` (rayon). It was already
+    default-features = false; cache/profiling/addr2line/coredump/debug-builtins/pooling-allocator/gc/demangle/wat
+    were never on. Remaining wasmtime features: runtime, cranelift, component-model, std (+ async, forced by
+    wasmtime-wasi p2). Hard-wired by wasmtime-internal-cranelift / wasmtime (no feature to drop them):
+    pulley backend + pulley-interpreter, wasmtime-environ gc/threads/stack-switching, wasmprinter, cranelift
+    incremental-cache. ~54 KB saved.
+  - crates/mmuxd/Cargo.toml: feature `wasm = ["mmux-plugin-host/wasm"]`, default = [] (see sizes);
+    zstd default-features = false (drops legacy pre-v0.8 decoders + zdict_builder; vtstore only uses
+    bulk::compress/decompress of its own frames). ~120 KB saved.
+  - Cargo.toml: real [profile.dist] (inherits release, opt-level z, lto fat, codegen-units 1, strip symbols,
+    debug false, panic unwind = unchanged). scripts/dist.sh no longer sets CARGO_PROFILE_DIST_*; MMUX_DIST_OPT
+    still overrides opt-level. Verified: dist.sh --target aarch64-unknown-linux-musl -> 9,931,576 bytes
+    (identical to the direct --profile dist build).
+
+Sizes (bytes, `mise exec zig@0.16.0 -- cargo zigbuild --profile dist --target <t> -p mmuxd [--features wasm]`):
+                                        aarch64-musl    x86_64-musl
+  base (before, H4 run)                  10,055,608        -
+  base (after: zstd trim)                 9,931,576    11,738,984
+  +wasm before                           15,735,456        -
+  +wasm, -parallel-compilation           15,681,456        -
+  +wasm, + zstd trim (final, unwind)     15,561,520    19,434,392   <- both over 15,000,000
+  +wasm, panic=abort (experiment only)   13,616,528    17,209,912   <- aarch64 fits; x86_64 still over
+  opt-level s (experiment)               18,539,600        -        (z is smallest)
+  lld --icf=all: rejected by zig cc ("unsupported linker arg: --icf").
+  wasm cost: +5.63 MB aarch64, +7.70 MB x86_64. aarch64 sections (+wasm, unwind): .text 10.1 MB,
+  .eh_frame+.eh_frame_hdr+.gcc_except_table 3.3 MB. Top wasm symbol mass: cranelift_codegen 0.74 MB,
+  wasmtime 0.49, wasmtime_environ 0.23, wasmparser 0.32, wasmtime_internal_cranelift 0.27, wasmtime_wasi 0.17,
+  regalloc2 0.10, wasmprinter 0.10.
+
+Options to ship wasm by default (need a decision; not taken here):
+  1. Raise the budget (x86_64 needs ~20 MB).  2. panic=abort in [profile.dist] (fits aarch64 only; a panic in
+  any daemon task then kills every session).  3. Out-of-process wasm host binary shipped/bootstrapped on
+  demand, so mmuxd stays ~10-12 MB.
+
+Tests (macOS):
+  cargo test -p mmux-plugin-host --features wasm : unit 18, examples 3, host 17, review2 3, wasm 11 -> all pass
+  cargo test -p mmuxd : 91 passed, 1 ignored, 0 failed (15 test binaries)
+  cargo build -p mmuxd --features wasm : ok

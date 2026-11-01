@@ -1,0 +1,13 @@
+{"agent":"claude","args":{"to_x":520,"to_y":206,"x":262,"y":188},"cmd":"drag","pid":28931,"ts_ms":1796083616638}
+{"agent":"claude","args":{"to_x":262,"to_y":150,"x":520,"y":300},"cmd":"drag","pid":28931,"ts_ms":1796083618070}
+{"agent":"claude","args":{"x":400,"y":400},"cmd":"click","pid":28931,"ts_ms":1796083619096}
+{"agent":"claude","args":{"to_x":900,"to_y":600,"x":262,"y":188},"cmd":"drag","pid":28931,"ts_ms":1796083620120}
+{"agent":"claude","args":{"mods":"shift","to_x":520,"to_y":206,"x":262,"y":188},"cmd":"drag","pid":28931,"ts_ms":1796083621458}
+{"agent":"claude","args":{"to_x":950,"to_y":120,"x":760,"y":60},"cmd":"drag","pid":28931,"ts_ms":1796083622483}
+{"agent":"claude","args":{"mods":"shift","to_x":950,"to_y":120,"x":760,"y":60},"cmd":"drag","pid":28931,"ts_ms":1796083623508}
+{"agent":"claude","args":{"double":true,"x":400,"y":250},"cmd":"click","pid":28931,"ts_ms":1796083624532}
+{"agent":"claude","args":{"dx":0,"dy":-10,"x":400,"y":300},"cmd":"scroll","pid":28931,"ts_ms":1796083625545}
+{"agent":"claude","args":{"to_x":262,"to_y":-50,"x":262,"y":188},"cmd":"drag","pid":28931,"ts_ms":1796083626569}
+{"agent":"claude","args":{"to_x":5000,"to_y":5000,"x":-10,"y":-10},"cmd":"drag","pid":28931,"ts_ms":1796083627594}
+{"agent":"claude","args":{"x":99999,"y":-5},"cmd":"click","pid":28931,"ts_ms":1796083628005}
+{"agent":"claude","args":{"el":"nonexistent:el"},"cmd":"click","pid":28931,"ts_ms":1796083628414}

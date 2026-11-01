@@ -1,0 +1,44 @@
+UX1-core — UX-1 core/data fixes (Rust: mmux-model, mmux-core, mmux-ffi + fixture)
+Date: 2026-11-30. No app launched, no input events posted (HOST SAFETY). ctl tests (crates/mmux-ffi/tests/ctl.rs) not run on host.
+
+Built
+ #10 Changes diff: ResourceBody::Diff gains `stats` (numstat per file for elided/paged hunks); DiffView/DiffFileView/
+     DiffHunkView/DiffLineView produced for the active "diff" inspector tab. Fixture `resources[]` (compact hunk lines
+     "+135|text") loads the mock's diff: fanout.rs (+11 −3, 2 hunks) + tests/pane.rs (+3), "2 files · +14 −3", Stage all.
+ #12 Sidebar groups: sessions carry `workspace` (fixture: index or name); explicit workspace beats inferred; daemon
+     SessionUpdates keep workspace/attention/cwd. mmux{pty fan-out, keymap engine, proto codec}, ledger-api{migrate invoices, main}, dotfiles{shell}.
+ #13 Hosts: Intent::HostMeta{connector, order} (AppState.host_meta survives HostUpdate); sidebar order = config, then
+     fixture order, then local-first + name. Labels local / 18 ms / 41 ms / corp · signed out; colors #8fb8ff #f0b36a #7fd6b4 #ff8fb1.
+ #14 Session rows: host_dots = machines of the session's panes (pty fan-out: atlas+mbp); detail "feat/keymap · needs input".
+     Fixture: keymap engine on mbp, bench pane in session "proto codec" (header right label stays "bench").
+ #16 Status: context "atlas · feat/fanout · ↑2" (fixture pane ahead=2), machine dot color, new `mode_label` ("main").
+ #17 Palette: rows grouped by kind, each section once (empty + typed queries).
+ Docs: docs/ffi-api.md ViewModel section (groups, SessionRow, HostRow.label/off, StatusView.mode_label/context, InspectorContent diff).
+
+Commands
+ cargo test -p mmux-model
+ cargo test -p mmux-core
+ cargo test -p mmux-ffi --lib --test fixture --test capi --test frames --test config_journal
+ cargo check --workspace --tests   (clean, no warnings)
+
+Output
+test hosts_without_meta_put_local_first_then_name_order ... ok
+test hosts_follow_spec_order_not_id_order_with_mock_colors_and_labels ... ok
+test status_bar_context_has_branch_and_ahead_and_mode_label ... ok
+test changes_tab_builds_the_diff_view_model ... ok
+test daemon_session_updates_keep_sidebar_fields_and_explicit_workspace_wins ... ok
+test sidebar_groups_sessions_by_workspace_like_the_mock ... ok
+test session_rows_show_pane_machine_dots_and_attention ... ok
+test palette_sections_appear_once_for_empty_query_too ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test fixture_ux1_sidebar_status_and_changes_match_the_mock ... ok
+test fixture_view_model_matches_the_mocks ... ok
+test mouse_focuses_and_drags_split ... ok
+test key_to_command_to_layout_change ... ok
+test connect_sheet_answer_connects_prod_box ... ok
+test fixture_panes_render_through_the_emulator ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+--- totals
+mmux-model: 168 passed, 0 failed
+mmux-core:  69 passed, 0 failed
+mmux-ffi (non-ctl): 16 passed, 0 failed

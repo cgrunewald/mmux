@@ -1,0 +1,35 @@
+@intent {"intent":"connect_cancel"}
+# palette row click (regression check)
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"zoom"}}
+STATE palette.items.0.title
+STATE focused_pane
+{"cmd":"click","args":{"el":"palette.item:0"}}
+STATE palette.open
+STATE focused_pane
+STATE workspaces.1.tabs.0.zoomed
+SHOT 01-click-palette-row
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# min pane size from the normal layout
+{"cmd":"keys","args":{"keys":"<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\"}}
+STATE view.toasts
+SHOT 02-split-until-refused
+{"cmd":"keys","args":{"keys":"<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-"}}
+STATE view.toasts
+SHOT 03-vsplit-until-refused
+# split from empty, one key per command
+{"cmd":"keys","args":{"keys":"<C-s>X"}}
+STATE palette.confirm
+{"cmd":"keys","args":{"keys":"<CR>"}}
+{"cmd":"keys","args":{"keys":"<C-s>\\"}}
+STATE workspaces.1.tabs
+{"cmd":"keys","args":{"keys":"<C-s>\\"}}
+STATE workspaces.1.tabs
+SHOT 04-two-splits-from-empty
+# worktree prompt, clean
+{"cmd":"keys","args":{"keys":"<C-s>wn"}}
+STATE palette.prompt
+{"cmd":"type","args":{"text":"feat/qa-x"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+STATE view.toasts
+SHOT 05-worktree

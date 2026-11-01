@@ -1,0 +1,4 @@
+{"agent":"claude","args":{"keys":"<D-k>"},"cmd":"keys","pid":28982,"ts_ms":1796083633034}
+{"agent":"claude","args":{"keys":"<Esc><C-s>"},"cmd":"keys","pid":28982,"ts_ms":1796083634059}
+{"agent":"claude","args":{"keys":"<Esc><C-s>o"},"cmd":"keys","pid":28982,"ts_ms":1796083635792}
+{"agent":"claude","args":{"keys":"<Esc>"},"cmd":"keys","pid":28982,"ts_ms":1796083636817}

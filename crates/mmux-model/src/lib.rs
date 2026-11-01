@@ -1,0 +1,39 @@
+//! mmux-model: the app's brain, as pure deterministic logic (no I/O, no async).
+//!
+//! mmux-core re-exports this crate and adds the I/O side (connections, file watching,
+//! FFI). Everything here is testable without a Mac, a daemon or a clock.
+//!
+//! - [`store`]: `AppState`, `Intent`, `reduce` → `Effect`s, view model + `StateDiff` (Q1)
+//! - [`layout`]: split tree geometry (Q2)
+//! - [`command`]: command language, registry, herdr aliases (Q3)
+//! - [`config`]: TOML schema, diagnostics, defaults (Q4, K2)
+//! - [`keymap`]: keymap compilation + key engine (K1, K4, K5)
+//! - [`theme`]: themes, Ghostty import, host colors (T1)
+//! - [`element`]: element tree, hit-testing, `find`, marks (Z2)
+//! - [`expr`]: `when` / `wait --for` language
+//! - [`palette`]: palette ranking (fuzzy + recents/frequency + key lookup)
+
+pub mod command;
+pub mod config;
+pub mod diffrows;
+pub mod element;
+pub mod expr;
+pub mod ghostty;
+pub mod keymap;
+pub mod keys;
+pub mod layout;
+pub mod layoutsync;
+pub mod palette;
+pub mod skill;
+pub mod pluginview;
+pub mod store;
+pub mod theme;
+pub mod view;
+
+pub use command::Command;
+pub use keys::{Chord, KeyEvent, Mods};
+pub use keymap::KeyResult;
+pub use layout::{LayoutNode, PaneRef};
+pub use store::{reduce, AppState, Effect, Intent};
+pub use view::{diff, StateDiff, ViewModel};
+

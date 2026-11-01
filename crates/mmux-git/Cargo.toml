@@ -1,0 +1,24 @@
+[package]
+name = "mmux-git"
+description = "mmux git/worktree service: live status, structured diffs, hunk staging, inspector resources (§8, §11)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mmux-proto = { path = "../mmux-proto" }
+gix = { version = "0.91", default-features = false, features = ["sha1", "status", "revision", "blob-diff", "parallel"] }
+notify = "9"
+ignore = "0.4"
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+rmp-serde = { workspace = true }
+ulid = { workspace = true }
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+rmp-serde = { workspace = true }

@@ -1,0 +1,80 @@
+Q2 — Workspaces/tabs/layout geometry        run 2026-11-30 8:40 AM MST
+=====================================================================
+Crate: crates/mmux-model (pure: no I/O, no async in our code; mmux-core re-exports it).
+Commands
+  cargo test -p mmux-model                       -> 158 passed, 0 failed (11 test binaries)
+  cargo clippy -p mmux-model --all-targets       -> 0 warnings
+Spec: §4 Workspace/Tab/LayoutNode, §11 Layout card
+Code: src/layout.rs (+ workspace/tab ops in src/store.rs)
+Tests: tests/layout.rs (incl. 3 proptests x400/256 cases), store-level tests in tests/store.rs
+
+What was built
+  LayoutNode = Split{dir h|v, ratios[], children[], accordion} | Leaf{PaneRef{host_id,pane_id}} (serde, tagged JSON)
+  rects(area) in cells (largest-remainder distribution honouring min sizes 2x2: header line + 1 row), CellGeom -> points
+  (edge panes stretch so point rects tile the region), to_cell for drags
+  directional neighbour (touching + perpendicular overlap; MRU, then overlap, then top/left), focus next/prev/last
+  split (same-axis halves the target), close collapses + normalises (single-child, same-axis flatten), swap,
+  move (aerospace: swap sibling / into sibling container / escape to ancestor / wrap root), join-with (aerospace),
+  resize directional (tmux border semantics, clamped), resize smart ±n, balance, flatten, layout tiles|accordion h|v
+  (first differing arg), zoom (tab state), drag split handles (DragSplit intent), handles() for Swift hit areas
+  Workspaces 1..9,a..z (position 10.. -> a..), back-and-forth, move-pane-to-workspace, tabs new/next/prev/close/rename/<n>
+  Persistence: Persisted{workspaces, windows, next_id} JSON via Effect::Persist + Intent::Restore (round-trip tested)
+Property tests (invariants after random op sequences): rects tile the viewport exactly, no overlap, min size when it
+  fits, ratios normalised, no single-child or same-axis nesting, unique leaves; neighbour adjacency + reversibility; serde.
+
+Test output (cargo test -p mmux-model --test <name> -- --test-threads=1)
+
+--- tests/layout.rs
+test close_collapses ... ok
+test close_gives_space_proportionally ... ok
+test directional_focus_basic ... ok
+test directional_focus_non_aligned_grid ... ok
+test directional_focus_prefers_mru_then_overlap ... ok
+test distribute_exact ... ok
+test handles_and_drag ... ok
+test join_with ... ok
+test layout_orientation_and_accordion ... ok
+test move_escapes_to_ancestor ... ok
+test move_into_sibling_container ... ok
+test move_within_parent_swaps_siblings ... ok
+test points_geometry ... ok
+test prop_layout_invariants ... ok
+test prop_neighbor_is_adjacent_and_symmetricish ... ok
+test prop_serde_roundtrip ... ok
+test resize_directional_tmux_semantics ... ok
+test resize_smart ... ok
+test serialization_roundtrip ... ok
+test split_and_rects ... ok
+test split_same_axis_halves_target ... ok
+test swap_panes ... ok
+test zoom_is_tab_state_balance_and_flatten ... ok
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+--- tests/store.rs
+test agent_driving_and_take_back ... ok
+test auto_light_dark ... ok
+test close_and_exit ... ok
+test config_reload_keeps_last_good ... ok
+test connect_sheet ... ok
+test directional_focus_and_mru_through_commands ... ok
+test drag_split_intent ... ok
+test errors_become_toasts_not_panics ... ok
+test first_pane_new_tab_then_splits_across_hosts ... ok
+test hooks_run ... ok
+test inspector_follow_focus_and_pinning ... ok
+test keys_drive_the_store ... ok
+test layout_commands_via_store ... ok
+test machine_color_is_the_focus_cue ... ok
+test nested_mux_status_and_passthrough ... ok
+test notify_delivery ... ok
+test palette_bindings_lookup_and_recents ... ok
+test persistence_roundtrip_and_effect ... ok
+test repeat_via_store ... ok
+test resize_effects_follow_layout ... ok
+test resize_mode_status_bar ... ok
+test sidebar_rows_status_glyphs_and_host_dots ... ok
+test state_diff_sections ... ok
+test tabs ... ok
+test wait_expressions_over_state ... ok
+test workspaces_and_back_and_forth ... ok
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s

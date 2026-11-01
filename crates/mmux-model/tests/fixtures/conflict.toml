@@ -1,0 +1,5 @@
+[keys]
+zoom_pane = "ctrl+alt+z"
+
+[mode.main.binding]
+ctrl-alt-z = "balance-sizes"

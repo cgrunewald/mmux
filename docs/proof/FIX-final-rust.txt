@@ -1,0 +1,89 @@
+FIX-final-rust — final review fix round, Rust owner (mmux-model, mmux-core, mmux-ffi incl. fixture/ctl)
+======================================================================
+Built (outcomes per finding: docs/ux/FIXES-final.md "## Rust"; Swift coordination: docs/ffi-api.md §7.1)
+- Palette confirm/prompt modes (B2, M10); destructive rows rank last + confirm.
+- Min pane size 12x4, split refusal (M1); modes swallow unbound keys (M2); prefix in palette = key lookup (M13).
+- ctl: press_point for --el (M3), AgentIdle linger 1.2 s + say TTL (M4), run ok:false (M5), state_after settle + type hit (M6),
+  picker elements (M7), pane refs (m10), piped mmux-ctl JSON (m11), fixture-only `approve` (approvals).
+- Restore/reconnect reload inspector tabs, PR via resource.open (M9); session click attaches, empty states (M11, m9).
+- Narrow-window chrome reflow (M12); toast expiry/dedupe/config-error clearing (M14).
+- Theme: per-theme 16-color ANSI into libghostty-vt (V1), paper AA, machine palettes off meaning hues (V8).
+- Host off-dim from one source (V7); exited/dead actions + ⏎ restart in place (V6); Ghostty padding in geometry (V12).
+- Fixture: seeded worktrees/diffs/files/PR/log (B1, m1, m2), old_no, nvim cursor, no ?7l, 6-digit OTP, 450 ms steps.
+
+Commands
+cargo test -p mmux-model -p mmux-ffi -p mmux-core --no-fail-fast
+(headless core: fixture mode + in-process FakeDaemon; no app, no host input)
+scripts/vm-run.sh 'docs/ux/qa/run-journey.sh <journeys>'   (VM only)
+
+Output (new suites)
+test approve_pre_approves_a_group_in_fixture_mode ... ok
+test b1_fixture_git_actions_work_on_the_changes_tab ... ok
+test b2_cancel_and_esc_keep_everything ... ok
+test b2_close_ranks_close_pane_first_and_close_tab_asks ... ok
+test m1_split_refused_when_panes_would_go_below_minimum ... ok
+test m10_bare_host_and_fixture_keys_resolve_panes ... ok
+test m10_session_rename_and_commit_prompt_too ... ok
+test m10_worktree_new_asks_for_the_branch_in_the_palette ... ok
+test m11_clicking_a_session_without_a_pane_opens_it ... ok
+test m11_empty_workspace_lists_its_sessions_and_m4_phantom_is_dropped ... ok
+test m12_small_window_gives_the_panes_room_and_the_mock_size_is_unchanged ... ok
+test m13_plugin_text_field_is_plugin_focus ... ok
+test m13_prefix_in_the_palette_looks_the_key_up ... ok
+test m14_identical_toasts_replace_each_other ... ok
+test m2_changes_for_a_pane_outside_a_worktree_is_quiet ... ok
+test m2_resize_mode_swallows_unbound_keys ... ok
+test m3_otp_must_be_exactly_n_digits ... ok
+test m3_press_point_avoids_a_covering_sibling ... ok
+test m3_prod_box_otp_is_six_digits ... ok
+test m4_agent_idle_clears_driving_without_stopping_and_user_input_still_stops ... ok
+test m4_driving_clears_after_the_command_and_say_expires ... ok
+test m5_late_exit_does_not_resurrect_a_closed_pane ... ok
+test m5_run_errors_are_ok_false ... ok
+test m6_global_key_and_outside_click_close_the_palette ... ok
+test m6_state_after_reports_the_new_pane_and_tab ... ok
+test m6_type_hit_names_the_receiver ... ok
+test m7_picker_elements_are_in_the_tree ... ok
+test m8_zoom_shows_in_the_status_bar_and_m14_idle_main_has_hints ... ok
+test m9_follow_tab_goes_with_the_last_pane_and_focus_leaves_an_empty_inspector ... ok
+test m9_pr_and_log_tabs_load_and_m1_picker_file_opens ... ok
+test v1_terminal_colors_follow_the_theme_palette ... ok
+test v12_ghostty_padding_changes_the_pty_size ... ok
+test v3_nvim_cursor_sits_on_the_buffer_not_the_statusline ... ok
+test v6_enter_restarts_an_exited_pane_in_place_and_other_keys_are_ignored ... ok
+test v6_restart_from_the_action_id ... ok
+test v7_off_host_color_is_dimmed_everywhere_but_the_host_row ... ok
+
+Totals: 348 passed, 0 failed across mmux-model + mmux-ffi + mmux-core (run 2026-11-30)
+
+VM journeys (scripts/vm-run.sh 'docs/ux/qa/run-journey.sh …', app rebuilt with REBUILD_CORE=1)
+== j-inspector rc=0 shots=19 fails=1   (insp.diff.unstage_all frame id: Swift, ffi-api §7.1 R→S1; staging itself works, shots 10–12)
+== j-palette rc=0 shots=21 fails=0
+== j-resize-focus rc=0 shots=15 fails=0
+== j-agent rc=0 shots=10 fails=10      (all intended negative probes; now correctly ok:false, M5)
+== j-prefix rc=0 shots=22 fails=0
+== j-workspace rc=0 shots=10 fails=0
+== j-picker rc=0 shots=11 fails=0
+== j-connect rc=0 shots=12 fails=2     (`connect prod-box` is not a command → ok:false; cancel after prod-box already connected)
+== j-extra rc=0 shots=15 fails=1       (require_approval offscreen refusal = the repro; `approve` now unblocks, ffi test)
+== j-rapid rc=0 shots=7 fails=0
+== j-selection rc=0 shots=10 fails=1   (intended `nonexistent:el` probe)
+== j-theme rc=0 shots=8 fails=1        (`theme dracula` is not a command → ok:false); 01-paper.png checked: paper ANSI legible
+== j-small rc=0 shots=5 fails=0        (rerun after M12 reflow; 01-small.png checked)
+== j-plugin rc=0 shots=15 fails=1      (intended `does-not-exist` switch probe; chained switches fixed)
+== j-explore rc=0 shots=2 fails=0
+
+Round 2 (2026-11-30)
+- Split queue while a spawn is in flight + real cols/rows check (M1, N2); palette/picker row click in core (N1);
+  async layout work tracked for state_after (M6); hunk click keeps inspector keys (N4); prefix in prompts (N3);
+  approve unknown group ok:false (N8); sidebar host click reconnects (N9); clean diff "No changes" (m2/N11);
+  ⌃S X confirm (N12); fake pane cwd (N13); reload toast (N16); one-line config toast (m12);
+  V8 palettes with CIEDE2000 test; connect sheet full color + on_color (N2).
+cargo test -p mmux-model -p mmux-ffi -p mmux-core --no-fail-fast → 364 passed, 0 failed
+VM: j-regress rc=0 · j-regress2 rc=0 (⌃S ] unbound, journey note) · j-regress3 rc=0 fails=0 · j-regress4 rc=0 fails=0
+    (10× ⌃S \ → cols [26,25,47,47] + refusal toast; palette row click closes palette) · j-inspector · j-palette fails=0
+    · j-connect · j-extra · j-small fails=0 · j-theme · j-rapid fails=0 · j-workspace fails=0 (remaining fails = intended probes)
+
+Round 3 (2026-11-30): per-theme 6-slot machine palettes + rule test, paper warn ochre, N13 session cwd/branch, N18 path normalization.
+cargo test -p mmux-model -p mmux-ffi -p mmux-core --no-fail-fast → 369 passed, 0 failed
+VM: j-theme rc=0 · j-regress rc=0 · j-connect rc=0

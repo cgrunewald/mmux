@@ -1,0 +1,115 @@
+// App lifecycle: creates the core (live or fixture), one window per core window, and wires ctl.
+import AppKit
+import MmuxCore
+import MmuxUI
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let args: Args
+    let bridge = CoreBridge()
+    var window: NSWindow!
+    var root: RootView!
+    var driver: Driver?
+
+    init(args: Args) { self.args = args }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        NSApp.setActivationPolicy(args.offscreen ? .accessory : .regular)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let config = args.config ?? "\(home)/.config/mmux"
+        var data = args.data ?? "\(home)/Library/Application Support/mmux"
+        if args.fixture != nil && args.data == nil {
+            data = NSTemporaryDirectory() + "mmux-fixture-\(getpid())"
+        }
+        try? FileManager.default.createDirectory(atPath: data, withIntermediateDirectories: true)
+
+        root = RootView(windowId: 1, frame: CGRect(origin: .zero, size: args.size))
+        root.offscreen = args.offscreen
+        makeWindow()
+
+        bridge.onModel = { [weak self] vm in self?.root.apply(vm) }
+        bridge.onCtl = { [weak self] id, r in self?.handleCtl(id, r) }
+        do {
+            let mode: CoreMode = args.fixture.map { .fixture(path: $0) } ?? .live
+            bridge.core = try MmuxCore(configDir: config, dataDir: data, mode: mode, observer: bridge,
+                                       ctlSocket: args.ctlSocket, ctl: true, callbackQueue: .main)
+        } catch {
+            fputs("mmux: core failed to start: \(error)\n", stderr)
+            exit(2)
+        }
+        root.sink = bridge
+        root.frameSource = bridge
+        root.fetcher = bridge
+        root.reportViewport()
+        if let vm = bridge.core.viewModel(), let d = try? JSONEncoder().encode(vm), let m = try? ViewModelUI.decode(d), bridge.merger.model == nil {
+            root.apply(m)
+        }
+        print("mmux: ctl \(bridge.core.ctlSocketPath)")
+        fflush(stdout)
+        if args.drive { driver = Driver(socket: bridge.core.ctlSocketPath)
+            driver?.dispatch = { [weak self] j in self?.bridge.dispatch(j) }
+            driver?.patch = { [weak self] j in
+                guard let self, let o = try? JSONSerialization.jsonObject(with: Data(j.utf8)) as? [String: Any] else { return false }
+                self.bridge.merger.overlay = ViewModelMerger.deepMerge(self.bridge.merger.overlay, o)
+                guard let m = try? self.bridge.merger.rebuild() else { return false }
+                self.root.apply(m)
+                return true
+            }
+            driver?.start() }
+    }
+
+    func makeWindow() {
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        let w = NSWindow(contentRect: CGRect(origin: .zero, size: args.size), styleMask: style, backing: .buffered, defer: false)
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.isMovableByWindowBackground = false
+        w.contentView = root
+        w.delegate = self
+        w.acceptsMouseMovedEvents = true
+        w.makeFirstResponder(root)
+        w.isReleasedWhenClosed = false
+        if args.offscreen {
+            // never ordered in: rendering for `shot` happens in-process (Snapshot)
+            w.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        } else {
+            w.center()
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        window = w
+    }
+
+    func handleCtl(_ id: UInt64, _ r: CtlUIRequest) {
+        if case .approve(_, let agent, let what) = r {
+            guard !args.offscreen else { bridge.reply(id, ["ok": false, "error": "offscreen: no one to approve \(what)"]); return }
+            let a = NSAlert()
+            a.messageText = ApprovalText.title(agent: agent, what: what)
+            a.informativeText = ApprovalText.info(what: what)
+            a.addButton(withTitle: "Allow"); a.addButton(withTitle: "Deny")
+            a.beginSheetModal(for: window) { [weak self] resp in
+                self?.bridge.reply(id, resp == .alertFirstButtonReturn ? ["ok": true] : ["ok": false, "error": "denied by user"])
+            }
+            return
+        }
+        if case .os(_, let inner) = r {
+            OSInput.perform(inner, in: window) { [weak self] res in
+                switch res {
+                case .success: self?.bridge.reply(id, ["ok": true])
+                case .failure(let e): self?.bridge.reply(id, ["ok": false, "error": e.localizedDescription])
+                }
+            }
+            return
+        }
+        if case .shot = r {
+            EventSynth.shot(r, root: root) { [weak self] o in self?.bridge.reply(id, o) }
+            return
+        }
+        switch EventSynth.perform(r, in: window) {
+        case .success: bridge.reply(id, ["ok": true])
+        case .failure(let e): bridge.reply(id, ["ok": false, "error": e.localizedDescription])
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ n: Notification) { bridge.core?.shutdown() }
+}

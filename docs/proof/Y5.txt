@@ -1,0 +1,46 @@
+mmuxd Y5 proof — pane screen snapshots + restore (§15)
+Recorded 2026-11-30 ~8:35 AM MST. Hosts: macOS aarch64 + Linux aarch64 musl (docker host atlas, nvim 0.10.0). Crate: crates/mmuxd.
+
+== Built ==
+src/vtstore.rs: panes/<id>.vt = "MMXV" + kind + u64 len + zstd(level 3); kind B = mmux-vt snapshot_encode (max_lines >=
+  emulator scrollback), V = VT stream capped to [restore] max_lines. tmp+rename, 0600.
+src/pane.rs: actor saves on 2 s output idle, at most every 30 s while busy (encode inline, write on a blocking thread);
+  PaneCmd::SaveNow for shutdown.
+src/daemon.rs restore(): on start, sessions (names, cwd, worktree, layout_blob) + panes (same ids, sizes, order) rebuilt;
+  each emulator prefilled from its .vt BEFORE the respawn, then a dim "──── restored · HH:MM ────" divider; shell
+  respawned with its original argv in the last cwd (OSC 7, else spawn cwd) with env overrides; state = restored;
+  seq_base = now_ms<<20 so stale resume_seq never resumes. A command that was running is NEVER re-run: banner
+  "was running: <cmd>", pane.last_command keeps it, pane.rerun{pane} types it. session.respawn{session}: exited panes
+  respawned in place keeping their screen ("respawned" divider).
+
+== Tests ==
+vtstore::tests::roundtrip_both_kinds
+restore::restart_after_kill_9_restores_sessions (real binary): 2+1 sessions, zsh panes in a temp cwd, output,
+  `sleep 100` running, kill -9 daemon, start again -> 3 sessions, pane order, "restored" + HELLO-42-A via
+  pane.snapshot, `pwd` in restored pane = "<tmp>/work/sub dir", env override kept, "was running: echo HELLO-B; sleep 100"
+  shown and not re-run, pane.rerun ok.
+restore::upgrade_restarts_and_restores — SIGTERM path saves the screen itself (no idle wait).
+restore::session_respawn_restarts_exited_panes
+
+== Commands ==
+macOS:  cargo test -p mmuxd   (via scratch workspace; repo root was broken by another agent's WIP crates/mmux-ffi)
+        cargo clippy -p mmuxd --all-targets  -> 0 warnings
+Linux:  mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmuxd --tests --bins
+        atlas:~/mmuxd-test2: MMUXD_BIN=$PWD/mmuxd ./<unit|pty|server|shell|bridge|review|restore|nvim>
+== Results (both hosts identical) ==
+== unit
+test result: ok. 14 passed; 0 failed; 0 ignored
+== pty
+test result: ok. 7 passed; 0 failed; 0 ignored
+== server
+test result: ok. 16 passed; 0 failed; 0 ignored
+== shell
+test result: ok. 3 passed; 0 failed; 0 ignored
+== bridge
+test result: ok. 4 passed; 0 failed; 1 ignored
+== review
+test result: ok. 5 passed; 0 failed; 0 ignored
+== restore
+test result: ok. 5 passed; 0 failed; 0 ignored
+== nvim
+test result: ok. 1 passed; 0 failed; 0 ignored

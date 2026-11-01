@@ -1,0 +1,24 @@
+CFG [theme]
+CFG name = "paper"
+@intent {"intent":"connect_cancel"}
+SHOT 01-paper
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"spl"}}
+SHOT 02-paper-palette
+{"cmd":"keys","args":{"keys":"<Esc><C-s>"}}
+SLEEP 0.7
+SHOT 03-paper-whichkey
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+{"cmd":"run","args":{"command":"inspector layout split"}}
+SHOT 04-paper-split-diff
+{"cmd":"click","args":{"el":"insp.tab:doc"}}
+SLEEP 2
+SHOT 05-paper-page
+{"cmd":"fixture","args":{"switch":"plugin-form"}}
+SLEEP 0.6
+SHOT 06-paper-plugin-form
+@intent {"intent":"appearance","appearance":"light"}
+SHOT 07-appearance-dark
+{"cmd":"run","args":{"command":"theme dracula"}}
+SHOT 08-run-theme
+STATE theme

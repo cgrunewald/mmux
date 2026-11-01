@@ -1,0 +1,10 @@
+A8 UX rules pass — DONE (2026-11-30)
+Independent reviewers, 3 fix rounds (docs/ux/FIXES-final.md):
+  Visual: REVIEW-final-visual.md (33 findings) → -2 → -3 → -4: APPROVED (0 blockers/majors).
+  QA (VM journeys, docs/ux/qa/): REVIEW-final-qa.md (31) → -2 → -3: SHIPPABLE (0 blockers/majors).
+UI suite in the macOS VM: scripts/vm-run.sh 'scripts/ui-test.sh' → 44/44 pixel-exact (12 mock states + themes,
+  diff, plugin, pane-state, light/dark coverage). Montages: docs/ux/compare/.
+Final verification (orchestrator, ~6 PM MST):
+  cargo test --workspace ×3: 674 passed, 0 failed, 26 ignored (docker-gated) each run.
+  scripts/dist.sh: all 5 targets (each single target < 15 MB).
+  Docker matrix a–h: 16/16 ok; case g 10/10 (E2-flake-rca.txt C1–C3).

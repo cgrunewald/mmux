@@ -1,0 +1,25 @@
+[keys]
+prefix = "ctrl+s"
+focus_pane_left = "ctrl+alt+hh"
+teleport = "ctrl+t"
+split_right = "prefix+1..3"
+prefix_timeout_ms = "soon"
+
+[[keys.command]]
+key = "ctrl+alt+g"
+type = "mmux"
+command = ["panel toggle git", "fly away"]
+when = "pane.kidn == 'nvim'"
+
+[mode.main.binding]
+alt-x = "mode nowhere"
+
+[theme]
+name = "graphite"
+colors = { fg = "#zzz", glow = "#fff" }
+
+[hosts.atlas]
+color = "orange"
+
+[ui]
+toast = "loud"

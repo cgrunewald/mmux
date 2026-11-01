@@ -1,0 +1,43 @@
+mmuxd Y1 proof — journal (§15)
+Recorded 2026-11-30 ~8:35 AM MST. Hosts: macOS aarch64 + Linux aarch64 musl (docker host atlas, nvim 0.10.0). Crate: crates/mmuxd.
+
+== Built ==
+src/journal.rs: ~/.local/state/mmux/ (0700). journal.log = append-only JSONL, one Rec per mutation
+  (session / session_remove / pane / pane_remove / ext{key,value} hook for worktree+inspector), each line one write(2);
+  fsync batched every 250 ms (daemon task -> Journal::sync, spawn_blocking). state.snap = compacted State, written
+  tmp+fsync+rename+dir fsync, then journal truncated: when journal > 4 MiB, on clean shutdown (SIGTERM/upgrade), after
+  recovery. Recovery = snap + replay; torn last line / invalid lines discarded; records are idempotent upserts so a crash
+  between rename and truncate replays harmlessly. Files 0600.
+src/daemon.rs: journals session create/rename/layout/kill/set_restore, pane spawn/meta (Dirty notes: title, cwd,
+  command, program, size, exit)/remove. Secret-looking env overrides (*TOKEN*, *KEY, *SECRET*, *PASSWORD*) never saved.
+
+== Tests ==
+journal::tests::append_recover_and_torn_tail (perms 0600/0700, no-op dedupe, torn tail)
+journal::tests::compaction_at_4mib_and_replay_over_snapshot
+journal::tests::parse_log_discards_invalid
+restore::journal_survives_kill_9_mid_write — test re-execs itself as a writer appending s0,s1,… and is SIGKILLed
+  after 400/550/700 ms (3 rounds, a torn line appended in round 2); recovery must give exactly s0..sN, N>10.
+restore::restart_after_kill_9_restores_sessions — no GITHUB_TOKEN / private pane id in journal.log or state.snap.
+
+== Commands ==
+macOS:  cargo test -p mmuxd   (via scratch workspace; repo root was broken by another agent's WIP crates/mmux-ffi)
+        cargo clippy -p mmuxd --all-targets  -> 0 warnings
+Linux:  mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmuxd --tests --bins
+        atlas:~/mmuxd-test2: MMUXD_BIN=$PWD/mmuxd ./<unit|pty|server|shell|bridge|review|restore|nvim>
+== Results (both hosts identical) ==
+== unit
+test result: ok. 14 passed; 0 failed; 0 ignored
+== pty
+test result: ok. 7 passed; 0 failed; 0 ignored
+== server
+test result: ok. 16 passed; 0 failed; 0 ignored
+== shell
+test result: ok. 3 passed; 0 failed; 0 ignored
+== bridge
+test result: ok. 4 passed; 0 failed; 1 ignored
+== review
+test result: ok. 5 passed; 0 failed; 0 ignored
+== restore
+test result: ok. 5 passed; 0 failed; 0 ignored
+== nvim
+test result: ok. 1 passed; 0 failed; 0 ignored

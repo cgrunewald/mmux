@@ -1,0 +1,52 @@
+Z7 Offscreen + fixtures + --drive (app part) — DONE
+mmux.app/Contents/MacOS/mmux --offscreen --fixture <path> [--drive] [--config D --data D --ctl-socket P
+--size WxH]. --drive: JSON lines -> ctl socket; other lines -> bundled mmux-ctl (arg parsing stays in Rust);
+'@intent <json>' test-setup lines; 'quit'. Golden-image runner scripts/ui-test.sh (8 mock states + 4 themes,
+compare with app/Tests/approved via 'mmux --compare', MMUX_DIFF_MAX). Approved images reviewed by eye; they
+contain known core-side gaps (see report). Repeat runs are pixel-identical (0.0000% diff).
+
+Commands (all from repo root, macOS, Xcode 27.2):
+  scripts/build-xcframework.sh          # Rust core -> app/Frameworks (runtime agent's script)
+  scripts/build-app.sh                  # swift build -c release -> app/build/mmux.app
+  (cd app && swift test)                # MmuxUI unit tests (no core needed)
+  scripts/ui-test.sh                    # ctl-driven golden images vs app/Tests/approved
+
+Unit tests (cd app && swift test): Executed 22 tests, with 0 failures
+  PASS ColorTests testBuiltinThemesHaveAllTokens
+  PASS ColorTests testParse
+  PASS CtlDecodeTests testDecode
+  PASS CtlDecodeTests testImageCompare
+  PASS GlyphTests testCacheAndFallback
+  PASS GlyphTests testMetricsSnapToPixels
+  PASS GridBufferTests testCursorMoveMarksRows
+  PASS GridBufferTests testFullThenPartial
+  PASS GridBufferTests testWideRunsAndResize
+  PASS MergerTests testDecodesCoreShapeWithoutExtFields
+  PASS MergerTests testFullThenSectionDiff
+  PASS PaneViewTests testSubscribesAndRendersFramesFromSource
+  PASS RendererTests testBackgroundsGlyphsUnderlineCursor
+  PASS RendererTests testUnfocusedCursorIsHollowAndSelectionDrawn
+  PASS RootViewTests testEveryMockStateAndThemeRenders
+  PASS RootViewTests testKeysGoToCoreRaw
+  PASS RootViewTests testLayoutFollowsCoreRectsAndReportsElementFrames
+  PASS RootViewTests testPaletteFieldEditsLocallyAndSendsQueryIntent
+  PASS RootViewTests testPopoverElements
+  PASS RootViewTests testResizeModeOutlinesFocusedPane
+  PASS RootViewTests testShotWithCropAndMarks
+  PASS RootViewTests testSynthesizedClickReachesCoreAsSynthetic
+
+UI tests (scripts/ui-test.sh, real app + real core, fixture three-hosts.json, offscreen):
+  ui-test: 12/12 passed
+  PASS default: compare: mean=0.000 differing=0.0000% OK
+  PASS palette: compare: mean=0.000 differing=0.0000% OK
+  PASS picker: compare: mean=0.000 differing=0.0000% OK
+  PASS resize: compare: mean=0.000 differing=0.0000% OK
+  PASS prefix: compare: mean=0.000 differing=0.0000% OK
+  PASS focus: compare: mean=0.000 differing=0.0000% OK
+  PASS connect: compare: mean=0.000 differing=0.0000% OK
+  PASS agent: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-graphite: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-dracula: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-nightfall: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-paper: compare: mean=0.000 differing=0.0000% OK
+

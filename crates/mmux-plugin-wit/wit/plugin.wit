@@ -1,0 +1,54 @@
+// mmux WASM plugin interface (design §10 plugins, task H4).
+//
+// A WASM plugin is a component targeting this world. It is the sandboxed twin of
+// a process plugin: the same host→plugin calls (initialize, event, command,
+// view.render), the same plugin→host methods (notify, view.update, subscribe,
+// pane.decorate, fs.read, git.*, pane.*, ...) and the same permission gating
+// (crates/mmux-plugin-host/src/policy.rs). Params and results are the JSON
+// documents of the process protocol (crates/mmux-plugin-sdk/src/protocol.rs),
+// passed as JSON text so both runtimes share one schema.
+package mmux:plugin@0.1.0;
+
+interface types {
+  // JSON-RPC style error: -32001 permission denied, -32002 timeout,
+  // -32003 not found, -32601 unknown method, -32602 invalid params.
+  record rpc-error {
+    code: s64,
+    message: string,
+  }
+}
+
+// Plugin → host.
+interface host {
+  use types.{rpc-error};
+
+  // Call a host method by its process-protocol name with JSON params; returns
+  // the JSON result. Denied unless the plugin holds the permission the method
+  // needs (unknown methods are denied).
+  call: func(method: string, params: string) -> result<string, rpc-error>;
+
+  // Debug log line (host tracing at debug level; the last line is kept for
+  // crash reports, like a process plugin's stderr).
+  log: func(line: string);
+}
+
+world plugin {
+  use types.{rpc-error};
+  import host;
+
+  // `initialize`: params = InitializeParams JSON {host, api_version, plugin,
+  // permissions}; result = InitializeResult JSON {subscriptions}.
+  export initialize: func(params: string) -> result<string, rpc-error>;
+
+  // `event` notification: only topics the plugin subscribed to *and* holds
+  // the permission for (default deny) are delivered.
+  export on-event: func(topic: string, data: string);
+
+  // `command`: params = CommandParams JSON {id, args, context}.
+  export command: func(params: string) -> result<string, rpc-error>;
+
+  // `view.render`: params = ViewRenderParams JSON {id, context}; result = a
+  // declared-UI View JSON, validated by the host against the manifest's
+  // declared view kind and commands.
+  export render-view: func(params: string) -> result<string, rpc-error>;
+}

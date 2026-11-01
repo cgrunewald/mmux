@@ -1,0 +1,39 @@
+L1 — mmux CLI: hosts / ls / new / attach / send   run 2026-11-30 8:25 AM MST
+=====================================================================
+Spec: design.html task L1 + §17 "mmux attach in any terminal".
+Code: crates/mmux-cli/src/{main.rs,attach.rs} (binary `mmux`, thin over mmux-core HostConn)
+
+Built
+  - mmux hosts | ls [host] | new [host] [-s name] [-d] [-- cmd…] | attach <host>[:<pane|session>] |
+    send <host>:<pane|session> <text> [-e] [--enter]. Default host "local"; targets resolve pane id,
+    session id or session name (first pane).
+  - attach: raw mode (restored on exit), alternate screen, snapshot then live bytes to stdout, stdin →
+    INPUT on a dedicated thread, detach C-\ d (C-\ C-\ = literal), SIGWINCH → pane.resize, reconnects via
+    HostConn (title shows "reconnecting"), pane exit → "[mmux: pane exited …]", modes reset on leave.
+
+Commands
+  cargo test -p mmux-core -p mmux-cli          # unit + in-process (fake daemon / pty) tests
+  scripts/e2e-run.sh        # = e2e-up.sh; dist.sh --target aarch64-unknown-linux-musl; cargo test -p mmux-cli --test e2e -- --ignored --test-threads=1
+  (run here with --no-dist after a separate scripts/dist.sh --target aarch64-unknown-linux-musl)
+
+Results
+  test attach::tests::detach_key ... ok
+  test tests::targets_and_escapes ... ok
+  test hosts_lists_config ... ok
+  test new_attached_runs_command_and_exits_with_pane ... ok
+  test attach_resizes_on_sigwinch ... ok
+  test new_ls_send_attach_detach_reattach ... ok
+  (cli.rs runs the real binary on a PTY against the in-process fake daemon over a unix socket.)
+
+e2e (docker, real mmuxd on atlas)
+  test e2e_2_new_attach_echo_detach_reattach ... ok
+    `mmux new atlas -s e2e-<t>` on a pty → `echo hello-<t>` → output seen → C-\ d (exit 0,
+    "[mmux: detached from atlas:<pane>]") → `mmux ls atlas` lists it → `mmux attach atlas:e2e-<t>` shows
+    hello-<t> from the snapshot → typing works → detach → `mmux send … exit --enter`.
+  test result: ok. 5 passed; 0 failed; 0 ignored; finished in 29.33s   (against the real mmuxd from crates/mmuxd, docker harness)
+
+REVIEW-1 fixes — run 2026-11-30 9:32 AM MST (unit: cargo test -p mmux-core -p mmux-cli = 73 passed; e2e: scripts/e2e-run.sh = 6/6 passed)
+  - F10 attach lends the tty (connector::ui::TtyLease): stdin pump pauses (poll + lock, no stolen keys), alt screen left,
+    cooked termios restored, then raw + redraw (AttachedPane::refresh). cli::interactive_reauth_during_attach_gets_the_tty
+    (session_ttl refresh runs an interactive step mid-attach; OTP read with Enter, not seen by the pane; input works after).
+    Verified it fails with the lease disabled.

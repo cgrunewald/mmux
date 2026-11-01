@@ -1,0 +1,12 @@
+VM harness — macOS GUI tests isolated from the host (user rule after herdr crashed on the host)
+- lume 0.20 (brew install lume; telemetry disabled). Image: ghcr.io/trycua/macos-tahoe-vanilla:latest → VM "mmux-vm"
+  (macOS 26.4 25E246), 6 CPU / 12 GB, NAT. Repo shared rw via virtiofs → guest ~/m/mmux.
+- Auto-login of user lume (/etc/kcpassword + loginwindow autoLoginUser), display/system sleep off.
+- scripts/vm-run.sh [--gui] '<cmd>': boots the VM if needed, waits for ssh, runs <cmd> at repo root with MMUX_IN_VM=1.
+- scripts/ui-test.sh and scripts/ux-compare.sh refuse to run unless MMUX_IN_VM=1 (verified on host: exit 2).
+Proof: `scripts/vm-run.sh 'ONLY=default scripts/ui-test.sh'` → app launched in the guest, shot docs/img/app/default.png
+rendered correctly (sidebar, panes, diff inspector); compare vs the old approved image differs as expected after UX-1.
+Update: virtiofs share served stale files (agent report) → vm-run.sh now rsyncs a fresh repo copy to guest ~/mmux over
+key ssh (e2e/.state/vm_key, installed via lume ssh), runs there, rsyncs docs/img, docs/ux/compare, app/Tests/approved back.
+Host lock e2e/.state/vm.lock serializes VM runs (concurrent ui-test runs had wiped each other's shots).
+Verified: `scripts/vm-run.sh 'ONLY=default scripts/ui-test.sh'` → 14 s round trip, fresh fixture seen in guest, shot returned.

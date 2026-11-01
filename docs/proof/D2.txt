@@ -1,0 +1,89 @@
+mmuxd D2 proof — pane actor, fan-out, resync, replay ring (§5)
+Recorded 2026-11-30 8:27 AM MST. Hosts: macOS aarch64 (dev box) + Linux aarch64 musl in docker host `atlas`
+(e2e harness). No copyleft code read or used. Crate: crates/mmuxd (new).
+
+== Built ==
+crates/mmuxd/src/pane.rs — one tokio task per pane:
+  master readable -> read ≤64 KiB -> vt.feed (mmux_vt::Terminal, 5k scrollback) -> vt.take_replies() written back to the
+  PTY (DA1/CPR/DECRQM; fish 4 waits on DA1) -> OSC marks -> title/cwd/bell -> ring.push, seq += n -> push to every
+  subscriber queue (never awaits a client). INPUT queued + written non-blocking; resize = vt.resize + TIOCSWINSZ;
+  EOF/EIO or waitpid(WNOHANG) on a 100 ms tick -> pane.exited{status} + CLOSE to subscribers.
+  Attach handled inside the actor: (snapshot | ring replay, seq, subscriber registration) is atomic.
+  Events: pane.title (OSC 0/2), pane.cwd (OSC 7 file:// URL percent-decoded), pane.bell, pane.command_started{command}
+  (OSC 133;C), pane.command_finished{exit, command} (OSC 133;D;exit), pane.program (tcgetpgrp(master) != shell pid ->
+  process name; None when back at the shell), pane.exited.
+  OSC 1337;MmuxCmd=<base64> -> PaneInfo.last_command (+ command_running between 133;C and D) for restore "was running".
+crates/mmuxd/src/osc.rs — incremental OSC scanner (BEL/ST, split across reads, 64 KiB cap).
+crates/mmuxd/src/ring.rs — 256 KiB replay ring keyed by seq; resume_seq in [start, end] -> Resumed, else snapshot.
+crates/mmuxd/src/outq.rs — per (connection, channel) queue capped at 1 MiB unsent bytes; overflow (slow socket OR no
+  CREDIT) -> lagging, queue dropped; when the channel has credit again the writer asks the pane for a resync:
+  CTRL event pane.resync{pane, seq, channel, snapshot:{seq,size,bytes}} queued in-order, then DATA from seq.
+  Snapshots > 900 KiB retry with 1000/200/0 scrollback lines so they fit one 1 MiB CTRL frame.
+
+== Commands ==
+macOS:
+  cargo test -p mmuxd                         # from repo root (lib 6, bridge 4 (+1 ignored ssh e2e), pty 7, server 16, shell 3)
+  cargo clippy -p mmuxd --all-targets         # 0 warnings
+  ./target/debug/mmuxd --selftest             # PASS
+Linux (aarch64-unknown-linux-musl, statically linked):
+  mise exec zig@0.16.0 -- cargo zigbuild -p mmuxd --target aarch64-unknown-linux-musl --bins --tests
+  scp mmuxd + test binaries -> atlas:~/mmuxd-test/   (isolated dir; another agent's daemon was using ~/.local/bin/mmuxd)
+  ssh -F e2e/.state/ssh_config atlas 'cd ~/mmuxd-test && MMUXD_BIN=$PWD/mmuxd ./<unit|pty|server|shell|bridge>'
+  ssh -F e2e/.state/ssh_config atlas '~/mmuxd-test/mmuxd --selftest'
+Real ssh transport:
+  MMUX_E2E_SSH_CONFIG=e2e/.state/ssh_config MMUX_E2E_HOST=atlas MMUX_E2E_REMOTE_MMUXD=/home/dev/mmuxd-test/mmuxd \
+    cargo test -p mmuxd --test bridge -- --ignored ssh_bridge_to_remote_host
+
+== Test output ==
+-- macOS: tests/server.rs (pane/fan-out subset)
+test spawn_output_input_exit ... ok
+test terminal_queries_are_answered ... ok
+test attach_detach_and_two_clients ... ok
+test resume_seq_within_and_outside_ring ... ok
+test pane_events_title_bell_program_kill ... ok
+test ctrl_frames_are_bounded_by_frame_limit ... ok
+test lagging_client_is_resynced ... ok
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.55s
+-- Linux (atlas): same binary set, server
+test lagging_client_is_resynced ... ok
+test resume_seq_within_and_outside_ring ... ok
+test attach_detach_and_two_clients ... ok
+test spawn_output_input_exit ... ok
+test terminal_queries_are_answered ... ok
+test pane_events_title_bell_program_kill ... ok
+test ctrl_frames_are_bounded_by_frame_limit ... ok
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+-- macOS: tests/shell.rs
+test zsh_integration ... ok
+test bash_integration ... ok
+test fish_integration ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+-- Linux (atlas): same binary set, shell
+test bash_integration ... ok
+test fish_integration ... ok
+test zsh_integration ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+-- macOS: unit (osc, ring)
+test osc::tests::file_urls ... ok
+test osc::tests::split_across_reads_byte_by_byte ... ok
+test osc::tests::marks_bel_and_st ... ok
+test ring::tests::ring_window ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+-- Linux (atlas): same binary set, unit
+test osc::tests::file_urls ... ok
+test osc::tests::marks_bel_and_st ... ok
+test osc::tests::split_across_reads_byte_by_byte ... ok
+test ring::tests::ring_window ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== Coverage ==
+Coverage: lagging client resync — client B never grants credit while the pane floods 2.5 MiB; client A (auto
+credit) gets FLOOD-DONE without the PTY stalling; B gets nothing until it grants credit, then pane.resync with a
+snapshot containing FLOOD-DONE, then live DATA continuing at the resync seq with 0 gaps (lagging_client_is_resynced;
+on Linux the PTY also outruns the debug-build client A, which is then resynced too — accepted by the test).
+resume_seq within ring -> Resumed{seq} replaying exactly the missed bytes; outside ring (>256 KiB later) and from the
+future -> Snapshot (resume_seq_within_and_outside_ring). Two clients, same bytes after the snapshot point
+(attach_detach_and_two_clients). DA1 answered by the daemon emulator (terminal_queries_are_answered; fish_integration).
+title/bell/program/exited events (pane_events_title_bell_program_kill). Real zsh/bash/fish: pane.cwd (incl. a path
+with a space), command_started/finished{exit, command}, last_command, command_running, pane.program=sleep (shell.rs).

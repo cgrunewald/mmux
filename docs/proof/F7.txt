@@ -1,0 +1,52 @@
+F7 (REVIEW-2) — every ctl command gated; plus REVIEW-2 untested items        run 2026-11-30 10:59 AM MST
+======================================================================
+Built
+- ctl.rs approval_group(cmd): pointer | keys | type | send-keys | run | shot | notify (say/notify/message) | read.
+  run() approves centrally before dispatch (type no longer bypasses); events --follow gated under read;
+  config `act` = every group but read. APPROVAL_GROUPS validated in config (unknown → diagnostic).
+- REVIEW-2 follow-ups: ctl::peer_allowed (uid must equal ours; unknown creds refused) + same-uid served;
+  [ctl] enabled=false binds no socket; MMUX_CTL exported to local panes only;
+  bootstrap: default opts trust only the compiled-in table (dist SHA256SUMS at runtime ignored), table == manifest.
+- mmux-proto: typed ClientList ("client.list": Empty => ClientListResult); mmuxd switched to Call::ClientList
+  (CLIENT_LIST + ClientListResult re-exported; its review2 tests unchanged and passing).
+- Limitation: a different-uid peer can't be produced without root, so rejection is tested on peer_allowed.
+
+Commands
+cargo test -p mmux-model --test wave7
+cargo test -p mmux-ffi --test wave7   (headless core: fixture mode + in-process FakeDaemon; no app, no host input)
+cargo test -p mmux-ffi --test ctl
+cargo test -p mmux-core --lib bootstrap
+cargo test -p mmux-proto --test envelope
+
+Output
+test ctl_disabled_in_config_binds_no_socket ... ok
+test ctl_peer_uid_must_match ... ok
+test per_host_shell_env_and_ghostty_settings ... ok
+test f7_act_covers_everything_but_read_and_read_gates_reads ... ok
+test f7_every_ctl_group_is_gated_and_type_cannot_bypass ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+
+test require_approval_asks_once ... ok
+test esc_or_real_input_stops_the_agent ... ok
+test events_follow_streams ... ok
+test wait_message_gets_the_users_message_with_context ... ok
+test socket_is_private_and_every_command_round_trips ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+
+test bootstrap::tests::embedded_table_is_well_formed ... ok
+test bootstrap::tests::sha ... ok
+test bootstrap::tests::versions ... ok
+test bootstrap::tests::decisions ... ok
+test bootstrap::tests::probe_parsing ... ok
+test bootstrap::tests::default_opts_trust_only_the_embedded_table ... ok
+test bootstrap::tests::triples ... ok
+test bootstrap::tests::probe_script_runs_locally ... ok
+test bootstrap::tests::remote_hash_mismatch_is_refused ... ok
+test bootstrap::tests::install_requires_embedded_hash_and_checked_upgrade ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 1.54s
+
+
+test every_method_roundtrips ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

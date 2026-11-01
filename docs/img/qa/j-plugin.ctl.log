@@ -1,0 +1,14 @@
+{"agent":"claude","args":{"el":"plugin.field:title"},"cmd":"click","pid":31905,"ts_ms":1796085327025}
+{"agent":"claude","args":{"keys":"Buy oat milk"},"cmd":"keys","pid":31905,"ts_ms":1796085327744}
+{"agent":"claude","args":{"text":" & bread <script>"},"cmd":"type","pid":31905,"ts_ms":1796085328762}
+{"agent":"claude","args":{"keys":"<C-s>i"},"cmd":"keys","pid":31905,"ts_ms":1796085329790}
+{"agent":"claude","args":{"keys":"<C-s>i"},"cmd":"keys","pid":31905,"ts_ms":1796085331119}
+{"agent":"claude","args":{"keys":"<Tab>"},"cmd":"keys","pid":31905,"ts_ms":1796085331531}
+{"agent":"claude","args":{"keys":"<CR>"},"cmd":"keys","pid":31905,"ts_ms":1796085332860}
+{"agent":"claude","args":{"el":"plugin.act:0"},"cmd":"click","pid":31905,"ts_ms":1796085335625}
+{"agent":"claude","args":{"el":"plugin.field:title"},"cmd":"click","pid":31905,"ts_ms":1796085337883}
+{"agent":"claude","args":{"keys":"<D-a><BS>"},"cmd":"keys","pid":31905,"ts_ms":1796085338295}
+{"agent":"claude","args":{"el":"plugin.act:0"},"cmd":"click","pid":31905,"ts_ms":1796085339320}
+{"agent":"claude","args":{"x":400,"y":300},"cmd":"click","pid":31905,"ts_ms":1796085341264}
+{"agent":"claude","args":{"text":"zz"},"cmd":"type","pid":31905,"ts_ms":1796085341973}
+{"agent":"claude","args":{"keys":"<C-s>]"},"cmd":"keys","pid":31905,"ts_ms":1796085345358}

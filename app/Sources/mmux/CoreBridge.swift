@@ -1,0 +1,125 @@
+// The thin adapter between MmuxCore (FFI wrapper) and MmuxUI (pure views).
+// Maps FFI records → view structs (by JSON, so fields core adds later flow through) and view
+// events → FFI calls. No decisions here.
+import AppKit
+import MmuxCore
+import MmuxUI
+
+final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
+    var core: MmuxCore!
+    let merger = ViewModelMerger()
+    var onModel: ((ViewModelUI) -> Void)?
+    var onCtl: ((UInt64, CtlUIRequest) -> Void)?
+    private var sinks: [String: (PaneFrameModel) -> Void] = [:]
+    private var lastFull: [String: PaneFrameModel] = [:]
+    private let enc = JSONEncoder()
+    private let dec = JSONDecoder()
+    var stateErrors = 0
+
+    // MARK: CoreObserver (main queue)
+
+    func onState(_ diff: StateDiff) {
+        do {
+            let data = try enc.encode(diff)
+            try merger.apply(diffJSON: data)
+            if let m = merger.model { onModel?(m) }
+        } catch {
+            stateErrors += 1
+            if stateErrors < 5 { fputs("mmux: view model decode failed: \(error)\n", stderr) }
+        }
+    }
+
+    func onPaneFrame(_ frame: PaneFrame) {
+        guard let data = try? enc.encode(frame), let f = try? dec.decode(PaneFrameModel.self, from: data) else { return }
+        // core sends "<host>/<pane>"; views subscribe by PaneRef string — same format
+        if f.full { lastFull[f.pane] = f }
+        if ProcessInfo.processInfo.environment["MMUX_DEBUG_FRAMES"] != nil {
+            fputs("frame \(f.pane) full=\(f.full) fg=\(f.default_fg) bg=\(f.default_bg) rows=\(f.lines.count) sel=\(String(describing: f.selection))\n", stderr)
+        }
+        sinks[f.pane]?(f)
+    }
+
+    func onCtlRequest(id: UInt64, _ r: CtlUiRequest) {
+        onCtl?(id, Self.map(r))
+    }
+
+    func onToast(_ toast: ToastView) {}  // also in the view model
+    func onOpenURL(_ url: URL) { NSWorkspace.shared.open(url) }
+
+    static func map(_ r: CtlUiRequest) -> CtlUIRequest {
+        func b(_ m: MouseButton) -> String { m == .right ? "right" : m == .middle ? "middle" : m == .none ? "none" : "left" }
+        switch r {
+        case .click(let w, let x, let y, let button, let count, let mods):
+            return .click(window: w, x: x, y: y, button: b(button), count: Int(count), mods: mods)
+        case .move(let w, let x, let y): return .move(window: w, x: x, y: y)
+        case .drag(let w, let x, let y, let tx, let ty, let mods): return .drag(window: w, x: x, y: y, toX: tx, toY: ty, mods: mods)
+        case .scroll(let w, let x, let y, let dx, let dy): return .scroll(window: w, x: x, y: y, dx: dx, dy: dy)
+        case .keys(let w, let evs):
+            return .keys(window: w, events: evs.map {
+                CtlKey(keycode: $0.keycode, chars: $0.chars, text: $0.text, mods: $0.mods.rawValue,
+                       is_repeat: $0.isRepeat, is_release: $0.isRelease)
+            })
+        case .approve(let w, let agent, let what): return .approve(window: w, agent: agent, what: what)
+        case .os(let w, let inner): return .os(window: w, request: map(inner))
+        case .shot(let w, let out, let scale, let crop, let marks):
+            return .shot(window: w, out: out, scale: scale, crop: crop.map { Rect(x: $0.x, y: $0.y, w: $0.w, h: $0.h) },
+                         marks: marks.map { MarkLabel(label: $0.label, id: $0.id, rect: Rect(x: $0.rect.x, y: $0.rect.y, w: $0.rect.w, h: $0.rect.h)) })
+        }
+    }
+
+    func reply(_ id: UInt64, _ o: [String: Any]) {
+        let r = CtlUiResult(ok: o["ok"] as? Bool ?? false, error: o["error"] as? String, path: o["path"] as? String,
+                            w: (o["w"] as? Int).map { UInt32($0) }, h: (o["h"] as? Int).map { UInt32($0) })
+        core.ctlReply(id, r)
+    }
+
+    // MARK: CoreSink
+
+    func key(_ k: RawKey) -> KeyOutcome {
+        let r = core.keyEvent(KeyEvent(keycode: k.keycode, chars: k.chars, text: k.text, mods: Mods(rawValue: k.mods.rawValue),
+                                       isRepeat: k.isRepeat, isRelease: k.isRelease, synthetic: k.synthetic))
+        return KeyOutcome(rawValue: r.rawValue) ?? .ignored
+    }
+
+    func mouse(_ m: RawMouse) {
+        core.mouseEvent(MouseEvent(window: m.window, x: m.x, y: m.y, kind: MouseKind(rawValue: m.kind.rawValue) ?? .move,
+                                   button: MouseButton(rawValue: m.button) ?? .none, mods: Mods(rawValue: m.mods.rawValue),
+                                   clickCount: m.clickCount, dx: m.dx, dy: m.dy, precise: m.precise,
+                                   synthetic: m.synthetic, element: m.element))
+    }
+
+    func dispatch(_ intentJSON: String) {
+        do { try core.dispatch(.raw(intentJSON)) } catch { fputs("mmux: dispatch \(intentJSON): \(error)\n", stderr) }
+    }
+
+    func paste(_ text: String) { core.paste(text) }
+
+    func viewport(window: UInt64, w: Double, h: Double, cellW: Double, cellH: Double, scale: Double) {
+        core?.viewport(window: window, w: w, h: h, cellW: cellW, cellH: cellH, scale: scale)
+    }
+
+    func frames(window: UInt64, _ frames: [(String, Rect)]) {
+        core?.frames(window: window, frames.map { ElementFrame(id: $0.0, rect: RectF(x: $0.1.x, y: $0.1.y, w: $0.1.w, h: $0.1.h)) })
+    }
+
+    // MARK: FrameSource
+
+    func subscribe(pane: String, _ sink: @escaping (PaneFrameModel) -> Void) {
+        sinks[pane] = sink
+        if ProcessInfo.processInfo.environment["MMUX_DEBUG_FRAMES"] != nil { fputs("subscribe \(pane) haveFull=\(lastFull[pane] != nil)\n", stderr) }
+        if let f = lastFull[pane] { sink(f) }
+        core?.requestFullFrame(pane: PaneRef(pane))
+    }
+    func unsubscribe(pane: String) {
+        if ProcessInfo.processInfo.environment["MMUX_DEBUG_FRAMES"] != nil { fputs("unsubscribe \(pane)\n", stderr) }
+        sinks[pane] = nil
+    }
+    func requestFullFrame(pane: String) { core?.requestFullFrame(pane: PaneRef(pane)) }
+
+    // MARK: SchemeFetcher (off main)
+
+    func schemeFetch(_ url: String) -> (Int32, Data, String) {
+        let r = core.schemeFetch(url)
+        return (r.status, r.body, r.mime)
+    }
+}

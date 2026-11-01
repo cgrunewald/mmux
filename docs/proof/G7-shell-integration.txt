@@ -1,0 +1,117 @@
+# G7 shell integration (clean-room) — PTY-driven proof 2026-11-30 06:41 PST
+== zsh
+7 file://mbp.local/Users/me/projects/multimachinem
+2 ~/projects/mmux/shell-integration/tests
+133 A
+133 B
+2 cd /tmp
+1337 MmuxCmd=Y2QgL3RtcA==
+133 C
+133 D;0
+7 file://mbp.local/tmp
+2 /tmp
+133 A
+133 B
+2 false
+1337 MmuxCmd=ZmFsc2U=
+133 C
+133 D;1
+7 file://mbp.local/tmp
+2 /tmp
+133 A
+133 B
+2 echo hi
+1337 MmuxCmd=ZWNobyBoaQ==
+133 C
+133 D;0
+7 file://mbp.local/tmp
+2 /tmp
+133 A
+133 B
+2 exit
+1337 MmuxCmd=ZXhpdA==
+133 C
+== bash
+7 file://mbp.local/Users/me/projects/multimachinem
+2 ~/projects/mmux/shell-integration/tests
+133 A
+133 B
+2 cd /tmp
+1337 MmuxCmd=Y2QgL3RtcA==
+133 C
+133 D;0
+7 file://mbp.local/tmp
+2 /tmp
+133 A
+133 B
+2 false
+1337 MmuxCmd=ZmFsc2U=
+133 C
+133 D;1
+7 file://mbp.local/tmp
+2 /tmp
+133 A
+133 B
+2 echo hi
+1337 MmuxCmd=ZWNobyBoaQ==
+133 C
+133 D;0
+7 file://mbp.local/tmp
+2 /tmp
+133 A
+133 B
+2 exit
+1337 MmuxCmd=ZXhpdA==
+133 C
+== fish
+7 file://mbp.local/Users/me/projects/multimachinem
+7 file://mbp.local/Users/me/projects/multimachinem
+2 ~/projects/mmux/shell-integration/tests
+133 A
+133 A;click_events=1
+133 B
+133 C;cmdline_url=cd%20/tmp
+2 cd /tmp
+1337 MmuxCmd=Y2QgL3RtcA==
+133 C
+7 file://mbp.local/tmp
+133 D;0
+133 D;0
+7 file://mbp.local/tmp
+2 /tmp
+133 A
+7 file://mbp.local/tmp
+133 A;click_events=1
+133 B
+133 C;cmdline_url=false
+2 false
+1337 MmuxCmd=ZmFsc2U=
+133 C
+133 D;1
+133 D;1
+7 file://mbp.local/tmp
+2 /tmp
+133 A
+7 file://mbp.local/tmp
+133 A;click_events=1
+133 B
+133 C;cmdline_url=echo%20hi
+2 echo hi
+1337 MmuxCmd=ZWNobyBoaQ==
+133 C
+133 D;0
+133 D;0
+7 file://mbp.local/tmp
+2 /tmp
+133 A
+7 file://mbp.local/tmp
+133 A;click_events=1
+133 B
+133 C;cmdline_url=exit
+2 exit
+1337 MmuxCmd=ZXhpdA==
+133 C
+133 D;0
+
+== mmuxd wiring (2026-11-30 9:54 AM MST) — crates/mmuxd/tests/wire.rs over the real socket; mac + atlas (aarch64-musl) all green
+- daemon side: pane.cwd → pane.worktree + git trigger; OSC 133;D → git refresh. Watcher off (git_watch=false): "echo x >> notes.txt" in a zsh pane → git.changed (command_finished_refreshes_git)

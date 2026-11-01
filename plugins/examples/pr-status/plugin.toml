@@ -1,0 +1,20 @@
+name = "pr-status"
+version = "0.1.0"
+description = "Pull request status for the worktree's branch (example TypeScript plugin)"
+exec = ["node", "dist/main.mjs"]
+activation = ["worktree:*", "command:pr-status.*", "view:pr-status.*"]
+permissions = ["git.read", "net"]
+
+[[contributes.commands]]
+id = "pr-status.open"
+title = "Open PR in browser"
+
+[[contributes.commands]]
+id = "pr-status.refresh"
+title = "Refresh PR status"
+
+[[contributes.views]]
+id = "pr-status.panel"
+title = "Pull request"
+location = "sidebar.worktree"
+kind = "tree"

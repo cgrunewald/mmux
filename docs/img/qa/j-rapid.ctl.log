@@ -1,0 +1,9 @@
+{"agent":"claude","args":{"keys":"<C-s>\\<C-s>-<C-s>\\<C-s>-<C-s>\\<C-s>-<C-s>\\<C-s>-<C-s>\\<C-s>-<C-s>\\<C-s>-"},"cmd":"keys","pid":28389,"ts_ms":1796083429486}
+{"agent":"claude","args":{"keys":"<C-s>r"},"cmd":"keys","pid":28389,"ts_ms":1796083430824}
+{"agent":"claude","args":{"keys":"hhhhhhhhhhjjjjjjjjjjllllllllllkkkkkkkkkk=<Esc>"},"cmd":"keys","pid":28389,"ts_ms":1796083431238}
+{"agent":"claude","args":{"keys":"<C-s>z<C-s>z<C-s>z<C-s>i<C-s>i<C-s>b<C-s>b<D-k><Esc><D-k><Esc><C-s>o<Esc>"},"cmd":"keys","pid":28389,"ts_ms":1796083432255}
+{"agent":"claude","args":{"keys":"<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x"},"cmd":"keys","pid":28389,"ts_ms":1796083433595}
+{"agent":"claude","args":{"keys":"<C-s>x<C-s>z<C-s>r<C-s>h"},"cmd":"keys","pid":28389,"ts_ms":1796083434935}
+{"agent":"claude","args":{"keys":"<Esc>"},"cmd":"keys","pid":28389,"ts_ms":1796083436275}
+{"agent":"claude","args":{"keys":"<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c"},"cmd":"keys","pid":28389,"ts_ms":1796083436689}
+{"agent":"claude","args":{"keys":"<C-s>wn"},"cmd":"keys","pid":28389,"ts_ms":1796083437711}

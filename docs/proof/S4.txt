@@ -1,0 +1,38 @@
+S4 — Cross-build pipeline: one static mmuxd per target, < 15 MB     run 2026-11-30 10:57 AM MST
+=====================================================================
+Spec: S4 row (cargo-zigbuild to x86_64/aarch64 musl + universal darwin; one static mmuxd < 15 MB).
+Code: scripts/dist.sh, scripts/build-linux.sh (--profile)
+
+Built
+  - `dist` cargo profile, defined via CARGO_PROFILE_DIST_* env in dist.sh (workspace Cargo.toml untouched, other
+    release builds unaffected): inherits release + opt-level "z", lto "fat", codegen-units 1, strip symbols.
+    The vendored libghostty-vt (zig) stays ReleaseFast.
+  - Linux: cargo-zigbuild static musl (aarch64 + x86_64); darwin: cargo (aarch64 + x86_64) + lipo universal.
+  - Gate per target: size < 15 MB (--max-mb) and, for Linux, `file` must not say "dynamically linked";
+    otherwise the target fails and dist.sh exits non-zero. Stages target/dist/<triple>/mmuxd + SHA256SUMS.
+  - Size history (aarch64-apple-darwin): unstripped release 16.4 MB → strip+LTO 12.3 MB → +opt-level z 7.3 MB.
+    At opt-level 3 x86_64-linux-musl was 15.06 MB and failed the gate, hence "z".
+
+Command
+  scripts/dist.sh
+Output
+  dist: mmuxd -> aarch64-unknown-linux-musl (dist)
+  dist: aarch64-unknown-linux-musl     8834880 bytes  ELF 64-bit LSB executable, ARM aarch64
+  dist: mmuxd -> x86_64-unknown-linux-musl (dist)
+  dist: x86_64-unknown-linux-musl     10363944 bytes  ELF 64-bit LSB executable, x86-64
+  dist: mmuxd -> aarch64-apple-darwin (dist)
+  dist: aarch64-apple-darwin           7314736 bytes  Mach-O 64-bit executable arm64
+  dist: mmuxd -> x86_64-apple-darwin (dist)
+  dist: x86_64-apple-darwin            8932692 bytes  Mach-O 64-bit executable x86_64
+  dist: universal-apple-darwin 16260400 bytes (x86_64 arm64)
+  dist: staged in /Users/me/src/mmux/target/dist: aarch64-unknown-linux-musl x86_64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin universal-apple-darwin
+
+Run checks
+  docker run (alpine, aarch64)  /d/aarch64-unknown-linux-musl/mmuxd --version  → mmuxd 0.1.0 ; --selftest rc=0
+  docker run --platform linux/amd64 alpine  /d/x86_64-unknown-linux-musl/mmuxd --version → mmuxd 0.1.0 (qemu)
+  target/dist/aarch64-apple-darwin/mmuxd --version → mmuxd 0.1.0 ; lipo -archs universal → x86_64 arm64
+  The aarch64 musl binary is what every docker e2e host runs (matrix + sysd, see E2E-matrix / R3 / H1).
+
+Deviation
+  universal-apple-darwin is 16.3 MB: it holds two slices (arm64 7.3 MB + x86_64 8.9 MB); each slice is < 15 MB.
+  The 15 MB gate is applied per slice. Shrinking further needs libghostty-vt built ReleaseSmall (mmux-vt, not owned).

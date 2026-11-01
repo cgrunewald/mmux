@@ -1,0 +1,67 @@
+G1 — Repo/worktree model (crates/mmux-git: service.rs repo_*/worktree_*, worktree.rs)
+generated: 2026-11-30 9:21 AM MST
+
+== built ==
+repo.add (gix discover -> main worktree, remotes; idempotent), repo.list/remove, worktree.list (git worktree list --porcelain, reconciles registry, discovers outside-created/removed worktrees), worktree.create (git worktree add [-b] <root>/<branch> [base]; root default <repo>/../<repo>.worktrees, per-repo override in Config), worktree.remove (refuses main; live panes -> busy; dirty -> permission_denied; force = --force --force), worktree.changed events. Session creation/binding is left to mmuxd (create_session -> session: None; has_live_panes passed in by daemon).
+
+== commands ==
+$ cargo test -p mmux-git -- --nocapture                       (macOS arm64, git 2.54)
+$ mise exec zig@0.16.0 -- cargo zigbuild -p mmux-git --tests --target aarch64-unknown-linux-musl
+$ scp target/aarch64-unknown-linux-musl/debug/deps/<test bins> atlas:mmux-git-tests/   (ssh -F e2e/.state/ssh_config)
+$ ssh atlas 'cd ~/mmux-git-tests && ./<bin> --nocapture'        (Linux aarch64 docker, git 2.45.4, inotify)
+Totals: 58/58 pass on macOS, 58/58 pass on linux (whole crate).
+
+== macOS: worktree ==
+test repo_add_rejects_non_repo ... ok
+test repo_remotes_are_reported ... ok
+test repo_add_is_idempotent_and_lists_main ... ok
+test worktree_added_outside_mmux_is_discovered ... ok
+test worktree_remove_refuses_dirty_and_live_panes_unless_forced ... ok
+test worktree_remove_clean_and_main_refused ... ok
+test worktree_create_default_path_and_events ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+
+== linux (atlas docker): worktree ==
+test repo_add_rejects_non_repo ... ok
+test repo_remotes_are_reported ... ok
+test repo_add_is_idempotent_and_lists_main ... ok
+test worktree_added_outside_mmux_is_discovered ... ok
+test worktree_remove_clean_and_main_refused ... ok
+test worktree_remove_refuses_dirty_and_live_panes_unless_forced ... ok
+test worktree_create_default_path_and_events ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+== macOS: lib ==
+
+== linux (atlas docker): lib ==
+test worktree::tests::porcelain_list ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== licenses: cargo tree -p mmux-git -e normal --target all -f '{p}|{l}' (cargo-deny not installed) ==
+188 unique crates (normal deps, all targets). License expression counts:
+   121 MIT OR Apache-2.0
+    25 MIT
+    10 Unlicense OR MIT
+     5 Apache-2.0 OR MIT
+     5 Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+     3 Zlib OR Apache-2.0 OR MIT
+     2 Zlib
+     2 Apache-2.0
+     2 ISC
+     2 MIT OR Apache-2.0 OR LGPL-2.1-or-later
+     2 Unlicense/MIT
+     2 (MIT OR Apache-2.0) AND Unicode-3.0
+     2 BSD-2-Clause OR Apache-2.0 OR MIT
+     1 CC0-1.0 OR MIT-0 OR Apache-2.0
+     1 MIT/Apache-2.0
+     1 Apache-2.0 / MIT
+     1 CC0-1.0
+     1 BSL-1.0
+Only LGPL mention: r-efi (UEFI-only, not built for mac/linux) = 'MIT OR Apache-2.0 OR LGPL-2.1-or-later' -> taken under MIT.
+notify = CC0-1.0, gix* = MIT OR Apache-2.0, gix-imara-diff = Apache-2.0, ignore = Unlicense OR MIT. No copyleft-only crate. All fit deny.toml allow list.
+
+
+== mmuxd wiring (2026-11-30 9:54 AM MST) — crates/mmuxd/tests/wire.rs over the real socket; mac + atlas (aarch64-musl) all green
+- repo.add / worktree.list / worktree.create{create_session:true} → session (worktree_id set) + shell pane in the worktree; pane.worktree derived from cwd
+- repos + worktree ids journaled (ext repo/<id>, worktree/<id>); restart restores same RepoId/WorktreeId and session→worktree link (repos_restored_with_same_ids)
+- worktree.remove refused (busy) while a live pane is in the worktree (has_live_panes)
