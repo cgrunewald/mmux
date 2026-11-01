@@ -33,6 +33,8 @@ pub struct UiPrompt {
     pub id: String,
     pub text: String,
     pub secret: bool,
+    /// R-SSHPASS: offer "Remember password" (Keychain) with this prompt.
+    pub remember: bool,
 }
 
 /// UI hooks used by connectors during prepare / stream / exec.
@@ -42,6 +44,9 @@ pub trait PromptUi: Send + Sync {
     fn step(&self, step: &str, state: StepState);
     /// Ask the user; `None` = cancelled.
     async fn prompt(&self, p: &UiPrompt) -> Option<String>;
+    /// [`Self::prompt`] that also returns the "Remember password" choice
+    /// (offered when `p.remember`). Default: never remember.
+    async fn prompt_secret(&self, p: &UiPrompt) -> Option<(String, bool)> { self.prompt(p).await.map(|s| (s, false)) }
     /// Open a URL in the browser (device-code flows).
     async fn open_url(&self, url: &str);
     fn notify(&self, text: &str);
@@ -145,6 +150,12 @@ impl TerminalUi {
     }
 }
 
+/// "Okta code" → "Okta code: "; ssh's "pw@h's password:" keeps its own colon.
+fn tty_label(text: &str) -> String {
+    let t = text.trim_end();
+    if t.ends_with(':') || t.ends_with('?') { format!("{t} ") } else { format!("{t}: ") }
+}
+
 #[async_trait]
 impl PromptUi for TerminalUi {
     fn step(&self, step: &str, state: StepState) {
@@ -163,7 +174,22 @@ impl PromptUi for TerminalUi {
         let _turn = TTY_TURN.lock().await;
         let _tty = Borrowed::take();
         let p = p.clone();
-        tokio::task::spawn_blocking(move || read_tty(&format!("{}: ", p.text), p.secret).ok()).await.ok().flatten()
+        tokio::task::spawn_blocking(move || read_tty(&tty_label(&p.text), p.secret).ok()).await.ok().flatten()
+    }
+
+    /// R-SSHPASS: no echo on /dev/tty; then "Remember password? [y/N]".
+    async fn prompt_secret(&self, p: &UiPrompt) -> Option<(String, bool)> {
+        let _turn = TTY_TURN.lock().await;
+        let _tty = Borrowed::take();
+        let p = p.clone();
+        tokio::task::spawn_blocking(move || {
+            let t = read_tty(&tty_label(&p.text), p.secret).ok()?;
+            let keep = p.remember && read_tty("Remember password in the Keychain? [y/N] ", false).is_ok_and(|a| a.trim().eq_ignore_ascii_case("y"));
+            Some((t, keep))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn run_interactive(&self, cmd: &str, env: &BTreeMap<String, String>) -> std::io::Result<i32> {

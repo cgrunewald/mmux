@@ -164,6 +164,8 @@ fn multi_call(args: &[String]) -> Option<i32> {
         }
         "ctl" => Some(ctl(args[2..].to_vec())),
         "open" => Some(mmuxd::open::cli(&args[2..])),
+        // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
+        "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,
     }
 }

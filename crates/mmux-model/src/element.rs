@@ -258,6 +258,12 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
             c.steps.iter().enumerate().map(|(i, s)| Element::new(format!("sheet.connect.step:{i}"), "step", format!("{} {}", s.name, s.state)).at(f(&format!("sheet.connect.step:{i}"), None)).st(true, &s.state)).collect();
         if let Some(pr) = &c.prompt {
             items.push(Element::new("sheet.connect.otp", "textfield", pr.clone()).at(f("sheet.connect.otp", None)).st(c.secret, "secret"));
+            if let Some(on) = c.remember {
+                items.push(Element::new("sheet.connect.remember", "checkbox", "Remember password").at(f("sheet.connect.remember", None)).st(on, "checked"));
+            }
+        }
+        for (id, label) in [("sheet.connect.cancel", "Cancel"), ("sheet.connect.submit", if c.error.is_some() { "Retry" } else { "Verify" })] {
+            items.push(Element::new(id, "button", label).at(f(id, None)));
         }
         kids.push(Element::new(&c.id, "sheet", format!("connecting {}", c.host)).at(f(&c.id, None)).kids(items));
     }

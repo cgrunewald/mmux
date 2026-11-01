@@ -4,7 +4,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 E2E="$ROOT/e2e"
 STATE="${MMUX_E2E_STATE:-$E2E/.state}"
 COMPOSE=(docker compose -f "$E2E/compose.yaml")
-HOSTS=(atlas forge bastion prod-box)
+HOSTS=(atlas forge bastion prod-box fishbox)  # + pwbox (password only, not probed with keys)
 IMAGE=mmux-e2e-machine:latest
 SSH_CFG="$STATE/ssh_config"
 

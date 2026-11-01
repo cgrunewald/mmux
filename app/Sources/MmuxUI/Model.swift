@@ -416,6 +416,8 @@ public struct ConnectModel: Codable, Equatable, Sendable {
     public var digits: Int? = nil
     /// (ext) failure stderr tail.
     public var error: String?
+    /// R-SSHPASS: "Remember password" checkbox (nil = not offered).
+    public var remember: Bool? = nil
 }
 
 public struct ThemeModel: Codable, Equatable, Sendable {

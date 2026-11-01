@@ -1,0 +1,82 @@
+R-SSHPASS + R-FISH: ssh password auth (askpass, one prompt, Keychain) and fish login shells     run 2026-12-01 MST
+==========================================================================================================
+Ask: "it does work - it's just a password flow - which we should support" (omarchy: password-only ssh, fish shell).
+Spec: docs/design.html §7 "ssh passwords, multiplexing and non-POSIX login shells".
+Code:
+  crates/mmux-core/src/connector/askpass.rs  runtime dir /tmp/mmux-<uid> (0700), helper script, socket server
+                                             (peer uid checked both ends), `mmux askpass` client, store logic
+  crates/mmux-core/src/connector/secret.rs   Secret (formats as •••), SecretStore: macOS Keychain ("mmux ssh",
+                                             user@host, Security.framework), FileStore (tests), MemStore
+  crates/mmux-core/src/connector/ssh.rs      askpass env; ControlMaster=auto/ControlPath/ControlPersist=10m unless
+                                             `ssh -G`/ssh_args already multiplex; prepare starts + waits for the
+                                             master (step "Sign in (ssh)"); every remote line `exec sh -c '…'`
+  crates/mmux-core/src/connector/template.rs any_shell_quote / posix_wrap (valid in sh, bash, zsh, fish)
+  crates/mmux-core/src/connector/ui.rs       PromptUi::prompt_secret (+remember); CLI: /dev/tty no echo + [y/N]
+  crates/mmux-model                          ConnectSheet.remember, ConnectOffer/ConnectRemember, ConnectAnswer
+                                             {remember}; elements sheet.connect.remember/.cancel/.submit; secret
+                                             answers not trimmed
+  crates/mmux-ffi                            AppUi::prompt_secret (sheet secure field + checkbox), "Sign in" row
+                                             note when an automatic attempt would need a password
+  app/Sources/MmuxUI                         checkbox "Remember password in Keychain" in the connect sheet
+  crates/mmux-cli/src/main.rs                `mmux askpass` (SSH_ASKPASS helper)
+  e2e: compose fishbox (2205, fish, keys) + pwbox (2206, fish, password only, no keys)
+
+Unit tests
+  cargo test -p mmux-core --lib askpass secret ssh   askpass::protocol_store_and_rejection (remember stored only after
+                                                     auth_ok; next connect from the store, no prompt; 2nd request =
+                                                     stored one wrong → deleted + prompt; cancel → exit 1 and ssh's
+                                                     re-asks refused without a prompt; host-key yes/no never stored;
+                                                     socket 0600 in 0700 dir, removed on drop), client_main exit codes,
+                                                     Resp/Secret Debug redaction, file store 0600 round trip,
+                                                     posix_wrap_survives_every_login_shell (sh, bash, zsh, fish)
+  cargo test -p mmux-model --test sshpass            2 passed (checkbox offered/toggled, answer carries it, password
+                                                     not in view/elements, secret sent untrimmed)
+  cargo test -p mmux-ffi --test autoconnect          + pwlike host: automatic attempt needs a password → quiet failure,
+                                                     row "Sign in", no further retries, not on wake either
+  cargo test --workspace                             714 passed, 0 failed
+
+Docker e2e (e2e/matrix/run.sh j k → crates/mmux-cli/tests/sshpass.rs; the test answers the prompts)
+== j: fish_login_shell_bootstrap_connect_open_worktree_diff (8:07:58 AM MST)
+
+bootstrap through fish:
+  step Sign in (ssh) Running
+  step Sign in (ssh) Ok
+  step Probe host Running
+  step Probe host: Linux aarch64 · mmuxd missing Ok
+  step Installing mmuxd 0.1.0 on fishbox… 11.1 MB Running
+  step Installing mmuxd 0.1.0 on fishbox… 11.1 MB Ok
+  step Starting mmuxd 0.1.0 on fishbox… Running
+  step Service: None Ok
+  step Starting mmuxd 0.1.0 on fishbox… Ok
+exec through fish: ok (quotes, $, backslash)
+mmux open: pane.open {"pane": "01M8S2C45DE0Y3AVPGXG1GKDZC", "kind": "page", "uri": "/tmp/f-26106d/r.html", "source": "cli"}
+worktree: /home/dev/src/mmux-fixture.worktrees/fish-26106d (Some("fish-26106d"))
+git diff: ["notes.txt"]
+
+   ok (7s)
+== k: pw_askpass_one_prompt_remember_wrong_stored_and_cancel (8:08:05 AM MST)
+
+plain ssh (BatchMode): dev@127.0.0.1: Permission denied (password).
+1. connected; exec: sh via fish
+   prompts: [("dev@127.0.0.1's password:", true, true)]
+   steps: step Sign in (ssh) Running | step Sign in (ssh) Ok | step Probe host Running | step Probe host: Linux aarch64 · mmuxd missing Ok | step Installing mmuxd 0.1.0 on pwbox… 11.1 MB Running | step Installing mmuxd 0.1.0 on pwbox… 11.1 MB Ok | step Starting mmuxd 0.1.0 on pwbox… Running | step Service: None Ok | step Starting mmuxd 0.1.0 on pwbox… Ok
+2. reconnect with the stored password: prompts 0, stats Some((0, 1, 0))
+3. wrong stored password: prompts 1, stats Some((1, 1, 1)) (prompts, stored, rejected)
+4. cancel: auth: exit status 255: Permission denied, please try again. | Permission denied, please try again. | dev@127.0.0.1: Permission denied (password). → Fatal, prompts 1, 0.1s
+
+   ok (4s)
+  pwbox sshd log (docker logs mmux-e2e-pwbox): 'Accepted password for dev' once per connect via the master.
+
+VM (MMUX_VM_E2E=pwbox scripts/vm-run.sh scripts/vm-sshpass-proof.sh): real app, real Keychain
+  PASS sheet asks: "dev@127.0.0.1's password:"
+  PASS Remember password ticked
+  PASS one prompt → bootstrapped + connected (1s)
+  PASS Keychain item "mmux ssh" / dev@pwbox
+  PASS password in no ctl event, state, element or app log
+  PASS relaunch: connected from the Keychain, no prompt
+  vm-sshpass-proof: 6 passed, 0 failed
+Screenshots: docs/img/sshpass/password-1-prompt.png (sheet: "Connecting to pwbox", step "Sign in (ssh)", ssh's
+  prompt in a secure field, unticked "Remember password in Keychain"), password-2-typed.png (dots only),
+  password-3-remember.png (ticked), password-4-connected.png, password-5-keychain-reconnect.png.
+
+Not covered: the CLI /dev/tty prompt was exercised only through unit paths (no tty in the harness).

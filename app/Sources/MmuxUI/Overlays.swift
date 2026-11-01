@@ -317,7 +317,8 @@ public final class ConnectOverlay: ChromeView {
         let activeIdx = m.steps.firstIndex { $0.state == "active" }
         let hasPrompt = m.prompt != nil
         let otp = m.code_len ?? (!m.secret && (m.prompt ?? "").lowercased().contains("code") ? 6 : nil)
-        let promptH: CGFloat = hasPrompt ? ((m.digits ?? otp) != nil ? 56 + 8 : 46 + 8) + 10 : 0
+        let rememberH: CGFloat = hasPrompt && m.remember != nil ? 26 : 0
+        let promptH: CGFloat = hasPrompt ? ((m.digits ?? otp) != nil ? 56 + 8 : 46 + 8) + 10 + rememberH : 0
         let errH: CGFloat = m.error != nil ? 44 : 0
         let h: CGFloat = 18 + 22 + 18 + 14 + CGFloat(m.steps.count) * stepH + 14 + promptH + errH + 30 + 16
         let r = CGRect(x: ((bounds.width - w) / 2).rounded(), y: min(110, max(12, bounds.height - h - 12)), width: w, height: h)
@@ -378,6 +379,19 @@ public final class ConnectOverlay: ChromeView {
                     }
                     els.append(("sheet.connect.otp", fr))
                     y += 30 + 14
+                }
+                // R-SSHPASS: store the password in the macOS Keychain ("mmux ssh", user@host)
+                if let on = m.remember {
+                    let cb = CGRect(x: r.minX + 46, y: y - 4, width: 14, height: 14)
+                    if on { Draw.fill(cb, host, radius: 3) } else { Draw.stroke(cb, t["line2"], radius: 3) }
+                    if on {
+                        let ck = "✓", cw = Draw.width(ck, UITheme.sans(10.5, .bold))
+                        Draw.text(ck, x: cb.midX - cw / 2, midY: cb.midY, font: UITheme.sans(10.5, .bold), color: m.on_color.map(CSSColor.parse) ?? CSSColor.bestInk(on: host))
+                    }
+                    let label = "Remember password in Keychain"
+                    Draw.text(label, x: cb.maxX + 8, midY: cb.midY, font: UITheme.sans(12), color: t["muted"])
+                    els.append(("sheet.connect.remember", CGRect(x: cb.minX - 4, y: cb.minY - 5, width: Draw.width(label, UITheme.sans(12)) + 30, height: 24)))
+                    y += rememberH
                 }
             }
         }

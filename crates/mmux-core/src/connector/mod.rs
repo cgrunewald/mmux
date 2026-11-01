@@ -14,6 +14,7 @@
 pub mod classify;
 pub mod command;
 pub mod config;
+pub mod askpass;
 pub mod local;
 pub mod prepare;
 pub mod process;
@@ -22,6 +23,7 @@ pub mod registry;
 pub mod script;
 pub mod ssh;
 pub mod template;
+pub mod secret;
 pub mod ui;
 
 use std::{fmt, sync::Arc};
@@ -183,6 +185,10 @@ pub trait Connector: Send + Sync {
     /// Whether this connector needs `prepare` before every connect (has
     /// `before` steps / is a script). Used for verbose output only.
     fn has_prepare(&self) -> bool { false }
+
+    /// The handshake over this connector's stream succeeded (auth worked):
+    /// e.g. remember a password typed with "Remember password" (R-SSHPASS).
+    fn connected(&self) {}
 
     /// Whether bootstrap applies (false for `local`: the daemon is local).
     fn remote(&self) -> bool { true }

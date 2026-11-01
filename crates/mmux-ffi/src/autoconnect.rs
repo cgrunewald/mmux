@@ -28,6 +28,8 @@ use tokio::sync::Notify;
 use crate::core::{host_id_for, Inner};
 
 /// Row note for a host that is not connected automatically.
+/// Row note of a host whose automatic attempt needed the user (password, OTP).
+pub const SIGN_IN: &str = "Sign in";
 pub const CLICK_TO_CONNECT: &str = "click to connect";
 
 #[derive(Default)]
@@ -127,7 +129,14 @@ pub fn on_state(i: &Arc<Inner>, name: &str, local: bool, state: ConnState) {
                 i.auto.wake.notify_one();
             } else {
                 i.auto.sched.lock().unwrap().forget(name);
-                let note = (!auto_connect(i, name, local)).then(|| CLICK_TO_CONNECT.to_string());
+                let note = if !auto_connect(i, name, local) {
+                    Some(CLICK_TO_CONNECT.to_string())
+                } else if i.auto.needs_user.lock().unwrap().contains(name) {
+                    // R-SSHPASS: e.g. a password host with nothing remembered; a click prompts
+                    Some(SIGN_IN.to_string())
+                } else {
+                    None
+                };
                 set_note(i, name, note);
             }
         }

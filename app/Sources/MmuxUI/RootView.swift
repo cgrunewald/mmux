@@ -533,6 +533,7 @@ public final class RootView: NSView {
         if model?.connect != nil, let id = element(at: p) {
             if id == "sheet.connect.submit" { sink?.dispatch(Intents.connectSubmit(connectText)) }
             if id == "sheet.connect.cancel" { sink?.dispatch(Intents.connectCancel) }
+            if id == "sheet.connect.remember", let on = model?.connect?.remember { sink?.dispatch(Intents.connectRemember(!on)) }
         }
         let hit = element(at: p)
         // popovers dismiss on a click outside them (the click itself is consumed)

@@ -35,3 +35,4 @@ mmux-ffi = { path = "../mmux-ffi" }
 serde_json = { workspace = true }
 mmux-core = { path = "../mmux-core", features = ["fake"] }
 tempfile = { workspace = true }
+async-trait = "0.1"

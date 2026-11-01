@@ -98,7 +98,8 @@ pub struct Inner {
     pub ui_pending: Mutex<HashMap<u64, oneshot::Sender<CtlUiResult>>>,
     pub next_req: AtomicU64,
     pub tick: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    pub prompts: Mutex<HashMap<HostId, oneshot::Sender<Option<String>>>>,
+    /// Open connect-sheet prompts: answer + "Remember password".
+    pub prompts: Mutex<HashMap<HostId, oneshot::Sender<Option<(String, bool)>>>>,
     pub messages: Mutex<Vec<oneshot::Sender<Value>>>,
     pub drive_epoch: AtomicU64,
     pub journal: Journal,
@@ -889,9 +890,9 @@ impl Inner {
             Effect::PromptText { title, command } => {
                 self.emit_event(json!({"type": "prompt_text", "title": title, "command": command}));
             }
-            Effect::ConnectAnswer { host_id, text } => {
+            Effect::ConnectAnswer { host_id, text, remember } => {
                 if let Some(tx) = self.prompts.lock().unwrap().remove(&host_id) {
-                    let _ = tx.send(Some(text));
+                    let _ = tx.send(Some((text, remember)));
                 } else {
                     crate::fixture::connect_answer(self, host_id, text);
                 }

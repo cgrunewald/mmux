@@ -547,7 +547,7 @@ fn connect_sheet() {
     assert_eq!(c.prompt.as_deref(), Some("Okta code"));
     assert_eq!(v.focus, "sheet");
     let fx = reduce(&mut h.s, Intent::ConnectSubmit { text: "123456".into() });
-    assert!(fx.contains(&Effect::ConnectAnswer { host_id: FORGE, text: "123456".into() }));
+    assert!(fx.contains(&Effect::ConnectAnswer { host_id: FORGE, text: "123456".into(), remember: false }));
     reduce(&mut h.s, Intent::ConnectDone { host_id: FORGE });
     assert!(h.s.view().connect.is_none());
 }

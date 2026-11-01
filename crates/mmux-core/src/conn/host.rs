@@ -453,6 +453,7 @@ impl HostConn {
     /// Make `client` current, resubscribe, reattach panes, start supervising.
     async fn install_client(&self, client: &Client) {
         let sh = &self.sh;
+        sh.connector.connected();
         sh.stats.lock().unwrap().connects += 1;
         *sh.connected_at.lock().unwrap() = Some(Instant::now());
         // events → stable broadcast (+ pane.resync handling)
