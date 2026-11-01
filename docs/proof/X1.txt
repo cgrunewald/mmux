@@ -1,0 +1,73 @@
+X1 proof
+Recorded 2026-11-30 9:22 AM MST. Hosts: macOS aarch64 (dev box); Linux aarch64 musl in docker
+(`mmux-e2e-machine:plugins-node` = e2e/docker/Dockerfile incl. the new `nodejs` package; and live host `atlas`, which has no node yet).
+
+Commands:
+  cargo test -p mmux-plugin-sdk -p mmux-plugin-host --features mmux-plugin-sdk/tokio
+    (workspace briefly unloadable due to another agent's half-written crates/mmux-ffi, so the already-built
+     test binaries in target/debug/deps were run directly; same sources)
+  (cd plugins/examples/hello-world && cargo test)
+  (cd sdk/ts && npm run build && npm test) ; (cd plugins/examples/pr-status && npm run build)
+  Linux: mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmux-plugin-host -p mmux-plugin-sdk \
+           --features mmux-plugin-sdk/tokio --tests --bins ; plugins/examples/hello-world/build.sh --target aarch64-unknown-linux-musl
+         copy binaries + plugin.toml/dist/fixtures -> container; run with MMUX_TEST_PLUGIN_BIN / MMUX_HELLO_WORLD_BIN / MMUX_REPO_ROOT
+         docker build -t mmux-e2e-machine:plugins-node e2e/docker ; docker run ... run.sh      (node v20.15.1)
+         scp -> atlas:~/plugin-test ; ssh atlas ~/plugin-test/run.sh                           (pr-status tests SKIP: no node)
+
+What was built:
+Manifest + registry: plugin.toml parse/validate (crates/mmux-plugin-host/src/manifest.rs), dir scan + persisted state
+(enabled + grants + disabled_reason, atomic JSON) + install from local dir / git URL (registry.rs), PluginHost::load_dir/
+install/enable/enable_with_grants/disable/list/handle_call (host.rs).
+
+== macOS (relevant tests) ==
+test manifest::tests::names ... ok
+test registry::tests::git_url_detection ... ok
+test registry::tests::state_roundtrip_and_missing_file ... ok
+test manifest::tests::bare_exec_uses_path ... ok
+test manifest::tests::parses_spec_example ... ok
+test manifest::tests::rejects_invalid ... ok
+test registry::tests::scan_skips_bad_and_hidden ... ok
+test disable_stops_and_persists_grants ... ok
+test install_from_local_dir ... ok
+test startup_activation_and_handle_call ... ok
+test install_from_local_git_url ... ok
+
+== Linux aarch64 musl, docker mmux-e2e-machine:plugins-node (relevant tests) ==
+test manifest::tests::names ... ok
+test manifest::tests::bare_exec_uses_path ... ok
+test manifest::tests::parses_spec_example ... ok
+test registry::tests::git_url_detection ... ok
+test manifest::tests::rejects_invalid ... ok
+test registry::tests::state_roundtrip_and_missing_file ... ok
+test registry::tests::scan_skips_bad_and_hidden ... ok
+test startup_activation_and_handle_call ... ok
+test install_from_local_dir ... ok
+test install_from_local_git_url ... ok
+test disable_stops_and_persists_grants ... ok
+
+== Full suite totals ==
+macOS:
+-- mmux_plugin_sdk-73e6c4d95d676894
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+-- mmux_plugin_host-910ebb27a2824735
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+-- host-444e3616edbefbac
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.50s
+-- examples-b52c1e655d51d91d
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+Linux docker (node 20):
+== unit-sdk
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+== unit-host
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== host
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+== examples
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+== sdk/ts (node --test)
+Linux atlas (no node; pr-status tests skip):
+uname: Linux aarch64  node: none
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -1,0 +1,23 @@
+R5 — e2e harness (finished)   run 2026-11-30 11:19 AM MST
+=====================================================================
+Harness pieces (see E2E-harness.txt for the base: atlas/forge/bastion/prod-box, corp gate, netcut)
+  - scripts/e2e-up.sh: ssh_config now also has Host sysd (:2204).
+  - scripts/e2e-systemd.sh up|down|status: systemd-capable machine (e2e/docker-systemd: Debian, systemd PID 1,
+    privileged + private cgroupns, dev lingering, PAM sshd → systemctl --user over ssh).
+  - e2e/docker/Dockerfile: + herdr v0.9.5 release binary (nested-mux e2e).
+  - scripts/dist.sh: static, size-gated builds (S4). scripts/build-linux.sh: --profile.
+  - e2e/matrix/run.sh: cases a–h (h = systemd service + handoff, new e2e/matrix/h-service.sh); test file prefixes
+    e2e:/service:/release:; MMUX_BOOTSTRAP=hash by default (reinstall when the staged binary changes), auto for case f.
+CLI bootstrap/attach/kill-ssh/resume checks in docker: crates/mmux-cli/tests/e2e.rs
+  scripts/e2e-run.sh --no-dist   (dist staged by scripts/dist.sh)
+    test e2e_1_bootstrap_atlas_forge_from_scratch ... --- mmux host test atlas
+    test e2e_2_new_attach_echo_detach_reattach ... ok
+    test e2e_3_prod_box_script_connector_otp ... corp-vpn: disconnected
+    test e2e_4_command_connector_token_expired_reauth ... corp-vpn: disconnected
+    test e2e_5_netcut_resume_no_lost_bytes ... atlas network DOWN (drop)
+    test e2e_6_upgrade_restarts_running_daemon ... ok
+    test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.08s
+  (each test's verbose output is interleaved; all 6 ok: e2e_1 bootstrap from scratch, e2e_2 new/attach/echo/detach/
+   reattach via the mmux CLI in a pty, e2e_3 script connector + OTP, e2e_4 token-expired reauth, e2e_5 netcut
+   resume with no lost bytes, e2e_6 upgrade = H1 re-exec)
+Full matrix: see E2E-matrix.txt.

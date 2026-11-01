@@ -1,0 +1,146 @@
+R3 — per-user bootstrap   run 2026-11-30 8:25 AM MST
+=====================================================================
+Spec: design.html §7 Bootstrap, §15 per-user install, §16 hash check before mv.
+Code: crates/mmux-core/src/bootstrap/mod.rs, scripts/dist.sh
+
+Built
+  - probe (one remote sh -c, superset of `uname -sm; ~/.local/bin/mmuxd --version`): key=value lines
+    uname / version / sha256 of the installed binary / systemd --user available / launchd.
+  - decide(): Policy auto (missing or older), hash (sha256 differs from dist; dev), always, never
+    ($MMUX_BOOTSTRAP).
+  - pick <dist>/<triple>/mmuxd: $MMUX_DIST, default <workspace>/target/dist; Linux x86_64/aarch64 →
+    *-unknown-linux-musl, Darwin → universal-apple-darwin then <arch>-apple-darwin.
+  - install: mkdir -p ~/.local/bin; upload to mmuxd.new (connector upload: cat > or the upload template);
+    remote sha256 must equal ours (else rm + error); chmod 755 + mv -f (atomic); `mmuxd upgrade` if an
+    older one was installed.
+  - service: systemd --user unit (%h/.local/bin/mmuxd serve, enable --now) + `loginctl … Linger` →
+    enable-linger hint; launchd agent dev.mmux.mmuxd (plist with remote $HOME, bootout+bootstrap);
+    none → on-demand bridge start (hint only).
+  - scripts/dist.sh: builds mmuxd for aarch64/x86_64-unknown-linux-musl (scripts/build-linux.sh) and
+    aarch64/x86_64-apple-darwin (+ lipo universal), stages target/dist/<triple>/mmuxd + SHA256SUMS;
+    failed targets are reported, exit non-zero.
+
+Commands
+  cargo test -p mmux-core -p mmux-cli          # unit + in-process (fake daemon / pty) tests
+  scripts/dist.sh --target aarch64-unknown-linux-musl
+    → dist: staged in target/dist: aarch64-unknown-linux-musl
+      366539b6f1271482d0cd8f76136c4a035e469e21dc358bcdf4a4555986c2fd9d  aarch64-unknown-linux-musl/mmuxd
+  scripts/e2e-run.sh        # = e2e-up.sh; dist.sh --target aarch64-unknown-linux-musl; cargo test -p mmux-cli --test e2e -- --ignored --test-threads=1
+  (run here with --no-dist after a separate scripts/dist.sh --target aarch64-unknown-linux-musl)
+
+Results (unit)
+  test bootstrap::tests::sha ... ok
+  test bootstrap::tests::probe_parsing ... ok
+  test bootstrap::tests::decisions ... ok
+  test bootstrap::tests::versions ... ok
+  test bootstrap::tests::triples ... ok
+  test bootstrap::tests::probe_script_runs_locally ... ok
+
+e2e: bootstrap atlas + forge from scratch (binary, state dir, socket and daemon wiped first)
+  test e2e_1_bootstrap_atlas_forge_from_scratch ... --- mmux host test atlas
+  [1/5] config
+        host atlas (configured) → connector ssh (kind ssh), target atlas
+        ok (0 ms) 
+  [2/5] prepare
+        ok (0 ms) (nothing to prepare)
+  [3/5] exec: probe (uname -sm; mmuxd --version)
+        ok (115 ms) Linux aarch64 · mmuxd missing · service manager None
+  [4/5] bootstrap
+        ok (758 ms) installed aarch64-unknown-linux-musl (mmuxd not installed) sha256 366539b6f1271482d0cd8f76136c4a035e469e21dc358bcdf4a4555986c2fd9d
+        hint: no user service manager; the bridge starts mmuxd on demand
+  [5/5] stream + handshake
+        stream: ssh atlas
+        welcome: proto 1 · mmuxd 0.1.0 · linux/aarch64 · host_id 01M8PGYXPJBNWSY4SD855P144E · caps ["resume"]
+        ok (133 ms) 0 session(s)
+  atlas: all checks passed
+         …  Probe host
+        ok  Probe host: Linux aarch64 · mmuxd missing
+           install: mmuxd not installed
+         …  Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB)
+        ok  Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB)
+    note   installed mmuxd 0.1.0 (aarch64-unknown-linux-musl)
+        ok  Service: None
+    note   no user service manager; the bridge starts mmuxd on demand
+  
+  atlas: no sessions
+  
+  --- mmux host test forge
+  [1/5] config
+        host forge (configured) → connector ssh (kind ssh), target forge
+        ok (0 ms) 
+  [2/5] prepare
+        ok (0 ms) (nothing to prepare)
+  [3/5] exec: probe (uname -sm; mmuxd --version)
+        ok (90 ms) Linux aarch64 · mmuxd missing · service manager None
+  [4/5] bootstrap
+        ok (717 ms) installed aarch64-unknown-linux-musl (mmuxd not installed) sha256 366539b6f1271482d0cd8f76136c4a035e469e21dc358bcdf4a4555986c2fd9d
+        hint: no user service manager; the bridge starts mmuxd on demand
+  [5/5] stream + handshake
+        stream: ssh forge
+        welcome: proto 1 · mmuxd 0.1.0 · linux/aarch64 · host_id 01M8PGYZRGKDTAZQ2G4BRY186P · caps ["resume"]
+        ok (119 ms) 0 session(s)
+  forge: all checks passed
+         …  Probe host
+        ok  Probe host: Linux aarch64 · mmuxd missing
+           install: mmuxd not installed
+         …  Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB)
+        ok  Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB)
+    note   installed mmuxd 0.1.0 (aarch64-unknown-linux-musl)
+        ok  Service: None
+    note   no user service manager; the bridge starts mmuxd on demand
+  
+  forge: no sessions
+  
+  ok
+  The test then asserts the remote sha256 equals the reported one and a second `host test` says "up to date".
+  prod-box was bootstrapped the same way through the script connector (corp-mfa) and the command
+  connector's exec/upload path in e2e_3/e2e_4 (see R7.txt).
+
+Not exercised in e2e: systemd/launchd registration (Alpine containers have neither; the fallback path
+is what ran). The unit file / plist generation is covered only by code review. `mmuxd upgrade` is invoked
+best-effort (exit status ignored) — depends on the daemon implementing it.
+
+REVIEW-1 fixes — run 2026-11-30 9:32 AM MST (unit: cargo test -p mmux-core -p mmux-cli = 73 passed; e2e: scripts/e2e-run.sh = 6/6 passed)
+  - F5 build.rs embeds target/dist/SHA256SUMS (dist.sh manifest) as bootstrap::EMBEDDED_HASHES; dist file must match
+    it, remote copy is verified against it; no entry / mismatch → refuse. bootstrap::tests::install_requires_embedded_hash_and_checked_upgrade,
+    remote_hash_mismatch_is_refused, embedded_table_is_well_formed.
+  - F4 install always runs `mmuxd upgrade` (Connector::restart_daemon), non-zero = Fatal stage "upgrade"; HostConn then
+    requires welcome.daemon_version == installed version (else Fatal "upgrade did not take effect").
+    review1::upgrade_is_verified_against_running_daemon, remote_incompatible_reinstalls_and_verifies;
+    e2e_6_upgrade_restarts_running_daemon (forge: older install + running daemon → new pid, version == mmux_core::VERSION).
+  - Embedded manifest at this run:
+      32740582ffedc1f7e13b7915a6e01a5e931165ded7b02c63fcb2ecc0e6d753e8  aarch64-unknown-linux-musl/mmuxd
+
+Wave 6 — service registration exercised for real   run 2026-11-30 11:18 AM MST
+---------------------------------------------------------------------
+launchd (macOS host: generate + lint only, never loaded)
+  cargo test -p mmux-cli --test service launchd_plist_generates_and_lints
+    runs mmux_core::bootstrap::launchd_script() minus its launchctl lines with HOME=<tempdir>, then
+    plutil -lint + plutil -extract (Label, ProgramArguments, RunAtLoad, KeepAlive.SuccessfulExit)
+    test launchd_plist_generates_and_lints ... ok
+systemd --user (docker: e2e/docker-systemd = Debian bookworm, systemd PID 1, user dev lingering, sshd :2204)
+  scripts/e2e-systemd.sh up      → sysd: up (user manager: running; /run/user/1000 Linux aarch64)
+  cargo test -p mmux-cli --test service -- --ignored --nocapture   (also matrix case h: e2e/matrix/h-service.sh)
+    CHECK PASS sysd: user manager + linger: Linger=yes (user manager runs without a login)
+    CHECK PASS R3 unit installed: ~/.config/systemd/user/mmuxd.service
+    CHECK PASS R3 unit verifies: systemd-analyze --user verify: ""
+    CHECK PASS R3 unit enabled: is-enabled
+    CHECK PASS R3 unit active: is-active
+    CHECK PASS R3 daemon is the unit's MainPID: MainPID 1263, `mmuxd serve` pids [1263]
+    CHECK PASS R3 daemon runs under systemd: INVOCATION_ID set
+    CHECK PASS H1 old image replaced on disk: exe (deleted) before upgrade
+    CHECK PASS H1 upgrade took the handoff path: mmuxd upgrade: re-exec handoff (pid 1263 kept, 1 live pane(s) kept), now 0.1.0
+    CHECK PASS H1 same MainPID (systemd unaffected): 1263 -> 1263
+    CHECK PASS H1 unit still active: is-active
+    CHECK PASS H1 new image running: exe is the installed file
+    CHECK PASS H1 pane process survived: pid 1384 alive
+    CHECK PASS H1 started_at changed: 1796061019071 -> 1796061020986
+    CHECK PASS H1 session + pane kept: 1 session(s)
+    CHECK PASS R3 upgrade --restart via systemd: mmuxd upgrade: restarted (systemd), now 0.1.0
+    CHECK PASS R3 session restored after systemd restart: 1 session(s)
+    CHECK PASS R3 Restart=on-failure after kill -9: MainPID 1517 -> 1601
+    test result: ok. 1 passed (sysd_systemd_user_registration_handoff_and_restart)
+  Covers: fresh bootstrap → unit written + systemd-analyze --user verify clean + enabled + active; daemon is the
+  unit MainPID with INVOCATION_ID; `mmuxd upgrade` (H1 re-exec, same MainPID); `mmuxd upgrade --restart` →
+  systemctl --user restart (new MainPID, journal restore); kill -9 → Restart=on-failure.
+`mmuxd upgrade`: now a re-exec handoff by default (see H1.txt); --restart keeps the service-manager / SIGTERM path.

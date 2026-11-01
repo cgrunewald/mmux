@@ -1,0 +1,41 @@
+mmuxd Y7 proof — privacy (§15, §16)
+Recorded 2026-11-30 ~8:35 AM MST. Hosts: macOS aarch64 + Linux aarch64 musl (docker host atlas, nvim 0.10.0). Crate: crates/mmuxd.
+
+== Built ==
+- All state files 0600 (journal.log, state.snap, panes/*.vt, host_id via umask 077), state dir 0700.
+- [restore] scrollback=false: no .vt written globally; per session: session.set_restore{session, scrollback} (journaled
+  in SessionRec.scrollback; turning it off deletes existing .vt files).
+- Private panes: pane.spawn param private:true or pane.set_private{pane, private}: no .vt, no journal record, id omitted
+  from the journaled session, existing files deleted; not restored.
+- Secret env overrides filtered before journaling (daemon::is_secret_env; unit test secret_env_names).
+- `mmuxd forget <session id|name>`: daemon running -> session.forget (kill + delete); stopped -> takes the lock,
+  edits the journal offline, deletes .vt/.vim files, compacts.
+
+== Tests ==
+restore::restart_after_kill_9_restores_sessions: modes checked; private pane: no .vt, not in journal/snap, not
+  restored; opt-out session: no .vt, restored pane without old text; GITHUB_TOKEN absent from disk and from the restored
+  env; `mmuxd forget two` (online) and `mmuxd forget one` (offline, prints "offline") remove sessions + files.
+daemon::tests::secret_env_names
+
+== Commands ==
+macOS:  cargo test -p mmuxd   (via scratch workspace; repo root was broken by another agent's WIP crates/mmux-ffi)
+        cargo clippy -p mmuxd --all-targets  -> 0 warnings
+Linux:  mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmuxd --tests --bins
+        atlas:~/mmuxd-test2: MMUXD_BIN=$PWD/mmuxd ./<unit|pty|server|shell|bridge|review|restore|nvim>
+== Results (both hosts identical) ==
+== unit
+test result: ok. 14 passed; 0 failed; 0 ignored
+== pty
+test result: ok. 7 passed; 0 failed; 0 ignored
+== server
+test result: ok. 16 passed; 0 failed; 0 ignored
+== shell
+test result: ok. 3 passed; 0 failed; 0 ignored
+== bridge
+test result: ok. 4 passed; 0 failed; 1 ignored
+== review
+test result: ok. 5 passed; 0 failed; 0 ignored
+== restore
+test result: ok. 5 passed; 0 failed; 0 ignored
+== nvim
+test result: ok. 1 passed; 0 failed; 0 ignored

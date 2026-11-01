@@ -1,0 +1,89 @@
+S3 (Rust half) — byte stream through the C ABI callback + key_event round trip        run 2026-11-30 10:47 AM MST
+=====================================================================================
+Machine: Apple M5 Max, 18 cores, 128 GB, macOS 26.6.2; rustc 1.95.0; release profile; mmuxd = target/release/mmuxd
+(private daemon per bench: temp HOME + /tmp/mxb*/d.sock, SIGTERM'd on drop). No app launched, no input events (HOST SAFETY).
+Code: crates/mmux-ffi/tests/bench_s3.rs (ignored tests, METRIC lines)
+
+Commands
+  cargo build --release -p mmuxd
+  cargo test --release -p mmux-ffi --test bench_s3 --no-run
+  (cd crates/mmux-ffi; BENCH_B_FIXTURE=0 <bench_s3 binary> --ignored --nocapture --exact <test>)   # one test at a time
+
+What each bench measures
+  s3_a1  raw extern "C" fn(ctx, ptr, len) with 16/64 KiB payloads, callee copies out (Swift Data(bytes:count:));
+         plus the CString-per-call shape CObserver uses for frame JSON (16 KiB).
+  s3_a2  full C ABI path: mmux_core_new(live) → pane runs `cat <base64 file, 120-col lines>` in a real mmuxd PTY →
+         HostConn → libghostty-vt → PaneFrame JSON → extern "C" on_pane_frame. Time = command → frame containing the
+         end marker (what the app would show). Bytes = file + one \r per line (onlcr).
+  s3_b   Core::key_event (plain letters, passthrough, libghostty-vt encoder) → INPUT → mmuxd PTY running
+         `stty -echo -icanon; cat` → DATA → echo visible in the Core's terminal; 300 keys, 15 ms apart.
+
+Results vs targets
+  byte stream (target 50 MB/s):   s3.a2 = 101.8 MB/s (2nd run; 1st run 126.9 MB/s)  ✓  at 111 frames/s (≤120 Hz cap),
+                                   2.0 MB frame JSON for 273 MB of PTY bytes; raw callback 50–65 GB/s, CString 14.8 GB/s
+                                   → the C hop is never the bottleneck; mmuxd (1 core, 2.34 s CPU) is.
+  key_event round trip p99:        0.643 ms (p50 0.313, max 2.65; earlier run p99 0.750)
+
+Not measured / deviations
+  - s3_b fixture variant (in-process fake daemon) skipped (BENCH_B_FIXTURE=0): at the time of the run, Core::new in
+    fixture mode deadlocks in Inner::spawn_pane (core.rs ~878: `self.st.lock()…get(..).cloned().or_else(|| self.st.lock()…)`
+    re-locks st while the statement's temporary guard is held). Live benches avoid it with a `[hosts.<mac>] connect="local"`
+    config entry. Owner: core agent (wave 7 Y3 code, in progress).
+  - Swift-side decode/draw cost is not included (Rust half only).
+
+Output
+== s3_a1_raw_c_callback_throughput (10:47:50 AM MST)
+METRIC s3.a1.raw_callback_16k_MB_s: 50906
+METRIC s3.a1.raw_callback_64k_MB_s: 65552
+METRIC s3.a1.cstring_callback_16k_MB_s: 14810
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.15s
+== s3_a2_pty_bytes_through_core_c_abi (10:47:50 AM MST)
+mmuxd: /Users/calvin/projects/multimachinemux/target/release/mmuxd
+METRIC s3.a2.pty_bytes: 272946978
+METRIC s3.a2.elapsed_s: 2.68
+METRIC s3.a2.throughput_MB_s: 101.8
+METRIC s3.a2.frames: 298
+METRIC s3.a2.frames_per_s: 111
+METRIC s3.a2.frame_json_MB: 2.0
+METRIC s3.a2.core_process_cpu_s: 1.42
+METRIC s3.a2.mmuxd_cpu_s: 2.34
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 4.54s
+== s3_b_key_event_round_trip (10:47:55 AM MST)
+mmuxd: /Users/calvin/projects/multimachinemux/target/release/mmuxd
+METRIC s3.b.mmuxd.n: 300
+METRIC s3.b.mmuxd.p50_ms: 0.313
+METRIC s3.b.mmuxd.p99_ms: 0.643
+METRIC s3.b.mmuxd.max_ms: 2.650
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 7.15s
+== h3_c_100_idle_panes_cpu (10:48:02 AM MST)
+mmuxd: /Users/calvin/projects/multimachinemux/target/release/mmuxd
+METRIC h3.c.panes: 100
+METRIC h3.c.window_s: 10.0
+METRIC h3.c.mmuxd_cpu_pct: 3.30
+METRIC h3.c.hostconn_client_cpu_pct: 0.01
+METRIC h3.c.core_panes: 100
+METRIC h3.c.core.mmuxd_cpu_pct: 5.40
+METRIC h3.c.core_process_cpu_pct: 0.03
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 30.74s
+== h3_d_cat_1gib_throughput (10:48:33 AM MST)
+mmuxd: /Users/calvin/projects/multimachinemux/target/release/mmuxd
+METRIC h3.d.bytes_expected: 1084372931
+METRIC h3.d.bytes_received: 1084372931
+METRIC h3.d.resets: 0
+METRIC h3.d.elapsed_s: 13.81
+METRIC h3.d.throughput_MB_s: 78.5
+METRIC h3.d.mmuxd_cpu_s: 16.92
+METRIC h3.d.client_cpu_s: 5.86
+METRIC h3.d.bytes_skipped_by_resync: 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 14.22s
+== h3_e_ssh_atlas_keystroke_and_throughput (10:48:47 AM MST)
+METRIC h3.e.echo_idle_n: 200
+METRIC h3.e.echo_idle_p50_ms: 1.39
+METRIC h3.e.echo_idle_p99_ms: 2.36
+METRIC h3.e.echo_loaded_n: 100
+METRIC h3.e.echo_loaded_p50_ms: 1.99
+METRIC h3.e.echo_loaded_p99_ms: 4.81
+METRIC h3.e.ssh_bytes_received: 211791588
+METRIC h3.e.ssh_throughput_MB_s: 34.2
+METRIC h3.e.ssh_bytes_lost_to_resync: 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 11.07s

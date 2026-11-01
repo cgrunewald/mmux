@@ -1,0 +1,4022 @@
+//! AppState store (§11 "AppState store (Elm-style)"): `reduce(&mut AppState, Intent)
+//! -> Vec<Effect>`; effects are requests for the I/O layer (mmux-core). The view model
+//! ([`AppState::view`]) and [`crate::view::diff`] produce the `StateDiff` Swift draws.
+//!
+//! Pure and deterministic: no clocks (time arrives in intents), no randomness (ids are
+//! counters), no I/O.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use mmux_proto::ids::{HostId, PaneId, SessionId};
+use mmux_proto::model::PaneKind;
+use serde::{Deserialize, Serialize};
+
+use crate::command::{self, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, ResizeTarget, SessionCmd, TabCmd};
+use crate::config::{self, Config, Diagnostic, ToastDelivery};
+use crate::expr::{self, Context, Value};
+use crate::keymap::{self, Engine, KeyResult, Keymap, TickResult};
+use crate::keys::{self, KeyEvent};
+use crate::layout::{self, CellGeom, Dir, LayoutNode, PaneRef, Rect, RectF, SplitDir};
+use crate::palette::{self, Candidate, History, ItemKind, PaletteAction};
+use crate::theme::{self, Appearance, Color, Theme};
+use crate::view::{metrics, *};
+
+macro_rules! id_type {
+    ($n:ident) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $n(pub u64);
+        impl fmt::Display for $n {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+    };
+}
+id_type!(TabId);
+id_type!(WindowId);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: TabId,
+    pub name: String,
+    pub layout: LayoutNode,
+    pub focused: PaneRef,
+    pub zoomed: Option<PaneRef>,
+    /// Most recently focused first.
+    #[serde(default)]
+    pub mru: Vec<PaneRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Resource {
+    pub host_id: HostId,
+    pub kind: String,
+    pub uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InspectorTab {
+    pub resource: Resource,
+    pub title: String,
+    pub pinned: bool,
+    /// Follows the focused pane's worktree (the Changes tab).
+    pub follow: bool,
+    /// Diff cursor (G8): `hunk:<id>` | `file:<path>`; target of hunk actions / nvim open.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct InspectorState {
+    pub tabs: Vec<InspectorTab>,
+    pub active: usize,
+    /// Diff display: `unified` (default, also when empty) | `split` (aligned side by side).
+    #[serde(default)]
+    pub diff_layout: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    /// `1..9`, `a..z`
+    pub index: String,
+    pub name: String,
+    pub tabs: Vec<Tab>,
+    pub active_tab: usize,
+    pub last_focused: u64,
+    #[serde(default)]
+    pub inspector: InspectorState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Viewport {
+    pub w: f64,
+    pub h: f64,
+    pub cell_w: f64,
+    pub cell_h: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    pub id: WindowId,
+    pub workspace: String,
+    pub previous_workspace: Option<String>,
+    pub viewport: Viewport,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnState {
+    #[default]
+    Connecting,
+    Connected,
+    Reconnecting,
+    Disconnected,
+    Failed,
+}
+
+impl ConnState {
+    pub fn name(self) -> &'static str {
+        match self {
+            ConnState::Connecting => "connecting",
+            ConnState::Connected => "connected",
+            ConnState::Reconnecting => "reconnecting",
+            ConnState::Disconnected => "disconnected",
+            ConnState::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostState {
+    pub id: HostId,
+    pub name: String,
+    pub state: ConnState,
+    pub latency_ms: Option<u32>,
+    /// The Mac itself (default target for new panes).
+    pub local: bool,
+    /// Connector name (`corp`) when the host isn't in the config (fixtures); the
+    /// sidebar label falls back to it (`corp · signed out`).
+    #[serde(default)]
+    pub connector: Option<String>,
+    /// Sidebar rank for hosts not listed in the config (fixture order); else name order.
+    #[serde(default)]
+    pub order: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PaneInfo {
+    pub pane: Option<PaneRef>,
+    pub session_id: Option<SessionId>,
+    pub session_name: Option<String>,
+    pub kind: PaneKind,
+    pub program: Option<String>,
+    pub title: String,
+    pub cwd: String,
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+    pub alt_screen: bool,
+    pub status: Status,
+    pub exited: bool,
+    /// A6: exit status of an exited pane (`pane.exited`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_signal: Option<i32>,
+    /// A6: the pane is gone on its host (channel closed with an error, session dead); the reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead: Option<String>,
+    /// Runs an agent (for `focus agent next|prev`).
+    pub agent: bool,
+    /// Commits ahead/behind upstream (from the worktree's GitSummary).
+    #[serde(default)]
+    pub ahead: Option<u32>,
+    #[serde(default)]
+    pub behind: Option<u32>,
+    /// Editor state from the mmux.nvim plugin (`nvim.buffer/cursor/diagnostics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvim: Option<NvimState>,
+}
+
+/// What an editor pane has open (typed `nvim.*` daemon events).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NvimState {
+    /// Absolute path of the current buffer (None: unnamed).
+    pub path: Option<String>,
+    pub buf: u64,
+    pub modified: bool,
+    /// 1-based (line, col).
+    pub cursor: Option<(u32, u32)>,
+    /// Counts for the current buffer.
+    pub diagnostics: crate::view::DiagBadge,
+}
+
+impl NvimState {
+    /// `nvim.buffer`: `enter`/`write` switch to (or refresh) the buffer; `delete` of the
+    /// current buffer clears it. A different buffer drops the old diagnostics.
+    pub fn on_buffer(&mut self, event: &str, buf: u64, path: Option<String>, modified: bool) {
+        match event {
+            "delete" if buf == self.buf => *self = NvimState::default(),
+            "delete" => {}
+            _ => {
+                if buf != self.buf || path != self.path {
+                    self.diagnostics = Default::default();
+                    self.cursor = None;
+                }
+                self.buf = buf;
+                self.path = path;
+                self.modified = modified;
+            }
+        }
+    }
+
+    /// `nvim.cursor`: also tells which buffer is current (events can arrive before `enter`).
+    pub fn on_cursor(&mut self, buf: u64, path: Option<String>, line: u32, col: u32) {
+        if buf != self.buf {
+            self.diagnostics = Default::default();
+            self.modified = false;
+        }
+        self.buf = buf;
+        if path.is_some() {
+            self.path = path;
+        }
+        self.cursor = Some((line, col));
+    }
+
+    /// `nvim.diagnostics`: kept only for the current buffer.
+    pub fn on_diagnostics(&mut self, buf: u64, counts: crate::view::DiagBadge) {
+        if buf == self.buf || self.path.is_none() && self.buf == 0 {
+            self.buf = buf;
+            self.diagnostics = counts;
+        }
+    }
+
+    /// File name of the current buffer.
+    pub fn file_name(&self) -> Option<&str> {
+        self.path.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p)).filter(|f| !f.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub host_id: HostId,
+    pub id: SessionId,
+    pub name: String,
+    pub branch: Option<String>,
+    pub status: Status,
+    /// Workspace index the sidebar groups it under (else: the workspace holding one of
+    /// its panes, else a workspace named like its repo, else the current one).
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// Attention text (`needs input`); waiting sessions default to "needs input".
+    #[serde(default)]
+    pub attention: Option<String>,
+    /// Shown when there is no branch (`~/.config`).
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+/// Loaded body of an inspector resource (keyed by [`resource_key`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ResourceBody {
+    Loading,
+    Diff {
+        diff: mmux_proto::methods::GitDiffResult,
+        branch: Option<String>,
+        #[serde(default)]
+        staged: bool,
+        /// Per-file `(added, deleted)` from numstat, for paged / elided diffs whose
+        /// `diff.files[].hunks` don't hold every line. Missing paths count their lines.
+        #[serde(default)]
+        stats: BTreeMap<String, (u32, u32)>,
+    },
+    Text { mime: String, text: String },
+    Page { url: String },
+    Plugin { view: serde_json::Value },
+    Error { message: String },
+}
+
+pub fn resource_key(host_id: HostId, kind: &str, uri: &str) -> String {
+    format!("{host_id}|{kind}|{uri}")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "area", content = "id", rename_all = "snake_case")]
+pub enum FocusArea {
+    #[default]
+    Pane,
+    Sidebar,
+    GitPanel,
+    Palette,
+    Picker,
+    Inspector(String),
+    Plugin(String),
+    Sheet,
+}
+
+impl FocusArea {
+    /// The `focus` value in `when` expressions.
+    pub fn name(&self) -> String {
+        match self {
+            FocusArea::Pane => "pane".into(),
+            FocusArea::Sidebar => "sidebar".into(),
+            FocusArea::GitPanel => "git-panel".into(),
+            FocusArea::Palette => "palette".into(),
+            FocusArea::Picker => "picker".into(),
+            FocusArea::Inspector(k) if k.is_empty() => "inspector".into(),
+            FocusArea::Inspector(k) => format!("inspector:{k}"),
+            FocusArea::Plugin(p) => format!("plugin:{p}"),
+            FocusArea::Sheet => "sheet".into(),
+        }
+    }
+    pub fn parse(s: &str) -> Option<FocusArea> {
+        Some(match s {
+            "pane" => FocusArea::Pane,
+            "sidebar" => FocusArea::Sidebar,
+            "git-panel" | "git" => FocusArea::GitPanel,
+            "palette" => FocusArea::Palette,
+            "picker" => FocusArea::Picker,
+            "inspector" => FocusArea::Inspector(String::new()),
+            "sheet" => FocusArea::Sheet,
+            s => {
+                if let Some(k) = s.strip_prefix("inspector:") {
+                    FocusArea::Inspector(k.into())
+                } else if let Some(p) = s.strip_prefix("plugin:") {
+                    FocusArea::Plugin(p.into())
+                } else {
+                    return None;
+                }
+            }
+        })
+    }
+}
+
+/// One openable resource for the inspector picker (`⌃S o`, the inspector's `+`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PickerEntry {
+    pub host_id: HostId,
+    /// diff | file | page | url | log | pr
+    pub kind: String,
+    pub uri: String,
+    pub title: String,
+    /// Second line (`~/src/mmux/docs`, `dev server, port forwarded`).
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PickerState {
+    pub query: String,
+    /// Host chip filter; None = every machine.
+    pub host: Option<HostId>,
+    pub selected: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PaletteState {
+    pub open: bool,
+    pub query: String,
+    pub selected: usize,
+    pub items: Vec<palette::PaletteItem>,
+    /// Choosing a machine for this command (`Split right on…`).
+    #[serde(default)]
+    pub choose_host: Option<String>,
+    /// B2: a destructive command waiting for ⏎ (Close tab, Kill pane, Discard).
+    #[serde(default)]
+    pub confirm: Option<PaletteConfirm>,
+    /// M10: the palette asks for text (Rename tab, New worktree branch); ⏎ runs
+    /// `<command> <query>`.
+    #[serde(default)]
+    pub prompt: Option<PalettePrompt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaletteConfirm {
+    /// Row title (`Close tab “1” and its 5 panes`).
+    pub title: String,
+    /// Second line (`⏎ to confirm · esc to cancel`).
+    pub detail: String,
+    pub commands: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PalettePrompt {
+    /// `Rename tab`
+    pub title: String,
+    /// Command the text is appended to (`tab rename`).
+    pub command: String,
+    /// Input placeholder (`New name for tab 1`).
+    pub placeholder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Toast {
+    pub id: u64,
+    pub text: String,
+    pub level: String,
+    /// What raised it (`config`): a later success clears toasts with the same key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// M12: below this window width the sidebar / inspector give room to the panes.
+pub const NARROW_W: f64 = 1100.0;
+
+/// V7: how far an off host's machine color is mixed toward the terminal background.
+pub const HOST_OFF_DIM: f64 = 0.55;
+
+/// M14: how long a toast stays up (ms) before the I/O layer dismisses it.
+pub fn toast_ttl_ms(level: &str) -> u64 {
+    match level {
+        "error" => 8_000,
+        "warn" => 6_000,
+        _ => 4_000,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Driving {
+    pub agent: String,
+    pub pointer: Option<(f64, f64)>,
+    pub ripple: bool,
+    /// What the agent is doing (`opening design.html from forge`).
+    #[serde(default)]
+    pub doing: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectStep {
+    pub name: String,
+    /// done | active | pending | failed
+    pub state: String,
+    /// Right-aligned detail (`corp-vpn`, `valid 10h`, `corp-ssh`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectSheet {
+    pub host_id: HostId,
+    pub steps: Vec<ConnectStep>,
+    pub prompt: Option<String>,
+    pub secret: bool,
+    /// m3: the answer must be exactly this many digits (OTP).
+    #[serde(default)]
+    pub digits: Option<u32>,
+    /// m3: why the last answer was refused.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Where a pane being spawned will go.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Placement {
+    Split { workspace: String, tab: TabId, target: PaneRef, dir: SplitDir },
+    NewTab { workspace: String },
+    /// V6 restart: the new pane takes `target`'s place (target is closed).
+    Replace { target: PaneRef },
+}
+
+/// Requests for the I/O layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "effect", rename_all = "snake_case")]
+pub enum Effect {
+    SpawnPane { request: u64, host_id: HostId, kind: PaneKind, cwd: Option<String>, argv: Vec<String>, cols: u16, rows: u16 },
+    SendInput { pane: PaneRef, bytes: Vec<u8> },
+    Resize { pane: PaneRef, cols: u16, rows: u16 },
+    PaneFocused { pane: PaneRef },
+    ClosePane { pane: PaneRef },
+    KillPane { pane: PaneRef },
+    RespawnPane { pane: PaneRef },
+    DetachPane { pane: PaneRef },
+    SessionNew { host_id: HostId, name: Option<String> },
+    SessionAttach { host_id: HostId, name: String },
+    SessionRename { host_id: HostId, session: Option<SessionId>, name: String },
+    OpenResource { host_id: HostId, kind: String, uri: String },
+    CloseResource { host_id: HostId, kind: String, uri: String },
+    /// `ctl` / picker: list resources on a host.
+    ResourcePicker,
+    RunShell { command: String },
+    Notify { text: String },
+    ReloadConfig,
+    Persist { json: String },
+    Git { host_id: HostId, pane: Option<PaneRef>, focus: String, command: String },
+    WorktreeNew { host_id: HostId, cwd: String, branch: Option<String>, base: Option<String>, prompt: bool },
+    NvimOpen { host_id: HostId, pane: Option<PaneRef>, unit: Option<String> },
+    Plugin { id: String, cmd: String, args: Vec<String> },
+    /// G8 hunk actions: `git.stage` / `git.unstage` / `git.discard` on a worktree (Changes tab).
+    GitApply { host_id: HostId, worktree: String, op: String, paths: Vec<String>, hunks: Vec<String> },
+    /// N3: `nvim.open{worktree, path, line}` on the diff's host; the result comes back as
+    /// `Intent::NvimOpened`.
+    NvimOpenPath { host_id: HostId, worktree: String, path: String, line: Option<u32> },
+    /// X4: `plugin.command{plugin, command, args, context}` on a host.
+    PluginCall { host_id: Option<HostId>, plugin: String, command: String, args: serde_json::Value, context: serde_json::Value },
+    /// Ask the user for text (native sheet), then dispatch `Command(<command> <text>)`.
+    PromptText { title: String, command: String },
+    ConnectAnswer { host_id: HostId, text: String },
+    ConnectCancel { host_id: HostId },
+    Talk { pane: Option<PaneRef> },
+    StopAgent,
+    /// Call `Intent::Tick` at this time (ms).
+    ScheduleTick { at_ms: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "intent", rename_all = "snake_case")]
+pub enum Intent {
+    /// A command string (chains with `;`).
+    Command { text: String },
+    Commands { commands: Vec<Command> },
+    Tick { now_ms: u64 },
+    Viewport { window: u64, w: f64, h: f64, cell_w: f64, cell_h: f64 },
+    Focus { pane: PaneRef },
+    FocusArea { area: FocusArea },
+    /// Drag a split handle to point (x, y) in window coordinates.
+    DragSplit { window: u64, path: Vec<usize>, boundary: usize, x: f64, y: f64 },
+    ConfigLoaded { file: String, text: String },
+    /// Theme files / Ghostty themes the I/O layer read (`ghostty:<Name>` keys for Ghostty).
+    ThemeSources { sources: BTreeMap<String, String> },
+    Appearance { appearance: Appearance },
+    HostUpdate { host_id: HostId, name: String, state: ConnState, latency_ms: Option<u32>, local: bool },
+    /// Sidebar metadata for a host that isn't in the config (fixtures): connector name + rank.
+    HostMeta {
+        host_id: HostId,
+        #[serde(default)]
+        connector: Option<String>,
+        #[serde(default)]
+        order: Option<u32>,
+        /// Address shown in the connect sheet's `via` line (`prod-box-17.internal`).
+        #[serde(default)]
+        address: Option<String>,
+    },
+    PaneUpdate { pane: PaneRef, info: PaneInfo },
+    PaneSpawned { request: u64, pane: PaneRef },
+    PaneSpawnFailed { request: u64, error: String },
+    PaneExited { pane: PaneRef },
+    PaneClosed { pane: PaneRef },
+    SessionUpdate { session: SessionInfo },
+    PaletteOpen,
+    PaletteQuery { query: String },
+    PaletteMove { delta: i32 },
+    PaletteAccept,
+    PaletteClose,
+    ToastDismiss { id: u64 },
+    InspectorOpen { host_id: HostId, kind: String, uri: String, title: Option<String> },
+    InspectorSelect { index: usize },
+    InspectorClose { index: usize },
+    ConnectProgress {
+        host_id: HostId,
+        steps: Vec<ConnectStep>,
+        prompt: Option<String>,
+        secret: bool,
+        /// m3: OTP length; a submit that isn't exactly this many digits is refused.
+        #[serde(default)]
+        digits: Option<u32>,
+    },
+    ConnectSubmit { text: String },
+    ConnectCancel,
+    ConnectDone { host_id: HostId },
+    AgentDriving { agent: String, pointer: Option<(f64, f64)>, click: bool },
+    /// Swift: a native text field gained (`Some(element id)`) or lost (`None`) focus.
+    TextFieldFocus { #[serde(default)] id: Option<String> },
+    /// Picker: replace the resource catalog.
+    PickerCatalog { entries: Vec<PickerEntry> },
+    PickerQuery { query: String },
+    PickerMove { delta: i32 },
+    /// Host chip (`None` = all machines).
+    PickerHost { host: Option<String> },
+    PickerAccept,
+    PickerClose,
+    /// Status line detail for the driving agent (ctl derives it from the target element).
+    AgentDoing { text: Option<String> },
+    /// M4: the agent's command finished (after a short linger): the ghost pointer and
+    /// "is driving" go away. Unlike `UserInput`, the agent is not stopped.
+    AgentIdle { agent: String },
+    /// Real user input (mouse/keys) — takes control back from an agent.
+    UserInput,
+    Say { text: Option<String> },
+    Startup,
+    WorktreeCreated { host_id: HostId, path: String },
+    /// Restore persisted workspaces.
+    Restore { json: String },
+    /// Swift reports element frames after a layout pass (`core.frames`).
+    Frames { window: u64, frames: Vec<(String, RectF)> },
+    /// The I/O layer loaded (or failed to load) an inspector resource.
+    ResourceLoaded { host_id: HostId, kind: String, uri: String, body: ResourceBody },
+    /// N3: `nvim.open` answered with the nvim pane: focus it, or insert it as a split
+    /// right of the focused pane when it isn't in any layout.
+    NvimOpened { host_id: HostId, pane: mmux_proto::ids::PaneId, spawned: bool },
+    /// X4: run action `action` (index into the active plugin view's actions; the
+    /// element id is `plugin.act:<n>`). Form submits pass the field `values`.
+    PluginAction { action: usize, #[serde(default)] values: Option<serde_json::Value> },
+    /// Z8: the user's text selection (Swift owns selection); sent with ⌃S a messages.
+    Selection { #[serde(default)] pane: Option<PaneRef>, #[serde(default)] text: Option<String> },
+    /// Y3: Ghostty config file contents (`ghostty_config = "…"`), None = none/unreadable.
+    GhosttyConfig { path: Option<String>, text: Option<String> },
+    /// Y4: a session layout from `layout.get` (or a remote put) won LWW: show it.
+    SessionLayoutLoaded { host_id: HostId, session: SessionId, layout: crate::layoutsync::SessionLayout },
+}
+
+/// Persisted part of the state (workspaces + windows).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Persisted {
+    pub version: u32,
+    pub workspaces: BTreeMap<String, Workspace>,
+    pub windows: Vec<Window>,
+    pub next_id: u64,
+}
+
+/// Active (last good) configuration and everything derived from it.
+#[derive(Debug, Clone)]
+pub struct ActiveConfig {
+    pub config: Config,
+    pub keymap: Keymap,
+    pub theme: Theme,
+    pub generation: u64,
+}
+
+impl Default for ActiveConfig {
+    fn default() -> Self {
+        let c = config::default_config();
+        let (km, _) = keymap::compile(&c, None);
+        ActiveConfig { config: c, keymap: km, theme: theme::builtin("graphite").expect("graphite"), generation: 0 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppState {
+    pub windows: Vec<Window>,
+    pub focused_window: usize,
+    pub workspaces: BTreeMap<String, Workspace>,
+    pub hosts: BTreeMap<HostId, HostState>,
+    /// `Intent::HostMeta` (connector, order), kept across `HostUpdate`s and applied to
+    /// hosts that appear later.
+    pub host_meta: BTreeMap<HostId, (Option<String>, Option<u32>)>,
+    /// `Intent::HostMeta.address` (connect sheet `via` line).
+    pub host_address: BTreeMap<HostId, String>,
+    /// Element id of the native Swift text field that has keyboard focus (plugin form
+    /// field…): plain keys go to it, not the pane (`Intent::TextFieldFocus`).
+    pub text_field: Option<String>,
+    /// Inspector resource picker (open when Some).
+    pub picker: Option<PickerState>,
+    /// Resources the picker offers (`Intent::PickerCatalog`).
+    pub picker_catalog: Vec<PickerEntry>,
+    pub panes: BTreeMap<PaneRef, PaneInfo>,
+    pub sessions: Vec<SessionInfo>,
+    pub focus: FocusArea,
+    pub palette: PaletteState,
+    pub toasts: Vec<Toast>,
+    pub driving: Option<Driving>,
+    pub connect: Option<ConnectSheet>,
+    pub say: Option<String>,
+    pub appearance: Appearance,
+    pub sidebar_visible: bool,
+    pub inspector_visible: bool,
+    pub git_panel_visible: bool,
+    pub pending_spawns: BTreeMap<u64, Placement>,
+    /// R2 M1/N2: splits issued while a spawn for the same workspace is still in flight
+    /// run when it lands (so a burst splits the newest pane, never `NewTab` ×N or 0-col panes).
+    #[serde(default)]
+    pub deferred: std::collections::VecDeque<Command>,
+    /// R2 N4: the next `NvimOpened` comes from a single hunk click — the inspector keeps the keyboard.
+    #[serde(default)]
+    pub nvim_keep_focus: bool,
+    pub next_id: u64,
+    pub now_ms: u64,
+    pub history: History,
+    pub config_diagnostics: Vec<Diagnostic>,
+    pub theme_sources: BTreeMap<String, String>,
+    /// Last sizes sent per pane (for Resize effects).
+    pub sizes: BTreeMap<PaneRef, (u16, u16)>,
+    /// Element frames reported by Swift: window → id → rect.
+    pub frames: BTreeMap<u64, BTreeMap<String, RectF>>,
+    /// Loaded inspector bodies, by [`resource_key`].
+    #[serde(default)]
+    pub contents: BTreeMap<String, ResourceBody>,
+    /// Z8: last selection reported by the app.
+    #[serde(default)]
+    pub selection: Option<(Option<PaneRef>, String)>,
+    /// Y3: Ghostty config (path, text) for the terminal settings.
+    #[serde(default)]
+    pub ghostty: Option<(String, String)>,
+    /// Y4: tab id → (host, session) of session-scoped tabs restored/synced from the daemon.
+    #[serde(default)]
+    pub synced_tabs: BTreeMap<u64, (HostId, SessionId)>,
+    #[serde(skip)]
+    pub active: ActiveConfig,
+    #[serde(skip)]
+    pub engine: Engine,
+    #[serde(skip)]
+    in_hook: bool,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Workspace index order: 1..9 then a..z.
+pub fn ws_order(i: &str) -> (u8, String) {
+    if i.chars().all(|c| c.is_ascii_digit()) {
+        (0, format!("{:>4}", i))
+    } else {
+        (1, i.to_string())
+    }
+}
+
+/// `workspace 10` → `a`, `11` → `b` … (positions beyond 9 continue into letters).
+pub fn ws_index(n: &str) -> Option<String> {
+    let n = n.trim().to_ascii_lowercase();
+    if let Ok(v) = n.parse::<u32>() {
+        return match v {
+            1..=9 => Some(v.to_string()),
+            10..=35 => Some(((b'a' + (v - 10) as u8) as char).to_string()),
+            _ => None,
+        };
+    }
+    config::valid_ws_index(&n).then_some(n)
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let mut s = AppState {
+            windows: vec![Window { id: WindowId(1), workspace: "1".into(), previous_workspace: None, viewport: Viewport::default() }],
+            focused_window: 0,
+            workspaces: BTreeMap::new(),
+            hosts: BTreeMap::new(),
+            host_meta: BTreeMap::new(),
+            host_address: BTreeMap::new(),
+            text_field: None,
+            picker: None,
+            picker_catalog: Vec::new(),
+            panes: BTreeMap::new(),
+            sessions: vec![],
+            focus: FocusArea::Pane,
+            palette: PaletteState::default(),
+            toasts: vec![],
+            driving: None,
+            connect: None,
+            say: None,
+            appearance: Appearance::Dark,
+            sidebar_visible: true,
+            inspector_visible: true,
+            git_panel_visible: false,
+            pending_spawns: BTreeMap::new(),
+            deferred: Default::default(),
+            nvim_keep_focus: false,
+            next_id: 1,
+            now_ms: 0,
+            history: History::default(),
+            config_diagnostics: vec![],
+            theme_sources: BTreeMap::new(),
+            sizes: BTreeMap::new(),
+            frames: BTreeMap::new(),
+            contents: BTreeMap::new(),
+            selection: None,
+            ghostty: None,
+            synced_tabs: BTreeMap::new(),
+            active: ActiveConfig::default(),
+            engine: Engine::new(),
+            in_hook: false,
+        };
+        s.ensure_ws("1");
+        s
+    }
+
+    /// Reserve a spawn request id whose `PaneSpawned` lands at `placement` (I/O-layer
+    /// spawns, e.g. the worktree "new task" flow).
+    pub fn reserve_spawn(&mut self, placement: Placement) -> u64 {
+        let r = self.alloc();
+        self.pending_spawns.insert(r, placement);
+        r
+    }
+
+    fn alloc(&mut self) -> u64 {
+        let i = self.next_id;
+        self.next_id += 1;
+        i
+    }
+
+    fn ensure_ws(&mut self, idx: &str) {
+        if !self.workspaces.contains_key(idx) {
+            let name = self.active.config.workspaces.get(idx).and_then(|w| w.name.clone()).unwrap_or_else(|| idx.to_string());
+            self.workspaces.insert(
+                idx.to_string(),
+                Workspace { index: idx.into(), name, tabs: vec![], active_tab: 0, last_focused: 0, inspector: InspectorState::default() },
+            );
+        }
+    }
+
+    pub fn window(&self) -> &Window {
+        &self.windows[self.focused_window.min(self.windows.len() - 1)]
+    }
+    fn window_mut(&mut self) -> &mut Window {
+        let i = self.focused_window.min(self.windows.len() - 1);
+        &mut self.windows[i]
+    }
+    pub fn ws_index(&self) -> String {
+        self.window().workspace.clone()
+    }
+    pub fn workspace(&self) -> Option<&Workspace> {
+        self.workspaces.get(&self.window().workspace)
+    }
+    fn workspace_mut(&mut self) -> Option<&mut Workspace> {
+        let i = self.window().workspace.clone();
+        self.workspaces.get_mut(&i)
+    }
+    pub fn tab(&self) -> Option<&Tab> {
+        let w = self.workspace()?;
+        w.tabs.get(w.active_tab)
+    }
+    fn tab_mut(&mut self) -> Option<&mut Tab> {
+        let w = self.workspace_mut()?;
+        let i = w.active_tab;
+        w.tabs.get_mut(i)
+    }
+    pub fn focused_pane(&self) -> Option<PaneRef> {
+        self.tab().map(|t| t.focused)
+    }
+    pub fn focused_info(&self) -> Option<&PaneInfo> {
+        self.focused_pane().and_then(|p| self.panes.get(&p))
+    }
+    pub fn host_name(&self, h: HostId) -> String {
+        self.hosts.get(&h).map(|x| x.name.clone()).unwrap_or_else(|| short(&h.to_string()))
+    }
+    pub fn host_by_name(&self, n: &str) -> Option<HostId> {
+        self.hosts.values().find(|h| h.name == n).map(|h| h.id).or_else(|| n.parse().ok().filter(|id| self.hosts.contains_key(id)))
+    }
+    pub fn keymap(&self) -> &Keymap {
+        &self.active.keymap
+    }
+    pub fn theme(&self) -> &Theme {
+        &self.active.theme
+    }
+
+    /// Machine colors, assigned in sidebar order (local Mac, then config order), so the
+    /// mock's mbp/atlas/forge/prod-box get palette slots 0/1/2/3 in every theme.
+    pub fn host_colors(&self) -> BTreeMap<HostId, Color> {
+        let hosts: Vec<(HostId, String)> = self.hosts_in_order().into_iter().map(|h| (h.id, h.name.clone())).collect();
+        let ov: BTreeMap<String, Color> = self.active.config.hosts.iter().filter_map(|(n, h)| h.color.map(|c| (n.clone(), c))).collect();
+        theme::assign_host_colors_ordered(&self.active.theme, &hosts, &ov)
+    }
+
+    /// Picker rows for the current query / host chip, best first (max 8).
+    pub fn picker_items(&self) -> Vec<&PickerEntry> {
+        let Some(p) = &self.picker else { return vec![] };
+        let mut v: Vec<(i64, usize, &PickerEntry)> = self
+            .picker_catalog
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| p.host.is_none_or(|h| h == e.host_id))
+            .filter(|(_, e)| self.hosts.get(&e.host_id).is_some_and(|h| h.state == ConnState::Connected))
+            .filter_map(|(i, e)| {
+                if p.query.trim().is_empty() {
+                    return Some((0, i, e));
+                }
+                [(&e.title, 0), (&e.path, 5), (&e.uri, 8)]
+                    .into_iter()
+                    .filter(|(t, _)| palette::strong_match(&p.query, t))
+                    // earlier hits rank higher (`design.md` before `Changes in design-review`)
+                    .filter_map(|(t, pen)| {
+                        let tl = t.to_lowercase();
+                        let at = tl.find(&p.query.trim().to_lowercase()).map(|b| tl[..b].chars().count() as i64).unwrap_or(0);
+                        palette::fuzzy_score(&p.query, t).map(|s| s - pen - at / 4)
+                    })
+                    .max()
+                    .map(|s| (s, i, e))
+            })
+            .collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        v.into_iter().take(8).map(|x| x.2).collect()
+    }
+
+    fn picker_view(&self, color: &dyn Fn(HostId) -> Color) -> Option<PickerView> {
+        // focus moving elsewhere (click on a pane, palette) hides it
+        let p = self.picker.as_ref().filter(|_| self.focus == FocusArea::Picker)?;
+        let items = self.picker_items();
+        let selected = p.selected.min(items.len().saturating_sub(1));
+        // active chip: the filter, else the machine of the selected row
+        let active = p.host.or_else(|| items.get(selected).map(|e| e.host_id));
+        Some(PickerView {
+            id: "picker".into(),
+            query: p.query.clone(),
+            placeholder: "Open a diff, file, page or log…".into(),
+            hosts: self
+                .hosts_in_order()
+                .into_iter()
+                .filter(|h| h.state == ConnState::Connected)
+                .map(|h| PickerHostView { id: h.name.clone(), name: h.name.clone(), color: color(h.id), active: Some(h.id) == active })
+                .collect(),
+            items: items
+                .iter()
+                .enumerate()
+                .map(|(i, e)| PickerItemView {
+                    id: format!("picker.item:{i}"),
+                    icon: picker_icon(&e.kind).into(),
+                    title: e.title.clone(),
+                    path: e.path.clone(),
+                    kind: e.kind.clone(),
+                    host: self.host_name(e.host_id),
+                    uri: e.uri.clone(),
+                })
+                .collect(),
+            selected,
+        })
+    }
+
+    /// Human description of acting on an element, for the driving line
+    /// (`insp.tab:doc` → `opening design.html from forge`).
+    pub fn describe_element(&self, el: &str) -> Option<String> {
+        if el.starts_with("insp.tab:") {
+            let vm = self.view();
+            let t = vm.inspector.tabs.iter().find(|t| t.id == el)?;
+            return Some(format!("opening {} from {}", t.title, t.host));
+        }
+        if let Some(n) = el.strip_prefix("sidebar.session:") {
+            return Some(format!("opening {n}"));
+        }
+        if let Some(i) = el.strip_prefix("sidebar.ws:") {
+            return self.workspaces.get(i).map(|w| format!("switching to {}", w.name));
+        }
+        if let Some(p) = el.strip_prefix("pane:") {
+            return Some(format!("focusing the {} pane", p.split('/').next().unwrap_or(p)));
+        }
+        None
+    }
+
+    /// Connector name of a host (config `[hosts.X] connector`, else `HostMeta`).
+    pub fn host_connector(&self, h: &HostState) -> Option<String> {
+        self.active.config.hosts.get(&h.name).and_then(|c| c.raw.get("connector")).and_then(|v| v.as_str()).map(str::to_string).or_else(|| h.connector.clone())
+    }
+
+    /// Connect sheet sub-line: `via corp connector · prod-box-17.internal`.
+    pub fn connect_via(&self, host: HostId) -> Option<String> {
+        let h = self.hosts.get(&host)?;
+        let c = self.host_connector(h)?;
+        let cfg = self.active.config.hosts.get(&h.name);
+        let addr = self
+            .host_address
+            .get(&host)
+            .cloned()
+            .or_else(|| cfg.and_then(|c| c.raw.get("address").or_else(|| c.raw.get("hostname")).and_then(|v| v.as_str()).map(str::to_string)))
+            .or_else(|| cfg.and_then(|c| c.ssh.clone()))
+            .unwrap_or_else(|| h.name.clone());
+        Some(format!("via {c} connector · {addr}"))
+    }
+
+    /// Sidebar right label + dimmed flag for a host.
+    pub fn host_label(&self, h: &HostState) -> (String, bool) {
+        if self.connect.as_ref().is_some_and(|c| c.host_id == h.id) && h.state != ConnState::Connected {
+            // V24 (mock `connect`): the host being connected stays in its machine color
+            return ("connecting…".into(), false);
+        }
+        let connector = self
+            .active
+            .config
+            .hosts
+            .get(&h.name)
+            .and_then(|c| c.raw.get("connector"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| h.connector.clone());
+        match h.state {
+            ConnState::Connected if h.local => ("local".into(), false),
+            ConnState::Connected => (h.latency_ms.map(|l| format!("{l} ms")).unwrap_or_else(|| "connected".into()), false),
+            ConnState::Connecting => ("connecting…".into(), true),
+            ConnState::Reconnecting => ("reconnecting…".into(), true),
+            ConnState::Disconnected | ConnState::Failed => match connector {
+                Some(c) => (format!("{c} · signed out"), true),
+                None if h.state == ConnState::Failed => ("failed".into(), true),
+                None => ("offline".into(), true),
+            },
+        }
+    }
+
+    /// Workspace index a session is grouped under in the sidebar.
+    pub fn session_workspace(&self, s: &SessionInfo) -> Option<String> {
+        if let Some(w) = &s.workspace {
+            if self.workspaces.contains_key(w) {
+                return Some(w.clone());
+            }
+        }
+        let mut wss: Vec<&Workspace> = self.workspaces.values().collect();
+        wss.sort_by_key(|w| ws_order(&w.index));
+        for w in &wss {
+            for t in &w.tabs {
+                for p in t.layout.leaves() {
+                    if self.panes.get(&p).map(|i| i.session_id == Some(s.id) || i.session_name.as_deref() == Some(&s.name)).unwrap_or(false) {
+                        return Some(w.index.clone());
+                    }
+                }
+            }
+        }
+        // a workspace named like the session's repo (worktree dir `<repo>.worktrees/…` or `<repo>`)
+        let repo = s.cwd.as_deref().map(|c| {
+            let c = c.trim_end_matches('/');
+            let base = c.rsplit('/').nth(if c.contains(".worktrees/") { 1 } else { 0 }).unwrap_or(c);
+            base.trim_end_matches(".worktrees").to_string()
+        });
+        if let Some(r) = repo {
+            if let Some(w) = wss.iter().find(|w| w.name == r) {
+                return Some(w.index.clone());
+            }
+        }
+        None
+    }
+
+    /// Pane header labels: (path, right).
+    pub fn pane_header_labels(&self, info: &PaneInfo) -> (String, Option<String>) {
+        let editor = info.kind == PaneKind::Nvim || matches!(info.program.as_deref(), Some("nvim" | "vim" | "hx" | "helix"));
+        if editor {
+            // mmux.nvim told us the buffer: `nvim · fanout.rs`
+            if let Some(f) = info.nvim.as_ref().and_then(|n| n.file_name()) {
+                let prog = info.program.clone().unwrap_or_else(|| "nvim".into());
+                let dirty = if info.nvim.as_ref().is_some_and(|n| n.modified) { " ●" } else { "" };
+                return (format!("{prog} · {f}{dirty}"), None);
+            }
+            let t = if info.title.is_empty() { info.program.clone().unwrap_or_default() } else { info.title.clone() };
+            return (t, None);
+        }
+        let sess_branch = info.session_id.and_then(|id| self.sessions.iter().find(|s| s.id == id)).or_else(|| {
+            info.session_name.as_deref().and_then(|n| self.sessions.iter().find(|s| s.name == n))
+        }).and_then(|s| s.branch.clone());
+        let right = match (&info.branch, sess_branch) {
+            (Some(b), Some(sb)) if *b != sb && !info.title.is_empty() => Some(info.title.clone()),
+            (Some(b), _) => Some(b.clone()),
+            (None, _) => None,
+        };
+        (tilde(&info.cwd), right)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn diff_body_view(
+        &self,
+        host_id: HostId,
+        diff: &mmux_proto::methods::GitDiffResult,
+        branch: Option<&str>,
+        staged: bool,
+        stats: &BTreeMap<String, (u32, u32)>,
+        color: Color,
+        cursor: Option<&str>,
+        split: bool,
+    ) -> DiffView {
+        use mmux_proto::model::LineKind;
+        let host = self.host_name(host_id);
+        let mut files = Vec::new();
+        let (mut ta, mut td) = (0u32, 0u32);
+        for f in &diff.files {
+            let (mut a, mut d) = (0u32, 0u32);
+            let mut hunks = Vec::new();
+            for h in &f.hunks {
+                let lines = h
+                    .lines
+                    .iter()
+                    .map(|l| {
+                        let (kind, no) = match l.kind {
+                            LineKind::Add => {
+                                a += 1;
+                                ("add", l.new_no)
+                            }
+                            LineKind::Del => {
+                                d += 1;
+                                ("del", None)
+                            }
+                            LineKind::Ctx => ("ctx", l.new_no),
+                        };
+                        DiffLineView { kind: kind.into(), no, old_no: l.old_no, text: l.text.trim_end_matches('\n').to_string() }
+                    })
+                    .collect();
+                hunks.push(DiffHunkView {
+                    id: format!("insp.diff.hunk:{}", h.id.0),
+                    hunk: h.id.0.clone(),
+                    header: h.header.clone(),
+                    stage_id: format!("insp.diff.stage:{}", h.id.0),
+                    lines,
+                    old_start: h.old_start,
+                    new_start: h.new_start,
+                    selected: cursor.and_then(|c| c.strip_prefix("hunk:")) == Some(h.id.0.as_str()),
+                    discard_id: format!("insp.diff.discard:{}", h.id.0),
+                    unstage_id: format!("insp.diff.unstage:{}", h.id.0),
+                    rows: if split { crate::diffrows::split_rows(&h.lines) } else { vec![] },
+                });
+            }
+            if let Some((sa, sd)) = stats.get(&f.path) {
+                (a, d) = (*sa, *sd);
+            }
+            ta += a;
+            td += d;
+            files.push(DiffFileView {
+                id: format!("insp.diff.file:{}", f.path),
+                path: f.path.clone(),
+                status: serde_json::to_value(f.status).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+                added: a,
+                deleted: d,
+                binary: f.binary,
+                hunks,
+                old_path: f.old_path.clone(),
+                selected: cursor.and_then(|c| c.strip_prefix("file:")) == Some(f.path.as_str()),
+                stage_id: format!("insp.diff.file_stage:{}", f.path),
+                discard_id: format!("insp.diff.file_discard:{}", f.path),
+            });
+        }
+        let n = files.len();
+        DiffView {
+            header: match branch {
+                Some(b) => format!("{host} · {b}"),
+                None => host.clone(),
+            },
+            machine: MachineDot { name: host, color, off: self.host_off(host_id) },
+            files_count: n,
+            added: ta,
+            deleted: td,
+            // m2: a pane outside any worktree (or a clean one) reads as a quiet "No changes"
+            summary: if n == 0 { "No changes".into() } else { format!("{n} file{} · +{ta} −{td}", if n == 1 { "" } else { "s" }) },
+            // R2 m2/N11: nothing to stage → no live "Stage all"
+            stage_all_id: if n == 0 { String::new() } else { "insp.diff.stage_all".into() },
+            staged,
+            files,
+            layout: if split { "split".into() } else { "unified".into() },
+            cursor: cursor.map(str::to_string),
+            unstage_all_id: if n == 0 { String::new() } else { "insp.diff.unstage_all".into() },
+        }
+    }
+
+    fn inspector_content(&self, t: &InspectorTab, color: Color) -> InspectorContentView {
+        let host = self.host_name(t.resource.host_id);
+        let header = format!("{host} · {}", t.resource.uri);
+        match self.contents.get(&resource_key(t.resource.host_id, &t.resource.kind, &t.resource.uri)) {
+            None | Some(ResourceBody::Loading) => InspectorContentView::Loading { header },
+            Some(ResourceBody::Diff { diff, branch, staged, stats }) => {
+                let split = self.workspace().map(|w| w.inspector.diff_layout == "split").unwrap_or(false);
+                InspectorContentView::Diff(self.diff_body_view(t.resource.host_id, diff, branch.as_deref(), *staged, stats, color, t.cursor.as_deref(), split))
+            }
+            Some(ResourceBody::Text { mime, text }) => InspectorContentView::Text { header, mime: mime.clone(), text: text.clone() },
+            Some(ResourceBody::Page { url }) => InspectorContentView::Page { header, url: url.clone() },
+            Some(ResourceBody::Plugin { view }) => {
+                let model = crate::pluginview::split_kind(&t.resource.kind).map(|(p, v)| crate::pluginview::normalize(&p, &v, view, None));
+                InspectorContentView::Plugin { header, view: view.clone(), model }
+            }
+            Some(ResourceBody::Error { message }) => InspectorContentView::Error { header, message: message.clone() },
+        }
+    }
+    /// A6 (§7 reconnect, §11/§12): the pane's liveness and its overlay line. Order: dead,
+    /// exited, then the host's connection (reconnecting keeps the stale screen visible).
+    pub fn pane_state_view(&self, host: HostId, info: &PaneInfo) -> PaneStateView {
+        let hn = self.host_name(host);
+        let st = |conn: &str, text: String, color: &str, alpha: f64| PaneStateView {
+            conn: conn.into(),
+            overlay: Some(text),
+            overlay_color: Some(color.into()),
+            content_alpha: alpha,
+            actions: vec![],
+        };
+        // exited / dead: the next step, as live keys (⏎ restarts, the close binding closes)
+        let actions = || {
+            let close = self.active.keymap.display_binding(&Command::Pane(PaneCmd::Close)).unwrap_or_else(|| "pane close".into());
+            vec![PaneAction { id: "pane.restart".into(), key: "⏎".into(), title: "restart".into() }, PaneAction { id: "pane.close".into(), key: close, title: "close".into() }]
+        };
+        if let Some(r) = &info.dead {
+            let r = r.trim();
+            let mut v = st("dead", if r.is_empty() { format!("pane lost on {hn}") } else { format!("pane lost · {r}") }, "err", 0.4);
+            v.actions = actions();
+            return v;
+        }
+        if info.exited {
+            // the screen of a finished process is dimmed like a dead one (V5)
+            let mut v = match (info.exit_code, info.exit_signal) {
+                (_, Some(sig)) => st("exited", format!("killed · signal {sig}"), "err", 0.6),
+                (Some(c), _) if c != 0 => st("exited", format!("exited · status {c}"), "err", 0.6),
+                _ => st("exited", "exited".into(), "muted", 0.6),
+            };
+            v.actions = actions();
+            return v;
+        }
+        match self.hosts.get(&host).map(|h| h.state) {
+            Some(ConnState::Reconnecting) | Some(ConnState::Connecting) => st("reconnecting", format!("reconnecting to {hn}…"), "warn", 0.55),
+            Some(ConnState::Disconnected) | Some(ConnState::Failed) => st("stale", format!("{hn} offline · last output"), "muted", 0.45),
+            _ => PaneStateView::default(),
+        }
+    }
+
+    /// V7: the host isn't connected (dims its machine color on every surface).
+    /// Host shown dimmed: not connected and not on its way (R2 N2: `connecting` keeps the
+    /// full color everywhere, matching the sidebar's `connecting…` row and the sheet).
+    pub fn host_off(&self, h: HostId) -> bool {
+        self.hosts.get(&h).is_some_and(|x| !matches!(x.state, ConnState::Connected | ConnState::Connecting))
+    }
+
+    /// M11: what an empty workspace says: its sessions (click one to open it) and the
+    /// keys that put a pane here.
+    pub fn empty_workspace_view(&self, ws: &str) -> EmptyView {
+        let name = self.workspaces.get(ws).map(|w| w.name.clone()).unwrap_or_else(|| ws.to_string());
+        let mut sessions: Vec<&SessionInfo> = self.sessions.iter().filter(|s| self.session_workspace(s).as_deref() == Some(ws)).collect();
+        sessions.dedup_by(|a, b| a.name == b.name);
+        let detail = match sessions.len() {
+            0 => "Split or open a tab to start a shell here.".to_string(),
+            1 => format!("Session {} is listed in the sidebar · click it to open it here.", sessions[0].name),
+            n => format!("{n} sessions are listed in the sidebar · click one to open it here."),
+        };
+        let km = &self.active.keymap;
+        let mut hints = vec![];
+        for (c, t) in [(Command::Split { dir: SplitDir::Right, host: None, cmd: None }, "split"), (Command::Tab(TabCmd::New), "new tab"), (Command::Palette, "commands")] {
+            if let Some(k) = km.display_binding(&c) {
+                hints.push(KeyHint { key: k, title: t.into() });
+            }
+        }
+        EmptyView { title: format!("No panes in {name}"), detail, hints }
+    }
+
+    pub fn host_color(&self, h: HostId) -> Color {
+        self.host_colors().get(&h).copied().unwrap_or(self.active.theme.foreground)
+    }
+
+    // ---------------------------------------------------------------- geometry
+
+    /// Pane area of a window in points and its cell geometry.
+    pub fn chrome(&self, wi: usize) -> (CellGeom, RectF, Option<RectF>, Option<RectF>, RectF, RectF) {
+        let w = &self.windows[wi];
+        let vp = w.viewport;
+        let mut x0 = 0.0;
+        let mut x1 = vp.w;
+        let right = self.active.config.ui.sidebar_position == config::SidebarPosition::Right;
+        // M12: a narrow window (< NARROW_W) shrinks the sidebar and the inspector so the
+        // panes keep a usable share; at the mock size nothing changes
+        let narrow = vp.w < NARROW_W;
+        let sw = if narrow { (vp.w * 0.24).clamp(150.0, metrics::SIDEBAR_W) } else { metrics::SIDEBAR_W };
+        let mut sidebar = None;
+        if self.sidebar_visible {
+            if right {
+                sidebar = Some(RectF { x: vp.w - sw, y: 0.0, w: sw, h: vp.h });
+                x1 -= sw;
+            } else {
+                sidebar = Some(RectF { x: 0.0, y: 0.0, w: sw, h: vp.h });
+                x0 += sw;
+            }
+        }
+        let mut inspector = None;
+        if self.inspector_visible {
+            let share = if narrow { 0.42 } else { 0.5 };
+            let iw = metrics::INSPECTOR_W.min(((x1 - x0) * share).max(0.0));
+            if right {
+                inspector = Some(RectF { x: x0, y: 0.0, w: iw, h: vp.h - metrics::STATUS_H });
+                x0 += iw;
+            } else {
+                inspector = Some(RectF { x: x1 - iw, y: 0.0, w: iw, h: vp.h - metrics::STATUS_H });
+                x1 -= iw;
+            }
+        }
+        // mock: the sidebar runs full height; the status bar spans the content side only
+        let (sx0, sx1) = match sidebar {
+            Some(sb) if right => (0.0, sb.x),
+            Some(sb) => (sb.x + sb.w, vp.w),
+            None => (0.0, vp.w),
+        };
+        let status = RectF { x: sx0, y: (vp.h - metrics::STATUS_H).max(0.0), w: (sx1 - sx0).max(0.0), h: metrics::STATUS_H };
+        // a tab strip only when the workspace has more than one tab (mock: none)
+        let ntabs = self.workspaces.get(&w.workspace).map(|ws| ws.tabs.len()).unwrap_or(0);
+        let tabs_h = if ntabs > 1 { metrics::TABS_H } else { 0.0 };
+        let tabs = RectF { x: x0, y: 0.0, w: (x1 - x0).max(0.0), h: tabs_h };
+        let gap = self.active.config.ui.gaps;
+        let area = RectF {
+            x: x0 + gap,
+            y: tabs_h + gap,
+            w: (x1 - x0 - 2.0 * gap).max(0.0),
+            h: (vp.h - metrics::STATUS_H - tabs_h - 2.0 * gap).max(0.0),
+        };
+        let g = CellGeom { origin_x: area.x, origin_y: area.y, width: area.w, height: area.h, cell_w: vp.cell_w, cell_h: vp.cell_h };
+        (g, area, sidebar, inspector, status, tabs)
+    }
+
+    /// Pane geometry in points: (rect, header, term, cols, rows). The header is
+    /// `PANE_HEADER_H` high; the terminal grid sits inside `PANE_PAD_X` side and
+    /// `PANE_PAD_TOP` top padding, and cols/rows are what fits there (= the PTY size).
+    pub fn pane_geom(g: &CellGeom, r: Rect) -> (RectF, RectF, RectF, u16, u16) {
+        let rect = g.to_points(r);
+        let hh = metrics::PANE_HEADER_H.min(rect.h);
+        let header = RectF { x: rect.x, y: rect.y, w: rect.w, h: hh };
+        let term = RectF {
+            x: rect.x + metrics::PANE_PAD_X,
+            y: rect.y + hh + metrics::PANE_PAD_TOP,
+            w: (rect.w - 2.0 * metrics::PANE_PAD_X).max(0.0),
+            h: (rect.h - hh - metrics::PANE_PAD_TOP).max(0.0),
+        };
+        let (cw, ch) = (g.cell_w.max(1e-6), g.cell_h.max(1e-6));
+        let cols = (term.w / cw + 1e-6).floor().max(0.0) as u16;
+        let rows = (term.h / ch + 1e-6).floor().max(0.0) as u16;
+        (rect, header, term, cols, rows)
+    }
+
+    /// V12: `pane_geom` with Ghostty's `window-padding-x/y` (when set) in place of the
+    /// default terminal inset, so cols/rows sent to the PTY match what Swift draws.
+    pub fn pane_geom_t(&self, g: &CellGeom, r: Rect) -> (RectF, RectF, RectF, u16, u16) {
+        let (px, py) = self.term_padding();
+        if px.is_none() && py.is_none() {
+            return Self::pane_geom(g, r);
+        }
+        let px = px.unwrap_or(metrics::PANE_PAD_X);
+        let py = py.unwrap_or(metrics::PANE_PAD_TOP);
+        let rect = g.to_points(r);
+        let hh = metrics::PANE_HEADER_H.min(rect.h);
+        let header = RectF { x: rect.x, y: rect.y, w: rect.w, h: hh };
+        let term = RectF { x: rect.x + px, y: rect.y + hh + py, w: (rect.w - 2.0 * px).max(0.0), h: (rect.h - hh - 2.0 * py).max(0.0) };
+        let (cw, ch) = (g.cell_w.max(1e-6), g.cell_h.max(1e-6));
+        let cols = (term.w / cw + 1e-6).floor().max(0.0) as u16;
+        let rows = (term.h / ch + 1e-6).floor().max(0.0) as u16;
+        (rect, header, term, cols, rows)
+    }
+
+    /// Ghostty `window-padding-x/y` (points), if configured.
+    pub fn term_padding(&self) -> (Option<f64>, Option<f64>) {
+        let Some((p, t)) = self.ghostty.as_ref() else { return (None, None) };
+        let ts = crate::ghostty::settings(Some((p.as_str(), t.as_str())), &self.active.config.font);
+        (ts.window_padding_x, ts.window_padding_y)
+    }
+
+    /// M1: splitting the focused pane keeps every pane at least MIN_COLS × MIN_ROWS — in
+    /// cells of the layout *and* in real terminal cols/rows of the two halves (both directions).
+    pub fn split_fits(&self, dir: SplitDir) -> bool {
+        let Some(t) = self.tab() else { return true };
+        let wi = self.focused_window.min(self.windows.len() - 1);
+        let cg = self.chrome(wi).0;
+        let g = cg.grid();
+        let mut l = t.layout.clone();
+        let probe = PaneRef::new(t.focused.host_id, PaneId::new());
+        if !l.split_pane(t.focused, probe, dir) {
+            return true;
+        }
+        let (mc, mr) = l.min_size();
+        if mc > g.w || mr > g.h {
+            return false;
+        }
+        l.rects_focus(g, Some(probe)).into_iter().filter(|(p, _)| *p == probe || *p == t.focused).all(|(_, r)| {
+            let (_, _, _, cols, rows) = self.pane_geom_t(&cg, r);
+            cols as i32 >= layout::MIN_COLS && rows as i32 >= layout::MIN_ROWS
+        })
+    }
+
+    /// A pane spawn for the current workspace (split or new tab) hasn't landed yet.
+    pub fn spawn_in_flight(&self) -> bool {
+        let ws = self.ws_index();
+        self.pending_spawns.values().any(|p| match p {
+            Placement::Split { workspace, .. } | Placement::NewTab { workspace } => *workspace == ws,
+            Placement::Replace { .. } => false,
+        })
+    }
+
+    /// Run deferred splits until one is in flight again.
+    fn run_deferred(&mut self, fx: &mut Vec<Effect>) {
+        while !self.spawn_in_flight() {
+            let Some(c) = self.deferred.pop_front() else { break };
+            fx.extend(self.run_inner(c));
+        }
+    }
+
+    pub fn grid(&self) -> Rect {
+        self.chrome(self.focused_window.min(self.windows.len() - 1)).0.grid()
+    }
+
+    /// (pane, cell rect) of the visible panes of a window's active tab (zoom aware).
+    pub fn tab_rects(&self, wi: usize) -> Vec<(PaneRef, Rect)> {
+        let g = self.chrome(wi).0.grid();
+        let w = &self.windows[wi];
+        let Some(ws) = self.workspaces.get(&w.workspace) else { return vec![] };
+        let Some(t) = ws.tabs.get(ws.active_tab) else { return vec![] };
+        if let Some(z) = t.zoomed {
+            return vec![(z, g)];
+        }
+        t.layout.rects_focus(g, Some(t.focused))
+    }
+
+    // ---------------------------------------------------------------- focus
+
+    fn set_focus_pane(&mut self, p: PaneRef, fx: &mut Vec<Effect>) {
+        // find the pane in any workspace/tab; switch to it
+        let mut loc = None;
+        for (wi, ws) in &self.workspaces {
+            for (ti, t) in ws.tabs.iter().enumerate() {
+                if t.layout.contains(p) {
+                    loc = Some((wi.clone(), ti));
+                }
+            }
+        }
+        let Some((wi, ti)) = loc else { return };
+        if self.window().workspace != wi {
+            self.switch_ws(&wi);
+        }
+        let now = self.now_ms;
+        let changed = {
+            let ws = self.workspace_mut().expect("ws");
+            ws.active_tab = ti;
+            ws.last_focused = now;
+            let t = &mut ws.tabs[ti];
+            let changed = t.focused != p;
+            if changed {
+                let old = t.focused;
+                t.mru.retain(|x| *x != old && *x != p);
+                t.mru.insert(0, old);
+                t.mru.truncate(16);
+                t.focused = p;
+                if t.zoomed.is_some() {
+                    t.zoomed = Some(p);
+                }
+            }
+            changed
+        };
+        self.focus = FocusArea::Pane;
+        if changed {
+            fx.push(Effect::PaneFocused { pane: p });
+            self.inspector_follow(fx);
+            self.run_hook("on-focus-changed", fx);
+        }
+    }
+
+    fn switch_ws(&mut self, idx: &str) {
+        self.ensure_ws(idx);
+        let cur = self.window().workspace.clone();
+        if cur == idx {
+            return;
+        }
+        let now = self.now_ms;
+        let w = self.window_mut();
+        w.previous_workspace = Some(cur.clone());
+        w.workspace = idx.to_string();
+        if let Some(ws) = self.workspaces.get_mut(idx) {
+            ws.last_focused = now;
+        }
+        self.drop_if_phantom(&cur);
+    }
+
+    /// m4: leaving a workspace that was only visited (no tabs, no inspector tabs, no
+    /// sessions, no name or config of its own, not on another window) removes it, so
+    /// `⌃⌥9` doesn't leave an empty "9" in the sidebar.
+    fn drop_if_phantom(&mut self, idx: &str) {
+        let Some(w) = self.workspaces.get(idx) else { return };
+        let phantom = w.tabs.is_empty()
+            && w.inspector.tabs.is_empty()
+            && w.name == w.index
+            && !self.active.config.workspaces.contains_key(idx)
+            && !self.windows.iter().any(|x| x.workspace == idx)
+            && !self.sessions.iter().any(|x| x.workspace.as_deref() == Some(idx));
+        if phantom {
+            self.workspaces.remove(idx);
+        }
+    }
+
+
+    /// Insert a pane per `pl` (new split or new tab) and focus it.
+    fn place_pane(&mut self, pl: Placement, pane: PaneRef, fx: &mut Vec<Effect>) {
+        self.panes.entry(pane).or_insert_with(|| PaneInfo { pane: Some(pane), ..Default::default() });
+        match pl {
+            Placement::Split { workspace, tab, target, dir } => {
+                let ok = self
+                    .workspaces
+                    .get_mut(&workspace)
+                    .and_then(|w| w.tabs.iter_mut().find(|t| t.id == tab))
+                    .map(|t| {
+                        let ok = t.layout.split_pane(target, pane, dir);
+                        t.zoomed = None;
+                        ok
+                    })
+                    .unwrap_or(false);
+                if !ok {
+                    let id = self.alloc();
+                    self.ensure_ws(&workspace);
+                    let w = self.workspaces.get_mut(&workspace).expect("ws");
+                    w.tabs.push(Tab { id: TabId(id), name: format!("{}", w.tabs.len() + 1), layout: LayoutNode::leaf(pane), focused: pane, zoomed: None, mru: vec![] });
+                }
+            }
+            Placement::NewTab { workspace } => {
+                let id = self.alloc();
+                self.ensure_ws(&workspace);
+                let w = self.workspaces.get_mut(&workspace).expect("ws");
+                w.tabs.push(Tab { id: TabId(id), name: format!("{}", w.tabs.len() + 1), layout: LayoutNode::leaf(pane), focused: pane, zoomed: None, mru: vec![] });
+                w.active_tab = w.tabs.len() - 1;
+            }
+            Placement::Replace { target } => {
+                let mut placed = false;
+                for w in self.workspaces.values_mut() {
+                    for t in w.tabs.iter_mut() {
+                        if t.layout.replace(target, pane) {
+                            placed = true;
+                            if t.focused == target {
+                                t.focused = pane;
+                            }
+                            if t.zoomed == Some(target) {
+                                t.zoomed = Some(pane);
+                            }
+                            t.mru.retain(|x| *x != target);
+                        }
+                    }
+                }
+                if placed {
+                    // carry the old pane's place in the sidebar (session) over
+                    let old = self.panes.remove(&target);
+                    if let (Some(o), Some(n)) = (old, self.panes.get_mut(&pane)) {
+                        n.session_name = n.session_name.take().or(o.session_name);
+                    }
+                    self.sizes.remove(&target);
+                    fx.push(Effect::ClosePane { pane: target });
+                } else {
+                    let ws = self.ws_index();
+                    return self.place_pane(Placement::NewTab { workspace: ws }, pane, fx);
+                }
+            }
+        }
+        self.set_focus_pane(pane, fx);
+    }
+
+    /// The active inspector tab when it is a loaded diff: (resource, cursor, diff, staged).
+    pub fn active_diff(&self) -> Option<(Resource, Option<String>, mmux_proto::methods::GitDiffResult, bool)> {
+        let ws = self.workspace()?;
+        let t = ws.inspector.tabs.get(ws.inspector.active)?;
+        if t.resource.kind != "diff" {
+            return None;
+        }
+        match self.contents.get(&resource_key(t.resource.host_id, &t.resource.kind, &t.resource.uri))? {
+            ResourceBody::Diff { diff, staged, .. } => Some((t.resource.clone(), t.cursor.clone(), diff.clone(), *staged)),
+            _ => None,
+        }
+    }
+
+    /// Diff cursor items in display order: `file:<path>`, then its `hunk:<id>`s.
+    fn diff_items(diff: &mmux_proto::methods::GitDiffResult) -> Vec<String> {
+        let mut v = vec![];
+        for f in &diff.files {
+            v.push(format!("file:{}", f.path));
+            for h in &f.hunks {
+                v.push(format!("hunk:{}", h.id.0));
+            }
+        }
+        v
+    }
+
+    fn diff_select(&mut self, t: &str) {
+        let Some((_, cur, diff, _)) = self.active_diff() else { return };
+        let items = Self::diff_items(&diff);
+        let next = match t {
+            "next" | "prev" => {
+                if items.is_empty() {
+                    return;
+                }
+                let i = cur.and_then(|c| items.iter().position(|x| *x == c));
+                let n = items.len();
+                Some(match (i, t) {
+                    (None, "next") => items[0].clone(),
+                    (None, _) => items[n - 1].clone(),
+                    (Some(i), "next") => items[(i + 1).min(n - 1)].clone(),
+                    (Some(i), _) => items[i.saturating_sub(1)].clone(),
+                })
+            }
+            t => Some(t.to_string()),
+        };
+        if let Some(ws) = self.workspace_mut() {
+            let a = ws.inspector.active;
+            if let Some(tab) = ws.inspector.tabs.get_mut(a) {
+                tab.cursor = next;
+            }
+        }
+    }
+
+    /// Resolve the diff cursor to (file path, hunk) — default: the first hunk.
+    fn diff_target(diff: &mmux_proto::methods::GitDiffResult, cur: Option<&str>) -> Option<(String, Option<mmux_proto::model::Hunk>)> {
+        match cur {
+            Some(c) if c.starts_with("file:") => {
+                let p = &c[5..];
+                diff.files.iter().find(|f| f.path == p).map(|f| (f.path.clone(), None))
+            }
+            Some(c) if c.starts_with("hunk:") => {
+                let h = &c[5..];
+                diff.files.iter().find_map(|f| f.hunks.iter().find(|x| x.id.0 == h).map(|x| (f.path.clone(), Some(x.clone()))))
+            }
+            _ => diff.files.first().map(|f| (f.path.clone(), f.hunks.first().cloned())),
+        }
+    }
+
+    fn inspector_diff_context(&self) -> bool {
+        self.inspector_visible && matches!(self.focus, FocusArea::Inspector(_) | FocusArea::GitPanel)
+    }
+
+    /// G8: hunk/file actions on the Changes tab → `Effect::GitApply`. False = not a
+    /// diff context (the caller falls back to the plain git event).
+    fn git_from_inspector(&mut self, g: &GitCmd, fx: &mut Vec<Effect>) -> bool {
+        let all = matches!(g, GitCmd::StageAll | GitCmd::UnstageAll);
+        if matches!(g, GitCmd::Commit { .. }) || !(all || self.inspector_diff_context()) {
+            return false;
+        }
+        let Some((res, cur, diff, _)) = self.active_diff() else { return false };
+        let (op, unit) = match g {
+            GitCmd::Stage(u) => ("stage", Some(*u)),
+            GitCmd::Unstage(u) => ("unstage", Some(*u)),
+            GitCmd::Discard(u) => ("discard", Some(*u)),
+            GitCmd::StageAll => ("stage", None),
+            GitCmd::UnstageAll => ("unstage", None),
+            GitCmd::Commit { .. } => return false,
+        };
+        let (paths, hunks) = match unit {
+            None => (diff.files.iter().map(|f| f.path.clone()).collect(), vec![]),
+            Some(u) => match Self::diff_target(&diff, cur.as_deref()) {
+                None => {
+                    self.toast("nothing to act on in this diff", "info");
+                    return true;
+                }
+                Some((path, Some(h))) if u == GitUnit::Hunk => {
+                    let _ = path;
+                    (vec![], vec![h.id.0])
+                }
+                Some((path, _)) => (vec![path], vec![]),
+            },
+        };
+        fx.push(Effect::GitApply { host_id: res.host_id, worktree: res.uri, op: op.into(), paths, hunks });
+        true
+    }
+
+    /// N3: `nvim open [hunk|file]` with the Changes tab focused → nvim.open on its host.
+    fn nvim_from_inspector(&mut self, u: Option<GitUnit>, fx: &mut Vec<Effect>) -> bool {
+        if !self.inspector_diff_context() {
+            return false;
+        }
+        let Some((res, cur, diff, _)) = self.active_diff() else { return false };
+        let Some((path, hunk)) = Self::diff_target(&diff, cur.as_deref()) else { return false };
+        let line = match (u, hunk) {
+            (Some(GitUnit::File), _) | (_, None) => None,
+            (_, Some(h)) => Some(crate::diffrows::hunk_open_line(&h)),
+        };
+        fx.push(Effect::NvimOpenPath { host_id: res.host_id, worktree: res.uri, path, line });
+        true
+    }
+
+    /// Context passed to plugins (`command.context`, `view.render`).
+    pub fn plugin_context(&self) -> serde_json::Value {
+        let p = self.focused_pane();
+        let i = self.focused_info();
+        serde_json::json!({
+            "host": p.map(|p| self.host_name(p.host_id)),
+            "pane": p.map(|p| p.pane_id.to_string()),
+            "worktree": i.and_then(|i| i.worktree.clone()),
+            "cwd": i.map(|i| i.cwd.clone()),
+        })
+    }
+
+    /// The active tab's plugin view model, if it is a loaded plugin view.
+    pub fn active_plugin_view(&self) -> Option<(Resource, crate::pluginview::PluginViewModel)> {
+        let ws = self.workspace()?;
+        let t = ws.inspector.tabs.get(ws.inspector.active)?;
+        let (plugin, view_id) = crate::pluginview::split_kind(&t.resource.kind)?;
+        match self.contents.get(&resource_key(t.resource.host_id, &t.resource.kind, &t.resource.uri))? {
+            ResourceBody::Plugin { view } => Some((t.resource.clone(), crate::pluginview::normalize(&plugin, &view_id, view, None))),
+            _ => None,
+        }
+    }
+
+    fn plugin_action(&mut self, n: usize, values: Option<&serde_json::Value>, fx: &mut Vec<Effect>) {
+        let Some((res, m)) = self.active_plugin_view() else {
+            self.toast("no plugin view is active", "warn");
+            return;
+        };
+        let Some(a) = m.actions.get(n) else {
+            self.toast(format!("plugin view has no action {n}"), "warn");
+            return;
+        };
+        let mut context = self.plugin_context();
+        context["view"] = serde_json::json!(m.view);
+        context["resource"] = serde_json::json!(res.uri);
+        fx.push(Effect::PluginCall {
+            host_id: Some(res.host_id),
+            plugin: m.plugin.clone(),
+            command: a.command.clone(),
+            args: crate::pluginview::action_args(a, values),
+            context,
+        });
+    }
+
+    /// Y4: tabs whose panes all live in one daemon session on one host:
+    /// (host, session, tab id, tab name, layout, focused).
+    pub fn session_tabs(&self) -> Vec<(HostId, SessionId, TabId, String, LayoutNode, PaneRef)> {
+        let mut out = vec![];
+        for ws in self.workspaces.values() {
+            for t in &ws.tabs {
+                let leaves = t.layout.leaves();
+                let Some(first) = leaves.first() else { continue };
+                let sid = self.panes.get(first).and_then(|i| i.session_id);
+                let Some(sid) = sid else { continue };
+                if leaves.iter().all(|p| p.host_id == first.host_id && self.panes.get(p).and_then(|i| i.session_id) == Some(sid)) {
+                    out.push((first.host_id, sid, t.id, t.name.clone(), t.layout.clone(), t.focused));
+                }
+            }
+        }
+        out
+    }
+
+    fn session_layout_loaded(&mut self, host: HostId, session: SessionId, l: &crate::layoutsync::SessionLayout, fx: &mut Vec<Effect>) {
+        let Some(node) = l.root.to_node(host, None) else { return };
+        let focus = l.focused.map(|p| PaneRef::new(host, p)).filter(|p| node.contains(*p)).unwrap_or_else(|| node.first_leaf());
+        for p in node.leaves() {
+            let e = self.panes.entry(p).or_insert_with(|| PaneInfo { pane: Some(p), ..Default::default() });
+            e.session_id = Some(session);
+        }
+        // an existing tab showing this session (synced before, or same panes)
+        let existing = self.session_tabs().into_iter().find(|(h, s, ..)| *h == host && *s == session).map(|x| x.2).or_else(|| {
+            self.synced_tabs.iter().find(|(_, v)| **v == (host, session)).map(|(k, _)| TabId(*k))
+        });
+        let mut found = false;
+        if let Some(tid) = existing {
+            for w in self.workspaces.values_mut() {
+                if let Some(t) = w.tabs.iter_mut().find(|t| t.id == tid) {
+                    t.layout = node.clone();
+                    if !l.name.is_empty() {
+                        t.name = l.name.clone();
+                    }
+                    if !t.layout.contains(t.focused) {
+                        t.focused = focus;
+                    }
+                    t.zoomed = None;
+                    found = true;
+                }
+            }
+        }
+        if !found {
+            let id = self.alloc();
+            let ws = self.ws_index();
+            self.ensure_ws(&ws);
+            let w = self.workspaces.get_mut(&ws).expect("ws");
+            let name = if l.name.is_empty() { format!("{}", w.tabs.len() + 1) } else { l.name.clone() };
+            w.tabs.push(Tab { id: TabId(id), name, layout: node, focused: focus, zoomed: None, mru: vec![] });
+            w.active_tab = w.tabs.len() - 1;
+            self.synced_tabs.insert(id, (host, session));
+            self.set_focus_pane(focus, fx);
+        }
+    }
+
+    // ---------------------------------------------------------------- inspector
+
+    fn inspector_follow(&mut self, fx: &mut Vec<Effect>) {
+        let Some(p) = self.focused_pane() else { return };
+        let Some(wt) = self.panes.get(&p).and_then(|i| i.worktree.clone()) else { return };
+        let Some(ws) = self.workspace_mut() else { return };
+        let res = Resource { host_id: p.host_id, kind: "diff".into(), uri: wt };
+        match ws.inspector.tabs.iter_mut().find(|t| t.follow && !t.pinned) {
+            Some(t) => {
+                if t.resource != res {
+                    let old = std::mem::replace(&mut t.resource, res.clone());
+                    fx.push(Effect::CloseResource { host_id: old.host_id, kind: old.kind, uri: old.uri });
+                    fx.push(Effect::OpenResource { host_id: res.host_id, kind: res.kind, uri: res.uri });
+                }
+            }
+            None => {
+                if ws.inspector.tabs.iter().any(|t| t.follow) {
+                    return; // a pinned Changes tab exists; don't add another
+                }
+                ws.inspector.tabs.insert(0, InspectorTab { resource: res.clone(), title: "Changes".into(), pinned: false, follow: true, cursor: None });
+                if !ws.inspector.tabs.is_empty() && ws.inspector.tabs.len() > 1 {
+                    ws.inspector.active += 1;
+                }
+                fx.push(Effect::OpenResource { host_id: res.host_id, kind: res.kind, uri: res.uri });
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- hooks
+
+    fn run_hook(&mut self, name: &str, fx: &mut Vec<Effect>) {
+        if self.in_hook {
+            return;
+        }
+        let Some(cmds) = self.active.config.hooks.get(name).cloned() else { return };
+        self.in_hook = true;
+        for c in cmds {
+            match command::parse_chain(&c.value) {
+                Ok(v) => {
+                    for cmd in v {
+                        fx.extend(self.run(cmd));
+                    }
+                }
+                Err(e) => self.toast(format!("hook {name}: {}", e.message), "error"),
+            }
+        }
+        self.in_hook = false;
+    }
+
+    fn toast(&mut self, text: impl Into<String>, level: &str) {
+        self.push_toast(text.into(), level, None);
+    }
+
+    /// Add a toast (M14): an identical one already up is replaced (moved to the end,
+    /// new id → fresh expiry) instead of stacking; at most 5 stay up.
+    pub fn push_toast(&mut self, text: String, level: &str, key: Option<String>) -> u64 {
+        let id = self.alloc();
+        self.toasts.retain(|t| !(t.text == text && t.level == level));
+        if let Some(k) = &key {
+            self.toasts.retain(|t| t.key.as_ref() != Some(k));
+        }
+        self.toasts.push(Toast { id, text, level: level.into(), key });
+        if self.toasts.len() > 5 {
+            self.toasts.remove(0);
+        }
+        id
+    }
+
+    // ---------------------------------------------------------------- config
+
+    fn load_config(&mut self, file: &str, text: &str, fx: &mut Vec<Effect>) {
+        let (user, mut diags) = config::parse_config(file, text);
+        let defaults = config::default_config();
+        let Some(user) = user else {
+            self.reject(diags, fx);
+            return;
+        };
+        let (km, kd) = keymap::compile(&defaults, Some(&user));
+        diags.extend(kd);
+        let merged = config::merge_settings(&defaults, &user);
+        let theme = match self.resolve_theme(&merged) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                diags.push(Diagnostic::error(user.theme_loc.clone().unwrap_or(config::Loc { file: file.into(), line: 1, col: 1 }), e));
+                None
+            }
+        };
+        if diags.iter().any(|d| d.is_error()) {
+            self.reject(diags, fx);
+            return;
+        }
+        // apply
+        if !km.modes.contains_key(&self.engine.mode) {
+            self.engine.set_mode("main");
+        }
+        self.engine.cancel();
+        let first = self.active.generation == 0;
+        self.active = ActiveConfig { config: merged, keymap: km, theme: theme.expect("checked"), generation: self.active.generation + 1 };
+        if first {
+            self.sidebar_visible = self.active.config.ui.sidebar_visible;
+            self.inspector_visible = self.active.config.ui.inspector_visible;
+        }
+        self.config_diagnostics = diags;
+        // M14: a valid config clears the stale "config has errors" toast
+        self.toasts.retain(|t| t.key.as_deref() != Some("config"));
+    }
+
+    fn reject(&mut self, diags: Vec<Diagnostic>, fx: &mut Vec<Effect>) {
+        let errs: Vec<&Diagnostic> = diags.iter().filter(|d| d.is_error()).collect();
+        // m12: short and readable — file name (not the temp path), line, the message first
+        let msg = match errs.first() {
+            Some(d) => {
+                let file = d.loc.file.rsplit('/').next().unwrap_or(&d.loc.file);
+                let more = if errs.len() > 1 { format!(" (+{} more)", errs.len() - 1) } else { String::new() };
+                // R2 m12: TOML errors are multi-line (source excerpt + caret); the toast keeps
+                // the first line so file:line and "Kept the last good config" stay visible
+                let first = d.message.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("config error");
+                let first = first.trim_end_matches(['.', ':']);
+                format!("{first} — {file}:{}{more}. Kept the last good config.", d.loc.line)
+            }
+            None => "config rejected. Kept the last good config.".into(),
+        };
+        self.push_toast(msg.clone(), "error", Some("config".into()));
+        if self.active.config.ui.toast == ToastDelivery::System {
+            fx.push(Effect::Notify { text: msg });
+        }
+        self.config_diagnostics = diags;
+    }
+
+    fn resolve_theme(&self, c: &Config) -> Result<Theme, String> {
+        let src = self.theme_sources.clone();
+        theme::resolve_theme(&c.theme, self.appearance, &move |n: &str| src.get(n).cloned())
+    }
+
+    // ---------------------------------------------------------------- keys
+
+    /// FFI `core.key_event`: run the keymap engine; consumed commands execute here.
+    pub fn key_event(&mut self, ev: &KeyEvent, now_ms: u64) -> (KeyResult, Vec<Effect>) {
+        self.now_ms = self.now_ms.max(now_ms);
+        let mut fx = Vec::new();
+        if self.driving.is_some() {
+            self.driving = None;
+            fx.push(Effect::StopAgent);
+            if ev.to_chord(self.active.keymap.layout).is_some_and(|c| c == keys::Chord::plain(keys::Key::Esc)) {
+                return (KeyResult::Consumed { commands: vec![] }, fx);
+            }
+        }
+        let km = self.active.keymap.clone();
+        let r = {
+            let mut eng = self.engine.clone();
+            let r = {
+                let ctx = StateCtx { s: self, ext: None };
+                eng.key_event(&km, ev, &ctx, now_ms)
+            };
+            self.engine = eng;
+            r
+        };
+        if let KeyResult::Consumed { commands } = &r {
+            for c in commands.clone() {
+                // R2 N12: closing a tab that holds more than one pane asks, like the palette path
+                if c == Command::Tab(TabCmd::Close) && self.tab().is_some_and(|t| t.layout.leaves().len() > 1) {
+                    self.open_confirm(&["tab close".to_string()]);
+                    break;
+                }
+                fx.extend(self.run_inner(c));
+            }
+        }
+        // V6: an exited / dead pane takes no input — ⏎ restarts it, other keys are ignored
+        let r = match r {
+            KeyResult::Passthrough if self.focus == FocusArea::Pane && self.focused_info().is_some_and(|i| i.exited || i.dead.is_some()) => {
+                if ev.to_chord(km.layout).is_some_and(|c| c == keys::Chord::plain(keys::Key::Enter)) {
+                    let c = Command::Pane(PaneCmd::Respawn);
+                    fx.extend(self.run_inner(c.clone()));
+                    KeyResult::Consumed { commands: vec![c] }
+                } else {
+                    KeyResult::Consumed { commands: vec![] }
+                }
+            }
+            r => r,
+        };
+        if let Some(at) = self.engine.next_deadline(&km) {
+            fx.push(Effect::ScheduleTick { at_ms: at });
+        }
+        self.finish(&mut fx);
+        (r, fx)
+    }
+
+    // ---------------------------------------------------------------- commands
+
+    /// Run one command (records history for `repeat` and palette ranking).
+    pub fn run(&mut self, c: Command) -> Vec<Effect> {
+        let c2 = self.engine.expand_repeat(vec![c]);
+        let mut fx = Vec::new();
+        for c in c2 {
+            fx.extend(self.run_inner(c));
+        }
+        fx
+    }
+
+    fn host_for(&self, name: &Option<String>) -> Result<HostId, String> {
+        if let Some(n) = name {
+            return self.host_by_name(n).ok_or_else(|| format!("unknown host `{n}`"));
+        }
+        if let Some(p) = self.focused_pane() {
+            return Ok(p.host_id);
+        }
+        self.hosts
+            .values()
+            .find(|h| h.local)
+            .or_else(|| self.hosts.values().find(|h| h.state == ConnState::Connected))
+            .map(|h| h.id)
+            .ok_or_else(|| "no host connected".to_string())
+    }
+
+    fn spawn(&mut self, host: HostId, kind: PaneKind, cmd: Option<String>, placement: Placement) -> Effect {
+        let req = self.alloc();
+        let cwd = self.focused_info().filter(|_| self.focused_pane().is_some_and(|p| p.host_id == host)).map(|i| i.cwd.clone()).filter(|c| !c.is_empty());
+        let cg = self.chrome(self.focused_window.min(self.windows.len() - 1)).0;
+        let (_, _, _, cols, rows) = self.pane_geom_t(&cg, cg.grid());
+        let argv = cmd.map(|c| vec!["/bin/sh".into(), "-c".into(), c]).unwrap_or_default();
+        self.pending_spawns.insert(req, placement);
+        Effect::SpawnPane { request: req, host_id: host, kind, cwd, argv, cols: cols.max(1), rows: rows.max(1) }
+    }
+
+    fn resolve_pane_ref(&self, r: &str) -> Option<PaneRef> {
+        let (h, p) = r.split_once(['/', ':'])?;
+        let host = self.host_by_name(h)?;
+        let p = p.to_ascii_uppercase();
+        let hits: Vec<PaneRef> = self.all_panes().into_iter().filter(|x| x.host_id == host && x.pane_id.to_string().starts_with(&p)).collect();
+        (hits.len() == 1).then(|| hits[0])
+    }
+
+    /// All panes in layout order (workspace, tab, leaf).
+    pub fn all_panes(&self) -> Vec<PaneRef> {
+        let mut ws: Vec<&Workspace> = self.workspaces.values().collect();
+        ws.sort_by_key(|w| ws_order(&w.index));
+        ws.iter().flat_map(|w| w.tabs.iter().flat_map(|t| t.layout.leaves())).collect()
+    }
+
+    fn run_inner(&mut self, c: Command) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        let area = self.grid();
+        match c {
+            Command::Focus(t) => match t {
+                FocusTarget::Dir(d) => {
+                    if let Some(tab) = self.tab() {
+                        if tab.zoomed.is_none() {
+                            if let Some(n) = tab.layout.neighbor(area, tab.focused, d, &tab.mru) {
+                                self.set_focus_pane(n, &mut fx);
+                            }
+                        }
+                    }
+                }
+                FocusTarget::Next | FocusTarget::Prev => {
+                    if let Some(tab) = self.tab() {
+                        let l = tab.layout.leaves();
+                        if let Some(i) = l.iter().position(|p| *p == tab.focused) {
+                            let n = l.len();
+                            let j = if t == FocusTarget::Next { (i + 1) % n } else { (i + n - 1) % n };
+                            let p = l[j];
+                            self.set_focus_pane(p, &mut fx);
+                        }
+                    }
+                }
+                FocusTarget::Last => {
+                    if let Some(p) = self.tab().and_then(|t| t.mru.iter().copied().find(|p| t.layout.contains(*p))) {
+                        self.set_focus_pane(p, &mut fx);
+                    }
+                }
+                FocusTarget::Pane(r) => match self.resolve_pane_ref(&r) {
+                    Some(p) => self.set_focus_pane(p, &mut fx),
+                    None => self.toast(format!("no pane `{r}`"), "error"),
+                },
+                FocusTarget::Panel(n) => match FocusArea::parse(&n) {
+                    Some(a) => {
+                        if matches!(a, FocusArea::GitPanel) {
+                            self.git_panel_visible = true;
+                        }
+                        if matches!(a, FocusArea::Inspector(_)) {
+                            self.inspector_visible = true;
+                        }
+                        self.focus = a;
+                    }
+                    None => self.toast(format!("no panel `{n}`"), "error"),
+                },
+                FocusTarget::AgentNext | FocusTarget::AgentPrev => {
+                    let all = self.all_panes();
+                    let agents: Vec<PaneRef> = all.iter().copied().filter(|p| self.panes.get(p).is_some_and(|i| i.agent)).collect();
+                    if !agents.is_empty() {
+                        let cur = self.focused_pane().and_then(|f| all.iter().position(|p| *p == f));
+                        let pick = match (t, cur) {
+                            (FocusTarget::AgentNext, Some(ci)) => agents.iter().copied().find(|p| all.iter().position(|x| x == p) > Some(ci)).unwrap_or(agents[0]),
+                            (_, Some(ci)) => agents.iter().rev().copied().find(|p| all.iter().position(|x| x == p) < Some(ci)).unwrap_or(*agents.last().expect("nonempty")),
+                            _ => agents[0],
+                        };
+                        self.set_focus_pane(pick, &mut fx);
+                    }
+                }
+            },
+            Command::Move(d) => self.edit_layout(|l, f, _| l.move_pane(f, d)),
+            Command::Swap(d) => {
+                if let Some(tab) = self.tab_mut() {
+                    if let Some(n) = tab.layout.neighbor(area, tab.focused, d, &[]) {
+                        let f = tab.focused;
+                        tab.layout.swap_panes(f, n);
+                        tab.zoomed = None;
+                    }
+                }
+            }
+            Command::JoinWith(d) => self.edit_layout(|l, f, a| l.join_with(a, f, d)),
+            Command::Split { dir, host, cmd } if self.spawn_in_flight() => {
+                self.deferred.push_back(Command::Split { dir, host, cmd });
+            }
+            Command::Split { dir, host, cmd } => match self.host_for(&host) {
+                Ok(_) if !self.split_fits(dir) => {
+                    self.toast("no room to split this pane — close or zoom one first", "warn");
+                }
+                Ok(h) => {
+                    let ws = self.ws_index();
+                    let placement = match self.tab() {
+                        Some(t) => Placement::Split { workspace: ws, tab: t.id, target: t.focused, dir },
+                        None => Placement::NewTab { workspace: ws },
+                    };
+                    let kind = if cmd.is_some() { PaneKind::Command } else { PaneKind::Shell };
+                    fx.push(self.spawn(h, kind, cmd, placement));
+                }
+                Err(e) => self.toast(e, "error"),
+            },
+            Command::Resize { target, amount } => match target {
+                ResizeTarget::Dir(d) => self.edit_layout(|l, f, a| l.resize_dir(a, f, d, amount)),
+                ResizeTarget::Smart => self.edit_layout(|l, f, a| l.resize_smart(a, f, amount)),
+                ResizeTarget::SmartOpposite => {
+                    // resize along the opposite axis of the parent: grow/shrink via the grandparent
+                    self.edit_layout(|l, f, a| {
+                        let Some((axis, _)) = l.parent_layout(f) else { return false };
+                        let d = match axis {
+                            layout::Axis::H => {
+                                if amount >= 0 {
+                                    Dir::Down
+                                } else {
+                                    Dir::Up
+                                }
+                            }
+                            layout::Axis::V => {
+                                if amount >= 0 {
+                                    Dir::Right
+                                } else {
+                                    Dir::Left
+                                }
+                            }
+                        };
+                        l.resize_dir(a, f, d, amount.abs())
+                    })
+                }
+            },
+            Command::BalanceSizes => self.edit_layout(|l, _, _| {
+                l.balance();
+                true
+            }),
+            Command::Zoom => {
+                if let Some(t) = self.tab_mut() {
+                    t.zoomed = if t.zoomed.is_some() { None } else { Some(t.focused) };
+                }
+            }
+            Command::FlattenTab => self.edit_layout(|l, _, _| {
+                l.flatten(layout::Axis::H);
+                true
+            }),
+            Command::Layout(args) => self.edit_layout(|l, f, _| {
+                let Some((axis, acc)) = l.parent_layout(f) else { return false };
+                for a in &args {
+                    let (ax, ac) = a.effect();
+                    let differs = ax.is_some_and(|x| x != axis) || ac.is_some_and(|x| x != acc);
+                    if differs {
+                        return l.set_parent_layout(f, ax, ac);
+                    }
+                }
+                false
+            }),
+            Command::Workspace(n) => match ws_index(&n).or_else(|| self.workspaces.values().find(|w| w.name == n).map(|w| w.index.clone())) {
+                Some(i) => {
+                    self.switch_ws(&i);
+                    if let Some(p) = self.focused_pane() {
+                        fx.push(Effect::PaneFocused { pane: p });
+                    }
+                    self.inspector_follow(&mut fx);
+                    self.run_hook("on-focus-changed", &mut fx);
+                }
+                None => self.toast(format!("no workspace `{n}` (1..9, a..z)"), "error"),
+            },
+            Command::WorkspaceBackAndForth => {
+                if let Some(p) = self.window().previous_workspace.clone() {
+                    self.switch_ws(&p);
+                }
+            }
+            Command::MovePaneToWorkspace(n) => {
+                let Some(target) = ws_index(&n) else {
+                    self.toast(format!("no workspace `{n}`"), "error");
+                    return fx;
+                };
+                if target == self.ws_index() {
+                    return fx;
+                }
+                let Some(p) = self.focused_pane() else { return fx };
+                self.remove_pane_from_layout(p);
+                self.ensure_ws(&target);
+                let id = self.alloc();
+                let ws = self.workspaces.get_mut(&target).expect("ws");
+                match ws.tabs.get_mut(ws.active_tab) {
+                    Some(t) => {
+                        let f = t.focused;
+                        t.layout.split_pane(f, p, SplitDir::Right);
+                        t.layout.normalize();
+                    }
+                    None => {
+                        ws.tabs.push(Tab { id: TabId(id), name: format!("{}", ws.tabs.len() + 1), layout: LayoutNode::leaf(p), focused: p, zoomed: None, mru: vec![] });
+                        ws.active_tab = ws.tabs.len() - 1;
+                    }
+                }
+            }
+            Command::Tab(t) => self.tab_cmd(t, &mut fx),
+            Command::Pane(p) => self.pane_cmd(p, &mut fx),
+            Command::Session(s) => match s {
+                SessionCmd::New { name, host } => match self.host_for(&host) {
+                    Ok(h) => fx.push(Effect::SessionNew { host_id: h, name }),
+                    Err(e) => self.toast(e, "error"),
+                },
+                SessionCmd::Attach(name) => match self.host_for(&None) {
+                    Ok(h) => fx.push(Effect::SessionAttach { host_id: h, name }),
+                    Err(e) => self.toast(e, "error"),
+                },
+                SessionCmd::Rename(None) => self.open_prompt("Rename session", "session rename", "New session name"),
+                SessionCmd::Rename(Some(name)) => {
+                    if let Some(p) = self.focused_pane() {
+                        let sid = self.panes.get(&p).and_then(|i| i.session_id);
+                        fx.push(Effect::SessionRename { host_id: p.host_id, session: sid, name });
+                    }
+                }
+            },
+            Command::SendKeys(k) => {
+                if let (Some(p), Ok(chords)) = (self.focused_pane(), keys::parse_ctl_keys(&k)) {
+                    let bytes: Vec<u8> = chords.iter().flat_map(|c| c.legacy_bytes()).collect();
+                    fx.push(Effect::SendInput { pane: p, bytes });
+                }
+            }
+            Command::SendPrefix => {
+                if let Some(p) = self.focused_pane() {
+                    fx.push(Effect::SendInput { pane: p, bytes: self.active.keymap.prefix.legacy_bytes() });
+                }
+            }
+            // M10: no branch yet → ask for it in the palette, then run with --branch
+            Command::WorktreeNew { branch: None, base, prompt: true } => {
+                let cmd = match base {
+                    Some(b) => format!("worktree new --base {} --branch", command::quote_arg(&b)),
+                    None => "worktree new --branch".into(),
+                };
+                self.open_prompt("New worktree", &cmd, "Branch for the new worktree");
+            }
+            Command::WorktreeNew { branch: None, prompt: false, .. } => self.toast("worktree new: --branch is required (or --prompt)", "error"),
+            Command::WorktreeNew { branch, base, prompt } => match self.host_for(&None) {
+                Ok(h) => {
+                    // the pane's directory (the daemon resolves its repo); `worktree` may be an id
+                    let cwd = self.focused_info().map(|i| if i.cwd.is_empty() { i.worktree.clone().unwrap_or_default() } else { i.cwd.clone() }).unwrap_or_default();
+                    fx.push(Effect::WorktreeNew { host_id: h, cwd, branch, base, prompt });
+                }
+                Err(e) => self.toast(e, "error"),
+            },
+            Command::Git(g) if self.git_from_inspector(&g, &mut fx) => {}
+            Command::Git(g) => {
+                let host = self.focused_pane().map(|p| p.host_id);
+                if let Some(h) = host {
+                    let s = Command::Git(g.clone()).to_string();
+                    fx.push(Effect::Git { host_id: h, pane: self.focused_pane(), focus: self.focus.name(), command: s });
+                }
+                if let GitCmd::Commit { prompt: true, message: None } = g {
+                    self.open_prompt("Commit", "git commit --message", "Commit message");
+                }
+            }
+            Command::NvimOpen(u) if self.nvim_from_inspector(u, &mut fx) => {}
+            Command::NvimOpen(u) => {
+                if let Some(p) = self.focused_pane() {
+                    fx.push(Effect::NvimOpen {
+                        host_id: p.host_id,
+                        pane: Some(p),
+                        unit: u.map(|u| if u == GitUnit::Hunk { "hunk".into() } else { "file".into() }),
+                    });
+                }
+            }
+            Command::Palette => self.palette_open(),
+            Command::PanelToggle(n) => match n.as_str() {
+                "sidebar" => self.sidebar_visible = !self.sidebar_visible,
+                "inspector" => self.inspector_visible = !self.inspector_visible,
+                "git" | "git-panel" => {
+                    self.git_panel_visible = !self.git_panel_visible;
+                    if !self.git_panel_visible && self.focus == FocusArea::GitPanel {
+                        self.focus = FocusArea::Pane;
+                    }
+                }
+                o => self.toast(format!("no panel `{o}`"), "error"),
+            },
+            Command::Mode(m) => {
+                if m == "resize" && self.focused_pane().is_none() {
+                    // m9: nothing to resize
+                    self.engine.set_mode("main");
+                    self.toast("no panes to resize", "info");
+                } else if self.active.keymap.modes.contains_key(&m) {
+                    self.engine.set_mode(&m);
+                } else {
+                    self.toast(format!("no mode `{m}`"), "error");
+                }
+            }
+            Command::ReloadConfig => fx.push(Effect::ReloadConfig),
+            Command::ExecAndForget(s) => fx.push(Effect::RunShell { command: s }),
+            Command::Notify(t) => match self.active.config.ui.toast {
+                ToastDelivery::App => self.toast(t, "info"),
+                ToastDelivery::System => fx.push(Effect::Notify { text: t }),
+                ToastDelivery::Off => {}
+            },
+            Command::Say(t) => self.say = Some(t),
+            Command::Plugin { id, cmd, args } => {
+                let context = self.plugin_context();
+                let host_id = self.focused_pane().map(|p| p.host_id);
+                fx.push(Effect::PluginCall { host_id, command: format!("{id}.{cmd}"), plugin: id, args: serde_json::json!(args), context });
+            }
+            Command::Inspector(i) => self.inspector_cmd(i, &mut fx),
+            Command::Repeat => {
+                if let Some(l) = self.engine.last_commands().map(|v| v.to_vec()) {
+                    for c in l {
+                        fx.extend(self.run_inner(c));
+                    }
+                }
+            }
+            Command::Talk => fx.push(Effect::Talk { pane: self.focused_pane() }),
+            Command::Cancel => {
+                self.palette.open = false;
+                self.palette.confirm = None;
+                self.palette.prompt = None;
+                self.engine.cancel();
+                if self.driving.take().is_some() {
+                    fx.push(Effect::StopAgent);
+                }
+                if !matches!(self.focus, FocusArea::Pane) {
+                    self.focus = FocusArea::Pane;
+                }
+            }
+        }
+        fx
+    }
+
+    fn edit_layout(&mut self, f: impl FnOnce(&mut LayoutNode, PaneRef, Rect) -> bool) {
+        let area = self.grid();
+        if let Some(t) = self.tab_mut() {
+            let foc = t.focused;
+            if f(&mut t.layout, foc, area) {
+                t.zoomed = None;
+                t.layout.normalize();
+            }
+        }
+    }
+
+    fn tab_cmd(&mut self, t: TabCmd, fx: &mut Vec<Effect>) {
+        match t {
+            TabCmd::New => match self.host_for(&None) {
+                Ok(h) => {
+                    let ws = self.ws_index();
+                    fx.push(self.spawn(h, PaneKind::Shell, None, Placement::NewTab { workspace: ws }));
+                }
+                Err(e) => self.toast(e, "error"),
+            },
+            TabCmd::Next | TabCmd::Prev | TabCmd::Select(_) => {
+                if let Some(ws) = self.workspace_mut() {
+                    let n = ws.tabs.len();
+                    if n > 0 {
+                        ws.active_tab = match t {
+                            TabCmd::Next => (ws.active_tab + 1) % n,
+                            TabCmd::Prev => (ws.active_tab + n - 1) % n,
+                            TabCmd::Select(i) => (i - 1).min(n - 1),
+                            _ => ws.active_tab,
+                        };
+                    }
+                }
+                if let Some(p) = self.focused_pane() {
+                    fx.push(Effect::PaneFocused { pane: p });
+                }
+                self.inspector_follow(fx);
+            }
+            TabCmd::Close => {
+                let Some(ws) = self.workspace_mut() else { return };
+                if ws.tabs.is_empty() {
+                    return;
+                }
+                let t = ws.tabs.remove(ws.active_tab);
+                ws.active_tab = ws.active_tab.min(ws.tabs.len().saturating_sub(1));
+                for p in t.layout.leaves() {
+                    fx.push(Effect::ClosePane { pane: p });
+                }
+            }
+            TabCmd::Rename(None) => {
+                let ph = self.tab().map(|t| format!("New name for tab {}", t.name)).unwrap_or_else(|| "New tab name".into());
+                if self.tab().is_some() {
+                    self.open_prompt("Rename tab", "tab rename", &ph);
+                } else {
+                    self.toast("no tab to rename", "info");
+                }
+            }
+            TabCmd::Rename(Some(n)) => {
+                if let Some(t) = self.tab_mut() {
+                    t.name = n;
+                }
+            }
+        }
+    }
+
+    fn pane_cmd(&mut self, p: PaneCmd, fx: &mut Vec<Effect>) {
+        match p {
+            PaneCmd::New { host, kind, cmd } => match self.host_for(&host) {
+                Ok(h) => {
+                    let ws = self.ws_index();
+                    let placement = match self.tab() {
+                        Some(t) => Placement::Split { workspace: ws, tab: t.id, target: t.focused, dir: SplitDir::Right },
+                        None => Placement::NewTab { workspace: ws },
+                    };
+                    let k = match kind.as_deref() {
+                        Some("nvim") => PaneKind::Nvim,
+                        Some("command") => PaneKind::Command,
+                        Some("plugin") => PaneKind::Plugin,
+                        _ if cmd.is_some() => PaneKind::Command,
+                        _ => PaneKind::Shell,
+                    };
+                    fx.push(self.spawn(h, k, cmd, placement));
+                }
+                Err(e) => self.toast(e, "error"),
+            },
+            PaneCmd::Close => {
+                if let Some(p) = self.focused_pane() {
+                    self.remove_pane_from_layout(p);
+                    fx.push(Effect::ClosePane { pane: p });
+                }
+            }
+            PaneCmd::Kill => {
+                if let Some(p) = self.focused_pane() {
+                    fx.push(Effect::KillPane { pane: p });
+                }
+            }
+            PaneCmd::Respawn => {
+                if let Some(p) = self.focused_pane() {
+                    let info = self.panes.get(&p).cloned().unwrap_or_default();
+                    if info.exited || info.dead.is_some() {
+                        // V6: restart = a fresh pane in the same place (same host, kind, cwd)
+                        let req = self.alloc();
+                        let cg = self.chrome(self.focused_window.min(self.windows.len() - 1)).0;
+                        let r = self.tab_rects(self.focused_window.min(self.windows.len() - 1)).into_iter().find(|x| x.0 == p).map(|x| x.1).unwrap_or_else(|| cg.grid());
+                        let (_, _, _, cols, rows) = self.pane_geom_t(&cg, r);
+                        self.pending_spawns.insert(req, Placement::Replace { target: p });
+                        let cwd = (!info.cwd.is_empty()).then(|| info.cwd.clone());
+                        fx.push(Effect::SpawnPane { request: req, host_id: p.host_id, kind: info.kind, cwd, argv: vec![], cols: cols.max(1), rows: rows.max(1) });
+                    } else {
+                        fx.push(Effect::RespawnPane { pane: p });
+                    }
+                }
+            }
+            PaneCmd::Detach => {
+                if let Some(p) = self.focused_pane() {
+                    self.remove_pane_from_layout(p);
+                    fx.push(Effect::DetachPane { pane: p });
+                }
+            }
+            PaneCmd::Mark(prog) => {
+                if let Some(p) = self.focused_pane() {
+                    self.panes.entry(p).or_default().program = Some(prog);
+                }
+            }
+        }
+    }
+
+    fn inspector_cmd(&mut self, i: InspectorCmd, fx: &mut Vec<Effect>) {
+        match i {
+            InspectorCmd::Toggle => self.inspector_visible = !self.inspector_visible,
+            InspectorCmd::Picker => {
+                self.picker = Some(PickerState::default());
+                self.focus = FocusArea::Picker;
+                fx.push(Effect::ResourcePicker);
+            }
+            InspectorCmd::Next | InspectorCmd::Prev => {
+                if let Some(ws) = self.workspace_mut() {
+                    let n = ws.inspector.tabs.len();
+                    if n > 0 {
+                        ws.inspector.active = if i == InspectorCmd::Next { (ws.inspector.active + 1) % n } else { (ws.inspector.active + n - 1) % n };
+                    }
+                }
+            }
+            InspectorCmd::Follow => {
+                if let Some(ws) = self.workspace_mut() {
+                    let a = ws.inspector.active;
+                    if let Some(t) = ws.inspector.tabs.get_mut(a) {
+                        // following → frozen (pinned; stays the workspace's Changes tab);
+                        // anything else → follows focus again
+                        if t.follow && !t.pinned {
+                            t.pinned = true;
+                        } else {
+                            t.follow = true;
+                            t.pinned = false;
+                        }
+                    }
+                }
+                self.inspector_follow(fx);
+            }
+            InspectorCmd::Select(t) => self.diff_select(&t),
+            InspectorCmd::Layout(l) => {
+                if let Some(ws) = self.workspace_mut() {
+                    let cur = if ws.inspector.diff_layout == "split" { "split" } else { "unified" };
+                    ws.inspector.diff_layout = match l.as_str() {
+                        "toggle" if cur == "split" => "unified".into(),
+                        "toggle" => "split".into(),
+                        l => l.into(),
+                    };
+                }
+            }
+            InspectorCmd::Pin => {
+                if let Some(ws) = self.workspace_mut() {
+                    let a = ws.inspector.active;
+                    if let Some(t) = ws.inspector.tabs.get_mut(a) {
+                        t.pinned = !t.pinned;
+                    }
+                }
+            }
+            InspectorCmd::Close => {
+                let a = self.workspace().map(|w| w.inspector.active).unwrap_or(0);
+                self.inspector_close(a, fx);
+            }
+            InspectorCmd::Open { kind, target } => {
+                let (h, uri) = match target.split_once(':') {
+                    Some((h, u)) => (Some(h.to_string()), u.to_string()),
+                    None => (None, target.clone()),
+                };
+                match self.host_for(&h) {
+                    Ok(host) => self.inspector_open(host, kind, uri, None, fx),
+                    Err(e) => self.toast(e, "error"),
+                }
+            }
+        }
+    }
+
+    fn inspector_open(&mut self, host: HostId, kind: String, uri: String, title: Option<String>, fx: &mut Vec<Effect>) {
+        self.inspector_visible = true;
+        let title = title.unwrap_or_else(|| match kind.as_str() {
+            "diff" => "Changes".into(),
+            "pr" => uri.clone(),
+            _ => uri.rsplit('/').next().unwrap_or(&uri).to_string(),
+        });
+        let Some(ws) = self.workspace_mut() else { return };
+        let res = Resource { host_id: host, kind: kind.clone(), uri: uri.clone() };
+        if let Some(i) = ws.inspector.tabs.iter().position(|t| t.resource == res) {
+            ws.inspector.active = i;
+            return;
+        }
+        ws.inspector.tabs.push(InspectorTab { resource: res, title, pinned: false, follow: false, cursor: None });
+        ws.inspector.active = ws.inspector.tabs.len() - 1;
+        fx.push(Effect::OpenResource { host_id: host, kind, uri });
+    }
+
+    fn inspector_close(&mut self, idx: usize, fx: &mut Vec<Effect>) {
+        let Some(ws) = self.workspace_mut() else { return };
+        if idx >= ws.inspector.tabs.len() {
+            return;
+        }
+        let t = ws.inspector.tabs.remove(idx);
+        if ws.inspector.active >= ws.inspector.tabs.len() {
+            ws.inspector.active = ws.inspector.tabs.len().saturating_sub(1);
+        } else if ws.inspector.active > idx {
+            ws.inspector.active -= 1;
+        }
+        fx.push(Effect::CloseResource { host_id: t.resource.host_id, kind: t.resource.kind, uri: t.resource.uri });
+    }
+
+    /// Remove a pane from whatever tab holds it; empty tabs close.
+    fn remove_pane_from_layout(&mut self, p: PaneRef) {
+        for ws in self.workspaces.values_mut() {
+            let mut i = 0;
+            while i < ws.tabs.len() {
+                let t = &mut ws.tabs[i];
+                if t.layout.contains(p) {
+                    match t.layout.remove(p) {
+                        None => {
+                            ws.tabs.remove(i);
+                            if ws.active_tab >= ws.tabs.len() {
+                                ws.active_tab = ws.tabs.len().saturating_sub(1);
+                            }
+                            continue;
+                        }
+                        Some(_) => {
+                            t.mru.retain(|x| *x != p);
+                            if t.zoomed == Some(p) {
+                                t.zoomed = None;
+                            }
+                            if t.focused == p {
+                                t.focused = t.mru.iter().copied().find(|x| t.layout.contains(*x)).unwrap_or_else(|| t.layout.first_leaf());
+                            }
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+        self.sizes.remove(&p);
+    }
+
+    // ---------------------------------------------------------------- palette
+
+    pub fn palette_candidates(&self) -> Vec<Candidate> {
+        let km = &self.active.keymap;
+        let mut out = Vec::new();
+        // M10: text prompt — one row that runs `<command> <text>`
+        if let Some(p) = &self.palette.prompt {
+            let text = self.palette.query.trim();
+            let (title, commands) = if text.is_empty() {
+                (format!("{}: type a name", p.title), vec![])
+            } else {
+                (format!("{} “{text}”", p.title), vec![format!("{} {}", p.command, command::quote_arg(text))])
+            };
+            out.push(Candidate {
+                kind: ItemKind::Command,
+                title,
+                subtitle: if text.is_empty() { "esc to cancel".into() } else { "⏎ to confirm · esc to cancel".into() },
+                binding: None,
+                host: None,
+                action: PaletteAction::Run { commands },
+                history_key: None,
+                icon: "✎".into(),
+                search: String::new(),
+            });
+            return out;
+        }
+        // B2: confirm a destructive command
+        if let Some(c) = &self.palette.confirm {
+            out.push(Candidate {
+                kind: ItemKind::Command,
+                title: c.title.clone(),
+                subtitle: c.detail.clone(),
+                binding: None,
+                host: None,
+                action: PaletteAction::Run { commands: c.commands.clone() },
+                history_key: None,
+                icon: "⚠".into(),
+                search: String::new(),
+            });
+            out.push(Candidate {
+                kind: ItemKind::Command,
+                title: "Cancel".into(),
+                subtitle: String::new(),
+                binding: None,
+                host: None,
+                action: PaletteAction::Run { commands: vec![] },
+                history_key: None,
+                icon: "›".into(),
+                search: String::new(),
+            });
+            return out;
+        }
+        let ctx = StateCtx { s: self, ext: None };
+        if let Some(seq) = keys::parse_lookup_query(&self.palette.query, km.prefix) {
+            if let Some(cmds) = km.lookup(&seq, &ctx) {
+                let title = cmds.iter().map(|c| c.title()).collect::<Vec<_>>().join(", then ");
+                out.push(Candidate {
+                    kind: ItemKind::KeyLookup,
+                    title: format!("{} → {title}", keys::seq_glyph(&seq)),
+                    subtitle: keymap::fmt_cmds(&cmds),
+                    binding: Some(keys::seq_glyph(&seq)),
+                    host: None,
+                    action: PaletteAction::Run { commands: cmds.iter().map(|c| c.to_string()).collect() },
+                    history_key: None,
+                    icon: "⌨".into(),
+                    search: String::new(),
+                });
+            }
+        }
+        // `Split right on…` → pick a machine
+        if let Some(cmd) = self.palette.choose_host.clone() {
+            let title = command::parse(&cmd).map(|c| c.title()).unwrap_or_else(|_| cmd.clone());
+            for h in self.hosts_in_order().into_iter().filter(|h| h.state == ConnState::Connected) {
+                let run = format!("{cmd} --host {}", h.name);
+                out.push(Candidate {
+                    kind: ItemKind::Command,
+                    title: format!("{title} on {}", h.name),
+                    subtitle: self.host_label(h).0,
+                    binding: None,
+                    host: Some(h.name.clone()),
+                    action: PaletteAction::Run { commands: vec![run.clone()] },
+                    history_key: Some(run.clone()),
+                    icon: palette_icon(&cmd).into(),
+                    search: run,
+                });
+            }
+            return out;
+        }
+        let mut seen = BTreeSet::new();
+        let mut cmds: Vec<Command> = Vec::new();
+        for b in &km.bindings {
+            if b.commands.len() == 1 && b.when.is_none() && b.mode == "main" {
+                cmds.push(b.commands[0].clone());
+            }
+        }
+        // registry examples without flag variants (`split right --cmd htop` would repeat
+        // "Split right"; machine choice is `Split right on…`)
+        for s in command::registry() {
+            for e in s.examples {
+                if e.contains(" --") {
+                    continue;
+                }
+                if let Ok(c) = command::parse(e) {
+                    cmds.push(c);
+                }
+            }
+        }
+        // mode-only commands (reachable via chained bindings: ⌃S r then h)
+        for b in &km.bindings {
+            if b.mode != "main" && b.when.is_none() && b.commands.len() == 1 {
+                cmds.push(b.commands[0].clone());
+            }
+        }
+        let focused_host = self.focused_pane().map(|p| self.host_name(p.host_id));
+        let mut titles = BTreeSet::new();
+        let mut choose = Vec::new();
+        for c in cmds {
+            let s = c.to_string();
+            if matches!(c, Command::Palette | Command::Cancel) || !seen.insert(s.clone()) {
+                continue;
+            }
+            // one row per title (bindings first, so the bound variant keeps its chip)
+            if !titles.insert(c.title()) {
+                continue;
+            }
+            // human subtitle: where a new pane would go
+            // ("on atlas" tells it apart from its `Split right on…` sibling)
+            let spawns = s == "split right";
+            out.push(Candidate {
+                kind: ItemKind::Command,
+                title: c.title(),
+                subtitle: if spawns { focused_host.as_ref().map(|h| format!("on {h}")).unwrap_or_default() } else { String::new() },
+                binding: km.display_binding(&c),
+                host: None,
+                action: PaletteAction::Run { commands: vec![s.clone()] },
+                history_key: Some(s.clone()),
+                icon: palette_icon(&s).into(),
+                search: s,
+            });
+            if c.to_string() == "split right" && self.hosts.values().filter(|h| h.state == ConnState::Connected).count() > 1 {
+                choose.push(Candidate {
+                    kind: ItemKind::Command,
+                    title: format!("{} on…", c.title()),
+                    subtitle: "choose a machine".into(),
+                    binding: None,
+                    host: None,
+                    action: PaletteAction::ChooseHost { command: "split right".into() },
+                    history_key: None,
+                    icon: palette_icon("split right").into(),
+                    search: String::new(),
+                });
+            }
+        }
+        out.extend(choose);
+        let mut pane_wts = BTreeSet::new();
+        for p in self.all_panes() {
+            let info = self.panes.get(&p).cloned().unwrap_or_default();
+            let host = self.host_name(p.host_id);
+            if let Some(w) = &info.worktree {
+                pane_wts.insert((p.host_id, w.clone()));
+            }
+            // mock: `cargo bench` · `forge · mmux · splice-bench`
+            let title = match (&info.program, info.title.as_str()) {
+                (_, "") => format!("{host} {}", tilde(&info.cwd)),
+                (Some(prog), t) if !t.starts_with(prog.as_str()) => format!("{prog} {t}"),
+                (_, t) => t.to_string(),
+            };
+            let repo = repo_name(info.worktree.as_deref().unwrap_or(&info.cwd));
+            let mut sub = vec![host.clone()];
+            if !repo.is_empty() {
+                sub.push(repo);
+            }
+            if let Some(b) = &info.branch {
+                sub.push(b.clone());
+            }
+            out.push(Candidate {
+                kind: ItemKind::Pane,
+                title,
+                subtitle: sub.join(" · "),
+                binding: None,
+                host: Some(host),
+                action: PaletteAction::FocusPane { pane: p },
+                history_key: Some(format!("pane:{p}")),
+                icon: String::new(),
+                search: tilde(&info.cwd),
+            });
+        }
+        let mut wts = BTreeSet::new();
+        for (p, info) in &self.panes {
+            if let Some(w) = &info.worktree {
+                // a worktree that has a pane is reached through that pane's row
+                if pane_wts.contains(&(p.host_id, w.clone())) {
+                    continue;
+                }
+                if wts.insert((p.host_id, w.clone())) {
+                    let host = self.host_name(p.host_id);
+                    out.push(Candidate {
+                        kind: ItemKind::Worktree,
+                        title: format!("{} {}", w.rsplit('/').next().unwrap_or(w), info.branch.clone().unwrap_or_default()).trim().to_string(),
+                        subtitle: format!("{host}:{w}"),
+                        binding: None,
+                        host: Some(host.clone()),
+                        action: PaletteAction::Worktree { host, path: w.clone() },
+                        history_key: None,
+                        icon: "⎇".into(),
+                        search: String::new(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn palette_open(&mut self) {
+        self.palette = PaletteState { open: true, ..Default::default() };
+        self.focus = FocusArea::Palette;
+        self.palette_refresh();
+    }
+
+    /// M10: ask for text in the palette (Rename tab, worktree branch); ⏎ runs
+    /// `<command> <text>`, esc cancels.
+    pub fn open_prompt(&mut self, title: &str, command: &str, placeholder: &str) {
+        self.engine.cancel();
+        self.palette = PaletteState {
+            open: true,
+            prompt: Some(PalettePrompt { title: title.into(), command: command.into(), placeholder: placeholder.into() }),
+            ..Default::default()
+        };
+        self.focus = FocusArea::Palette;
+        self.palette_refresh();
+    }
+
+    /// Open the palette as a confirm dialog for `commands` (when they need one).
+    pub fn open_confirm(&mut self, commands: &[String]) -> bool {
+        let Some(c) = self.confirm_for(commands) else { return false };
+        self.engine.cancel();
+        self.palette = PaletteState { open: true, confirm: Some(c), ..Default::default() };
+        self.focus = FocusArea::Palette;
+        self.palette_refresh();
+        true
+    }
+
+    /// B2: commands that destroy work ask first when run from the palette.
+    fn confirm_for(&self, commands: &[String]) -> Option<PaletteConfirm> {
+        let detail = "⏎ to confirm · esc to cancel".to_string();
+        for s in commands {
+            let Ok(v) = command::parse_chain(s) else { continue };
+            for c in v {
+                let title = match &c {
+                    Command::Tab(TabCmd::Close) => {
+                        let t = self.tab()?;
+                        let n = t.layout.leaves().len();
+                        format!("Close tab “{}” and its {n} pane{}", t.name, if n == 1 { "" } else { "s" })
+                    }
+                    Command::Pane(PaneCmd::Kill) => "Kill the process in this pane".into(),
+                    Command::Git(GitCmd::Discard(u)) => format!("Discard this {} (can't be undone)", if *u == GitUnit::Hunk { "hunk" } else { "file's changes" }),
+                    _ => continue,
+                };
+                return Some(PaletteConfirm { title, detail, commands: commands.to_vec() });
+            }
+        }
+        None
+    }
+
+    fn palette_refresh(&mut self) {
+        let c = self.palette_candidates();
+        if self.palette.prompt.is_some() || self.palette.confirm.is_some() {
+            // fixed rows: no ranking / filtering by the typed text
+            self.palette.items = c.into_iter().map(|c| palette::PaletteItem { c, score: 0 }).collect();
+            self.palette.selected = self.palette.selected.min(self.palette.items.len().saturating_sub(1));
+            return;
+        }
+        let q = self.palette.query.trim().to_lowercase();
+        let mut items = palette::rank(&self.palette.query, c, &self.history, 50);
+        // B2: a destructive command never outranks its harmless sibling (`close` → Close pane)
+        if !q.is_empty() {
+            for it in items.iter_mut() {
+                if let PaletteAction::Run { commands } = &it.c.action {
+                    if self.confirm_for(commands).is_some() {
+                        it.score -= 40;
+                    }
+                }
+            }
+            items.sort_by_key(|i| std::cmp::Reverse(i.score));
+        }
+        // unbound commands only when the query is their beginning (`inspector lay…`,
+        // `Diff lay…`), so a short query lists what's on a key (mock: 3 rows for `spl`)
+        if !q.is_empty() && self.palette.choose_host.is_none() {
+            items.retain(|it| {
+                it.c.kind != ItemKind::Command
+                    || it.c.binding.is_some()
+                    || matches!(it.c.action, PaletteAction::ChooseHost { .. })
+                    || it.c.title.to_lowercase().starts_with(&q)
+                    || it.c.search.starts_with(&q)
+            });
+        }
+        self.palette.items = palette::group_by_kind(items);
+        self.palette.selected = self.palette.selected.min(self.palette.items.len().saturating_sub(1));
+    }
+
+    fn palette_accept(&mut self, fx: &mut Vec<Effect>) {
+        let Some(item) = self.palette.items.get(self.palette.selected).cloned() else { return };
+        // B2: first ⏎ on a destructive command only asks
+        if self.palette.confirm.is_none() && self.palette.prompt.is_none() {
+            if let PaletteAction::Run { commands } = &item.c.action {
+                if let Some(c) = self.confirm_for(commands) {
+                    self.palette = PaletteState { open: true, confirm: Some(c), ..Default::default() };
+                    self.focus = FocusArea::Palette;
+                    self.palette_refresh();
+                    return;
+                }
+            }
+        }
+        if self.palette.prompt.is_some() && self.palette.query.trim().is_empty() {
+            return; // nothing typed yet
+        }
+        let was_dialog = self.palette.confirm.is_some() || self.palette.prompt.is_some();
+        self.palette.open = false;
+        self.palette.confirm = None;
+        self.palette.prompt = None;
+        self.focus = FocusArea::Pane;
+        if was_dialog {
+            if let PaletteAction::Run { commands } = item.c.action {
+                for s in commands {
+                    match command::parse_chain(&s) {
+                        Ok(v) => {
+                            for c in v {
+                                fx.extend(self.run(c));
+                            }
+                        }
+                        Err(e) => self.toast(e.message, "error"),
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(k) = &item.c.history_key {
+            self.history.record(k);
+        }
+        match item.c.action {
+            PaletteAction::Run { commands } => {
+                for s in commands {
+                    match command::parse_chain(&s) {
+                        Ok(v) => {
+                            for c in v {
+                                fx.extend(self.run(c));
+                            }
+                        }
+                        Err(e) => self.toast(e.message, "error"),
+                    }
+                }
+            }
+            PaletteAction::FocusPane { pane } => self.set_focus_pane(pane, fx),
+            PaletteAction::ChooseHost { command } => {
+                self.palette = PaletteState { open: true, choose_host: Some(command), ..Default::default() };
+                self.focus = FocusArea::Palette;
+                self.palette_refresh();
+            }
+            PaletteAction::Worktree { host, path } => {
+                if let Some(h) = self.host_by_name(&host) {
+                    let name = path.rsplit('/').next().map(String::from);
+                    fx.push(Effect::SessionNew { host_id: h, name });
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- sizes / persist
+
+    fn sync_sizes(&mut self, fx: &mut Vec<Effect>) {
+        let mut seen = BTreeSet::new();
+        for wi in 0..self.windows.len() {
+            let vp = self.windows[wi].viewport;
+            if vp.cell_w <= 0.0 || vp.cell_h <= 0.0 {
+                continue;
+            }
+            for (p, r) in self.tab_rects(wi) {
+                let g = self.chrome(wi).0;
+                let (_, _, _, c, rr) = self.pane_geom_t(&g, r);
+                let size = (c.max(1), rr.max(1));
+                seen.insert(p);
+                if self.sizes.get(&p) != Some(&size) {
+                    self.sizes.insert(p, size);
+                    fx.push(Effect::Resize { pane: p, cols: size.0, rows: size.1 });
+                }
+            }
+        }
+    }
+
+    pub fn persisted(&self) -> Persisted {
+        Persisted { version: 1, workspaces: self.workspaces.clone(), windows: self.windows.clone(), next_id: self.next_id }
+    }
+
+    pub fn persist_json(&self) -> String {
+        serde_json::to_string(&self.persisted()).unwrap_or_default()
+    }
+
+    fn finish(&mut self, fx: &mut Vec<Effect>) {
+        self.sync_sizes(fx);
+        // m9: a workspace with no panes has nothing to follow — its Changes tab goes
+        // (it kept showing a closed pane's diff); an emptied inspector gives focus back
+        for ws in self.workspaces.values_mut() {
+            if ws.tabs.is_empty() {
+                while let Some(i) = ws.inspector.tabs.iter().position(|t| t.follow && !t.pinned) {
+                    let t = ws.inspector.tabs.remove(i);
+                    if ws.inspector.active > i || ws.inspector.active >= ws.inspector.tabs.len() {
+                        ws.inspector.active = ws.inspector.active.saturating_sub(1);
+                    }
+                    fx.push(Effect::CloseResource { host_id: t.resource.host_id, kind: t.resource.kind, uri: t.resource.uri });
+                }
+            }
+        }
+        if matches!(self.focus, FocusArea::Inspector(_)) && self.workspace().is_none_or(|w| w.inspector.tabs.is_empty()) {
+            self.focus = FocusArea::Pane;
+        }
+    }
+
+    // ---------------------------------------------------------------- view
+
+    /// Hosts in sidebar order: an unconfigured local Mac first, then `[hosts.*]`
+    /// in config file order, then any other host by name.
+    pub fn hosts_in_order(&self) -> Vec<&HostState> {
+        let order = &self.active.config.host_order;
+        let mut v: Vec<&HostState> = self.hosts.values().collect();
+        v.sort_by_key(|h| {
+            match order.iter().position(|n| *n == h.name) {
+                Some(i) => (1u8, i, String::new()),
+                None if h.local && h.order.is_none() => (0, 0, String::new()),
+                None => match h.order {
+                    Some(o) => (2, o as usize, String::new()),
+                    None => (3, 0, h.name.clone()),
+                },
+            }
+        });
+        v
+    }
+
+    pub fn view(&self) -> ViewModel {
+        let colors = self.host_colors();
+        let full = |h: HostId| colors.get(&h).copied().unwrap_or(self.active.theme.foreground);
+        // V7: one host state for every surface — a host that isn't connected has its
+        // machine color dimmed everywhere it appears (dots, pane header, focus line, tabs,
+        // status bar). The sidebar host row keeps the full color plus `off` (the row dims).
+        let dim_to = self.active.theme.token("term").unwrap_or(self.active.theme.background);
+        let off = |h: HostId| self.host_off(h);
+        let color = |h: HostId| if off(h) { full(h).mix(dim_to, HOST_OFF_DIM) } else { full(h) };
+        let dot = |h: HostId| MachineDot { name: self.host_name(h), color: color(h), off: off(h) };
+        let km = &self.active.keymap;
+        let mut windows = Vec::new();
+        for wi in 0..self.windows.len() {
+            let w = &self.windows[wi];
+            let (g, area, sidebar, insp, status, tabs_r) = self.chrome(wi);
+            let ws = self.workspaces.get(&w.workspace);
+            let tab = ws.and_then(|ws| ws.tabs.get(ws.active_tab));
+            let mut panes = Vec::new();
+            let mut handles = Vec::new();
+            if let Some(t) = tab {
+                for (p, r) in self.tab_rects(wi) {
+                    let (rect, header_rect, term_rect, cols, rows) = self.pane_geom_t(&g, r);
+                    let info = self.panes.get(&p).cloned().unwrap_or_default();
+                    let focused = p == t.focused && self.focus == FocusArea::Pane;
+                    let is_focused_leaf = p == t.focused;
+                    let hn = self.host_name(p.host_id);
+                    let ps = self.pane_state_view(p.host_id, &info);
+                    panes.push(PaneView {
+                        id: format!("pane:{hn}/{}", p.pane_id),
+                        pane: p,
+                        rect,
+                        header_rect,
+                        term_rect,
+                        cols,
+                        rows,
+                        focused,
+                        dimmed: !is_focused_leaf,
+                        zoomed: t.zoomed == Some(p),
+                        focus_line: is_focused_leaf.then(|| color(p.host_id)),
+                        header: {
+                            let (path, mut right) = self.pane_header_labels(&info);
+                            // A6: the state pill takes the header's right label slot
+                            if ps.overlay.is_some() {
+                                right = None;
+                            }
+                            let diagnostics = info.nvim.as_ref().map(|n| n.diagnostics).filter(|d| *d != Default::default());
+                            PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics }
+                        },
+                        exited: info.exited,
+                        conn: ps.conn,
+                        overlay: ps.overlay,
+                        overlay_color: ps.overlay_color,
+                        content_alpha: ps.content_alpha,
+                        actions: ps
+                            .actions
+                            .into_iter()
+                            .map(|a| PaneAction { id: format!("{}:{}/{}", a.id, self.host_name(p.host_id), p.pane_id), ..a })
+                            .collect(),
+                    });
+                }
+                if t.zoomed.is_none() {
+                    for h in t.layout.handles(g.grid()) {
+                        let r = match h.axis {
+                            layout::Axis::H => Rect::new(h.pos, h.span.y, 0, h.span.h),
+                            layout::Axis::V => Rect::new(h.span.x, h.pos, h.span.w, 0),
+                        };
+                        let mut pr = g.to_points(r);
+                        match h.axis {
+                            layout::Axis::H => {
+                                pr.x -= 3.0;
+                                pr.w = 6.0;
+                            }
+                            layout::Axis::V => {
+                                pr.y -= 3.0;
+                                pr.h = 6.0;
+                            }
+                        }
+                        handles.push(HandleView { path: h.path, boundary: h.boundary, axis: h.axis, rect: pr });
+                    }
+                }
+            }
+            let tabs = ws
+                .map(|ws| {
+                    ws.tabs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| TabView { id: format!("tab:{}", i + 1), name: t.name.clone(), index: i + 1, active: i == ws.active_tab })
+                        .collect()
+                })
+                .unwrap_or_default();
+            windows.push(WindowView {
+                id: w.id.0,
+                workspace: w.workspace.clone(),
+                tabs,
+                panes,
+                handles,
+                sidebar_rect: sidebar,
+                inspector_rect: insp,
+                status_rect: status,
+                tabs_rect: tabs_r,
+                pane_area: area,
+                empty: tab.is_none().then(|| self.empty_workspace_view(&w.workspace)),
+            });
+        }
+
+        // sidebar
+        let cur_ws = self.ws_index();
+        let mut wss: Vec<&Workspace> = self.workspaces.values().filter(|w| !w.tabs.is_empty() || w.index == cur_ws || w.index.len() == 1 && w.index.as_bytes()[0].is_ascii_digit()).collect();
+        wss.sort_by_key(|w| ws_order(&w.index));
+        let workspaces: Vec<WorkspaceRow> = wss
+            .iter()
+            .map(|w| WorkspaceRow {
+                id: format!("sidebar.ws:{}", w.index),
+                index: w.index.clone(),
+                name: w.name.clone(),
+                active: w.index == cur_ws,
+                panes: w.tabs.iter().map(|t| t.layout.leaves().len()).sum(),
+                color: self.active.config.workspaces.get(&w.index).and_then(|c| c.color),
+            })
+            .collect();
+        // sessions grouped by name across hosts
+        let mut groups: Vec<(String, Vec<&SessionInfo>)> = Vec::new();
+        for s in &self.sessions {
+            match groups.iter_mut().find(|g| g.0 == s.name) {
+                Some(g) => g.1.push(s),
+                None => groups.push((s.name.clone(), vec![s])),
+            }
+        }
+        let focused_session = self.focused_info().and_then(|i| i.session_name.clone());
+        let theme = &self.active.theme;
+        let host_rank: Vec<HostId> = self.hosts_in_order().into_iter().map(|h| h.id).collect();
+        let sessions: Vec<SessionRow> = groups
+            .into_iter()
+            .map(|(name, ss)| {
+                let status = ss.iter().map(|s| s.status).max_by_key(|s| status_rank(*s)).unwrap_or_default();
+                // machine dots: the session's own host(s) first, then hosts of its panes
+                // in sidebar order
+                let mut hosts: Vec<HostId> = Vec::new();
+                for s in &ss {
+                    if !hosts.contains(&s.host_id) {
+                        hosts.push(s.host_id);
+                    }
+                }
+                let mut extra: Vec<HostId> = Vec::new();
+                for (p, i) in &self.panes {
+                    if i.session_name.as_deref() == Some(&name) && !hosts.contains(&p.host_id) && !extra.contains(&p.host_id) {
+                        extra.push(p.host_id);
+                    }
+                }
+                extra.sort_by_key(|h| host_rank.iter().position(|x| x == h).unwrap_or(usize::MAX));
+                hosts.extend(extra);
+                let branch = ss.iter().find_map(|s| s.branch.clone());
+                let attention = ss.iter().find_map(|s| s.attention.clone()).or_else(|| (status == Status::Waiting).then(|| "needs input".to_string()));
+                let detail = match (&branch, &attention) {
+                    // V22: the attention text leads, so truncation eats the branch, not "needs input"
+                    (Some(b), Some(a)) => format!("{a} · {b}"),
+                    (Some(b), None) => b.clone(),
+                    (None, Some(a)) => a.clone(),
+                    (None, None) => ss.iter().find_map(|s| s.cwd.as_deref().map(tilde)).unwrap_or_default(),
+                };
+                // an explicit workspace on any same-named session wins over inferred ones
+                let workspace = ss
+                    .iter()
+                    .find_map(|s| s.workspace.clone().filter(|w| self.workspaces.contains_key(w)))
+                    .or_else(|| ss.iter().find_map(|s| self.session_workspace(s)));
+                let status_color = match status {
+                    Status::Waiting => self.active.config.status_colors.get("waiting").copied().or_else(|| theme.token("warn")),
+                    s => self.active.config.status_colors.get(status_name(s)).copied(),
+                };
+                SessionRow {
+                    id: format!("sidebar.session:{name}"),
+                    glyph: status.glyph().into(),
+                    status,
+                    status_color,
+                    pulse: status == Status::Running,
+                    branch,
+                    host_dots: hosts.iter().map(|h| dot(*h)).collect(),
+                    active: focused_session.as_deref() == Some(&name),
+                    name,
+                    detail,
+                    attention,
+                    workspace,
+                }
+            })
+            .collect();
+        let hosts = self
+            .hosts_in_order()
+            .into_iter()
+            .map(|h| HostRow {
+                id: format!("sidebar.host:{}", h.name),
+                name: h.name.clone(),
+                color: full(h.id),
+                state: h.state.name().into(),
+                latency: h.latency_ms.map(|l| format!("{l} ms")),
+                label: self.host_label(h).0,
+                off: self.host_label(h).1,
+            })
+            .collect();
+        let sidebar_groups: Vec<SidebarGroup> = workspaces
+            .iter()
+            .map(|w: &WorkspaceRow| SidebarGroup {
+                id: w.id.clone(),
+                index: w.index.clone(),
+                name: w.name.clone(),
+                active: w.active,
+                key: km.display_binding(&Command::Workspace(w.index.clone())),
+                color: w.color,
+                sessions: sessions
+                    .iter()
+                    .filter(|r| r.workspace.as_deref().unwrap_or(cur_ws.as_str()) == w.index)
+                    .cloned()
+                    .collect(),
+            })
+            .collect();
+        let sidebar = SidebarView {
+            visible: self.sidebar_visible,
+            right: self.active.config.ui.sidebar_position == config::SidebarPosition::Right,
+            workspaces,
+            sessions,
+            hosts,
+            groups: sidebar_groups,
+        };
+
+        // status bar
+        let ctx = StateCtx { s: self, ext: None };
+        let pending = self.engine.pending_seq().map(keys::seq_glyph);
+        let mut hints = Vec::new();
+        if let Some(seq) = self.engine.pending_seq() {
+            // right after the prefix: the mock's short set (full list is the which-key popover)
+            let short = if seq.len() == 1 && seq[0] == km.prefix { status_prefix_hints(km) } else { vec![] };
+            if short.is_empty() {
+                for e in self.engine.which_key(km).into_iter().take(10) {
+                    hints.push(KeyHint { key: e.key, title: e.title });
+                }
+            } else {
+                hints = short;
+            }
+        } else if !status_mode_hints(km, &self.engine.mode).is_empty() {
+            hints = status_mode_hints(km, &self.engine.mode);
+        } else if self.engine.mode != "main" {
+            let mut seen = BTreeSet::new();
+            for b in km.bindings.iter().filter(|b| b.mode == self.engine.mode && b.when.is_none()) {
+                let k = keys::seq_glyph(&b.seq);
+                if seen.insert(k.clone()) {
+                    hints.push(KeyHint { key: k, title: b.title() });
+                }
+            }
+        }
+        let keys_to = self.engine.active_passthrough(km, &ctx).map(|r| match r.label.as_deref() {
+            Some("nested-mux") | None => {
+                let fi = self.focused_info();
+                fi.and_then(|i| i.program.clone()).filter(|p| ["herdr", "tmux", "zellij", "screen"].contains(&p.as_str())).unwrap_or_else(|| "herdr".into())
+            }
+            Some(l) => l.to_string(),
+        });
+        let fp = self.focused_pane();
+        // m8: a zoomed tab says so (and how to undo it) when nothing else is pending
+        let zoomed = self.tab().is_some_and(|t| t.zoomed.is_some());
+        if zoomed && hints.is_empty() && self.engine.mode == "main" {
+            let key = km.display_binding(&Command::Zoom).unwrap_or_else(|| "zoom".into());
+            hints.push(KeyHint { key, title: "unzoom".into() });
+        }
+        // m14: idle main mode still says how to get going (after a prefix timeout too)
+        if hints.is_empty() && self.engine.mode == "main" && self.engine.pending_seq().is_none() {
+            if let Some(k) = km.display_binding(&Command::Palette) {
+                hints.push(KeyHint { key: k, title: "commands".into() });
+            }
+            hints.push(KeyHint { key: km.prefix.glyph(), title: "keys".into() });
+        }
+        let status = StatusView {
+            zoomed,
+            mode: (self.engine.mode != "main").then(|| self.engine.mode.clone()),
+            mode_label: self.engine.mode.clone(),
+            pending: pending.clone(),
+            hints,
+            keys_to: keys_to.map(|k| format!("keys → {k}")),
+            driving: self.driving.as_ref().map(|d| match &d.doing {
+                Some(x) => format!("{} is driving · {x} esc to stop", d.agent),
+                None => format!("{} is driving · esc to stop", d.agent),
+            }),
+            say: self.say.clone(),
+            machine: fp.map(|p| dot(p.host_id)),
+            branch: self.focused_info().and_then(|i| i.branch.clone()),
+            ahead: self.focused_info().and_then(|i| i.ahead).filter(|n| *n > 0),
+            behind: self.focused_info().and_then(|i| i.behind).filter(|n| *n > 0),
+            context: fp.map(|p| {
+                let mut parts = vec![self.host_name(p.host_id)];
+                let fi = self.focused_info();
+                if let Some(b) = fi.and_then(|i| i.branch.clone()) {
+                    parts.push(b);
+                }
+                let mut ab = String::new();
+                if let Some(a) = fi.and_then(|i| i.ahead).filter(|n| *n > 0) {
+                    ab.push_str(&format!("↑{a}"));
+                }
+                if let Some(b) = fi.and_then(|i| i.behind).filter(|n| *n > 0) {
+                    if !ab.is_empty() {
+                        ab.push(' ');
+                    }
+                    ab.push_str(&format!("↓{b}"));
+                }
+                if !ab.is_empty() {
+                    parts.push(ab);
+                }
+                parts.join(" · ")
+            }),
+        };
+        let which_key = (self.engine.which_key_visible()).then(|| {
+            let entries = self.engine.which_key(km);
+            let mut groups: Vec<WhichKeyGroup> = Vec::new();
+            for e in entries {
+                let t = e.group.title().to_string();
+                let hint = KeyHint { key: e.key, title: e.title };
+                match groups.iter_mut().find(|g| g.title == t) {
+                    Some(g) => g.entries.push(hint),
+                    None => groups.push(WhichKeyGroup { title: t, entries: vec![hint] }),
+                }
+            }
+            WhichKeyView { sequence: pending.clone().unwrap_or_default(), groups }
+        });
+        let palette = self.palette.open.then(|| PaletteView {
+            query: self.palette.query.clone(),
+            placeholder: self.palette.prompt.as_ref().map(|p| p.placeholder.clone()),
+            mode: if self.palette.prompt.is_some() {
+                "prompt".into()
+            } else if self.palette.confirm.is_some() {
+                "confirm".into()
+            } else {
+                "commands".into()
+            },
+            selected: self.palette.selected,
+            items: self
+                .palette
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, it)| PaletteRowView {
+                    id: format!("palette.item:{i}"),
+                    color: it.c.host.as_deref().and_then(|h| self.host_by_name(h)).map(color),
+                    section: it.c.kind.section().into(),
+                    section_start: i == 0 || self.palette.items[i - 1].c.kind != it.c.kind,
+                    key_chips: it.c.binding.as_deref().map(key_chips).unwrap_or_default(),
+                    matches: palette::match_positions(&self.palette.query, &it.c.title),
+                    item: it.clone(),
+                })
+                .collect(),
+        });
+        let inspector = {
+            let st = self.workspace().map(|w| w.inspector.clone()).unwrap_or_default();
+            let mut kind_count: BTreeMap<String, usize> = BTreeMap::new();
+            for t in &st.tabs {
+                *kind_count.entry(kind_slug(&t.resource.kind)).or_default() += 1;
+            }
+            let mut kind_seen: BTreeMap<String, usize> = BTreeMap::new();
+            InspectorView {
+                visible: self.inspector_visible,
+                tabs: st
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let slug = kind_slug(&t.resource.kind);
+                        let n = kind_seen.entry(slug.clone()).or_default();
+                        *n += 1;
+                        let id = if kind_count[&slug] == 1 { format!("insp.tab:{slug}") } else { format!("insp.tab:{slug}.{n}") };
+                        InspectorTabView {
+                            id,
+                            title: t.title.clone(),
+                            kind: t.resource.kind.clone(),
+                            host: self.host_name(t.resource.host_id),
+                            color: color(t.resource.host_id),
+                            pinned: t.pinned,
+                            follow: t.follow && !t.pinned,
+                            active: i == st.active,
+                            uri: t.resource.uri.clone(),
+                        }
+                    })
+                    .collect(),
+                content: st.tabs.get(st.active).map(|t| self.inspector_content(t, color(t.resource.host_id))),
+                empty: st.tabs.is_empty().then(|| {
+                    let open = km.display_binding(&Command::Inspector(InspectorCmd::Picker)).unwrap_or_else(|| "+".into());
+                    EmptyView {
+                        title: "Nothing open".into(),
+                        detail: "Diffs, files, pages and logs from any machine open here.".into(),
+                        hints: vec![KeyHint { key: open, title: "open".into() }],
+                    }
+                }),
+            }
+        };
+        ViewModel {
+            windows,
+            sidebar,
+            status,
+            which_key,
+            palette,
+            picker: self.picker_view(&color),
+            inspector,
+            toasts: self.toasts.iter().map(|t| ToastView { id: t.id, text: t.text.clone(), level: t.level.clone() }).collect(),
+            driving: self.driving.as_ref().map(|d| DrivingView { agent: d.agent.clone(), pointer: d.pointer, ripple: d.ripple }),
+            connect: self.connect.as_ref().map(|c| ConnectView {
+                id: "sheet.connect".into(),
+                host: self.host_name(c.host_id),
+                // R2 N2: the sheet brings the host online — always its real color, never the off-dim
+                color: full(c.host_id),
+                via: self.connect_via(c.host_id),
+                steps: c.steps.iter().map(|s| ConnectStepView { name: s.name.clone(), state: s.state.clone(), detail: s.detail.clone() }).collect(),
+                prompt: c.prompt.clone(),
+                secret: c.secret,
+                digits: c.digits,
+                error: c.error.clone(),
+                on_color: Some(full(c.host_id).text_on(&[self.active.theme.token("term").unwrap_or(Color::rgb(0, 0, 0)), self.active.theme.token("fg").unwrap_or(Color::rgb(255, 255, 255))])),
+            }),
+            theme: self.active.theme.clone(),
+            host_colors: self.hosts.values().map(|h| (h.name.clone(), full(h.id))).collect(),
+            focus: self.focus.name(),
+            mode: self.engine.mode.clone(),
+            terminal: crate::ghostty::settings(self.ghostty.as_ref().map(|(p, t)| (p.as_str(), t.as_str())), &self.active.config.font),
+        }
+    }
+}
+
+/// Status-bar hints after the bare prefix (mock: `h j k l focus · c tab · \ split · o open · r resize`):
+/// one hint per well-known command, keys of the four focus directions folded into one.
+fn status_prefix_hints(km: &Keymap) -> Vec<KeyHint> {
+    const WANT: [(&[&str], &str); 5] = [
+        (&["focus left", "focus down", "focus up", "focus right"], "focus"),
+        (&["tab new"], "tab"),
+        (&["split right"], "split"),
+        (&["inspector picker"], "open"),
+        (&["mode resize"], "resize"),
+    ];
+    short_hints(km, "main", Some(km.prefix), &WANT)
+}
+
+/// Resize-mode hints (mock: `h j k l resize · = balance · esc done`).
+fn status_mode_hints(km: &Keymap, mode: &str) -> Vec<KeyHint> {
+    match mode {
+        "resize" => short_hints(
+            km,
+            "resize",
+            None,
+            &[(&["resize left 2", "resize down 2", "resize up 2", "resize right 2"], "resize"), (&["balance-sizes"], "balance"), (&["mode main"], "done")],
+        ),
+        _ => vec![],
+    }
+}
+
+/// One hint per wanted command group (all keys of a group must be bound), using the
+/// first binding in `mode` (after `prefix`, if given) whose single command matches.
+fn short_hints(km: &Keymap, mode: &str, prefix: Option<keys::Chord>, want: &[(&[&str], &str)]) -> Vec<KeyHint> {
+    let n = if prefix.is_some() { 2 } else { 1 };
+    let key_for = |cmd: &str| -> Option<String> {
+        km.bindings
+            .iter()
+            .filter(|b| b.mode == mode && b.when.is_none() && b.seq.len() == n && prefix.is_none_or(|p| b.seq[0] == p) && b.commands.len() == 1)
+            .find(|b| b.commands[0].to_string() == cmd)
+            .map(|b| b.seq[n - 1].glyph())
+    };
+    let mut out = Vec::new();
+    for (cmds, title) in want.iter().copied() {
+        let keys: Vec<String> = cmds.iter().filter_map(|c| key_for(c)).collect();
+        if keys.len() == cmds.len() {
+            out.push(KeyHint { key: keys.join(" "), title: title.to_string() });
+        }
+    }
+    out
+}
+
+/// Picker row icon by resource kind (mock: `◧` page, `≡` file, `±` diff, `↻` url).
+fn picker_icon(kind: &str) -> &'static str {
+    match kind {
+        "page" => "◧",
+        "file" => "≡",
+        "diff" => "±",
+        "url" => "⊕", // V33: ↻ read as "reload"
+        "log" => "☰",
+        "pr" => "⇅",
+        _ => "·",
+    }
+}
+
+/// Palette row icon for a command string (mock: `⫿` split right, `⊟` split down).
+fn palette_icon(cmd: &str) -> &'static str {
+    let w: Vec<&str> = cmd.split_whitespace().collect();
+    match (w.first().copied().unwrap_or(""), w.get(1).copied().unwrap_or("")) {
+        ("split", "right" | "left") => "⫿",
+        ("split", _) => "⊟",
+        ("tab", _) => "▭",
+        ("focus", _) => "◎",
+        ("resize" | "mode", _) => "⇔",
+        ("zoom", _) => "⤢",
+        ("inspector", _) => "◧",
+        ("workspace", _) => "▦",
+        ("pane", _) => "▢",
+        ("theme", _) => "◐",
+        _ => "›",
+    }
+}
+
+/// Repo name of a path: `~/src/mmux.worktrees/feat-fanout` → `mmux`, `~/src/mmux` → `mmux`.
+fn repo_name(path: &str) -> String {
+    let p = path.trim_end_matches('/');
+    if let Some(i) = p.find(".worktrees/") {
+        return p[..i].rsplit('/').next().unwrap_or("").to_string();
+    }
+    p.rsplit('/').next().unwrap_or("").to_string()
+}
+
+fn status_rank(s: Status) -> u8 {
+    match s {
+        Status::Waiting => 3,
+        Status::Running => 2,
+        Status::Done => 1,
+        Status::Idle => 0,
+    }
+}
+
+fn status_name(s: Status) -> &'static str {
+    match s {
+        Status::Running => "running",
+        Status::Waiting => "waiting",
+        Status::Done => "done",
+        Status::Idle => "idle",
+    }
+}
+
+/// Inspector tab id slug: diff, doc (pages), file, log, url, pr, plugin-<view>.
+pub fn kind_slug(k: &str) -> String {
+    match k {
+        "page" => "doc".into(),
+        k => k.replace(':', "-"),
+    }
+}
+
+fn short(s: &str) -> String {
+    s.chars().take(8).collect()
+}
+
+/// `⌃S r then h` → `["⌃S", "r", "h"]`; `⌃S \\` → `["⌃S", "\\"]`.
+fn key_chips(b: &str) -> Vec<String> {
+    b.split(' ').filter(|t| !t.is_empty() && *t != "then").map(str::to_string).collect()
+}
+
+/// Display form of a path (R3 N18): home-relative (`~/…`) and lexically normalized — no
+/// `.` / `..` segments, no doubled slashes (`/Users/a/src/../x//y` → `~/x/y`).
+pub fn tilde(p: &str) -> String {
+    let p = normalize_path(p);
+    for pre in ["/Users/", "/home/"] {
+        if let Some(rest) = p.strip_prefix(pre) {
+            if let Some(i) = rest.find('/') {
+                return format!("~{}", &rest[i..]);
+            }
+            return "~".into();
+        }
+    }
+    p
+}
+
+/// Lexical `.` / `..` resolution; a leading `~` or `/` is kept as the root.
+pub fn normalize_path(p: &str) -> String {
+    if p.is_empty() {
+        return String::new();
+    }
+    let (root, rest) = if let Some(r) = p.strip_prefix('/') {
+        ("/", r)
+    } else if p == "~" {
+        ("~", "")
+    } else if let Some(r) = p.strip_prefix("~/") {
+        ("~/", r)
+    } else {
+        ("", p)
+    };
+    let mut out: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if matches!(out.last(), Some(s) if *s != "..") {
+                    out.pop();
+                } else if root.is_empty() {
+                    out.push("..");
+                }
+                // `..` above `/` or `~` stays at the root (display only)
+            }
+            s => out.push(s),
+        }
+    }
+    let joined = out.join("/");
+    match root {
+        "~" | "~/" if joined.is_empty() => "~".into(),
+        "/" => format!("/{joined}"),
+        r => format!("{r}{joined}"),
+    }
+}
+
+/// The reducer.
+pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
+    let before = s.persist_json();
+    let mut fx = Vec::new();
+    match intent {
+        Intent::Command { text } => match command::parse_chain(&text) {
+            Ok(v) => {
+                for c in v {
+                    if let Some(k) = Some(c.to_string()) {
+                        s.history.record(&k);
+                    }
+                    fx.extend(s.run(c));
+                }
+            }
+            Err(e) => s.toast(format!("{text}: {}", e.message), "error"),
+        },
+        Intent::Commands { commands } => {
+            for c in commands {
+                fx.extend(s.run(c));
+            }
+        }
+        Intent::Tick { now_ms } => {
+            s.now_ms = s.now_ms.max(now_ms);
+            let km = s.active.keymap.clone();
+            match s.engine.tick(&km, now_ms) {
+                TickResult::TimedOut(cmds) => {
+                    for c in cmds {
+                        fx.extend(s.run_inner(c));
+                    }
+                }
+                TickResult::ShowWhichKey | TickResult::Nothing => {}
+            }
+            if let Some(at) = s.engine.next_deadline(&km) {
+                fx.push(Effect::ScheduleTick { at_ms: at });
+            }
+        }
+        Intent::Viewport { window, w, h, cell_w, cell_h } => {
+            let vp = Viewport { w, h, cell_w, cell_h };
+            match s.windows.iter_mut().find(|x| x.id.0 == window) {
+                Some(win) => win.viewport = vp,
+                None => {
+                    let ws = s.ws_index();
+                    s.windows.push(Window { id: WindowId(window), workspace: ws, previous_workspace: None, viewport: vp });
+                }
+            }
+        }
+        Intent::Focus { pane } => s.set_focus_pane(pane, &mut fx),
+        Intent::FocusArea { area } => s.focus = area,
+        Intent::DragSplit { window, path, boundary, x, y } => {
+            if let Some(wi) = s.windows.iter().position(|w| w.id.0 == window) {
+                let g = s.chrome(wi).0;
+                let grid = g.grid();
+                let (cx, cy) = g.to_cell(x, y);
+                let ws = s.windows[wi].workspace.clone();
+                if let Some(t) = s.workspaces.get_mut(&ws).and_then(|w| {
+                    let i = w.active_tab;
+                    w.tabs.get_mut(i)
+                }) {
+                    if let Some(LayoutNode::Split { dir, .. }) = t.layout.node_at(&path) {
+                        let pos = if *dir == layout::Axis::H { cx } else { cy };
+                        t.layout.drag_boundary(grid, &path, boundary, pos);
+                    }
+                }
+            }
+        }
+        Intent::ConfigLoaded { file, text } => s.load_config(&file, &text, &mut fx),
+        Intent::ThemeSources { sources } => {
+            s.theme_sources = sources;
+            let c = s.active.config.clone();
+            match s.resolve_theme(&c) {
+                Ok(t) => s.active.theme = t,
+                Err(e) => s.toast(e, "error"),
+            }
+        }
+        Intent::Appearance { appearance } => {
+            s.appearance = appearance;
+            let c = s.active.config.clone();
+            if let Ok(t) = s.resolve_theme(&c) {
+                s.active.theme = t;
+            }
+        }
+        Intent::HostUpdate { host_id, name, state, latency_ms, local } => {
+            let (connector, order) = s.host_meta.get(&host_id).cloned().unwrap_or_default();
+            s.hosts.insert(host_id, HostState { id: host_id, name, state, latency_ms, local, connector, order });
+        }
+        Intent::HostMeta { host_id, connector, order, address } => {
+            if let Some(h) = s.hosts.get_mut(&host_id) {
+                h.connector = connector.clone();
+                h.order = order;
+            }
+            s.host_meta.insert(host_id, (connector, order));
+            match address {
+                Some(a) => s.host_address.insert(host_id, a),
+                None => s.host_address.remove(&host_id),
+            };
+        }
+        Intent::PaneUpdate { pane, mut info } => {
+            info.pane = Some(pane);
+            // keep a manual `pane mark` unless the daemon reports a program
+            if info.program.is_none() {
+                info.program = s.panes.get(&pane).and_then(|o| o.program.clone());
+            }
+            s.panes.insert(pane, info);
+            if s.focused_pane() == Some(pane) {
+                s.inspector_follow(&mut fx);
+            }
+        }
+        Intent::PaneSpawned { request, pane } => {
+            if let Some(pl) = s.pending_spawns.remove(&request) {
+                s.place_pane(pl, pane, &mut fx);
+            }
+            s.run_deferred(&mut fx);
+        }
+        Intent::NvimOpened { host_id, pane, spawned: _ } => {
+            let keep = std::mem::take(&mut s.nvim_keep_focus).then(|| s.focus.clone());
+            let p = PaneRef::new(host_id, pane);
+            s.panes.entry(p).or_insert_with(|| PaneInfo { pane: Some(p), kind: PaneKind::Nvim, ..Default::default() });
+            if s.workspaces.values().any(|w| w.tabs.iter().any(|t| t.layout.contains(p))) {
+                s.set_focus_pane(p, &mut fx);
+            } else {
+                let ws = s.ws_index();
+                let pl = match s.tab() {
+                    Some(t) => Placement::Split { workspace: ws, tab: t.id, target: t.focused, dir: SplitDir::Right },
+                    None => Placement::NewTab { workspace: ws },
+                };
+                s.place_pane(pl, p, &mut fx);
+            }
+            if let Some(f) = keep {
+                s.focus = f;
+            }
+        }
+        Intent::PluginAction { action, values } => s.plugin_action(action, values.as_ref(), &mut fx),
+        Intent::Selection { pane, text } => s.selection = text.filter(|t| !t.is_empty()).map(|t| (pane, t)),
+        Intent::GhosttyConfig { path, text } => s.ghostty = path.zip(text),
+        Intent::SessionLayoutLoaded { host_id, session, layout } => s.session_layout_loaded(host_id, session, &layout, &mut fx),
+        Intent::PaneSpawnFailed { request, error } => {
+            s.pending_spawns.remove(&request);
+            s.toast(format!("couldn't start pane: {error}"), "error");
+            s.deferred.clear();
+        }
+        // m5: only a pane we still know exits (a late `exited` after close must not
+        // resurrect it as a `pane: null` ghost)
+        Intent::PaneExited { pane } => {
+            if let Some(p) = s.panes.get_mut(&pane) {
+                p.exited = true;
+                p.dead = None;
+            }
+        }
+        Intent::PaneClosed { pane } => {
+            s.remove_pane_from_layout(pane);
+            s.panes.remove(&pane);
+        }
+        Intent::SessionUpdate { session } => match s.sessions.iter_mut().find(|x| x.host_id == session.host_id && x.id == session.id) {
+            Some(x) => {
+                // daemon updates don't know the app-side sidebar fields; keep them
+                let mut session = session;
+                session.workspace = session.workspace.or_else(|| x.workspace.take());
+                session.attention = session.attention.or_else(|| x.attention.take());
+                session.cwd = session.cwd.or_else(|| x.cwd.take());
+                *x = session;
+            }
+            None => s.sessions.push(session),
+        },
+        Intent::PaletteOpen => s.palette_open(),
+        Intent::PaletteQuery { query } => {
+            s.palette.query = query;
+            s.palette.selected = 0;
+            s.palette_refresh();
+        }
+        Intent::PaletteMove { delta } => {
+            let n = s.palette.items.len() as i64;
+            if n > 0 {
+                s.palette.selected = ((s.palette.selected as i64 + delta as i64).rem_euclid(n)) as usize;
+            }
+        }
+        Intent::PaletteAccept => s.palette_accept(&mut fx),
+        Intent::PaletteClose => {
+            s.palette.open = false;
+            s.palette.confirm = None;
+            s.palette.prompt = None;
+            s.palette.choose_host = None;
+            s.focus = FocusArea::Pane;
+        }
+        Intent::PickerCatalog { entries } => s.picker_catalog = entries,
+        Intent::TextFieldFocus { id } => {
+            // m13: a plugin form field with the keyboard is `focus == 'plugin:<id>'`
+            let plugin = id.as_deref().filter(|f| f.starts_with("plugin.")).and_then(|_| {
+                let ws = s.workspace()?;
+                let t = ws.inspector.tabs.get(ws.inspector.active)?;
+                crate::pluginview::split_kind(&t.resource.kind).map(|(p, _)| p)
+            });
+            match (&plugin, &s.focus) {
+                (Some(p), _) => s.focus = FocusArea::Plugin(p.clone()),
+                (None, FocusArea::Plugin(_)) if id.is_none() => s.focus = FocusArea::Pane,
+                _ => {}
+            }
+            s.text_field = id;
+        }
+        Intent::PickerQuery { query } => {
+            if let Some(p) = s.picker.as_mut() {
+                p.query = query;
+                p.selected = 0;
+            }
+        }
+        Intent::PickerMove { delta } => {
+            let n = s.picker_items().len();
+            if let Some(p) = s.picker.as_mut() {
+                if n > 0 {
+                    p.selected = (p.selected as i64 + delta as i64).rem_euclid(n as i64) as usize;
+                }
+            }
+        }
+        Intent::PickerHost { host } => {
+            let id = host.as_deref().and_then(|h| s.host_by_name(h));
+            if let Some(p) = s.picker.as_mut() {
+                p.host = id;
+                p.selected = 0;
+            }
+        }
+        Intent::PickerAccept => {
+            let item = s.picker.as_ref().and_then(|p| s.picker_items().get(p.selected).map(|e| (*e).clone()));
+            s.picker = None;
+            s.focus = FocusArea::Pane;
+            if let Some(e) = item {
+                s.inspector_open(e.host_id, e.kind, e.uri, Some(e.title), &mut fx);
+            }
+        }
+        Intent::PickerClose => {
+            s.picker = None;
+            s.focus = FocusArea::Pane;
+        }
+        Intent::ToastDismiss { id } => s.toasts.retain(|t| t.id != id),
+        Intent::InspectorOpen { host_id, kind, uri, title } => s.inspector_open(host_id, kind, uri, title, &mut fx),
+        Intent::InspectorSelect { index } => {
+            if let Some(ws) = s.workspace_mut() {
+                if index < ws.inspector.tabs.len() {
+                    ws.inspector.active = index;
+                }
+            }
+        }
+        Intent::InspectorClose { index } => s.inspector_close(index, &mut fx),
+        Intent::ConnectProgress { host_id, steps, prompt, secret, digits } => {
+            if prompt.is_some() {
+                s.focus = FocusArea::Sheet;
+            }
+            s.connect = Some(ConnectSheet { host_id, steps, prompt, secret, digits, error: None });
+        }
+        Intent::ConnectSubmit { text } => {
+            if let Some(c) = &mut s.connect {
+                let t = text.trim();
+                match c.digits {
+                    // m3: a code is exactly N digits; anything else stays in the sheet
+                    Some(n) if t.chars().count() != n as usize || !t.chars().all(|ch| ch.is_ascii_digit()) => {
+                        c.error = Some(format!("Enter the {n}-digit code (digits only)"));
+                    }
+                    _ => {
+                        fx.push(Effect::ConnectAnswer { host_id: c.host_id, text: t.to_string() });
+                        c.prompt = None;
+                        c.error = None;
+                        s.focus = FocusArea::Pane;
+                    }
+                }
+            }
+        }
+        Intent::ConnectCancel => {
+            if let Some(c) = s.connect.take() {
+                fx.push(Effect::ConnectCancel { host_id: c.host_id });
+                s.focus = FocusArea::Pane;
+            }
+        }
+        Intent::ConnectDone { host_id } => {
+            if s.connect.as_ref().is_some_and(|c| c.host_id == host_id) {
+                s.connect = None;
+                if s.focus == FocusArea::Sheet {
+                    s.focus = FocusArea::Pane;
+                }
+            }
+        }
+        Intent::AgentDriving { agent, pointer, click } => {
+            let doing = s.driving.as_ref().filter(|d| d.agent == agent).and_then(|d| d.doing.clone());
+            s.driving = Some(Driving { agent, pointer, ripple: click, doing });
+        }
+        Intent::AgentDoing { text } => {
+            if let Some(d) = s.driving.as_mut() {
+                d.doing = text;
+            }
+        }
+        Intent::AgentIdle { agent } => {
+            if s.driving.as_ref().is_some_and(|d| d.agent == agent) {
+                s.driving = None;
+            }
+        }
+        Intent::UserInput => {
+            if s.driving.take().is_some() {
+                fx.push(Effect::StopAgent);
+            }
+        }
+        Intent::Say { text } => s.say = text,
+        Intent::Startup => s.run_hook("after-startup", &mut fx),
+        Intent::WorktreeCreated { .. } => s.run_hook("on-worktree-created", &mut fx),
+        Intent::Frames { window, frames } => crate::element::ingest_frames(&mut s.frames, window, frames),
+        Intent::ResourceLoaded { host_id, kind, uri, body } => {
+            s.contents.insert(resource_key(host_id, &kind, &uri), body);
+        }
+        Intent::Restore { json } => match serde_json::from_str::<Persisted>(&json) {
+            Ok(p) => {
+                s.workspaces = p.workspaces;
+                if !p.windows.is_empty() {
+                    s.windows = p.windows;
+                }
+                s.next_id = s.next_id.max(p.next_id);
+                let cur = s.ws_index();
+                s.ensure_ws(&cur);
+                // M9: restored inspector tabs load their bodies (they were "Loading" forever)
+                let mut seen = std::collections::BTreeSet::new();
+                for w in s.workspaces.values() {
+                    for t in &w.inspector.tabs {
+                        let r = &t.resource;
+                        if seen.insert(resource_key(r.host_id, &r.kind, &r.uri)) {
+                            fx.push(Effect::OpenResource { host_id: r.host_id, kind: r.kind.clone(), uri: r.uri.clone() });
+                        }
+                    }
+                }
+            }
+            Err(e) => s.toast(format!("couldn't restore workspaces: {e}"), "error"),
+        },
+    }
+    s.finish(&mut fx);
+    let after = s.persist_json();
+    if after != before {
+        fx.push(Effect::Persist { json: after });
+    }
+    fx
+}
+
+// ==================================================================== contexts
+
+/// Expression context over the app state (`when` + `wait --for`). `ext` resolves what
+/// only the I/O layer knows (pane text, idle).
+pub struct StateCtx<'a> {
+    pub s: &'a AppState,
+    pub ext: Option<&'a dyn Context>,
+}
+
+impl StateCtx<'_> {
+    fn pane_field(&self, p: Option<PaneRef>, f: &str) -> Value {
+        let Some(p) = p else { return Value::Null };
+        let i = self.s.panes.get(&p);
+        match f {
+            "kind" => Value::Str(
+                match i.map(|i| i.kind).unwrap_or_default() {
+                    PaneKind::Shell => "shell",
+                    PaneKind::Nvim => "nvim",
+                    PaneKind::Command => "command",
+                    PaneKind::Plugin => "plugin",
+                }
+                .into(),
+            ),
+            "program" => i.and_then(|i| i.program.clone()).into(),
+            "title" => Value::Str(i.map(|i| i.title.clone()).unwrap_or_default()),
+            "host" => Value::Str(self.s.host_name(p.host_id)),
+            "worktree" => i.and_then(|i| i.worktree.clone()).into(),
+            "branch" => i.and_then(|i| i.branch.clone()).into(),
+            "cwd" => Value::Str(i.map(|i| i.cwd.clone()).unwrap_or_default()),
+            "alt_screen" => Value::Bool(i.is_some_and(|i| i.alt_screen)),
+            "exited" => Value::Bool(i.is_some_and(|i| i.exited)),
+            "status" => Value::Str(status_name(i.map(|i| i.status).unwrap_or_default()).into()),
+            "id" => Value::Str(p.to_string()),
+            _ => Value::Null,
+        }
+    }
+}
+
+impl Context for StateCtx<'_> {
+    fn resolve(&self, root: &str, args: Option<&[Value]>, fields: &[String]) -> Value {
+        let s = self.s;
+        let f0 = fields.first().map(|x| x.as_str());
+        let v = match (root, args, f0) {
+            ("focus", None, None) => Value::Str(s.focus.name()),
+            ("focus", None, Some("panel")) => Value::Str(s.focus.name()),
+            ("focus", None, Some("pane")) => match fields.get(1) {
+                Some(f) => self.pane_field(s.focused_pane(), f),
+                None => s.focused_pane().map(|p| Value::Str(p.to_string())).unwrap_or(Value::Null),
+            },
+            ("pane", None, Some(f)) => self.pane_field(s.focused_pane(), f),
+            ("pane", Some(a), Some(f)) if f != "text" => {
+                let p = a.first().and_then(|v| v.as_str()).and_then(|r| s.resolve_pane_ref(r));
+                self.pane_field(p, f)
+            }
+            ("mode", None, None) => Value::Str(s.engine.mode.clone()),
+            ("workspace", None, None) => Value::Str(s.ws_index()),
+            ("workspace", None, Some("name")) => s.workspace().map(|w| Value::Str(w.name.clone())).unwrap_or(Value::Null),
+            ("tab", None, Some("name")) => s.tab().map(|t| Value::Str(t.name.clone())).unwrap_or(Value::Null),
+            ("tab", None, Some("count")) => Value::Num(s.workspace().map(|w| w.tabs.len()).unwrap_or(0) as f64),
+            ("tab", None, Some("panes")) => Value::Num(s.tab().map(|t| t.layout.leaves().len()).unwrap_or(0) as f64),
+            ("host", Some(a), Some(f)) => {
+                let h = a.first().and_then(|v| v.as_str()).and_then(|n| s.host_by_name(n)).and_then(|h| s.hosts.get(&h));
+                match (h, f) {
+                    (Some(h), "state") => Value::Str(h.state.name().into()),
+                    (Some(h), "latency") => h.latency_ms.map(|l| Value::Num(l as f64)).unwrap_or(Value::Null),
+                    (Some(h), "name") => Value::Str(h.name.clone()),
+                    _ => Value::Null,
+                }
+            }
+            ("hosts", None, Some("count")) => Value::Num(s.hosts.len() as f64),
+            ("hosts", None, Some("connected")) => Value::Num(s.hosts.values().filter(|h| h.state == ConnState::Connected).count() as f64),
+            ("palette", None, Some("open")) => Value::Bool(s.palette.open),
+            ("palette", None, Some("query")) => Value::Str(s.palette.query.clone()),
+            ("palette", None, Some("count")) => Value::Num(s.palette.items.len() as f64),
+            ("inspector", None, Some("visible")) => Value::Bool(s.inspector_visible),
+            ("inspector", None, Some("tab")) => s
+                .workspace()
+                .and_then(|w| w.inspector.tabs.get(w.inspector.active))
+                .map(|t| Value::Str(t.title.clone()))
+                .unwrap_or(Value::Null),
+            ("inspector", None, Some("count")) => Value::Num(s.workspace().map(|w| w.inspector.tabs.len()).unwrap_or(0) as f64),
+            ("toast", None, Some("count")) => Value::Num(s.toasts.len() as f64),
+            ("toast", None, Some("last")) => s.toasts.last().map(|t| Value::Str(t.text.clone())).unwrap_or(Value::Null),
+            ("driving", None, None) => Value::Bool(s.driving.is_some()),
+            ("prefix_pending", None, None) => Value::Bool(s.engine.pending_seq().is_some()),
+            _ => Value::Null,
+        };
+        if v == Value::Null {
+            if let Some(e) = self.ext {
+                return e.resolve(root, args, fields);
+            }
+        }
+        v
+    }
+}
+
+/// Evaluate a `wait --for` expression against the state (+ optional I/O context).
+pub fn eval_wait(s: &AppState, src: &str, ext: Option<&dyn Context>) -> Result<bool, expr::ExprError> {
+    let e = expr::compile(src, &expr::Schema::wait())?;
+    Ok(expr::eval_bool(&e, &StateCtx { s, ext }))
+}
+
+/// Convenience: a pane ref from raw ids.
+pub fn pane_ref(h: HostId, p: PaneId) -> PaneRef {
+    PaneRef::new(h, p)
+}
+
+impl AppState {
+    /// Element tree for a window (view model + reported frames).
+    pub fn element_tree(&self, window: u64) -> crate::element::Element {
+        let empty = BTreeMap::new();
+        crate::element::build(&self.view(), window, self.frames.get(&window).unwrap_or(&empty))
+    }
+}

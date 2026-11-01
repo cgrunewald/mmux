@@ -1,0 +1,19 @@
+K5 (e2e) — pane.program detection for nested muxes, daemon side, in docker   run 2026-11-30 11:18 AM MST
+=====================================================================
+Test: crates/mmux-cli/tests/matrix.rs m_e3_pane_program_detection (matrix case e). An atlas shell pane starts
+tmux, zellij, herdr, then `ssh -tt forge`; the client watches pane.program events (tcgetpgrp → /proc/<pgid>/comm).
+Bug found + fixed: tmux renames its process ("tmux: client"), so pane.program was "tmux: client" and the K5
+nested-mux rule (program in ['herdr','tmux','zellij','screen']) never matched tmux. mmuxd pty::normalize_program
+maps setproctitle-style names to the program (unit test: tests/pty.rs program_names_are_normalized).
+Over ssh the program is "ssh" (the app's title heuristic / `pane mark` covers that case, see K5.txt).
+Command: e2e/matrix/run.sh e
+Output:
+  CHECK PASS K5 pane.program = tmux: Some("tmux")
+  CHECK PASS K5 tmux exit → program None: pane.program cleared
+  CHECK PASS K5 pane.program = zellij: Some("zellij")
+  CHECK PASS K5 zellij exit → program None: pane.program cleared
+  CHECK PASS K5 pane.program = herdr: Some("herdr")
+  CHECK PASS K5 herdr exit → program None: pane.program cleared
+  CHECK PASS K5 pane.program = ssh: Some("ssh")
+  CHECK PASS K5 ssh exit → program None: pane.program cleared
+  test result: ok. 1 passed

@@ -1,0 +1,38 @@
+UI suite in the macOS VM (orchestrator run, 2026-11-30 ~10:55 AM MST)
+  scripts/build-app.sh            (host: build only)
+  scripts/vm-run.sh 'scripts/ui-test.sh'
+Result: 18/23 passed, every approved state pixel-exact (mean=0.000, differing=0.0000%):
+  default palette picker resize prefix whichkey focus connect agent theme-graphite theme-dracula theme-nightfall
+  theme-paper diff-split diff-cursor page terminal selection
+NEW (not approved): plugin-tree plugin-table plugin-form plugin-md plugin-invalid — tab strip still says "Changes"
+  (core fixture lacks a plugin tab). Approved images: app/Tests/approved/. App-vs-mock montages: docs/ux/compare/.
+
+== Wave 12 final run 2026-11-30 12:36–12:38 PM MST: scripts/vm-run.sh 'scripts/ui-test.sh' ==
+PASS default: compare: mean=0.000 differing=0.0000% OK
+PASS palette: compare: mean=0.000 differing=0.0000% OK
+PASS picker: compare: mean=0.000 differing=0.0000% OK
+PASS resize: compare: mean=0.000 differing=0.0000% OK
+PASS prefix: compare: mean=0.000 differing=0.0000% OK
+PASS whichkey: compare: mean=0.000 differing=0.0000% OK
+PASS focus: compare: mean=0.000 differing=0.0000% OK
+PASS connect: compare: mean=0.000 differing=0.0000% OK
+PASS agent: compare: mean=0.000 differing=0.0000% OK
+PASS theme-graphite: compare: mean=0.000 differing=0.0000% OK
+PASS theme-dracula: compare: mean=0.000 differing=0.0000% OK
+PASS theme-nightfall: compare: mean=0.000 differing=0.0000% OK
+PASS theme-paper: compare: mean=0.000 differing=0.0000% OK
+PASS diff-split: compare: mean=0.000 differing=0.0000% OK
+PASS diff-cursor: compare: mean=0.000 differing=0.0000% OK
+PASS plugin-tree: compare: mean=0.000 differing=0.0000% OK
+PASS plugin-table: compare: mean=0.000 differing=0.0000% OK
+PASS plugin-form: compare: mean=0.000 differing=0.0000% OK
+PASS plugin-md: compare: mean=0.000 differing=0.0000% OK
+PASS plugin-invalid: compare: mean=0.000 differing=0.0000% OK
+PASS page: compare: mean=0.000 differing=0.0000% OK
+PASS terminal: compare: mean=0.000 differing=0.0000% OK
+PASS selection: compare: mean=0.000 differing=0.0000% OK
+PASS pane-stale: compare: mean=0.000 differing=0.0000% OK
+PASS pane-dead: compare: mean=0.000 differing=0.0000% OK
+PASS pane-exited: compare: mean=0.000 differing=0.0000% OK
+PASS reconnecting: compare: mean=0.000 differing=0.0000% OK
+ui-test: 27/27 passed

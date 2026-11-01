@@ -1,0 +1,42 @@
+G3 — Structured diff + paging (diff.rs)
+generated: 2026-11-30 9:21 AM MST
+
+== built ==
+git.diff unstaged (index->worktree, incl. untracked as new files) / staged (HEAD->index) / ref (base tree->worktree), paths filter, context. Histogram line diff (gix blob diff), git-identical @@ headers (verified vs `git diff`), old_no/new_no, binary detection, mmux-proto HunkId::compute ids. Pages <=248 KiB msgpack (8 KiB envelope slack) with cursor `<hunk>:<path>` (can split inside a file).
+
+== commands ==
+$ cargo test -p mmux-git -- --nocapture                       (macOS arm64, git 2.54)
+$ mise exec zig@0.16.0 -- cargo zigbuild -p mmux-git --tests --target aarch64-unknown-linux-musl
+$ scp target/aarch64-unknown-linux-musl/debug/deps/<test bins> atlas:mmux-git-tests/   (ssh -F e2e/.state/ssh_config)
+$ ssh atlas 'cd ~/mmux-git-tests && ./<bin> --nocapture'        (Linux aarch64 docker, git 2.45.4, inotify)
+Totals: 58/58 pass on macOS, 58/58 pass on linux (whole crate).
+
+== macOS: diff ==
+test paths_filter_and_context ... ok
+test untracked_new_file_and_binary_and_no_eol ... ok
+test paging_small_budget_roundtrips ... ok
+test staged_and_ref_scopes ... ok
+test ref_scope_against_older_commit_and_deletions ... ok
+test split_hunks_within_one_file_across_pages ... ok
+test oversized_single_hunk_is_flagged ... ok
+test hunk_ids_stable_across_unrelated_edits ... ok
+test unstaged_hunks_lines_and_ids ... ok
+test git_diff_pages_at_256k ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+== linux (atlas docker): diff ==
+test untracked_new_file_and_binary_and_no_eol ... ok
+test unstaged_hunks_lines_and_ids ... ok
+test ref_scope_against_older_commit_and_deletions ... ok
+test split_hunks_within_one_file_across_pages ... ok
+test paging_small_budget_roundtrips ... ok
+test paths_filter_and_context ... ok
+test hunk_ids_stable_across_unrelated_edits ... ok
+test staged_and_ref_scopes ... ok
+test oversized_single_hunk_is_flagged ... ok
+test git_diff_pages_at_256k ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+
+== mmuxd wiring (2026-11-30 9:54 AM MST) — crates/mmuxd/tests/wire.rs over the real socket; mac + atlas (aarch64-musl) all green
+- git.diff over the wire: 2 hunks; git.stage{hunks:[first]} → status staged=1 unstaged=1; staged diff holds only hunk 1

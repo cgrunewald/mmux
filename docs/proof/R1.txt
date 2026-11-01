@@ -1,0 +1,65 @@
+mmuxd R1 proof — `mmuxd bridge` (§7) + serve --daemonize
+Recorded 2026-11-30 8:27 AM MST. Hosts: macOS aarch64 (dev box) + Linux aarch64 musl in docker host `atlas`
+(e2e harness). No copyleft code read or used. Crate: crates/mmuxd (new).
+
+== Built ==
+crates/mmuxd/src/bridge.rs + main.rs
+- `mmuxd bridge [--socket P]`: connect to the default socket; if absent run `mmuxd serve --daemonize` and wait (≤10 s);
+  then splice stdin -> socket and socket -> stdout until the daemon side closes (stdin EOF half-closes). No logic.
+- `mmuxd serve --daemonize`: no-op if the socket already answers; else spawn `mmuxd serve --socket P` in a new session
+  (setsid), stdio /dev/null, stderr -> ~/.local/state/mmux/mmuxd.log; returns once the socket accepts.
+- `mmuxd serve`: umask 077, exclusive flock on <socket>.lock (single instance), <socket>.pid, SIGTERM/SIGINT -> socket
+  removed. `mmuxd --version` -> "mmuxd 0.1.0". `mmuxd --selftest` -> in-process server + client + pane smoke.
+
+== Commands ==
+macOS:
+  cargo test -p mmuxd                         # from repo root (lib 6, bridge 4 (+1 ignored ssh e2e), pty 7, server 16, shell 3)
+  cargo clippy -p mmuxd --all-targets         # 0 warnings
+  ./target/debug/mmuxd --selftest             # PASS
+Linux (aarch64-unknown-linux-musl, statically linked):
+  mise exec zig@0.16.0 -- cargo zigbuild -p mmuxd --target aarch64-unknown-linux-musl --bins --tests
+  scp mmuxd + test binaries -> atlas:~/mmuxd-test/   (isolated dir; another agent's daemon was using ~/.local/bin/mmuxd)
+  ssh -F e2e/.state/ssh_config atlas 'cd ~/mmuxd-test && MMUXD_BIN=$PWD/mmuxd ./<unit|pty|server|shell|bridge>'
+  ssh -F e2e/.state/ssh_config atlas '~/mmuxd-test/mmuxd --selftest'
+Real ssh transport:
+  MMUX_E2E_SSH_CONFIG=e2e/.state/ssh_config MMUX_E2E_HOST=atlas MMUX_E2E_REMOTE_MMUXD=/home/dev/mmuxd-test/mmuxd \
+    cargo test -p mmuxd --test bridge -- --ignored ssh_bridge_to_remote_host
+
+== Test output ==
+-- macOS: tests/bridge.rs
+test ssh_bridge_to_remote_host ... ignored
+test version_and_selftest ... ok
+test stale_socket_is_replaced ... ok
+test bridge_starts_daemon_and_splices ... ok
+test serve_daemonize_and_single_instance ... ok
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.51s
+-- Linux (atlas): same binary set, bridge
+test version_and_selftest ... ok
+test stale_socket_is_replaced ... ok
+test bridge_starts_daemon_and_splices ... ok
+test serve_daemonize_and_single_instance ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+-- selftest
+$ ./target/debug/mmuxd --selftest            (macOS)
+selftest: welcome proto=1 version=0.1.0 os=macos arch=aarch64 ghostty=ec3e384d2d7d86206fc3c71aa23a76b7bdb5eae9
+selftest: pane output ok, pane.exited code=3 ok
+selftest: PASS
+$ ssh atlas '~/mmuxd-test/mmuxd --version; ~/mmuxd-test/mmuxd --selftest'   (Linux aarch64 musl, static)
+mmuxd 0.1.0
+selftest: welcome proto=1 version=0.1.0 os=linux arch=aarch64 ghostty=ec3e384d2d7d86206fc3c71aa23a76b7bdb5eae9
+selftest: pane output ok, pane.exited code=3 ok
+selftest: PASS
+-- ssh bridge e2e (macOS -> atlas)
+remote welcome: Welcome { proto: 1, daemon_version: "0.1.0", host_id: HostId(Ulid(2171294020495706992499174262202994830)), os: "linux", arch: "aarch64", caps: ["resume"], ghostty_rev: "ec3e384d2d7d86206fc3c71aa23a76b7bdb5eae9" }
+remote pane output: "Linux aarch64\r\nremote\r\ngot-remote\r\n"
+test ssh_bridge_to_remote_host ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.27s
+
+== Coverage ==
+Coverage: bridge with no daemon starts one ($XDG_RUNTIME_DIR/mmux/mmuxd.sock + pid), welcome + pane output through
+the bridge, bridge exits on stdin EOF while the daemon survives, second bridge reaches the same daemon (same host_id,
+sees the session, no second daemon); --daemonize returns with a ready socket, daemon is a session leader, 0700/0600,
+foreground serve refused by the lock, --daemonize again is a no-op, SIGTERM removes the socket; stale socket file is
+replaced; --version / --selftest.
+Real ssh (app-style `ssh -T -o ServerAliveInterval=15 atlas -- mmuxd bridge --socket …`) from macOS to the Linux
+container: welcome os=linux, pane `uname -sm` -> "Linux aarch64", input round trip, pane.exited code 5.

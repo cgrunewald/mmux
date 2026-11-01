@@ -1,0 +1,79 @@
+@intent {"intent":"connect_cancel"}
+FAST {"cmd":"keys","args":{"keys":"<C-s>"}}
+SHOT 01-prefix-instant
+SLEEP 0.6
+SHOT 02-whichkey
+STATE pending_prefix
+SLEEP 1.5
+SHOT 03-after-timeout
+STATE pending_prefix
+# prefix then unbound key
+{"cmd":"keys","args":{"keys":"<C-s>q"}}
+SHOT 04-prefix-unbound
+STATE
+# prefix twice sends ^S to pane
+{"cmd":"keys","args":{"keys":"<C-s><C-s>"}}
+SHOT 05-prefix-twice
+STATE pending_prefix
+# prefix + esc
+{"cmd":"keys","args":{"keys":"<C-s><Esc>"}}
+STATE pending_prefix
+# prefix i hides inspector, again shows
+{"cmd":"keys","args":{"keys":"<C-s>i"}}
+SHOT 06-insp-hidden
+{"cmd":"keys","args":{"keys":"<C-s>i"}}
+SHOT 07-insp-shown
+# prefix b sidebar
+{"cmd":"keys","args":{"keys":"<C-s>b"}}
+SHOT 08-sidebar-hidden
+{"cmd":"keys","args":{"keys":"<C-s>b"}}
+# prefix ] / [ inspector tabs
+{"cmd":"keys","args":{"keys":"<C-s>]"}}
+SLEEP 1
+SHOT 09-next-insp-tab
+{"cmd":"keys","args":{"keys":"<C-s>]<C-s>]<C-s>]"}}
+SHOT 10-wrap-insp-tab
+STATE workspaces.1.inspector.active
+{"cmd":"keys","args":{"keys":"<C-s>["}}
+SHOT 11-prev-insp-tab
+# prefix . repeat last
+{"cmd":"keys","args":{"keys":"<C-s>."}}
+SHOT 12-repeat
+# prefix space palette
+{"cmd":"keys","args":{"keys":"<C-s><Space>"}}
+SHOT 13-prefix-space
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# prefix z zoom
+{"cmd":"keys","args":{"keys":"<C-s>z"}}
+SHOT 14-zoom
+{"cmd":"keys","args":{"keys":"<C-s>z"}}
+# prefix c new tab, n, p, X close tab
+{"cmd":"keys","args":{"keys":"<C-s>c"}}
+SHOT 15-new-tab
+STATE workspaces.1.tabs
+{"cmd":"keys","args":{"keys":"<C-s>p"}}
+SHOT 16-prev-tab
+{"cmd":"keys","args":{"keys":"<C-s>n"}}
+{"cmd":"keys","args":{"keys":"<C-s>X"}}
+SHOT 17-close-tab
+# prefix , rename tab
+{"cmd":"keys","args":{"keys":"<C-s>,"}}
+SHOT 18-rename-tab
+STATE
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# prefix w n (worktree prompt)
+{"cmd":"keys","args":{"keys":"<C-s>w"}}
+SLEEP 0.6
+SHOT 19-prefix-w-pending
+{"cmd":"keys","args":{"keys":"n"}}
+SHOT 20-worktree-prompt
+STATE
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# prefix a talk
+{"cmd":"keys","args":{"keys":"<C-s>a"}}
+SHOT 21-talk
+STATE
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# prefix shift-R reload
+{"cmd":"keys","args":{"keys":"<C-s>R"}}
+SHOT 22-reload

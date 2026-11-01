@@ -1,0 +1,32 @@
+Z6 — ctl wait --for / wait-message / say / notify / events        run 2026-11-30 9:53 AM MST
+==========================================================
+Commands
+  cargo test -p mmux-ffi                         -> 24 passed, 0 failed (5 test binaries; 3 consecutive clean runs)
+  cargo clippy -p mmux-ffi --all-targets         -> 0 warnings in mmux-ffi
+  VERIFY=1 scripts/build-xcframework.sh          -> app/Frameworks/MmuxCore.xcframework (release, aarch64-apple-darwin)
+                                                    + swift build + swift test: 2 XCTest passed (SmokeTests, FixtureTests)
+What was built
+  wait --for <expr>: mmux_model::store::eval_wait + I/O context (pane('ref').text from the pane's libghostty-vt
+  emulator, focus.pane.text, idle = no pane output 300 ms + no pending UI requests); re-evaluated on every state
+  change (watch channel) and every 50 ms; --timeout
+  wait-message [--name]: blocks until Effect::Talk (⌃S a) / `message`; returns {text, pane, pane_text, selection, inspector}
+  say → status bar line (Intent::Say); notify → onToast level "notify"; events ring (500) + --follow with --topics
+Tests: tests/ctl.rs (wait ok/timeout/bad expr, wait-message incl. timeout, say, notify, events, events follow),
+       tests/fixture.rs fixture_panes_render_through_the_emulator (wait on scripted pane text)
+
+Test output (cargo test -p mmux-ffi)
+
+--- tests/ctl.rs
+test require_approval_asks_once ... ok
+test esc_or_real_input_stops_the_agent ... ok
+test events_follow_streams ... ok
+test socket_is_private_and_every_command_round_trips ... ok
+test wait_message_gets_the_users_message_with_context ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+--- tests/fixture.rs
+test fixture_view_model_matches_the_mocks ... ok
+test key_to_command_to_layout_change ... ok
+test mouse_focuses_and_drags_split ... ok
+test connect_sheet_answer_connects_prod_box ... ok
+test fixture_panes_render_through_the_emulator ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s

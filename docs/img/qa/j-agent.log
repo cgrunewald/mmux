@@ -1,0 +1,47 @@
+mmux: ctl /var/folders/d2/cndgr02j083cw6875vd85pc80000gn/T/tmp.RBGLIqLZPe/data/ctl.sock
+{"ok":true,"result":{"intent":{"intent":"connect_cancel"}}}
+{"id":null,"ok":true,"result":{"hit":"insp.tab:doc","label":"design.html forge","point":[1212.81494140625,21.5],"rect":{"h":43.0,"w":107.8564453125,"x":1158.88671875,"y":0.0},"role":"tab","state_after":{"driving":true,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","pending_prefix":null,"tab":"1","workspace":"1"},"target":"insp.tab:doc"}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-agent/01-ghost.png","w":1480}}
+{"id":null,"ok":true,"result":{"agent":"claude","doing":null,"pointer":[1212.81494140625,21.5],"ripple":false}}
+{"id":null,"ok":true,"result":{"hit":"insp.tab:doc","label":"design.html forge","point":[1212.81494140625,21.5],"rect":{"h":43.0,"w":107.8564453125,"x":1158.88671875,"y":0.0},"role":"tab","state_after":{"driving":true,"focus":"pane","inspector_tab":"design.html","mode":"main","palette_open":false,"pane":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","pending_prefix":null,"tab":"1","workspace":"1"},"target":"insp.tab:doc"}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-agent/02-ghost-click.png","w":1480}}
+{"id":null,"ok":true,"result":null}
+{"id":null,"ok":true,"result":{"state_after":{"driving":false,"focus":"pane","inspector_tab":"design.html","mode":"main","palette_open":false,"pane":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-agent/03-say.png","w":1480}}
+{"ok":true,"result":{"intent":{"intent":"user_input"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-agent/04-user-input.png","w":1480}}
+{"id":null,"ok":true,"result":null}
+{"id":null,"ok":true,"result":{"hit":"insp.tab:diff","label":"Changes atlas","point":[1112.943359375,21.5],"rect":{"h":43.0,"w":91.88671875,"x":1067.0,"y":0.0},"role":"tab","state_after":{"driving":true,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","pending_prefix":null,"tab":"1","workspace":"1"},"target":"insp.tab:diff"}}
+{"id":null,"ok":true,"result":{"agent":"claude","doing":"opening Changes from atlas","pointer":[1112.943359375,21.5],"ripple":true}}
+{"id":null,"ok":true,"result":{"hit":"keys","results":[{"key":"esc","result":"passthrough"}],"state_after":{"driving":true,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-agent/05-esc-via-ctl.png","w":1480}}
+{"id":null,"ok":true,"result":null}
+{"id":null,"ok":true,"result":{}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-agent/06-notify.png","w":1480}}
+{"id":null,"ok":true,"result":[]}
+{"id":null,"ok":true,"result":{"elapsed_ms":0,"ok":true}}
+{"error":"timeout after 1000 ms waiting for host('prod-box').state == 'connected'","id":null,"ok":false}
+{"error":"unexpected `is` after expression (at column 6)","id":null,"ok":false}
+{"error":"bogus-command --x: unknown command `bogus-command` (see `mmux keys --list`)","id":null,"ok":false}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-agent/07-bogus.png","w":1480}}
+{"id":null,"ok":true,"result":[{"id":10002,"level":"error","text":"bogus-command --x: unknown command `bogus-command` (see `mmux keys --list`)"}]}
+{"error":"unknown host `nosuchhost`","id":null,"ok":false}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-agent/08-badhost.png","w":1480}}
+{"id":null,"ok":true,"result":[{"id":10002,"level":"error","text":"bogus-command --x: unknown command `bogus-command` (see `mmux keys --list`)"},{"id":10003,"level":"error","text":"unknown host `nosuchhost`"}]}
+{"id":null,"ok":true,"result":{"state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":"1"}
+{"error":"unknown modifier `q` in <C-q-z>","id":null,"ok":false}
+{"error":"unknown key `Foo` in <Foo>","id":null,"ok":false}
+{"id":null,"ok":true,"result":{"hit":"keys","results":[],"state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"hit":"pane:atlas/01M8QEBQ14VMZ3FW91FJFXRK78","state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"error":"unknown command `nosuchcmd` (try help)","id":null,"ok":false}
+{"error":"unknown command `not` (try help)","ok":false}
+error: unknown command `not` (try help)
+{"error":"no such directory `/nonexistent/dir` and it can't be created (The volume is read only.)","id":null,"ok":false}
+{"id":null,"ok":true,"result":{"h":86,"marks":{"20":"insp","22":"insp.tab:doc"},"path":"/tmp/qa-el.png","w":217}}
+{"error":"no pane `nope`: use host/<pane id prefix> (see `panes`), a host with one pane (`atlas`), or `focused`","id":null,"ok":false}
+{"id":null,"ok":true,"result":{"bytes":8,"hit":"pane:atlas","state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-agent/09-sendkeys.png","w":1480}}
+{"id":null,"ok":true,"result":[{"attached":true,"branch":"splice-bench","cwd":"~/src/mmux","exited":false,"focused":false,"host":"forge","id":"1AJHH7T043V57Q10A2SYYJBG9R/01M8QEBQ13220R3SEC07S2MKAH","program":"cargo","ref":"forge/01M8QEBQ13220R3SEC07S2MKAH","session":"proto codec","status":"running","title":"bench"},{"attached":true,"branch":"feat/fanout","cwd":"~/src/mmux.worktrees/feat-fanout","exited":false,"focused":true,"host":"atlas","id":"1JR1ZP20C3V57Q10A4KV48KB8C/01M8QEBQ14VMZ3FW91FJFXRK78","program":"cargo","ref":"atlas/01M8QEBQ14VMZ3FW91FJFXRK78","session":"pty fan-out","status":"waiting","title":"cargo test"},{"attached":true,"branch":"feat/fanout","cwd":"~/src/mmux","exited":false,"focused":false,"host":"mbp","id":"56HMPEDPCBB0H86VDWF5H1DDX2/01M8QEBQ14MZXF57VV4AHE294K","program":"nvim","ref":"mbp/01M8QEBQ14MZXF57VV4AHE294K","session":"pty fan-out","status":"idle","title":"nvim · fanout.rs"}]}
+{"id":null,"ok":true,"result":[{"id":"insp.tab:doc","label":"design.html forge","rect":{"h":43.0,"w":107.8564453125,"x":1158.88671875,"y":0.0},"role":"tab","state":[]}]}
+{"id":null,"ok":true,"result":{"h":1720,"marks":{"1":"sidebar","10":"sidebar.session:shell","11":"sidebar.host:mbp","12":"sidebar.host:atlas","13":"sidebar.host:forge","14":"sidebar.host:prod-box","15":"pane:atlas/01M8QEBQ14VMZ3FW91FJFXRK78","16":"pane:mbp/01M8QEBQ14MZXF57VV4AHE294K","17":"pane:forge/01M8QEBQ13220R3SEC07S2MKAH","18":"handle:-0","19":"handle:1-0","2":"sidebar.ws:1","20":"insp","21":"insp.tab:diff","22":"insp.tab:doc","23":"insp.tab:pr","24":"insp.tab:log","25":"insp.add","26":"insp.content","27":"insp.diff.stage_all","28":"insp.diff.file:crates/mmuxd/src/pty/fanout.rs","29":"insp.diff.file_stage:crates/mmuxd/src/pty/fanout.rs","3":"sidebar.ws:2","30":"insp.diff.file_discard:crates/mmuxd/src/pty/fanout.rs","31":"insp.diff.hunk:444a5e71eb7005f0","32":"insp.diff.stage:444a5e71eb7005f0","33":"insp.diff.discard:444a5e71eb7005f0","34":"insp.diff.hunk:0f21e90c123e6b43","35":"insp.diff.stage:0f21e90c123e6b43","36":"insp.diff.discard:0f21e90c123e6b43","37":"insp.diff.file:crates/mmuxd/tests/pane.rs","38":"insp.diff.file_stage:crates/mmuxd/tests/pane.rs","39":"insp.diff.file_discard:crates/mmuxd/tests/pane.rs","4":"sidebar.ws:3","40":"insp.diff.hunk:f966b7eec3c4899e","41":"insp.diff.stage:f966b7eec3c4899e","42":"insp.diff.discard:f966b7eec3c4899e","43":"status","44":"toast:10003","5":"sidebar.session:pty fan-out","6":"sidebar.session:keymap engine","7":"sidebar.session:proto codec","8":"sidebar.session:migrate invoices","9":"sidebar.session:main"},"path":"/Users/lume/mmux/docs/img/qa/j-agent/10-marks.png","w":2960}}

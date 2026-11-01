@@ -1,0 +1,52 @@
+@intent {"intent":"connect_cancel"}
+STATE focused_pane
+{"cmd":"keys","args":{"keys":"<C-s>r"}}
+SHOT 01-resize-mode
+STATE mode
+{"cmd":"keys","args":{"keys":"llll"}}
+SHOT 02-resize-right4
+{"cmd":"keys","args":{"keys":"LLLLLLLLLLLLLLLLLLLL"}}
+SHOT 03-resize-right-max
+{"cmd":"keys","args":{"keys":"HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH"}}
+SHOT 04-resize-left-max
+{"cmd":"keys","args":{"keys":"jjjjkk"}}
+SHOT 05-resize-jk-single-col
+{"cmd":"keys","args":{"keys":"x"}}
+SHOT 06-unbound-in-resize
+STATE mode
+{"cmd":"keys","args":{"keys":"="}}
+SHOT 07-balanced
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+STATE mode
+SHOT 08-exit-resize
+# directional focus
+{"cmd":"keys","args":{"keys":"<C-A-l>"}}
+STATE focused_pane
+SHOT 09-focus-right
+{"cmd":"keys","args":{"keys":"<C-A-j>"}}
+STATE focused_pane
+SHOT 10-focus-down
+{"cmd":"keys","args":{"keys":"<C-A-j>"}}
+STATE focused_pane
+{"cmd":"keys","args":{"keys":"<C-A-h>"}}
+STATE focused_pane
+SHOT 11-focus-left-from-bottom
+{"cmd":"keys","args":{"keys":"<C-A-h>"}}
+STATE focused_pane
+{"cmd":"keys","args":{"keys":"<C-s>l<C-s>k"}}
+STATE focused_pane
+{"cmd":"keys","args":{"keys":"<C-s>;"}}
+STATE focused_pane
+SHOT 12-last-pane
+{"cmd":"keys","args":{"keys":"<D-A-h>"}}
+STATE focused_pane
+# click to focus
+{"cmd":"click","args":{"x":860,"y":650}}
+STATE focused_pane
+SHOT 13-click-focus
+# split handle drag
+{"cmd":"drag","args":{"el":"handle:-0","to_x":500,"to_y":400}}
+SHOT 14-drag-handle
+STATE workspaces.1.tabs
+{"cmd":"drag","args":{"x":674,"y":400,"to_x":240,"to_y":400}}
+SHOT 15-drag-handle-extreme

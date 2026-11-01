@@ -1,0 +1,20 @@
+mmux: ctl /var/folders/d2/cndgr02j083cw6875vd85pc80000gn/T/tmp.fCqNoSow7i/data/ctl.sock
+{"ok":true,"result":{"intent":{"intent":"connect_cancel"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-theme/01-paper.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"keys","results":[{"key":"cmd+k","result":"consumed"}],"state_after":{"driving":false,"focus":"palette","inspector_tab":"Changes","mode":"main","palette_open":true,"pane":"atlas/01M8QETRCKPX3F77DB991ESHJR","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"hit":"palette","state_after":{"driving":false,"focus":"palette","inspector_tab":"Changes","mode":"main","palette_open":true,"pane":"atlas/01M8QETRCKPX3F77DB991ESHJR","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-theme/02-paper-palette.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"keys","results":[{"key":"esc","result":"consumed"},{"key":"ctrl+s","result":"pending"}],"state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QETRCKPX3F77DB991ESHJR","pending_prefix":"⌃S","tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-theme/03-paper-whichkey.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"keys","results":[{"key":"esc","result":"passthrough"}],"state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QETRCKPX3F77DB991ESHJR","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QETRCKPX3F77DB991ESHJR","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-theme/04-paper-split-diff.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"insp.tab:doc","label":"design.html forge","point":[1212.81494140625,21.5],"rect":{"h":43.0,"w":107.8564453125,"x":1158.88671875,"y":0.0},"role":"tab","state_after":{"driving":true,"focus":"pane","inspector_tab":"design.html","mode":"main","palette_open":false,"pane":"atlas/01M8QETRCKPX3F77DB991ESHJR","pending_prefix":null,"tab":"1","workspace":"1"},"target":"insp.tab:doc"}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-theme/05-paper-page.png","w":1480}}
+{"id":null,"ok":true,"result":{"steps":2,"switch":"plugin-form"}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-theme/06-paper-plugin-form.png","w":1480}}
+{"ok":true,"result":{"intent":{"intent":"appearance","appearance":"light"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-theme/07-appearance-dark.png","w":1480}}
+{"error":"theme dracula: unknown command `theme` (see `mmux keys --list`)","id":null,"ok":false}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-theme/08-run-theme.png","w":1480}}
+{"id":null,"ok":true,"result":"paper"}

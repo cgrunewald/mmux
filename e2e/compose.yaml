@@ -1,0 +1,66 @@
+# mmux multi-machine e2e environment. Bring up with scripts/e2e-up.sh (generates keys first).
+#
+#   Mac ──127.0.0.1:2201──► atlas     (bash)          network: public
+#   Mac ──127.0.0.1:2202──► forge     (zsh)           network: public
+#   Mac ──127.0.0.1:2203──► bastion   (bash)          networks: public + corp
+#                              └──ssh -J──► prod-box   network: corp (internal, no published port)
+name: mmux-e2e
+
+x-machine: &machine
+  image: mmux-e2e-machine:latest
+  build:
+    context: ./docker
+  pull_policy: never          # built locally by e2e-up.sh (docker build); never pulled
+  restart: unless-stopped
+  cap_add: [NET_ADMIN]        # lets `e2e-netcut.sh --mode drop` firewall port 22 in-container
+  init: true
+  stop_grace_period: 2s
+  healthcheck:
+    test: ["CMD-SHELL", "printf '' | nc -w 2 127.0.0.1 22 | grep -q '^SSH-2.0'"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+    start_period: 2s
+
+services:
+  atlas:
+    <<: *machine
+    container_name: mmux-e2e-atlas
+    hostname: atlas
+    environment: { DEV_SHELL: bash }
+    ports: ["127.0.0.1:2201:22"]
+    volumes: ["./.state/seed/atlas:/run/mmux-e2e:ro"]
+    networks: [public]
+
+  forge:
+    <<: *machine
+    container_name: mmux-e2e-forge
+    hostname: forge
+    environment: { DEV_SHELL: zsh }
+    ports: ["127.0.0.1:2202:22"]
+    volumes: ["./.state/seed/forge:/run/mmux-e2e:ro"]
+    networks: [public]
+
+  bastion:
+    <<: *machine
+    container_name: mmux-e2e-bastion
+    hostname: bastion
+    environment: { DEV_SHELL: bash }
+    ports: ["127.0.0.1:2203:22"]
+    volumes: ["./.state/seed/bastion:/run/mmux-e2e:ro"]
+    networks: [public, corp]
+
+  prod-box:
+    <<: *machine
+    container_name: mmux-e2e-prod-box
+    hostname: prod-box
+    environment: { DEV_SHELL: bash }
+    volumes: ["./.state/seed/prod-box:/run/mmux-e2e:ro"]
+    networks:
+      corp:
+        aliases: [prod-box-17.internal]
+
+networks:
+  public: {}
+  corp:
+    internal: true            # no route out, no published ports: only bastion can reach prod-box

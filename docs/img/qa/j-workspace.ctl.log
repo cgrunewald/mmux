@@ -1,0 +1,12 @@
+{"agent":"claude","args":{"keys":"<C-A-2>"},"cmd":"keys","pid":29071,"ts_ms":1796083655683}
+{"agent":"claude","args":{"keys":"<C-A-3>"},"cmd":"keys","pid":29071,"ts_ms":1796083657627}
+{"agent":"claude","args":{"keys":"<C-A-1>"},"cmd":"keys","pid":29071,"ts_ms":1796083659564}
+{"agent":"claude","args":{"keys":"<C-A-9>"},"cmd":"keys","pid":29071,"ts_ms":1796083661192}
+{"agent":"claude","args":{"keys":"<C-s><Tab>"},"cmd":"keys","pid":29071,"ts_ms":1796083662938}
+{"agent":"claude","args":{"keys":"<D-2>"},"cmd":"keys","pid":29071,"ts_ms":1796083664273}
+{"agent":"claude","args":{"keys":"<C-A-1><C-A-2><C-A-3><C-A-1><C-A-2><C-A-3><C-A-1>"},"cmd":"keys","pid":29071,"ts_ms":1796083664994}
+{"agent":"claude","args":{"el":"sidebar.ws:3"},"cmd":"click","pid":29071,"ts_ms":1796083666324}
+{"agent":"claude","args":{"el":"sidebar.session:migrate invoices"},"cmd":"click","pid":29071,"ts_ms":1796083667663}
+{"agent":"claude","args":{"keys":"<C-A-3>"},"cmd":"keys","pid":29071,"ts_ms":1796083668995}
+{"agent":"claude","args":{"keys":"<C-s>\\"},"cmd":"keys","pid":29071,"ts_ms":1796083669409}
+{"agent":"claude","args":{"keys":"<C-s>x"},"cmd":"keys","pid":29071,"ts_ms":1796083670748}

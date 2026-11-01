@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fake corporate ssh wrapper (runs on the Mac). Gated by corp-gate.sh, then:
+#   exec ssh -F e2e/.state/ssh_config -J bastion <target> -- "$@"
+# Usage (both shapes accepted; design.html §7 uses the second):
+#   corp-ssh [ssh-opts] -- cmd...                       target defaults to prod-box
+#   corp-ssh --bastion bastion.corp <target> -- cmd...
+# Every gate failure exits 255 with a distinct stderr line (see corp-gate.sh).
+set -euo pipefail
+source "$(dirname "$0")/corp-gate.sh"
+target=prod-box opts=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bastion) shift 2 ;;                 # always our `bastion`; value accepted for compatibility
+    --bastion=*) shift ;;
+    --) shift; break ;;
+    -*) opts+=("$1"); shift ;;            # pass-through ssh flags, e.g. -T, -tt, -v
+    *)  target=$1; shift ;;
+  esac
+done
+corp_gate
+exec ssh -F "$SSH_CFG" -J bastion ${opts[@]+"${opts[@]}"} "$target" -- "$@"

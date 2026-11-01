@@ -1,0 +1,19 @@
+Y4 — layout.get/layout.put session layouts, LWW        run 2026-11-30 10:59 AM MST
+======================================================================
+Built
+- mmux-model/src/layoutsync.rs: SessionLayout blob (v1 JSON, updated_ms, writer, focused, tree of pane ids),
+  rebind to host, dead-pane filtering, LWW by (updated_ms, writer); adopt only newer + differently shaped.
+- Core: Persist → 150 ms debounce → layout.put for session-scoped tabs; session.changed with blob → adopt if newer
+  and from another writer; `session attach` → layout.get (else panes side by side, else new shell).
+
+Commands
+cargo test -p mmux-model --test wave7
+cargo test -p mmux-ffi --test wave7   (headless core: fixture mode + in-process FakeDaemon; no app, no host input)
+
+Output
+test session_layout_blob_round_trip_rebind_and_lww ... ok
+test session_tabs_and_loaded_layouts ... ok
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+test session_layouts_put_on_change_lww_from_remote_and_attach ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s

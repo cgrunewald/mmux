@@ -1,0 +1,49 @@
+onboarding = false
+
+# Toast delivery for `herdr notification show` (used by scopey, etc.)
+# herdr = in-app toast | terminal | system (macOS banners) | off
+[ui.toast]
+delivery = "herdr"
+
+[keys]
+# Aerospace-style workspace switching. Herdr's native indexed binding covers
+# the first nine workspaces; q/w/e select positions 10-12.
+prefix = "ctrl+s"
+switch_workspace = "ctrl+alt+1..9"
+focus_pane_left = ["ctrl+alt+h", "prefix+h"]
+focus_pane_down = ["ctrl+alt+j", "prefix+j"]
+focus_pane_up = ["ctrl+alt+k", "prefix+k"]
+focus_pane_right = ["ctrl+alt+l", "prefix+l"]
+new_tab = ["ctrl+alt+t", "prefix+c"]
+next_tab = "prefix+n"
+previous_tab = ["ctrl+alt+p", "prefix+p"]
+previous_agent = "ctrl+alt+m"
+next_agent = "ctrl+alt+,"
+
+[[keys.command]]
+key = "ctrl+alt+q"
+type = "shell"
+command = "~/.config/herdr/focus-workspace-position 10"
+description = "switch workspace 10"
+
+[[keys.command]]
+key = "ctrl+alt+w"
+type = "shell"
+command = "~/.config/herdr/focus-workspace-position 11"
+description = "switch workspace 11"
+
+[[keys.command]]
+key = "ctrl+alt+e"
+type = "shell"
+command = "~/.config/herdr/focus-workspace-position 12"
+description = "switch workspace 12"
+
+[theme]
+name = "dracula"
+auto_switch = false
+
+[experimental]
+kitty_graphics = true
+
+[ui.sound]
+enabled = false

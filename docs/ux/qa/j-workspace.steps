@@ -1,0 +1,37 @@
+@intent {"intent":"connect_cancel"}
+{"cmd":"keys","args":{"keys":"<C-A-2>"}}
+SLEEP 0.6
+SHOT 01-ws2
+STATE current_workspace
+{"cmd":"keys","args":{"keys":"<C-A-3>"}}
+SLEEP 0.6
+SHOT 02-ws3
+STATE current_workspace
+{"cmd":"keys","args":{"keys":"<C-A-1>"}}
+SLEEP 0.6
+SHOT 03-ws1
+{"cmd":"keys","args":{"keys":"<C-A-9>"}}
+SLEEP 0.4
+SHOT 04-ws9-nonexistent
+STATE current_workspace
+{"cmd":"keys","args":{"keys":"<C-s><Tab>"}}
+SHOT 05-back-and-forth
+STATE current_workspace
+{"cmd":"keys","args":{"keys":"<D-2>"}}
+STATE current_workspace
+{"cmd":"keys","args":{"keys":"<C-A-1><C-A-2><C-A-3><C-A-1><C-A-2><C-A-3><C-A-1>"}}
+SHOT 06-rapid
+STATE current_workspace
+{"cmd":"click","args":{"el":"sidebar.ws:3"}}
+SHOT 07-click-ws3
+STATE current_workspace
+{"cmd":"click","args":{"el":"sidebar.session:migrate invoices"}}
+SHOT 08-click-session
+STATE current_workspace
+# ws3 has no panes: what does split do there
+{"cmd":"keys","args":{"keys":"<C-A-3>"}}
+{"cmd":"keys","args":{"keys":"<C-s>\\"}}
+SHOT 09-split-empty-ws
+STATE
+{"cmd":"keys","args":{"keys":"<C-s>x"}}
+SHOT 10-close-in-ws3

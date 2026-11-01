@@ -1,0 +1,76 @@
+G2 — Watcher + GitSummary (status.rs, watch.rs, service.rs watch_loop/refresh)
+generated: 2026-11-30 9:21 AM MST
+
+== built ==
+gix status (index vs HEAD, worktree vs index, untracked files, conflicts) + head/upstream/ahead-behind -> GitSummary (2k cap, truncated). Cross-checked equal to `git status --porcelain=v2` in every fixture state. notify watcher per worktree (FSEvents recursive on mac; per-dir inotify on linux, new dirs added live), gitdir HEAD/index/refs/logs watched, per-dir .gitignore + info/exclude respected, 150 ms leading-edge debounce coalesced per worktree, git.changed only on change, worktree.changed on HEAD/branch/dirty change. Budget scan (default 200k) -> polling every 5 s via `git status --porcelain=v2` (uses repo fsmonitor if configured) while still watching the gitdir. Also refreshed by git.* writes and on_command_finished(cwd).
+
+== commands ==
+$ cargo test -p mmux-git -- --nocapture                       (macOS arm64, git 2.54)
+$ mise exec zig@0.16.0 -- cargo zigbuild -p mmux-git --tests --target aarch64-unknown-linux-musl
+$ scp target/aarch64-unknown-linux-musl/debug/deps/<test bins> atlas:mmux-git-tests/   (ssh -F e2e/.state/ssh_config)
+$ ssh atlas 'cd ~/mmux-git-tests && ./<bin> --nocapture'        (Linux aarch64 docker, git 2.45.4, inotify)
+Totals: 58/58 pass on macOS, 58/58 pass on linux (whole crate).
+
+== macOS: status ==
+test unborn_branch ... ok
+test clean_repo ... ok
+test detached_head ... ok
+test log_newest_first ... ok
+test after_commit_is_clean ... ok
+test edits_untracked_staged_deleted ... ok
+test merge_conflict_counts ... ok
+test rebase_in_progress_with_conflict ... ok
+test files_capped_at_2000 ... ok
+test upstream_ahead_behind ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.77s
+
+== linux (atlas docker): status ==
+test unborn_branch ... ok
+test clean_repo ... ok
+test after_commit_is_clean ... ok
+test log_newest_first ... ok
+test detached_head ... ok
+test merge_conflict_counts ... ok
+test edits_untracked_staged_deleted ... ok
+test rebase_in_progress_with_conflict ... ok
+test upstream_ahead_behind ... ok
+test files_capped_at_2000 ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+== macOS: watcher ==
+test command_finished_hook_triggers_refresh ... ok
+test burst_is_coalesced ... ok
+commit->git.changed latency: 144.90025ms
+test branch_switch_from_outside_emits ... ok
+test external_commit_emits ... ok
+test over_budget_falls_back_to_polling ... ok
+test new_directory_is_watched ... ok
+test gitignored_writes_do_not_refresh ... ok
+worst edit->git.changed latency: 165.744ms
+test edit_emits_git_changed_within_300ms ... ok
+test linked_worktree_is_watched_separately ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.49s
+
+== linux (atlas docker): watcher ==
+commit->git.changed latency: 155.069917ms
+test branch_switch_from_outside_emits ... ok
+test external_commit_emits ... ok
+test command_finished_hook_triggers_refresh ... ok
+test over_budget_falls_back_to_polling ... ok
+test burst_is_coalesced ... ok
+test new_directory_is_watched ... ok
+test linked_worktree_is_watched_separately ... ok
+test gitignored_writes_do_not_refresh ... ok
+worst edit->git.changed latency: 161.232292ms
+test edit_emits_git_changed_within_300ms ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.20s
+
+== macOS: lib ==
+
+== linux (atlas docker): lib ==
+test status::tests::porcelain_v2_records ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+== mmuxd wiring (2026-11-30 9:54 AM MST) — crates/mmuxd/tests/wire.rs over the real socket; mac + atlas (aarch64-musl) all green
+- edit file → git.changed over the socket: mac 166 ms, atlas 156 ms (≤300 ms asserted)

@@ -1,0 +1,39 @@
+#!/bin/sh
+# Fake script connector (design.html §7 protocol) for mmux-core tests.
+#   fake-connector prepare|exec|stream     host JSON on fd 3, prompts fd 4, answers fd 5
+# Knob (host table): fake_exit = "<code>" -> exit early with that code after writing to stderr.
+mode=$1; shift
+host=$(cat <&3)
+FAKE_EXIT=$(printf '%s' "$host" | sed -n 's/.*"fake_exit":"\([0-9]*\)".*/\1/p')
+if [ -n "$FAKE_EXIT" ]; then echo "fake-connector: forced exit $FAKE_EXIT" >&2; exit "$FAKE_EXIT"; fi
+ask_otp() {
+  echo '{"prompt":"Okta verification code","secret":true,"id":"otp"}' >&4
+  IFS= read -r ans <&5
+  case "$ans" in
+    *'"value":"482913"'*) return 0 ;;
+    *cancelled*) echo "fake-connector: cancelled" >&2; exit 1 ;;
+    *) echo "fake-connector: token expired (bad otp: $ans)" >&2; exit 77 ;;
+  esac
+}
+case "$mode" in
+  prepare)
+    echo '{"step":"Checking VPN","state":"running"}' >&4
+    echo '{"step":"Checking VPN","state":"ok"}' >&4
+    echo '{"open_url":"https://login.corp/device?code=WXYZ"}' >&4
+    echo '{"notify":"Cert valid until 18:40"}' >&4
+    echo "prepared $MMUX_HOST"
+    ;;
+  exec)
+    [ "$1" = "--" ] && shift
+    ask_otp
+    printf 'host=%s\n' "$host"
+    printf 'cmd=%s\n' "$MMUX_CMD"
+    exec /bin/sh -c "$MMUX_CMD"
+    ;;
+  stream)
+    ask_otp
+    echo '{"step":"Connected","state":"ok"}' >&4
+    exec cat
+    ;;
+  *) echo "usage: $0 prepare|exec|stream" >&2; exit 2 ;;
+esac

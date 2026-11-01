@@ -1,0 +1,115 @@
+Q1 — AppState store (pure part; FFI/UniFFI + I/O live in mmux-core)        run 2026-11-30 8:40 AM MST
+=====================================================================
+Crate: crates/mmux-model (pure: no I/O, no async in our code; mmux-core re-exports it).
+Commands
+  cargo test -p mmux-model                       -> 158 passed, 0 failed (11 test binaries)
+  cargo clippy -p mmux-model --all-targets       -> 0 warnings
+Spec: §11 split + FFI surface + key event flow, §12 view-model rules, §14 readstate/wait
+Code: src/store.rs (AppState, Intent, Effect, reduce, StateCtx/eval_wait, persistence), src/view.rs (ViewModel, StateDiff, diff)
+Tests: tests/store.rs
+
+What was built
+  reduce(&mut AppState, Intent) -> Vec<Effect>  deterministic; time via Intent::Tick / key_event(now); ids are counters
+  Intents   Command/Commands, Tick, Viewport, Focus, FocusArea, DragSplit, ConfigLoaded, ThemeSources, Appearance,
+            HostUpdate, PaneUpdate/Spawned/SpawnFailed/Exited/Closed, SessionUpdate, Palette*, ToastDismiss,
+            InspectorOpen/Select/Close, Connect*, AgentDriving, UserInput, Say, Startup, WorktreeCreated, Restore, Frames
+  Effects   SpawnPane{request,host,kind,cwd,argv,cols,rows}, SendInput, Resize, PaneFocused, Close/Kill/Respawn/DetachPane,
+            Session*, Open/CloseResource, ResourcePicker, RunShell, Notify, ReloadConfig, Persist{json}, Git, WorktreeNew,
+            NvimOpen, Plugin, PromptText, ConnectAnswer/Cancel, Talk, StopAgent, ScheduleTick{at_ms}
+  AppState::key_event(ev, now) -> (KeyResult, effects)   = FFI core.key_event (Consumed|Passthrough|Pending)
+  view() -> ViewModel: windows (tabs, pane rects in points + header/term rects, cols/rows, focus line in machine colour,
+            dim 60% flag, split handles), sidebar rows (glyph ●◆✓○, name, branch, host dots+colours, hosts+latency),
+            status bar (mode, pending prefix, next-key hints, "keys → herdr", "claude is driving · esc to stop", machine+branch),
+            which-key groups, palette rows (+binding), inspector tabs (follow/pinned/machine colour), toasts, driving pointer,
+            connect sheet (steps + OTP prompt), theme tokens, host colours, focus, mode
+  diff(prev, next, seq) -> StateDiff (changed top-level sections as JSON; full on first)
+  eval_wait(state, expr, ext) = `ctl wait --for` evaluator over state (+ I/O context for pane text / idle)
+  Resize effects only when a pane's cell size changes (viewport, layout, zoom); Persist only when workspaces/windows change
+
+Remaining for the I/O layer (mmux-core): UniFFI Core object/CoreObserver, on_pane_bytes hot path, calling reduce from
+  connection events, executing effects, scheduling Tick at Effect::ScheduleTick, file watch -> Intent::ConfigLoaded.
+
+Test output (cargo test -p mmux-model --test <name> -- --test-threads=1)
+
+--- tests/store.rs
+test agent_driving_and_take_back ... ok
+test auto_light_dark ... ok
+test close_and_exit ... ok
+test config_reload_keeps_last_good ... ok
+test connect_sheet ... ok
+test directional_focus_and_mru_through_commands ... ok
+test drag_split_intent ... ok
+test errors_become_toasts_not_panics ... ok
+test first_pane_new_tab_then_splits_across_hosts ... ok
+test hooks_run ... ok
+test inspector_follow_focus_and_pinning ... ok
+test keys_drive_the_store ... ok
+test layout_commands_via_store ... ok
+test machine_color_is_the_focus_cue ... ok
+test nested_mux_status_and_passthrough ... ok
+test notify_delivery ... ok
+test palette_bindings_lookup_and_recents ... ok
+test persistence_roundtrip_and_effect ... ok
+test repeat_via_store ... ok
+test resize_effects_follow_layout ... ok
+test resize_mode_status_bar ... ok
+test sidebar_rows_status_glyphs_and_host_dots ... ok
+test state_diff_sections ... ok
+test tabs ... ok
+test wait_expressions_over_state ... ok
+test workspaces_and_back_and_forth ... ok
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+--- tests/element.rs
+test connect_sheet_and_whichkey_elements ... ok
+test find_queries ... ok
+test frames_and_hit_testing ... ok
+test marks_label_visible_elements ... ok
+test popovers_are_on_top ... ok
+test semantic_ids_roles_labels ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+Q1 (I/O part) — mmux-ffi Core runtime + C ABI        run 2026-11-30 9:53 AM MST
+========================================================
+Commands
+  cargo test -p mmux-ffi                         -> 24 passed, 0 failed (5 test binaries; 3 consecutive clean runs)
+  cargo clippy -p mmux-ffi --all-targets         -> 0 warnings in mmux-ffi
+  VERIFY=1 scripts/build-xcframework.sh          -> app/Frameworks/MmuxCore.xcframework (release, aarch64-apple-darwin)
+                                                    + swift build + swift test: 2 XCTest passed (SmokeTests, FixtureTests)
+What was built (crates/mmux-ffi; API in docs/ffi-api.md; UniFFI rejected: MPL-2.0 → hand-written C ABI + Swift package)
+  Core: tokio runtime (2 workers) + single emitter thread (ordered, re-entrant-safe callbacks); reduce → publish
+  StateDiff → execute Effects (SpawnPane/SendInput/Resize/PaneFocused(focus reports)/Close/Kill/Detach/Respawn,
+  SessionNew/Rename, RunShell, Notify, ReloadConfig, Persist, ConnectAnswer/Cancel, Talk, StopAgent, ScheduleTick)
+  Hosts: mmux-core HostConn per host (local + [hosts.*] connectors; fixtures = fake daemons), connect sheet via
+  PromptUi → ConnectProgress, daemon events → PaneUpdate/PaneExited/SessionUpdate
+  D16: per-pane mmux_vt::Terminal fed by PaneOutput; frame pump ≤120 Hz, dirty rows coalesced; PaneFrame = style
+  table + same-style runs (wide graphemes flagged); keys/mouse/paste/focus encoded in Rust with pane modes
+  C ABI (include/mmux_core.h) + Swift wrapper package (typed ViewModel/PaneFrame/CtlUiRequest Codable)
+  scripts/build-xcframework.sh → app/Frameworks/{Package.swift, MmuxCore.xcframework, Sources/MmuxCore}
+  mmux:// scheme_fetch: 404 (FETCH not in daemon yet) / 502 host not connected / 400 bad url
+Test output (cargo test -p mmux-ffi)
+
+--- tests/capi.rs
+test c_abi_lifecycle_and_calls ... ok
+test mmux_ctl_binary_talks_to_the_app ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.83s
+--- tests/frames.rs
+test first_frame_is_full_then_only_dirty_rows ... ok
+test styles_runs_and_wide_chars ... ok
+test coalesces_rows_between_frames ... ok
+test frame_rate_is_bounded_under_flood ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+--- tests/fixture.rs
+test fixture_view_model_matches_the_mocks ... ok
+test key_to_command_to_layout_change ... ok
+test mouse_focuses_and_drags_split ... ok
+test connect_sheet_answer_connects_prod_box ... ok
+test fixture_panes_render_through_the_emulator ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+Swift (VERIFY=1 scripts/build-xcframework.sh)
+  Test Case '-[MmuxCoreTests.FixtureTests testFixtureDecodesEverything]' passed
+  Test Case '-[MmuxCoreTests.SmokeTests testCreateDispatchAndDecodeViewModel]' passed
+  Executed 2 tests, with 0 failures

@@ -1,0 +1,49 @@
+[package]
+name = "mmuxd"
+description = "mmux per-machine daemon: PTYs, headless emulation, sessions, protocol server, ssh bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "mmuxd"
+path = "src/main.rs"
+
+[features]
+# `wasm` stays off by default: with panic=unwind the aarch64 musl dist binary is 15.56 MB > 15 MB budget
+# (docs/proof/H4.txt). Turn it on once the budget/panic strategy allows.
+default = []
+# Sandboxed WASM plugins (wasmtime component-model host, task H4). Off: wasm plugins list but refuse to start.
+wasm = ["mmux-plugin-host/wasm"]
+
+[dependencies]
+mmux-proto = { path = "../mmux-proto" }
+mmux-vt = { path = "../mmux-vt" }
+mmux-git = { path = "../mmux-git" }
+mmux-plugin-host = { path = "../mmux-plugin-host" }
+mmux-quic = { path = "../mmux-quic" }
+anyhow = { workspace = true }
+bytes = { workspace = true }
+clap = { workspace = true }
+futures = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+ulid = { workspace = true }
+base64 = "0.22"
+include_dir = "0.7"
+# no `legacy` (pre-v0.8 frame decoders) or `zdict_builder`: vtstore only round-trips its own level-3 frames
+zstd = { version = "0.13", default-features = false }
+toml = { workspace = true }
+serde_json = { workspace = true }
+rmpv = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

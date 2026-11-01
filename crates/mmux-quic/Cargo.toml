@@ -1,0 +1,28 @@
+[package]
+name = "mmux-quic"
+description = "mmux QUIC transport (H2): quinn + rustls with pinned self-signed certs (mTLS), one bidi stream carrying the mmux framed protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# All MIT/Apache-2.0 (ring: Apache-2.0 AND ISC). ring, not aws-lc-rs: no cmake/C++ toolchain for the
+# static musl (zigbuild) daemon.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+sha2 = "0.10"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+mmux-proto = { path = "../mmux-proto" }
+# examples/quic_e2e_client (docker e2e): mmux-core's HostConn over the quic connector
+mmux-core = { path = "../mmux-core" }
+bytes = { workspace = true }
+futures = { workspace = true }
+tokio-util = { workspace = true }
+tempfile = { workspace = true }
+anyhow = { workspace = true }

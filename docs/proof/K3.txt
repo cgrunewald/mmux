@@ -1,0 +1,50 @@
+K3 — ctl keys through the keymap; safety (driving stop, require_approval)        run 2026-11-30 9:53 AM MST
+=========================================================================
+Commands
+  cargo test -p mmux-ffi                         -> 24 passed, 0 failed (5 test binaries; 3 consecutive clean runs)
+  cargo clippy -p mmux-ffi --all-targets         -> 0 warnings in mmux-ffi
+  VERIFY=1 scripts/build-xcframework.sh          -> app/Frameworks/MmuxCore.xcframework (release, aarch64-apple-darwin)
+                                                    + swift build + swift test: 2 XCTest passed (SmokeTests, FixtureTests)
+What was built
+  keys <notation>: parse_ctl_keys → KeyEvent::from_chord → the same Core key path as real keys (keymap engine,
+  pending prefix, modes, passthrough encoding); synthetic keys never stop a driving agent
+  send-keys <pane> <keys>: skips the keymap, encoded by the pane's libghostty-vt key encoder (legacy fallback)
+  type: palette focus → PaletteQuery; pane focus → raw input; native fields → CtlUiRequest::Keys
+  Esc or any real key/mouse input stops the agent (Effect::StopAgent → in-flight pointer commands fail "stopped by the user")
+  [ctl] require_approval = ["pointer","send-keys"]: first use per group → CtlUiRequest::Approve; refusal = error
+Tests: tests/ctl.rs (keys <C-s>i toggles inspector; send-keys + echo; esc_or_real_input_stops_the_agent;
+       require_approval_asks_once), tests/fixture.rs key_to_command_to_layout_change
+
+Test output (cargo test -p mmux-ffi)
+
+--- tests/ctl.rs
+test require_approval_asks_once ... ok
+test esc_or_real_input_stops_the_agent ... ok
+test events_follow_streams ... ok
+test socket_is_private_and_every_command_round_trips ... ok
+test wait_message_gets_the_users_message_with_context ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+--- tests/fixture.rs
+test fixture_view_model_matches_the_mocks ... ok
+test key_to_command_to_layout_change ... ok
+test mouse_focuses_and_drags_split ... ok
+test connect_sheet_answer_connects_prod_box ... ok
+test fixture_panes_render_through_the_emulator ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+
+Wave 7: `mmux <cmd>` drives the running app        run 2026-11-30 10:59 AM MST
+======================================================================
+Built
+- mmux-cli: external subcommand / `mmux app …` → parse locally (parse_chain) → ctl `run` on $MMUX_CTL; --json prints state_after.
+- Errors: unknown command (exit 1, app untouched); no socket → "no running mmux app".
+- Tested against a headless fixture Core in the test process (never the app).
+
+Commands
+cargo test -p mmux-cli --test app_socket
+
+Output
+test skill_install_writes_skill_md ... ok
+test mmux_command_drives_the_running_app ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s
+

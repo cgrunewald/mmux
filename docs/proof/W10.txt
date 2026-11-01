@@ -1,0 +1,172 @@
+W10 — ssh throughput investigation + matrix case b reauth flake        2026-11-30 12:25 PM MST
+=========================================================================================
+Machine: Apple M5 Max, Docker 29.3.0 (linux/arm64, atlas = Alpine, kernel 6.12.76-linuxkit, busybox coreutils).
+All docker runs under /tmp/mmux-e2e.lock. No app launched, no herdr/tmux/zellij on host (HOST SAFETY).
+Samplers/benches started by me on atlas/host were all stopped; g now kills its session at the end.
+
+Files changed
+  crates/mmux-core/src/conn/host.rs      refresher runs prepare only while Connected (was: also while Reconnecting)
+  crates/mmux-core/tests/review1.rs      + session_ttl_refresh_pauses_while_reconnecting (repro + regression)
+  crates/mmux-cli/tests/matrix.rs        b: inject expiry right after a refresh; g: bulk flood, resync-aware
+                                         counting, in-test ssh baselines, yes sized to end with the measurement
+  (no daemon / bridge / flow-control change: measurements show none is the bottleneck, see 1.)
+
+1. ssh throughput (case g, "~3 MiB/s")
+------------------------------------
+Measurements (MiB/s of pane output; "ssh -tt" = same command through a remote pty, no mmux)
+  workload                                        raw pty on atlas  ssh (no pty)  ssh -tt   mmux (case g)
+  yes | head -c  ("y\n", busybox small writes)      4.4               200-215*     3.3-4.3   4.3-4.4
+  bulk: yes <100 cols> | head | dd bs=65536         148               107-171      55-97     84-115
+  head -c /dev/zero (raw, the brief's baseline)    160 (stty raw)    214-216       88-90     n/a
+  * plain pipe, no tty.
+Bottleneck = the remote pty, not mmux. busybox `head` writes small chunks into the pty; the Linux line
+  discipline does ~1.5 M lines/s, so "y\n" caps at ~3 MiB/s of input / ~4.4 MiB/s of output for ANY consumer
+  (raw python pty reader on atlas: 4.4; ssh -tt: 3.3-4.3). With 64 KiB writes the same pty does 130-160 MiB/s.
+Other stages measured during the bulk flood (1.8-2.4 s window):
+  atlas: mmuxd serve 87 % total (busiest thread 23 %), mmuxd bridge 33 %, sshd 26 % → none saturated.
+  mac:   test client (HostConn) 0.15 s CPU for ~180 MiB; Docker port-forward (com.docker.backend) ~190 %.
+  credit window A/B (client window 512 KiB / 2 MiB / 4 MiB / 8 MiB, 3 rounds): no consistent effect, spread
+    (52-115) tracks the ssh -tt baseline of the same moment (37-97) = host contention, not flow control.
+  bridge splice: 64 KiB read → 1 write+flush; 33 % CPU at ~100 MiB/s, not limiting.
+Resyncs in bulk (6-25 per 200 MiB) are §5 by design: the pty (≈150 MiB/s) outruns the link (≈100 MiB/s), the
+  1 MiB per-channel queue overflows and the client gets a snapshot instead of back-pressuring the PTY.
+  g now counts covered offsets (DATA + offsets skipped by snapshots) and reports both rates.
+Found while measuring: the old g flood stopped reading at 200 MiB of a 300 MiB stream; the leftover `yes`
+  kept a core busy on atlas and cut the next flood to 16.9 MiB/s. Fixed (yes sized to 200 MiB of output).
+
+Before → after (case g, release)
+  before: g.throughput 4.3 MiB/s (yes only; 3.0 in E2E-matrix.txt under parallel builds). No baseline, no bulk.
+  after:  g.throughput 4.3-4.4 MiB/s = 116-129 % of ssh -tt (3.3-3.7)
+          g.bulk_throughput 103-111 MiB/s (data 89-105) = 115-120 % of ssh -tt bulk, 67-68 % of ssh no-pty bulk,
+          ~50 % of raw ssh /dev/zero (215) → target ≥ 50 % of raw ssh met for the same command; at the
+          /dev/zero ceiling (which no pty-backed path reaches: ssh -tt 89) it is at the line.
+  echo latency unchanged: idle p50 1.5 ms p99 2.0-2.8; loaded p50 2.0 p99 5.4-6.4 ms.
+
+2. Matrix case b reauth flake
+-----------------------------
+Mechanism: HostConn::start_refresher ticks every ttl·0.9 (3.6 s) and ran prepare in every state except
+  Closed/Failed, i.e. also while Reconnecting. In case b the OTP before-step is `rm -f token-expired && login`.
+  Timeline of the flake: test writes token-expired + kills the bridge → client Reconnecting, first attempt is a
+  plain Retry after backoff (Need::Cached) → a refresher tick landing in that window re-runs the before-steps,
+  deletes the marker → the Retry stream succeeds → reauths=0, connects=2 (the logged failure).
+Repro (before fix): session_ttl_refresh_pauses_while_reconnecting — ttl 200 ms, 1.5 s backoff:
+  "refresher ran prepare while reconnecting  left: (7, 6)  right: (2, 1)" = 5 prepares/refreshes while down.
+Fix (product): refresh only while Connected; while (re)connecting the reconnect loop owns prepare. Also avoids
+  a second OTP prompt racing the reauth one. Doc comment already said "while connected".
+Fix (test): inject the expiry right after a refresh completed (stats.refreshes increments), so the next tick
+  is 3.6 s away and drop detection (~0.2 s) happens first; afterwards the tick is skipped while reconnecting.
+  All six b checks unchanged (reauth ≥1 and marker gone, refreshes ≥1, connects == 2, prepare runs ≥3, output intact).
+
+Commands
+  cargo test -q -p mmux-core                                    (all suites; review1 11 passed)
+  cargo test -q -p mmux-core --test review1 session_ttl         (2 passed; failed 1 before the host.rs fix)
+  for i in 1..10: e2e/matrix/run.sh b --no-dist --no-proof      (10/10 rc=0)
+  e2e/matrix/run.sh g --no-dist --no-proof                      (×3 after, ok)
+  baselines: ssh -F e2e/.state/ssh_config [-tt] atlas '<cmd>' | count; python pty reader on atlas (scratch).
+
+Output — case b ×10 (12:13-12:18 PM MST), each run = m_b + e2e_3 + e2e_4, all ok:
+  -- run 1 12:13:26 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+  -- run 2 12:13:59 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+  -- run 3 12:14:59 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+  -- run 4 12:15:26 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+  -- run 5 12:15:54 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+  -- run 6 12:16:20 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+  -- run 7 12:16:47 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+  -- run 8 12:17:13 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+  -- run 9 12:17:40 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+  -- run 10 12:18:07 PM MST
+  rc=0
+  CHECK PASS b.reauth on token expired: reauths=1
+  CHECK PASS b.session_ttl refresh mid-session: refreshes=3 (ttl 4s, 12s session)
+  CHECK PASS b.ttl refresh did not reconnect: connects=2 (1 initial + 1 after the reauth)
+
+Output — case g, final runs (12:20 and 12:21 PM MST)
+  METRIC g.resets: 0
+  METRIC g.bytes_received: 209715201
+  METRIC g.elapsed_s: 46.16
+  METRIC g.throughput_MiB_s: 4.3
+  METRIC g.echo_idle_p50_ms: 1.51
+  METRIC g.echo_idle_p99_ms: 2.02
+  METRIC g.echo_loaded_p50_ms: 2.05
+  METRIC g.echo_loaded_p99_ms: 5.36
+  METRIC g.profile: release
+  CHECK PASS g.200M delivered: 209715201 bytes in 46.2s
+  METRIC g.bulk_bytes_received: 176976567
+  METRIC g.bulk_bytes_skipped_by_resync: 34815021
+  METRIC g.bulk_resets: 25
+  METRIC g.bulk_elapsed_s: 1.90
+  METRIC g.bulk_throughput_MiB_s: 106.1
+  METRIC g.bulk_data_MiB_s: 88.6
+  CHECK PASS g.bulk 200M covered: 211791588 of 211791588 bytes in 1.9s, 25 resets
+  METRIC g.baseline.yes_ssh_tt_MiB_s: 3.7
+  METRIC g.baseline.bulk_ssh_tt_MiB_s: 88.3
+  METRIC g.baseline.bulk_ssh_nopty_MiB_s: 155.3
+  METRIC g.yes_pct_of_ssh_tt: 119
+  METRIC g.bulk_pct_of_ssh_tt: 120
+  METRIC g.bulk_pct_of_ssh_nopty: 68
+  --
+  METRIC g.resets: 0
+  METRIC g.bytes_received: 209715201
+  METRIC g.elapsed_s: 46.52
+  METRIC g.throughput_MiB_s: 4.3
+  METRIC g.echo_idle_p50_ms: 1.53
+  METRIC g.echo_idle_p99_ms: 2.82
+  METRIC g.echo_loaded_p50_ms: 2.04
+  METRIC g.echo_loaded_p99_ms: 6.29
+  METRIC g.profile: release
+  CHECK PASS g.200M delivered: 209715201 bytes in 46.5s
+  METRIC g.bulk_bytes_received: 198710000
+  METRIC g.bulk_bytes_skipped_by_resync: 13081588
+  METRIC g.bulk_resets: 10
+  METRIC g.bulk_elapsed_s: 1.81
+  METRIC g.bulk_throughput_MiB_s: 111.3
+  METRIC g.bulk_data_MiB_s: 104.5
+  CHECK PASS g.bulk 200M covered: 211791588 of 211791588 bytes in 1.8s, 10 resets
+  METRIC g.baseline.yes_ssh_tt_MiB_s: 3.7
+  METRIC g.baseline.bulk_ssh_tt_MiB_s: 96.8
+  METRIC g.baseline.bulk_ssh_nopty_MiB_s: 165.3
+  METRIC g.yes_pct_of_ssh_tt: 116
+  METRIC g.bulk_pct_of_ssh_tt: 115
+  METRIC g.bulk_pct_of_ssh_nopty: 67
+  test result: ok. 1 passed (each)
+
+Follow-ups
+  - Idea, not done (spec §5 says resync): when every attached client lags, pause reading the pty instead of
+    resyncing (backpressure like ssh); would remove the 6-25 bulk resyncs. Needs a spec decision (daemon owner).
+  - docs/proof/E2E-matrix.txt / H3.txt g lines predate this; rerun run.sh g to refresh the matrix summary.

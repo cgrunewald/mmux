@@ -1,0 +1,41 @@
+@intent {"intent":"connect_cancel"}
+{"cmd":"keys","args":{"keys":"<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\"}}
+STATE view.toasts
+SH sleep 0
+STATE view.windows.0.panes
+SHOT 01-hsplits
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"click","args":{"el":"palette.item:0"}}
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+STATE palette.open
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+STATE palette.open
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+STATE palette.open
+SHOT 02-after-esc
+# r3: vertical burst + sizes, burst from empty, prompt prefix, insp.add id
+{"cmd":"keys","args":{"keys":"<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-<C-s>-"}}
+STATE view.toasts
+STATE view.windows.0.panes
+SHOT 03-vsplits
+{"cmd":"find","args":{"query":"insp.add"}}
+{"cmd":"keys","args":{"keys":"<C-s>X"}}
+STATE palette.confirm
+{"cmd":"keys","args":{"keys":"<CR>"}}
+{"cmd":"keys","args":{"keys":"<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\<C-s>\\"}}
+SLEEP 2
+STATE workspaces.1.tabs
+STATE view.windows.0.panes
+SHOT 04-burst-from-empty
+{"cmd":"keys","args":{"keys":"<C-s>,"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+{"cmd":"keys","args":{"keys":"<C-s>wn"}}
+STATE palette
+{"cmd":"type","args":{"text":"feat/r3"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+STATE workspaces.1.tabs
+SHOT 05-prompt-prefix
+{"cmd":"keys","args":{"keys":"<C-s>"}}
+SLEEP 1.5
+SHOT 06-whichkey
+{"cmd":"keys","args":{"keys":"<Esc>"}}

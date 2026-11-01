@@ -1,0 +1,37 @@
+R2 — ssh + local connectors   run 2026-11-30 8:25 AM MST
+=====================================================================
+Spec: design.html §7: system ssh -T with keepalives + stderr capture; local socket fast path.
+Code: crates/mmux-core/src/connector/{ssh.rs,local.rs,process.rs}
+
+Built
+  - SshConnector: `/usr/bin/ssh -T -o ServerAliveInterval=15 -o ServerAliveCountMax=3 [connector args]
+    [host ssh_args e.g. -F e2e/.state/ssh_config] target -- '~/.local/bin/mmuxd' bridge` ($MMUX_SSH overrides
+    the binary). User -o ServerAlive* wins (ssh keeps the first value, so defaults are skipped when set).
+    exec quotes the remote argv for the remote shell; upload = exec `cat > dst`. stderr tail (64 KiB) kept
+    for Failure/classify.
+  - LocalConnector: $MMUX_SOCKET, $XDG_RUNTIME_DIR/mmux/mmuxd.sock, ~/.local/state/mmux/mmuxd.sock,
+    ~/Library/Application Support/mmux/mmuxd.sock (same lookup as crates/mmuxd/src/paths.rs); if none
+    accepts, runs a local `mmuxd bridge` (which starts the daemon). exec = local sh.
+
+Commands
+  cargo test -p mmux-core -p mmux-cli          # unit + in-process (fake daemon / pty) tests
+  scripts/e2e-run.sh        # = e2e-up.sh; dist.sh --target aarch64-unknown-linux-musl; cargo test -p mmux-cli --test e2e -- --ignored --test-threads=1
+  (run here with --no-dist after a separate scripts/dist.sh --target aarch64-unknown-linux-musl)
+
+Results
+  test connector::ssh::tests::argv_shape ... ok
+  test connector::local::tests::connects_to_socket ... ok
+  test connector::ssh::tests::exec_through_fake_ssh ... ok
+  (exec_through_fake_ssh: a fake `ssh` runs the remote command line with sh, proving quoting of quotes,
+   spaces, stdin passthrough, exit codes/stderr, and upload of binary bytes.)
+  CLI against a real local mmuxd (manual check, MMUX_SOCKET=…/s.sock): `mmux host test local` all checks
+  passed; new -d / ls / send / attach + C-\ d all worked.
+
+e2e (docker; every ssh-host test goes through SshConnector with -F e2e/.state/ssh_config)
+  test result: ok. 5 passed; 0 failed; 0 ignored; finished in 29.33s   (against the real mmuxd from crates/mmuxd, docker harness)
+  test e2e_1_bootstrap_atlas_forge_from_scratch ... --- mmux host test atlas … ok (see R3.txt)
+  test e2e_2_new_attach_echo_detach_reattach ... ok
+  test e2e_5_netcut_resume_no_lost_bytes ... ok   (ssh_args -o ServerAliveInterval=1 -o ServerAliveCountMax=2)
+
+REVIEW-1 fixes — run 2026-11-30 9:32 AM MST (unit: cargo test -p mmux-core -p mmux-cli = 73 passed; e2e: scripts/e2e-run.sh = 6/6 passed)
+  - Connector trait: session_ttl(), restart_daemon() (local: <mmuxd> upgrade; others: exec ~/.local/bin/mmuxd upgrade).

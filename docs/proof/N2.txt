@@ -1,0 +1,40 @@
+mmuxd N2 proof — nvim.open / nvim.exec / nvim.list (§9)
+Recorded 2026-11-30 ~8:35 AM MST. Hosts: macOS aarch64 + Linux aarch64 musl (docker host atlas, nvim 0.10.0). Crate: crates/mmuxd.
+
+== Built ==
+nvim.open{worktree, path, line?, col?}: most-recently-focused (pane.focus / input / previous open) live nvim pane whose
+  session has that worktree; none -> spawn an nvim pane in the worktree's newest session (spawned:true). Runs
+  :drop <fnameescape(path)> then cursor(line, col), emits pane.focus_request{pane}. Nil worktree id = any worktree,
+  panes whose cwd contains the file preferred.
+nvim.exec{pane, cmd} -> nvim_exec2(cmd, {output=true}).output. nvim.list -> {pane, session, worktree, socket, attached}.
+
+== Tests ==
+nvim::nvim_broker_open_exec_list_mksession_restore: open routes to the wt pane (spawned:false), buffer f.txt at 3:7,
+  pane.focus_request event, file text on the pane's screen; open in a second worktree spawns a new pane in that
+  worktree's session at line 2; nvim.list has both, attached, with session/worktree.
+
+== Commands ==
+macOS:  cargo test -p mmuxd   (via scratch workspace; repo root was broken by another agent's WIP crates/mmux-ffi)
+        cargo clippy -p mmuxd --all-targets  -> 0 warnings
+Linux:  mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmuxd --tests --bins
+        atlas:~/mmuxd-test2: MMUXD_BIN=$PWD/mmuxd ./<unit|pty|server|shell|bridge|review|restore|nvim>
+== Results (both hosts identical) ==
+== unit
+test result: ok. 14 passed; 0 failed; 0 ignored
+== pty
+test result: ok. 7 passed; 0 failed; 0 ignored
+== server
+test result: ok. 16 passed; 0 failed; 0 ignored
+== shell
+test result: ok. 3 passed; 0 failed; 0 ignored
+== bridge
+test result: ok. 4 passed; 0 failed; 1 ignored
+== review
+test result: ok. 5 passed; 0 failed; 0 ignored
+== restore
+test result: ok. 5 passed; 0 failed; 0 ignored
+== nvim
+test result: ok. 1 passed; 0 failed; 0 ignored
+
+== mmuxd wiring (2026-11-30 9:54 AM MST) — crates/mmuxd/tests/wire.rs over the real socket; mac + atlas (aarch64-musl) all green
+- nvim.open by worktree: nvim pane in a worktree-less session whose cwd is inside w1 → reused (spawned=false); w2 with no session → new session (worktree_id=w2) + nvim at line 3, cwd=w2 (nvim_open_routes_by_worktree_cwd)

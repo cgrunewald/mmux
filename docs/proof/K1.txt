@@ -1,0 +1,77 @@
+K1 — Keymap engine        run 2026-11-30 8:40 AM MST
+=====================================================================
+Crate: crates/mmux-model (pure: no I/O, no async in our code; mmux-core re-exports it).
+Commands
+  cargo test -p mmux-model                       -> 158 passed, 0 failed (11 test binaries)
+  cargo clippy -p mmux-model --all-targets       -> 0 warnings
+Spec: §13 "Engine rules", K1 row
+Code: src/keymap.rs (compile + Engine), src/keys.rs (notation/chords/KeyEvent), src/expr.rs (when)
+Tests: tests/keymap.rs (one scenario per rule), tests/keys.rs, tests/expr.rs
+
+What was built
+  Both forms compile to Binding{mode, seq:[Chord], when, commands}; herdr `prefix+x` / aerospace `prefix-x`, ranges 1..9 /
+  a..z (key passed as argument, `{}` placeholder), sequences of any length ("prefix+w n", "g g"), "none" unbinds,
+  user binding overrides default with the same (mode, seq, when); redefining a herdr action replaces its default keys
+  Conflicts (same mode+seq+when, different commands) = error with file:line for both; same command twice = warning
+  Matching order: pending sequence -> when-bindings (most specific first) -> passthrough rules -> plain bindings -> pane.
+    (when-scoped passthrough beats plain bindings; needed so the nested-mux rule can take ⌃S; a when-binding of equal
+    specificity beats a passthrough)
+  Non-main modes don't fall through unless fallthrough = true; repeat = false makes a mode one-shot
+  Prefix: next chord completes or cancels; ⌃S ⌃S -> Passthrough (literal prefix); timeout via tick(now) (0 = forever);
+  ambiguous exact+longer sequences wait and run the exact one on timeout
+  KeyEvent{keycode, chars, mods, repeat} -> Chord by macOS keycode (layout qwerty/keycode) or by char (layout char)
+  when language: == != && || ! in [..] =~ /re/flags, !~, < <= > >=, paths + calls (pane('x').text), checked at load
+
+Test output (cargo test -p mmux-model --test <name> -- --test-threads=1)
+
+--- tests/keymap.rs
+test aerospace_chain_and_g_g_sequences ... ok
+test char_layout_matches_by_character ... ok
+test custom_prefix_moves_prefix_bindings ... ok
+test double_prefix_sends_literal ... ok
+test focus_context_bindings ... ok
+test herdr_defaults_work ... ok
+test keys_list_export ... ok
+test lookup_and_display_bindings ... ok
+test mode_fallthrough_and_one_shot ... ok
+test modes_resize_repeat_and_exit ... ok
+test nested_mux_all_but_cmd ... ok
+test nested_mux_rule_can_be_overridden ... ok
+test none_unbinds_and_user_overrides_default ... ok
+test passthrough_lists_for_nvim ... ok
+test prefix_sequences ... ok
+test prefix_timeout_and_which_key ... ok
+test ranges_pass_key_as_argument ... ok
+test repeat_last_command ... ok
+test shell_commands_and_ranges ... ok
+test timeout_zero_waits_forever ... ok
+test unbound_after_prefix_cancels ... ok
+test when_bindings_most_specific_first ... ok
+test when_prefix_binding_does_not_hide_plain_prefix_bindings ... ok
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+--- tests/keys.rs
+test bad_specs_have_offsets ... ok
+test ctl_vim_notation ... ok
+test from_chord_roundtrips ... ok
+test glyphs_and_notation ... ok
+test herdr_and_aerospace_notation_are_equal ... ok
+test key_events_map_by_keycode_and_char ... ok
+test legacy_bytes ... ok
+test lookup_queries ... ok
+test named_keys_and_punctuation ... ok
+test prefix_and_sequences ... ok
+test ranges_expand ... ok
+test strict_notations ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+--- tests/expr.rs
+test comparisons ... ok
+test display_roundtrip ... ok
+test in_and_regex ... ok
+test parse_errors_have_offsets ... ok
+test precedence ... ok
+test schema_check_at_load ... ok
+test specificity_orders ... ok
+test wait_style_calls ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -1,0 +1,20 @@
+# mmux e2e sshd: key auth only, user dev only.
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+PermitRootLogin no
+AllowUsers dev
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile .ssh/authorized_keys
+# Needed on bastion for ProxyJump (-W); harmless elsewhere. Alpine's default is "no".
+AllowTcpForwarding yes
+AllowAgentForwarding yes
+X11Forwarding no
+PrintMotd no
+# Tolerate many back-to-back test connections.
+MaxStartups 100:30:200
+MaxSessions 50
+ClientAliveInterval 0
+Subsystem sftp /usr/lib/ssh/sftp-server
+LogLevel INFO

@@ -1,0 +1,38 @@
+{"agent":"claude","args":{"el":"plugin.field:title"},"cmd":"click","pid":31646,"ts_ms":1796085272671}
+{"agent":"claude","args":{"keys":"Draft"},"cmd":"keys","pid":31646,"ts_ms":1796085273397}
+{"agent":"claude","args":{"keys":"<C-A-2>"},"cmd":"keys","pid":31646,"ts_ms":1796085273805}
+{"agent":"claude","args":{"keys":"<C-A-1>"},"cmd":"keys","pid":31646,"ts_ms":1796085274618}
+{"agent":"claude","args":{"el":"insp.tab:diff"},"cmd":"click","pid":31646,"ts_ms":1796085276056}
+{"agent":"claude","args":{"keys":"<C-s>]"},"cmd":"keys","pid":31646,"ts_ms":1796085276462}
+{"agent":"claude","args":{"el":"insp.tab:diff"},"cmd":"click","pid":31646,"ts_ms":1796085276872}
+{"agent":"claude","args":{"el":"insp.tab:plugin-todo.add"},"cmd":"click","pid":31646,"ts_ms":1796085277284}
+{"agent":"claude","args":{"el":"plugin.field:title"},"cmd":"click","pid":31646,"ts_ms":1796085279026}
+{"agent":"claude","args":{"keys":"<Tab>"},"cmd":"keys","pid":31646,"ts_ms":1796085279439}
+{"agent":"claude","args":{"keys":"<S-Tab>"},"cmd":"keys","pid":31646,"ts_ms":1796085280152}
+{"agent":"claude","args":{"keys":"<D-a><BS>"},"cmd":"keys","pid":31646,"ts_ms":1796085280873}
+{"agent":"claude","args":{"keys":"<CR>"},"cmd":"keys","pid":31646,"ts_ms":1796085281884}
+{"agent":"claude","args":{"text":"Ship it"},"cmd":"type","pid":31646,"ts_ms":1796085283826}
+{"agent":"claude","args":{"el":"plugin.field:pri=3"},"cmd":"click","pid":31646,"ts_ms":1796085284235}
+{"agent":"claude","args":{"el":"plugin.act:0"},"cmd":"click","pid":31646,"ts_ms":1796085284648}
+{"agent":"claude","args":{"el":"plugin.field:title"},"cmd":"click","pid":31646,"ts_ms":1796085287102}
+{"agent":"claude","args":{"text":"Twice"},"cmd":"type","pid":31646,"ts_ms":1796085287514}
+{"agent":"claude","args":{"keys":"<CR><CR>"},"cmd":"keys","pid":31646,"ts_ms":1796085287917}
+{"agent":"claude","args":{"keys":"<Esc><C-s>o"},"cmd":"keys","pid":31646,"ts_ms":1796085290465}
+{"agent":"claude","args":{"el":"picker.host:atlas"},"cmd":"click","pid":31646,"ts_ms":1796085291181}
+{"agent":"claude","args":{"el":"picker.item:0"},"cmd":"click","pid":31646,"ts_ms":1796085292510}
+{"agent":"claude","args":{"keys":"<C-s>o"},"cmd":"keys","pid":31646,"ts_ms":1796085294854}
+{"agent":"claude","args":{"keys":"<Down><Down><Down><CR>"},"cmd":"keys","pid":31646,"ts_ms":1796085295267}
+{"agent":"claude","args":{"keys":"<C-s>o"},"cmd":"keys","pid":31646,"ts_ms":1796085295675}
+{"agent":"claude","args":{"keys":"<Down><Down><Down><Down><CR>"},"cmd":"keys","pid":31646,"ts_ms":1796085296088}
+{"agent":"claude","args":{"keys":"<C-s>o"},"cmd":"keys","pid":31646,"ts_ms":1796085296496}
+{"agent":"claude","args":{"keys":"<Down><Down><Down><Down><Down><CR>"},"cmd":"keys","pid":31646,"ts_ms":1796085296911}
+{"agent":"claude","args":{"x":1458,"y":21},"cmd":"click","pid":31646,"ts_ms":1796085299245}
+{"agent":"claude","args":{"keys":"<Esc>"},"cmd":"keys","pid":31646,"ts_ms":1796085300576}
+{"agent":"claude","args":{"el":"insp.tab:diff"},"cmd":"click","pid":31646,"ts_ms":1796085300989}
+{"agent":"claude","args":{"el":"insp.diff.stage:444a5e71eb7005f0"},"cmd":"click","pid":31646,"ts_ms":1796085302204}
+{"agent":"claude","args":{"command":"inspector select hunk:f966b7eec3c4899e"},"cmd":"run","pid":31646,"ts_ms":1796085304456}
+{"agent":"claude","args":{"command":"git discard hunk"},"cmd":"run","pid":31646,"ts_ms":1796085304862}
+{"agent":"claude","args":{"el":"insp.diff.stage_all"},"cmd":"click","pid":31646,"ts_ms":1796085306799}
+{"agent":"claude","args":{"el":"insp.diff.unstage_all"},"cmd":"click","pid":31646,"ts_ms":1796085308743}
+{"agent":"claude","args":{"command":"git discard hunk"},"cmd":"run","pid":31646,"ts_ms":1796085310688}
+{"agent":"claude","args":{"el":"insp.diff.hunk:0f21e90c123e6b43"},"cmd":"click","pid":31646,"ts_ms":1796085311412}

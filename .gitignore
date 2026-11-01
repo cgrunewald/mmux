@@ -1,0 +1,14 @@
+/target
+**/.zig-cache
+**/zig-out
+.DS_Store
+/app/build
+*.xcuserstate
+/e2e/.state
+**/target
+/app/.build
+/app/Frameworks/.build
+/app/Frameworks/*.xcframework
+/dist
+/docs/img/qa-r1
+/docs/img/qa-r2

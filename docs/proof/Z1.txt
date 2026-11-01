@@ -1,0 +1,32 @@
+Z1 — mmux ctl server + client (socket, JSON lines, all §14 commands)        run 2026-11-30 9:53 AM MST
+====================================================================
+Commands
+  cargo test -p mmux-ffi                         -> 24 passed, 0 failed (5 test binaries; 3 consecutive clean runs)
+  cargo clippy -p mmux-ffi --all-targets         -> 0 warnings in mmux-ffi
+  VERIFY=1 scripts/build-xcframework.sh          -> app/Frameworks/MmuxCore.xcframework (release, aarch64-apple-darwin)
+                                                    + swift build + swift test: 2 XCTest passed (SmokeTests, FixtureTests)
+Crate: crates/mmux-ffi  (src/ctl.rs server, src/ctl_client.rs client lib, src/bin/mmux-ctl.rs CLI → aliased as `mmux ctl`)
+What was built
+  Unix socket <data>/ctl.sock (or mode ctl_socket), 0600, peer uid checked (UnixStream::peer_cred == getuid), local only
+  JSON lines: {"id","cmd","args","agent"} → {"id","ok","result"|"error"}; events --follow streams {"id","event"}
+  Commands: state[--path] tree[--window --visible] find panes read-pane[--lines --scrollback] events[--follow --topics]
+            run keys type send-keys click hover move drag scroll shot[--marks --el --pane --scale] wait --for
+            call(raw stdin) wait-message say notify help (+ message = the ⌃S a delivery)
+  Every input command replies {hit, rect, point, state_after}; action log <data>/ctl.log (agent, pid, cmd, args)
+  MMUX_CTL exported to local panes only (pane.spawn env on the local host)
+Tests: tests/ctl.rs (socket_is_private_and_every_command_round_trips, events_follow_streams,
+       wait_message_gets_the_users_message_with_context), tests/capi.rs (mmux_ctl_binary_talks_to_the_app)
+
+Test output (cargo test -p mmux-ffi)
+
+--- tests/ctl.rs
+test require_approval_asks_once ... ok
+test esc_or_real_input_stops_the_agent ... ok
+test events_follow_streams ... ok
+test socket_is_private_and_every_command_round_trips ... ok
+test wait_message_gets_the_users_message_with_context ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+--- tests/capi.rs
+test c_abi_lifecycle_and_calls ... ok
+test mmux_ctl_binary_talks_to_the_app ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.83s

@@ -1,0 +1,936 @@
+{
+  "connect": {
+    "color": "#ff8fb1",
+    "host": "prod-box",
+    "id": "sheet.connect",
+    "prompt": "Okta verification code",
+    "secret": false,
+    "steps": [
+      {
+        "detail": "corp-vpn",
+        "name": "VPN connected",
+        "state": "done"
+      },
+      {
+        "detail": "valid 10h",
+        "name": "Kerberos ticket",
+        "state": "done"
+      },
+      {
+        "detail": "corp-ssh",
+        "name": "Okta verification code",
+        "state": "active"
+      },
+      {
+        "detail": null,
+        "name": "Check mmuxd on prod-box",
+        "state": "pending"
+      },
+      {
+        "detail": null,
+        "name": "Attach 2 panes",
+        "state": "pending"
+      }
+    ],
+    "via": "via corp connector · prod-box-17.internal"
+  },
+  "driving": null,
+  "focus": "pane",
+  "host_colors": {
+    "atlas": "#f0b36a",
+    "forge": "#7fd6b4",
+    "mbp": "#8fb8ff",
+    "prod-box": "#ff8fb1"
+  },
+  "inspector": {
+    "content": {
+      "added": 14,
+      "cursor": null,
+      "deleted": 3,
+      "files": [
+        {
+          "added": 11,
+          "binary": false,
+          "deleted": 3,
+          "discard_id": "insp.diff.file_discard:crates/mmuxd/src/pty/fanout.rs",
+          "hunks": [
+            {
+              "discard_id": "insp.diff.discard:444a5e71eb7005f0",
+              "header": "@@ -132,13 +132,21 @@ impl Subscriber",
+              "hunk": "444a5e71eb7005f0",
+              "id": "insp.diff.hunk:444a5e71eb7005f0",
+              "lines": [
+                {
+                  "kind": "ctx",
+                  "no": 134,
+                  "old_no": 132,
+                  "text": "    fn push(&mut self, frame: Frame) {"
+                },
+                {
+                  "kind": "del",
+                  "no": null,
+                  "old_no": 133,
+                  "text": "        if self.queued > self.cap {"
+                },
+                {
+                  "kind": "add",
+                  "no": 135,
+                  "old_no": null,
+                  "text": "        if self.queued + frame.len() > self.cap {"
+                },
+                {
+                  "kind": "ctx",
+                  "no": 136,
+                  "old_no": 134,
+                  "text": "            self.state = State::Lagging;"
+                },
+                {
+                  "kind": "ctx",
+                  "no": 137,
+                  "old_no": 135,
+                  "text": "            self.queue.clear();"
+                },
+                {
+                  "kind": "del",
+                  "no": null,
+                  "old_no": 136,
+                  "text": "            self.dropped += 1;"
+                },
+                {
+                  "kind": "ctx",
+                  "no": 138,
+                  "old_no": 137,
+                  "text": "            return;"
+                },
+                {
+                  "kind": "ctx",
+                  "no": 139,
+                  "old_no": 138,
+                  "text": "        }"
+                },
+                {
+                  "kind": "add",
+                  "no": 140,
+                  "old_no": null,
+                  "text": "        if self.state == State::Lagging {"
+                },
+                {
+                  "kind": "add",
+                  "no": 141,
+                  "old_no": null,
+                  "text": "            // TODO: emit resync once drained"
+                },
+                {
+                  "kind": "add",
+                  "no": 142,
+                  "old_no": null,
+                  "text": "        }"
+                }
+              ],
+              "new_start": 132,
+              "old_start": 132,
+              "rows": [],
+              "selected": false,
+              "stage_id": "insp.diff.stage:444a5e71eb7005f0",
+              "unstage_id": "insp.diff.unstage:444a5e71eb7005f0"
+            },
+            {
+              "discard_id": "insp.diff.discard:0f21e90c123e6b43",
+              "header": "@@ -201,6 +209,10 @@ fn drain",
+              "hunk": "0f21e90c123e6b43",
+              "id": "insp.diff.hunk:0f21e90c123e6b43",
+              "lines": [
+                {
+                  "kind": "ctx",
+                  "no": 209,
+                  "old_no": 201,
+                  "text": "    let n = sub.queue.len();"
+                },
+                {
+                  "kind": "del",
+                  "no": null,
+                  "old_no": 202,
+                  "text": "    sub.flush().await?;"
+                },
+                {
+                  "kind": "add",
+                  "no": 210,
+                  "old_no": null,
+                  "text": "    if sub.state == State::Lagging && n == 0 {"
+                },
+                {
+                  "kind": "add",
+                  "no": 211,
+                  "old_no": null,
+                  "text": "        sub.send_resync(self.vt.snapshot()).await?;"
+                },
+                {
+                  "kind": "add",
+                  "no": 212,
+                  "old_no": null,
+                  "text": "        sub.state = State::Live;"
+                },
+                {
+                  "kind": "add",
+                  "no": 213,
+                  "old_no": null,
+                  "text": "    }"
+                },
+                {
+                  "kind": "add",
+                  "no": 214,
+                  "old_no": null,
+                  "text": "    sub.flush().await?;"
+                }
+              ],
+              "new_start": 209,
+              "old_start": 201,
+              "rows": [],
+              "selected": false,
+              "stage_id": "insp.diff.stage:0f21e90c123e6b43",
+              "unstage_id": "insp.diff.unstage:0f21e90c123e6b43"
+            }
+          ],
+          "id": "insp.diff.file:crates/mmuxd/src/pty/fanout.rs",
+          "old_path": null,
+          "path": "crates/mmuxd/src/pty/fanout.rs",
+          "selected": false,
+          "stage_id": "insp.diff.file_stage:crates/mmuxd/src/pty/fanout.rs",
+          "status": "modified"
+        },
+        {
+          "added": 3,
+          "binary": false,
+          "deleted": 0,
+          "discard_id": "insp.diff.file_discard:crates/mmuxd/tests/pane.rs",
+          "hunks": [
+            {
+              "discard_id": "insp.diff.discard:f966b7eec3c4899e",
+              "header": "@@ -88,0 +88,3 @@",
+              "hunk": "f966b7eec3c4899e",
+              "id": "insp.diff.hunk:f966b7eec3c4899e",
+              "lines": [
+                {
+                  "kind": "add",
+                  "no": 88,
+                  "old_no": null,
+                  "text": "    // slow client: never grant credit"
+                },
+                {
+                  "kind": "add",
+                  "no": 89,
+                  "old_no": null,
+                  "text": "    let slow = attach(&d, pane, Credit(0)).await;"
+                },
+                {
+                  "kind": "add",
+                  "no": 90,
+                  "old_no": null,
+                  "text": "    flood(&d, pane, 2 * MIB).await;"
+                }
+              ],
+              "new_start": 88,
+              "old_start": 88,
+              "rows": [],
+              "selected": false,
+              "stage_id": "insp.diff.stage:f966b7eec3c4899e",
+              "unstage_id": "insp.diff.unstage:f966b7eec3c4899e"
+            }
+          ],
+          "id": "insp.diff.file:crates/mmuxd/tests/pane.rs",
+          "old_path": null,
+          "path": "crates/mmuxd/tests/pane.rs",
+          "selected": false,
+          "stage_id": "insp.diff.file_stage:crates/mmuxd/tests/pane.rs",
+          "status": "modified"
+        }
+      ],
+      "files_count": 2,
+      "header": "atlas · feat/fanout",
+      "layout": "unified",
+      "machine": {
+        "color": "#f0b36a",
+        "name": "atlas"
+      },
+      "stage_all_id": "insp.diff.stage_all",
+      "staged": false,
+      "summary": "2 files · +14 −3",
+      "type": "diff",
+      "unstage_all_id": "insp.diff.unstage_all"
+    },
+    "tabs": [
+      {
+        "active": true,
+        "color": "#f0b36a",
+        "follow": true,
+        "host": "atlas",
+        "id": "insp.tab:diff",
+        "kind": "diff",
+        "pinned": false,
+        "title": "Changes",
+        "uri": "~/src/mmux.worktrees/feat-fanout"
+      },
+      {
+        "active": false,
+        "color": "#7fd6b4",
+        "follow": false,
+        "host": "forge",
+        "id": "insp.tab:doc",
+        "kind": "page",
+        "pinned": false,
+        "title": "design.html",
+        "uri": "~/src/mmux/docs/design.html"
+      },
+      {
+        "active": false,
+        "color": "#8fb8ff",
+        "follow": false,
+        "host": "mbp",
+        "id": "insp.tab:pr",
+        "kind": "pr",
+        "pinned": false,
+        "title": "PR #14",
+        "uri": "gh:pr/14"
+      },
+      {
+        "active": false,
+        "color": "#7fd6b4",
+        "follow": false,
+        "host": "forge",
+        "id": "insp.tab:log",
+        "kind": "log",
+        "pinned": false,
+        "title": "log",
+        "uri": "~/.local/state/mmux/mmuxd.log"
+      }
+    ],
+    "visible": true
+  },
+  "mode": "main",
+  "palette": null,
+  "picker": null,
+  "sidebar": {
+    "groups": [
+      {
+        "active": true,
+        "color": null,
+        "id": "sidebar.ws:1",
+        "index": "1",
+        "key": "⌃⌥1",
+        "name": "mmux",
+        "sessions": [
+          {
+            "active": true,
+            "attention": null,
+            "branch": "feat/fanout",
+            "detail": "feat/fanout",
+            "glyph": "●",
+            "host_dots": [
+              {
+                "color": "#f0b36a",
+                "name": "atlas"
+              },
+              {
+                "color": "#8fb8ff",
+                "name": "mbp"
+              }
+            ],
+            "id": "sidebar.session:pty fan-out",
+            "name": "pty fan-out",
+            "pulse": true,
+            "status": "running",
+            "status_color": null,
+            "workspace": "1"
+          },
+          {
+            "active": false,
+            "attention": "needs input",
+            "branch": "feat/keymap",
+            "detail": "feat/keymap · needs input",
+            "glyph": "◆",
+            "host_dots": [
+              {
+                "color": "#8fb8ff",
+                "name": "mbp"
+              }
+            ],
+            "id": "sidebar.session:keymap engine",
+            "name": "keymap engine",
+            "pulse": false,
+            "status": "waiting",
+            "status_color": "#f5d06a",
+            "workspace": "1"
+          },
+          {
+            "active": false,
+            "attention": null,
+            "branch": "feat/proto",
+            "detail": "feat/proto",
+            "glyph": "✓",
+            "host_dots": [
+              {
+                "color": "#7fd6b4",
+                "name": "forge"
+              }
+            ],
+            "id": "sidebar.session:proto codec",
+            "name": "proto codec",
+            "pulse": false,
+            "status": "done",
+            "status_color": null,
+            "workspace": "1"
+          }
+        ]
+      },
+      {
+        "active": false,
+        "color": null,
+        "id": "sidebar.ws:2",
+        "index": "2",
+        "key": "⌃⌥2",
+        "name": "ledger-api",
+        "sessions": [
+          {
+            "active": false,
+            "attention": null,
+            "branch": "chore/invoices-v2",
+            "detail": "chore/invoices-v2",
+            "glyph": "●",
+            "host_dots": [
+              {
+                "color": "#7fd6b4",
+                "name": "forge"
+              }
+            ],
+            "id": "sidebar.session:migrate invoices",
+            "name": "migrate invoices",
+            "pulse": true,
+            "status": "running",
+            "status_color": null,
+            "workspace": "2"
+          },
+          {
+            "active": false,
+            "attention": null,
+            "branch": "main",
+            "detail": "main",
+            "glyph": "○",
+            "host_dots": [
+              {
+                "color": "#f0b36a",
+                "name": "atlas"
+              }
+            ],
+            "id": "sidebar.session:main",
+            "name": "main",
+            "pulse": false,
+            "status": "idle",
+            "status_color": null,
+            "workspace": "2"
+          }
+        ]
+      },
+      {
+        "active": false,
+        "color": null,
+        "id": "sidebar.ws:3",
+        "index": "3",
+        "key": "⌃⌥3",
+        "name": "dotfiles",
+        "sessions": [
+          {
+            "active": false,
+            "attention": null,
+            "branch": null,
+            "detail": "~/.config",
+            "glyph": "○",
+            "host_dots": [
+              {
+                "color": "#8fb8ff",
+                "name": "mbp"
+              }
+            ],
+            "id": "sidebar.session:shell",
+            "name": "shell",
+            "pulse": false,
+            "status": "idle",
+            "status_color": null,
+            "workspace": "3"
+          }
+        ]
+      }
+    ],
+    "hosts": [
+      {
+        "color": "#8fb8ff",
+        "id": "sidebar.host:mbp",
+        "label": "local",
+        "latency": null,
+        "name": "mbp",
+        "off": false,
+        "state": "connected"
+      },
+      {
+        "color": "#f0b36a",
+        "id": "sidebar.host:atlas",
+        "label": "18 ms",
+        "latency": "18 ms",
+        "name": "atlas",
+        "off": false,
+        "state": "connected"
+      },
+      {
+        "color": "#7fd6b4",
+        "id": "sidebar.host:forge",
+        "label": "41 ms",
+        "latency": "41 ms",
+        "name": "forge",
+        "off": false,
+        "state": "connected"
+      },
+      {
+        "color": "#ff8fb1",
+        "id": "sidebar.host:prod-box",
+        "label": "connecting…",
+        "latency": null,
+        "name": "prod-box",
+        "off": true,
+        "state": "disconnected"
+      }
+    ],
+    "right": false,
+    "sessions": [
+      {
+        "active": true,
+        "attention": null,
+        "branch": "feat/fanout",
+        "detail": "feat/fanout",
+        "glyph": "●",
+        "host_dots": [
+          {
+            "color": "#f0b36a",
+            "name": "atlas"
+          },
+          {
+            "color": "#8fb8ff",
+            "name": "mbp"
+          }
+        ],
+        "id": "sidebar.session:pty fan-out",
+        "name": "pty fan-out",
+        "pulse": true,
+        "status": "running",
+        "status_color": null,
+        "workspace": "1"
+      },
+      {
+        "active": false,
+        "attention": "needs input",
+        "branch": "feat/keymap",
+        "detail": "feat/keymap · needs input",
+        "glyph": "◆",
+        "host_dots": [
+          {
+            "color": "#8fb8ff",
+            "name": "mbp"
+          }
+        ],
+        "id": "sidebar.session:keymap engine",
+        "name": "keymap engine",
+        "pulse": false,
+        "status": "waiting",
+        "status_color": "#f5d06a",
+        "workspace": "1"
+      },
+      {
+        "active": false,
+        "attention": null,
+        "branch": "feat/proto",
+        "detail": "feat/proto",
+        "glyph": "✓",
+        "host_dots": [
+          {
+            "color": "#7fd6b4",
+            "name": "forge"
+          }
+        ],
+        "id": "sidebar.session:proto codec",
+        "name": "proto codec",
+        "pulse": false,
+        "status": "done",
+        "status_color": null,
+        "workspace": "1"
+      },
+      {
+        "active": false,
+        "attention": null,
+        "branch": "chore/invoices-v2",
+        "detail": "chore/invoices-v2",
+        "glyph": "●",
+        "host_dots": [
+          {
+            "color": "#7fd6b4",
+            "name": "forge"
+          }
+        ],
+        "id": "sidebar.session:migrate invoices",
+        "name": "migrate invoices",
+        "pulse": true,
+        "status": "running",
+        "status_color": null,
+        "workspace": "2"
+      },
+      {
+        "active": false,
+        "attention": null,
+        "branch": "main",
+        "detail": "main",
+        "glyph": "○",
+        "host_dots": [
+          {
+            "color": "#f0b36a",
+            "name": "atlas"
+          }
+        ],
+        "id": "sidebar.session:main",
+        "name": "main",
+        "pulse": false,
+        "status": "idle",
+        "status_color": null,
+        "workspace": "2"
+      },
+      {
+        "active": false,
+        "attention": null,
+        "branch": null,
+        "detail": "~/.config",
+        "glyph": "○",
+        "host_dots": [
+          {
+            "color": "#8fb8ff",
+            "name": "mbp"
+          }
+        ],
+        "id": "sidebar.session:shell",
+        "name": "shell",
+        "pulse": false,
+        "status": "idle",
+        "status_color": null,
+        "workspace": "3"
+      }
+    ],
+    "visible": true,
+    "workspaces": [
+      {
+        "active": true,
+        "color": null,
+        "id": "sidebar.ws:1",
+        "index": "1",
+        "name": "mmux",
+        "panes": 3
+      },
+      {
+        "active": false,
+        "color": null,
+        "id": "sidebar.ws:2",
+        "index": "2",
+        "name": "ledger-api",
+        "panes": 0
+      },
+      {
+        "active": false,
+        "color": null,
+        "id": "sidebar.ws:3",
+        "index": "3",
+        "name": "dotfiles",
+        "panes": 0
+      }
+    ]
+  },
+  "status": {
+    "ahead": 2,
+    "behind": null,
+    "branch": "feat/fanout",
+    "context": "atlas · feat/fanout · ↑2",
+    "driving": null,
+    "hints": [],
+    "keys_to": null,
+    "machine": {
+      "color": "#f0b36a",
+      "name": "atlas"
+    },
+    "mode": null,
+    "mode_label": "main",
+    "pending": null,
+    "say": null
+  },
+  "terminal": {
+    "adjust_cell_height": null,
+    "background_opacity": null,
+    "cursor_blink": null,
+    "cursor_style": null,
+    "font_family": [],
+    "font_size": null,
+    "font_thicken": null,
+    "ghostty_config": null,
+    "options": {},
+    "window_padding_x": null,
+    "window_padding_y": null
+  },
+  "theme": {
+    "ansi": [
+      "#2a2d3a",
+      "#f3a0a8",
+      "#9fe0c4",
+      "#f5d06a",
+      "#8fb8ff",
+      "#c7a6ff",
+      "#7fd6d6",
+      "#c9cdd8",
+      "#5c6274",
+      "#f7b8be",
+      "#b5ead3",
+      "#f8dc8c",
+      "#a9c8ff",
+      "#d6bdff",
+      "#9fe3e3",
+      "#dfe2ea"
+    ],
+    "appearance": "dark",
+    "background": "#191b24",
+    "cursor": "#dfe2ea",
+    "foreground": "#dfe2ea",
+    "machine": [
+      "#8fb8ff",
+      "#f0b36a",
+      "#7fd6b4",
+      "#ff8fb1",
+      "#b9a6ff",
+      "#6fd3e0",
+      "#ffa98a"
+    ],
+    "name": "graphite",
+    "selection_bg": "#343949",
+    "selection_fg": null,
+    "ui": {
+      "add": "#7fd6b41c",
+      "addfg": "#9fe0c4",
+      "del": "#f078821c",
+      "delfg": "#f3a0a8",
+      "err": "#f3a0a8",
+      "faint": "#5c6274",
+      "fg": "#dfe2ea",
+      "fn": "#8fb8ff",
+      "hover": "#ffffff0a",
+      "insp": "#1c1f29",
+      "kw": "#c7a6ff",
+      "line": "#ffffff0f",
+      "line2": "#ffffff1a",
+      "muted": "#8a90a2",
+      "ok": "#9fe0c4",
+      "pop": "#242734eb",
+      "sel": "#ffffff12",
+      "side": "#1e212dd1",
+      "term": "#191b24",
+      "text": "#c9cdd8",
+      "warn": "#f5d06a"
+    }
+  },
+  "toasts": [],
+  "which_key": null,
+  "windows": [
+    {
+      "handles": [
+        {
+          "axis": "h",
+          "boundary": 0,
+          "path": [],
+          "rect": {
+            "h": 834.0,
+            "w": 6.0,
+            "x": 671.5,
+            "y": 0.0
+          }
+        },
+        {
+          "axis": "v",
+          "boundary": 0,
+          "path": [
+            1
+          ],
+          "rect": {
+            "h": 6.0,
+            "w": 385.5,
+            "x": 674.5,
+            "y": 447.0
+          }
+        }
+      ],
+      "id": 1,
+      "inspector_rect": {
+        "h": 834.0,
+        "w": 420.0,
+        "x": 1060.0,
+        "y": 0.0
+      },
+      "pane_area": {
+        "h": 834.0,
+        "w": 828.0,
+        "x": 232.0,
+        "y": 0.0
+      },
+      "panes": [
+        {
+          "cols": 55,
+          "dimmed": false,
+          "exited": false,
+          "focus_line": "#f0b36a",
+          "focused": true,
+          "header": {
+            "branch": "feat/fanout",
+            "cwd": "~/src/mmux.worktrees/feat-fanout",
+            "machine": "atlas",
+            "machine_color": "#f0b36a",
+            "path": "~/src/mmux.worktrees/feat-fanout",
+            "right": "feat/fanout",
+            "title": "cargo test"
+          },
+          "header_rect": {
+            "h": 26.0,
+            "w": 442.5,
+            "x": 232.0,
+            "y": 0.0
+          },
+          "id": "pane:atlas/01M8PT4NNJJEX4Y1SPNP6HED8E",
+          "pane": {
+            "host_id": "1JR1ZP20C3V57Q10A4KV48KB8C",
+            "pane_id": "01M8PT4NNJJEX4Y1SPNP6HED8E"
+          },
+          "rect": {
+            "h": 834.0,
+            "w": 442.5,
+            "x": 232.0,
+            "y": 0.0
+          },
+          "rows": 42,
+          "term_rect": {
+            "h": 802.0,
+            "w": 414.5,
+            "x": 246.0,
+            "y": 32.0
+          },
+          "zoomed": false
+        },
+        {
+          "cols": 47,
+          "dimmed": true,
+          "exited": false,
+          "focus_line": null,
+          "focused": false,
+          "header": {
+            "branch": "feat/fanout",
+            "cwd": "~/src/mmux",
+            "machine": "mbp",
+            "machine_color": "#8fb8ff",
+            "path": "nvim · fanout.rs",
+            "right": null,
+            "title": "nvim · fanout.rs"
+          },
+          "header_rect": {
+            "h": 26.0,
+            "w": 385.5,
+            "x": 674.5,
+            "y": 0.0
+          },
+          "id": "pane:mbp/01M8PT4NNHVEHRVT1DX372TB1D",
+          "pane": {
+            "host_id": "56HMPEDPCBB0H86VDWF5H1DDX2",
+            "pane_id": "01M8PT4NNHVEHRVT1DX372TB1D"
+          },
+          "rect": {
+            "h": 450.0,
+            "w": 385.5,
+            "x": 674.5,
+            "y": 0.0
+          },
+          "rows": 22,
+          "term_rect": {
+            "h": 418.0,
+            "w": 357.5,
+            "x": 688.5,
+            "y": 32.0
+          },
+          "zoomed": false
+        },
+        {
+          "cols": 47,
+          "dimmed": true,
+          "exited": false,
+          "focus_line": null,
+          "focused": false,
+          "header": {
+            "branch": "splice-bench",
+            "cwd": "~/src/mmux",
+            "machine": "forge",
+            "machine_color": "#7fd6b4",
+            "path": "~/src/mmux",
+            "right": "bench",
+            "title": "bench"
+          },
+          "header_rect": {
+            "h": 26.0,
+            "w": 385.5,
+            "x": 674.5,
+            "y": 450.0
+          },
+          "id": "pane:forge/01M8PT4NNF9Z8ZR5FXYN7FYK69",
+          "pane": {
+            "host_id": "1AJHH7T043V57Q10A2SYYJBG9R",
+            "pane_id": "01M8PT4NNF9Z8ZR5FXYN7FYK69"
+          },
+          "rect": {
+            "h": 384.0,
+            "w": 385.5,
+            "x": 674.5,
+            "y": 450.0
+          },
+          "rows": 18,
+          "term_rect": {
+            "h": 352.0,
+            "w": 357.5,
+            "x": 688.5,
+            "y": 482.0
+          },
+          "zoomed": false
+        }
+      ],
+      "sidebar_rect": {
+        "h": 860.0,
+        "w": 232.0,
+        "x": 0.0,
+        "y": 0.0
+      },
+      "status_rect": {
+        "h": 26.0,
+        "w": 1248.0,
+        "x": 232.0,
+        "y": 834.0
+      },
+      "tabs": [
+        {
+          "active": true,
+          "id": "tab:1",
+          "index": 1,
+          "name": "1"
+        }
+      ],
+      "tabs_rect": {
+        "h": 0.0,
+        "w": 828.0,
+        "x": 232.0,
+        "y": 0.0
+      },
+      "workspace": "1"
+    }
+  ]
+}

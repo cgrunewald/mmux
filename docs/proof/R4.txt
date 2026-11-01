@@ -1,0 +1,63 @@
+R4 — reconnect + resume   run 2026-11-30 8:25 AM MST
+=====================================================================
+Spec: design.html §7 Reconnect + connect flow (classify Retry/Reauth/Fatal), §5 resume_seq / resync.
+Code: crates/mmux-core/src/conn/{host.rs,backoff.rs}
+
+Built
+  - HostConn::connect: prepare → bootstrap (until it succeeds once) → open_stream → hello; first connect
+    retries Retry-class failures (3 attempts), Reauth re-runs prepare (Need::Fresh), Fatal fails.
+  - Supervisor: on drop → Retry first; each failed attempt is classified: Retry → backoff 0.25 s → 10 s
+    (x2, capped), Reauth → prepare again then reopen (max 3 in a row), Fatal → ConnState::Failed and every
+    attached pane gets PaneOutput::Failed. Optional deadline.
+  - After reconnect: re-handshake, re-subscribe (topics remembered; pane.resync always added), and
+    pane.attach{resume_seq = next expected byte} for every attached pane; Resumed → continues, Snapshot →
+    PaneOutput::Reset. Overlapping DATA is trimmed by seq, so consumers see each byte once. Resize is
+    re-applied. pane.resync: in-band snapshot (mmuxd) → Reset; without one → pane.snapshot.
+  - ConnState watch (Connecting/Connected/Reconnecting/Failed/Closed) + Stats for UI/tests.
+
+Commands
+  cargo test -p mmux-core -p mmux-cli          # unit + in-process (fake daemon / pty) tests
+  scripts/e2e-run.sh        # = e2e-up.sh; dist.sh --target aarch64-unknown-linux-musl; cargo test -p mmux-cli --test e2e -- --ignored --test-threads=1
+  (run here with --no-dist after a separate scripts/dist.sh --target aarch64-unknown-linux-musl)
+
+Results (unit: backoff; in-process: crates/mmux-core/tests/reconnect.rs, 8 passed)
+  test conn::backoff::tests::custom_and_cap ... ok
+  test conn::backoff::tests::spec_sequence ... ok
+  test input_and_detach ... ok
+  test shared_prepare_across_hosts ... ok
+  test reauth_reruns_prepare ... ok
+  test resubscribes_after_reconnect ... ok
+  test fatal_gives_up ... ok
+  test initial_connect_classification ... ok
+  test snapshot_when_resume_seq_is_gone ... ok
+  test resume_after_drops_loses_nothing ... ok
+  resume_after_drops_loses_nothing: 1500 lines streamed while the fake daemon drops every connection 4×;
+  delivered bytes == daemon's record, seq contiguous, lines 1..1500 exactly once.
+
+e2e (docker, real mmuxd)
+  test e2e_5_netcut_resume_no_lost_bytes ... atlas network DOWN (drop)
+  drop detected after 2.30648275s
+  atlas network UP (was drop)
+  events: ["Reconnecting(\"drop: EOF\")", "Reconnected { resumed: true }"]
+  stats: Stats { connects: 2, reauths: 0, retries: 0, last_failure: None, last_class: None }
+  ok
+  (scripts/e2e-netcut.sh atlas down = iptables DROP on :22 while `line-1..400` streams; lines 1..400
+   asserted exactly once and in order, DATA seq contiguous.)
+  test e2e_4_command_connector_token_expired_reauth ... corp-vpn: disconnected … ok (Reauth path, see R7.txt)
+
+Deviation
+  - A drop of a working stream is always retried once before classification (spec: "on drop:
+    classify(failure)"): the dying process's exit (ssh 255, script non-75/77) says nothing about whether a
+    reconnect would work; the next attempt's failure is what gets classified.
+
+REVIEW-1 fixes — run 2026-11-30 9:32 AM MST (unit: cargo test -p mmux-core -p mmux-cli = 73 passed; e2e: scripts/e2e-run.sh = 6/6 passed)
+  - F3 incompatible daemon (welcome mismatch / err.incompatible, stage "incompatible") → one re-bootstrap
+    (remote: install policy=always + mmuxd upgrade; local/no bootstrap: Connector::restart_daemon) → retry;
+    second incompatible = Fatal in every classifier (script was Retry forever). review1: incompatible_daemon_is_rebootstrapped,
+    incompatible_twice_is_fatal_without_loop (stream count frozen after Failed), incompatible_after_drop_rebootstraps_and_reconnects;
+    classify::tests::incompatible_is_never_retry.
+  - F12 backoff ±20 % jitter, one Backoff across drops, reset only after healthy_after (10 s):
+    backoff::tests::jitter_bounds_and_spread, review1::backoff_persists_across_flapping_drops (≥550 ms vs <400 ms).
+  - F9(review)/session_ttl proactive refresher (Need::Expiring, margin ttl/10 ≤60 s, stops on close):
+    review1::session_ttl_refreshes_proactively; prepare::tests::shared_and_ttl.
+  - F11 AttachedPane Drop removes its slot (not a newer one) → not re-attached after reconnect.

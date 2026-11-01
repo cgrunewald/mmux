@@ -1,0 +1,19 @@
+{
+  "feature": {
+    "number": 42,
+    "title": "Extend notes with feature work",
+    "url": "https://example.invalid/mmux-fixture/pull/42",
+    "state": "open",
+    "author": "dev",
+    "base": "main",
+    "checks": [
+      { "name": "build", "status": "success" },
+      { "name": "test", "status": "failure" },
+      { "name": "lint", "status": "pending" }
+    ],
+    "reviews": [
+      { "author": "alice", "state": "approved" },
+      { "author": "bob", "state": "changes_requested" }
+    ]
+  }
+}

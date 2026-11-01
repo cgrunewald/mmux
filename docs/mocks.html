@@ -1,0 +1,727 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mmux — UX mocks</title>
+<style>
+:root {
+  --term: #191b24;
+  --side: rgba(30, 33, 45, .82);
+  --insp: #1c1f29;
+  --line: rgba(255,255,255,.06);
+  --line2: rgba(255,255,255,.1);
+  --fg: #dfe2ea;
+  --muted: #8a90a2;
+  --faint: #5c6274;
+  --hover: rgba(255,255,255,.04);
+  --sel: rgba(255,255,255,.07);
+  /* machine identity — the only accents in the UI */
+  --mbp: #8fb8ff;
+  --atlas: #f0b36a;
+  --forge: #7fd6b4;
+  --prod: #ff8fb1;
+  --add: rgba(127,214,180,.11);
+  --del: rgba(240,120,130,.11);
+  --addfg: #9fe0c4;
+  --delfg: #f3a0a8;
+  --ok: #9fe0c4; --err: #f3a0a8; --warn: #f5d06a; --kw: #c7a6ff; --fn: #8fb8ff; --text: #c9cdd8;
+  --pop: rgba(36,39,52,.92);
+  --desk: radial-gradient(1200px 700px at 15% 10%, #3a3f5c 0%, transparent 60%), radial-gradient(900px 600px at 90% 90%, #4a3646 0%, transparent 60%), #22232d;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+
+/* ---------- themes (config: [theme] name = "...") ---------- */
+[data-theme="dracula"] {
+  --term: #282a36; --side: rgba(33,34,44,.86); --insp: #21222c;
+  --fg: #f8f8f2; --muted: #a9adc4; --faint: #6272a4;
+  --mbp: #bd93f9; --atlas: #ffb86c; --forge: #50fa7b;
+  --add: rgba(80,250,123,.1); --del: rgba(255,85,85,.12); --addfg: #7dfb9f; --delfg: #ff8a8a;
+  --ok: #50fa7b; --err: #ff5555; --warn: #f1fa8c; --kw: #ff79c6; --fn: #8be9fd; --text: #e4e4de;
+  --pop: rgba(40,42,54,.94);
+  --desk: radial-gradient(1100px 700px at 20% 0%, #4b3b6e 0%, transparent 60%), radial-gradient(900px 600px at 90% 100%, #2f3d5c 0%, transparent 60%), #1e1f29;
+}
+[data-theme="paper"] {
+  --term: #fbfbfa; --side: rgba(238,238,235,.86); --insp: #f5f5f3;
+  --line: rgba(0,0,0,.07); --line2: rgba(0,0,0,.12);
+  --fg: #24262d; --muted: #646a78; --faint: #9ea2ad;
+  --hover: rgba(0,0,0,.035); --sel: rgba(0,0,0,.06);
+  --mbp: #3d6fd9; --atlas: #c27a1a; --forge: #22956c;
+  --add: rgba(34,149,108,.1); --del: rgba(205,60,75,.09); --addfg: #1d7a58; --delfg: #b8394a;
+  --ok: #22956c; --err: #c63b4c; --warn: #a86f00; --kw: #8a4fd6; --fn: #3d6fd9; --text: #3b3e47;
+  --pop: rgba(252,252,250,.94);
+  --desk: radial-gradient(1200px 700px at 15% 10%, #c9d3e8 0%, transparent 60%), radial-gradient(900px 600px at 90% 90%, #e8d2cf 0%, transparent 60%), #dcdde3;
+}
+[data-theme="nightfall"] {
+  --term: #0f1a1c; --side: rgba(18,32,34,.86); --insp: #122023;
+  --fg: #dfe9e6; --muted: #86a19c; --faint: #4f6965;
+  --mbp: #ff9e8a; --atlas: #e9d36a; --forge: #8ad0ff;
+  --add: rgba(138,208,255,.1); --del: rgba(255,158,138,.11); --addfg: #a9dcff; --delfg: #ffb3a3;
+  --ok: #8fe3b8; --err: #ff9e8a; --warn: #e9d36a; --kw: #d6a8ff; --fn: #8ad0ff; --text: #c6d4d1;
+  --pop: rgba(20,36,38,.94);
+  --desk: radial-gradient(1100px 700px at 10% 10%, #1f4b4b 0%, transparent 60%), radial-gradient(900px 600px at 95% 95%, #3d2f4a 0%, transparent 60%), #111c1e;
+}
+body {
+  font: 13px/1.45 var(--sans); color: var(--fg);
+  background: var(--desk); transition: background .3s;
+  display: flex; flex-direction: column; align-items: center;
+  padding: 22px 24px 40px; min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- mock switcher (outside the window) ---------- */
+.switcher { display: flex; gap: 2px; background: rgba(0,0,0,.25); padding: 3px; border-radius: 9px; margin-bottom: 16px; backdrop-filter: blur(10px); }
+.switcher button { font: 500 12px var(--sans); color: rgba(255,255,255,.7); background: none; border: 0; padding: 6px 12px; border-radius: 7px; cursor: pointer; }
+.switcher button.on { background: rgba(255,255,255,.14); color: #fff; }
+.switcher button:focus-visible { outline: 2px solid var(--mbp); outline-offset: 1px; }
+.caption { color: rgba(255,255,255,.55); font-size: 12px; margin: -6px 0 14px; max-width: 760px; text-align: center; min-height: 18px; }
+
+/* ---------- window ---------- */
+.window {
+  width: min(1480px, 100%); height: 860px; flex-shrink: 0;
+  border-radius: 12px; overflow: hidden; position: relative;
+  box-shadow: 0 30px 80px rgba(0,0,0,.5), 0 0 0 .5px rgba(255,255,255,.12);
+  display: grid; grid-template-columns: 232px minmax(0,1fr) 400px; grid-template-rows: minmax(0,1fr) 26px;
+  background: var(--term);
+}
+.window.no-insp { grid-template-columns: 232px minmax(0,1fr) 0; }
+
+/* ---------- sidebar ---------- */
+.sidebar { grid-column: 1; grid-row: 1 / 3; background: var(--side); backdrop-filter: blur(30px) saturate(1.4); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.lights { display: flex; gap: 8px; padding: 16px 16px 0; height: 44px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+.lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+.side-scroll { overflow-y: auto; flex: 1; padding: 6px 8px 10px; }
+.ws { margin-bottom: 10px; }
+.ws-head { display: flex; align-items: center; gap: 8px; padding: 5px 8px; color: var(--muted); font-weight: 600; font-size: 12px; border-radius: 6px; cursor: default; }
+.ws-head .idx { font: 500 11px var(--mono); color: var(--faint); width: 12px; }
+.ws-head .name { flex: 1; }
+.ws-head .kb { font: 11px var(--mono); color: var(--faint); opacity: 0; transition: opacity .12s; }
+.ws:hover .kb { opacity: 1; }
+.ws.cur .ws-head { color: var(--fg); }
+.row { display: grid; grid-template-columns: 14px minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 5px 8px 5px 28px; border-radius: 6px; cursor: pointer; position: relative; }
+.row:hover { background: var(--hover); }
+.row.sel { background: var(--sel); }
+.row .st { font-size: 10px; text-align: center; line-height: 1; }
+.row .st.run { color: var(--muted); animation: pulse 1.6s ease-in-out infinite; }
+.row .st.wait { color: var(--warn); }
+.row .st.done { color: var(--faint); }
+.row .st.idle { color: var(--faint); }
+@keyframes pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .row .st.run { animation: none; } }
+.row .t { min-width: 0; }
+.row .t b { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .t span { display: block; color: var(--faint); font: 11px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .hosts { display: flex; gap: 3px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.prod { background: var(--prod); } .dot.mbp { background: var(--mbp); } .dot.atlas { background: var(--atlas); } .dot.forge { background: var(--forge); }
+.side-foot { border-top: 1px solid var(--line); padding: 10px 16px 12px; display: flex; flex-direction: column; gap: 6px; }
+.host { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.host .lat { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.host.off { opacity: .5; }
+.host.off .lat { color: var(--err); }
+
+/* ---------- panes ---------- */
+.stage { grid-column: 2; grid-row: 1; display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); grid-template-rows: minmax(0,1.25fr) minmax(0,1fr); gap: 1px; background: var(--line); min-height: 0; padding-top: 0; }
+.pane { background: var(--term); display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; position: relative; }
+.pane.tall { grid-row: 1 / 3; }
+.pane::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: transparent; }
+.pane.focus.mbp::before { background: var(--mbp); }
+.pane.focus.atlas::before { background: var(--atlas); }
+.pane.focus.forge::before { background: var(--forge); }
+.pane:not(.focus) .scr { opacity: .62; }
+.ph { display: flex; align-items: center; gap: 8px; padding: 12px 14px 4px; font-size: 11.5px; color: var(--faint); }
+.ph .h { color: var(--muted); }
+.ph .br { font-family: var(--mono); font-size: 11px; }
+.ph .grow { flex: 1; }
+.pane.focus .ph .h { color: var(--fg); }
+.scr { flex: 1; margin: 0; padding: 4px 14px 12px; font: 12.5px/1.5 var(--mono); color: var(--text); overflow: hidden; white-space: pre; background: none; border: 0; }
+.c-mut { color: var(--faint); } .c-ok { color: var(--ok); } .c-err { color: var(--err); } .c-y { color: var(--warn); } .c-b { color: var(--fn); } .c-p { color: var(--kw); } .c-fg { color: var(--fg); }
+.cursor { display: inline-block; width: 7.5px; height: 15px; background: var(--fg); vertical-align: -3px; }
+.pane:not(.focus) .cursor { background: transparent; outline: 1px solid var(--faint); outline-offset: -1px; }
+
+/* resize-mode overlay */
+.pane .rz { display: none; position: absolute; inset: 34px 12px 12px; border: 1px dashed rgba(240,179,106,.5); border-radius: 6px; pointer-events: none; }
+.resize .pane.focus .rz { display: block; }
+
+/* ---------- inspector ---------- */
+.insp { grid-column: 3; grid-row: 1; background: var(--insp); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+.no-insp .insp { display: none; }
+.tabs { display: flex; align-items: stretch; gap: 0; height: 44px; padding: 0 6px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.tab { display: flex; align-items: center; gap: 6px; padding: 0 8px; flex: none; color: var(--muted); font-size: 12px; cursor: pointer; position: relative; white-space: nowrap; border: 0; background: none; font-family: var(--sans); }
+.tab:hover { color: var(--fg); }
+.tab.on { color: var(--fg); }
+.tab.on::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--tab-c, var(--fg)); }
+.tab:focus-visible { outline: 2px solid var(--mbp); outline-offset: -4px; border-radius: 6px; }
+.tab .x { color: var(--faint); font-size: 11px; margin-left: 2px; opacity: 0; }
+.tab:hover .x, .tab.on .x { opacity: 1; }
+.tab-add { flex: none; margin-left: auto; color: var(--faint); font-size: 16px; padding: 0 10px; background: none; border: 0; cursor: pointer; }
+.tab-add:hover { color: var(--fg); }
+.ibody { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; min-width: 0; }
+.ibody > section { display: none; }
+.ibody > section.on { display: block; }
+.isub { display: flex; align-items: center; gap: 8px; padding: 12px 16px 10px; color: var(--faint); font-size: 11.5px; position: sticky; top: 0; background: var(--insp); z-index: 1; }
+.isub .grow { flex: 1; }
+.isub .act { color: var(--muted); background: none; border: 1px solid var(--line2); border-radius: 6px; font: 500 11.5px var(--sans); padding: 3px 9px; cursor: pointer; }
+.isub .act:hover { color: var(--fg); border-color: var(--faint); }
+
+/* diff */
+.file { margin: 0 0 14px; }
+.fh { display: flex; align-items: center; gap: 8px; padding: 6px 16px; font: 12px var(--mono); color: var(--fg); }
+.fh .stat { margin-left: auto; font-size: 11px; }
+.fh .stat .a { color: var(--addfg); } .fh .stat .d { color: var(--delfg); }
+.hunk { font: 11.5px/1.6 var(--mono); }
+.hh { color: var(--faint); padding: 4px 16px; display: flex; gap: 8px; align-items: center; }
+.hh .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hh .stage-btn { opacity: 0; color: var(--muted); font: 500 11px var(--sans); background: none; border: 0; cursor: pointer; }
+.hunk:hover .stage-btn { opacity: 1; }
+.ln { display: grid; grid-template-columns: 40px minmax(0,1fr); white-space: pre; }
+.ln .n { color: var(--faint); text-align: right; padding-right: 10px; user-select: none; }
+.ln.a { background: var(--add); } .ln.a .c { color: var(--addfg); }
+.ln.d { background: var(--del); } .ln.d .c { color: var(--delfg); }
+.ln .c { padding-right: 16px; overflow: hidden; text-overflow: ellipsis; }
+
+/* html doc preview — a page from another machine, rendered */
+.doc-frame { margin: 0 12px 16px; border-radius: 8px; box-shadow: 0 0 0 1px var(--line2); background: #fdfdfb; color: #23252b; overflow: hidden; }
+.doc-frame .url { font: 11px var(--mono); color: #8b8e96; padding: 8px 12px; border-bottom: 1px solid #e6e6e2; display: flex; gap: 6px; align-items: center; }
+.doc-frame .live { margin-left: auto; color: #3f8a5f; font-family: var(--sans); font-size: 11px; }
+.doc-frame article { padding: 18px 20px 22px; font: 13px/1.6 Charter, "Iowan Old Style", Georgia, serif; }
+.doc-frame h1 { font: 600 20px/1.25 -apple-system, var(--sans); margin: 0 0 4px; letter-spacing: -.01em; }
+.doc-frame .lede { color: #5e626c; margin: 0 0 14px; }
+.doc-frame h2 { font: 600 14px -apple-system, var(--sans); margin: 18px 0 6px; }
+.doc-frame ol { padding-left: 18px; margin: 6px 0; }
+.doc-frame code { font: 11.5px var(--mono); background: #ecece8; padding: 1px 4px; border-radius: 3px; }
+.doc-frame pre { font: 11px/1.45 var(--mono); background: #ecece8; padding: 10px 12px; border-radius: 6px; overflow: hidden; margin: 8px 0; }
+
+/* log */
+.log { font: 11.5px/1.6 var(--mono); padding: 0 16px 16px; white-space: pre; color: var(--text); }
+
+/* pr */
+.pr { padding: 0 16px 16px; }
+.pr h3 { font-size: 15px; font-weight: 600; margin: 2px 0 4px; letter-spacing: -.005em; }
+.pr .by { color: var(--faint); font-size: 12px; margin-bottom: 14px; }
+.check { display: flex; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.check .s { width: 14px; text-align: center; }
+.check .tm { margin-left: auto; color: var(--faint); font: 11px var(--mono); }
+.pr p { color: var(--muted); font-size: 12.5px; }
+
+/* ---------- status bar ---------- */
+.status { grid-column: 2 / 4; display: flex; align-items: center; gap: 14px; padding: 0 12px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--faint); background: var(--term); }
+.no-insp .status { grid-column: 2 / 4; }
+.mode { display: flex; align-items: center; gap: 8px; }
+.mode .m { color: var(--muted); }
+.mode kbd, .hint kbd { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line2); border-radius: 4px; padding: 0 4px; }
+.resize .mode .m { color: var(--atlas); }
+.status .grow { flex: 1; }
+.status .ctx { display: flex; gap: 6px; align-items: center; font-family: var(--mono); font-size: 11px; }
+.prefix-pill { display: none; color: var(--fg); background: var(--sel); border-radius: 4px; padding: 0 6px; font: 11px var(--mono); }
+.prefix .prefix-pill { display: inline-block; }
+
+/* ---------- palette ---------- */
+.scrim { position: absolute; inset: 0; background: rgba(10,11,16,.28); display: none; z-index: 10; }
+.palette-on .scrim { display: block; }
+.palette { position: absolute; top: 96px; left: 50%; transform: translateX(-50%); width: 560px; background: var(--pop); backdrop-filter: blur(30px) saturate(1.5); border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.5), 0 0 0 .5px rgba(255,255,255,.14); overflow: hidden; display: none; z-index: 11; }
+.palette-on .palette { display: block; }
+.palette input { width: 100%; background: none; border: 0; outline: 0; color: var(--fg); font: 16px var(--sans); padding: 16px 18px 14px; border-bottom: 1px solid var(--line); }
+.palette input::placeholder { color: var(--faint); }
+.pgroup { padding: 6px 6px 8px; }
+.pgroup .gl { color: var(--faint); font-size: 11.5px; padding: 6px 12px 4px; }
+.pi { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-radius: 7px; font-size: 13px; }
+.pi.on { background: var(--sel); }
+.pi .sub { color: var(--faint); font-size: 12px; }
+.pi .grow { flex: 1; }
+.pi kbd { font: 10.5px var(--mono); color: var(--muted); }
+.pi mark { background: none; color: var(--fg); font-weight: 650; }
+.pi .ic { width: 16px; text-align: center; color: var(--muted); }
+
+/* ---------- resource picker (popover from +) ---------- */
+.picker { position: absolute; right: 14px; top: 48px; width: 340px; background: var(--pop); backdrop-filter: blur(30px); border-radius: 10px; box-shadow: 0 16px 50px rgba(0,0,0,.5), 0 0 0 .5px rgba(255,255,255,.14); display: none; z-index: 12; overflow: hidden; }
+.picker-on .picker { display: block; }
+.picker input { width: 100%; background: none; border: 0; outline: 0; color: var(--fg); font: 13.5px var(--sans); padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.picker input::placeholder { color: var(--faint); }
+.pk-hosts { display: flex; gap: 4px; padding: 8px 10px 4px; }
+.pk-hosts button { display: flex; align-items: center; gap: 6px; font: 12px var(--sans); color: var(--muted); background: none; border: 1px solid transparent; border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+.pk-hosts button.on { color: var(--fg); border-color: var(--line2); background: var(--hover); }
+.pk-list { padding: 4px 6px 8px; }
+.pk { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 6px; font-size: 12.5px; }
+.pk.on { background: var(--sel); }
+.pk .k { color: var(--faint); font-size: 11.5px; }
+.pk .ic { color: var(--muted); text-align: center; }
+.pk .p { font-family: var(--mono); font-size: 11.5px; color: var(--faint); display: block; }
+
+[data-theme="paper"] .switcher button, [data-theme="paper"] .caption, [data-theme="paper"] .notes { color: rgba(0,0,0,.6); }
+[data-theme="paper"] .switcher button.on { background: rgba(255,255,255,.7); color: #000; }
+[data-theme="paper"] .switcher { background: rgba(255,255,255,.35); }
+[data-theme="paper"] .notes h3 { color: #000; } [data-theme="paper"] .notes a { color: #2c56b8; }
+.controls { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; justify-content: center; margin-bottom: 16px; }
+.controls .switcher { margin-bottom: 0; }
+.swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; vertical-align: -1px; box-shadow: 0 0 0 1px rgba(255,255,255,.2); }
+.host { cursor: pointer; } .host .dot { transition: background .2s, transform .15s; } .host:hover .dot { transform: scale(1.3); }
+body.shot { padding: 0; justify-content: center; background: var(--term); }
+body.shot .controls, body.shot .caption, body.shot .notes { display: none; }
+body.shot .window { border-radius: 0; box-shadow: none; width: 100%; height: 100vh; }
+.notes { max-width: 1000px; color: rgba(255,255,255,.72); font-size: 13px; line-height: 1.6; margin-top: 26px; columns: 2; column-gap: 40px; }
+.notes h3 { color: #fff; font-size: 13px; margin: 0 0 4px; font-weight: 600; break-after: avoid; }
+.notes ol { margin: 0 0 14px; padding-left: 18px; break-inside: avoid; }
+.notes a { color: #bcd2ff; }
+@media (max-width: 1100px) { .notes { columns: 1; } }
+
+/* connect sheet */
+.sheet { position: absolute; top: 110px; left: 50%; transform: translateX(-50%); width: 440px; background: var(--pop); backdrop-filter: blur(30px) saturate(1.5); border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.5), 0 0 0 .5px rgba(255,255,255,.14); display: none; z-index: 11; padding: 18px 20px 16px; }
+.connect-on .sheet, .connect-on .scrim { display: block; }
+.sheet h4 { margin: 0 0 2px; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.sheet .via { color: var(--faint); font-size: 12px; margin-bottom: 14px; }
+.steps { list-style: none; padding: 0; margin: 0 0 14px; }
+.steps li { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: center; padding: 5px 0; font-size: 12.5px; color: var(--muted); }
+.steps li .g { text-align: center; }
+.steps li.ok .g { color: var(--ok); }
+.steps li.now { color: var(--fg); }
+.steps li.now .g { color: var(--prod); animation: pulse 1.6s ease-in-out infinite; }
+.steps li.todo { color: var(--faint); }
+.steps li .d { font: 11px var(--mono); color: var(--faint); }
+.otp { display: flex; gap: 6px; margin: 2px 0 14px 26px; }
+.otp span { width: 34px; height: 40px; border-radius: 7px; border: 1px solid var(--line2); display: grid; place-items: center; font: 600 17px var(--mono); color: var(--fg); background: var(--hover); }
+.otp span.cur { border-color: var(--prod); }
+.sheet .btns { display: flex; justify-content: flex-end; gap: 8px; }
+.sheet .btns button { font: 500 12.5px var(--sans); border-radius: 7px; padding: 6px 14px; border: 1px solid var(--line2); background: none; color: var(--muted); cursor: pointer; }
+.sheet .btns button.primary { background: var(--prod); border-color: var(--prod); color: #1a1b22; }
+.connect-on .prodhost .lat { color: var(--prod); }
+
+/* agent driving */
+.ghost { position: absolute; right: 223px; top: 22px; width: 22px; height: 22px; display: none; z-index: 20; pointer-events: none; }
+.agent-on .ghost { display: block; }
+.ghost svg { filter: drop-shadow(0 2px 4px rgba(0,0,0,.4)); }
+.ghost .rip { position: absolute; left: -14px; top: -14px; width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--fn); opacity: .0; animation: rip 1.8s ease-out infinite; }
+@keyframes rip { 0% { transform: scale(.3); opacity: .9; } 70%,100% { transform: scale(1.4); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .ghost .rip { animation: none; opacity: .6; } }
+.ghost .tag { position: absolute; left: 20px; top: 18px; white-space: nowrap; font: 500 11px var(--sans); color: var(--term); background: var(--fn); padding: 2px 7px; border-radius: 5px; }
+.drive { display: none; align-items: center; gap: 8px; color: var(--fn); }
+.agent-on .drive { display: flex; }
+.agent-on .mode { display: none; }
+.agent-on .insp .tab[data-tab="doc"] { color: var(--fg); background: var(--hover); border-radius: 6px; }
+</style>
+</head>
+<body>
+
+<div class="controls">
+<div class="switcher" role="tablist" aria-label="Mock state">
+  <button class="on" data-state="default">Workspace</button>
+  <button data-state="palette">Command palette</button>
+  <button data-state="picker">Open resource</button>
+  <button data-state="resize">Resize mode</button>
+  <button data-state="prefix">Prefix pending</button>
+  <button data-state="focus">Inspector hidden</button>
+  <button data-state="connect">Connecting</button>
+  <button data-state="agent">Agent driving</button>
+</div>
+<div class="switcher" id="themes" aria-label="Theme">
+  <button class="on" data-theme="graphite"><span class="swatch" style="background:#191b24"></span>Graphite</button>
+  <button data-theme="dracula"><span class="swatch" style="background:#bd93f9"></span>Dracula</button>
+  <button data-theme="nightfall"><span class="swatch" style="background:#1f4b4b"></span>Nightfall</button>
+  <button data-theme="paper"><span class="swatch" style="background:#f5f5f3"></span>Paper</button>
+</div>
+</div>
+<div class="caption" id="caption"></div>
+
+<div class="window" id="win">
+
+  <!-- ================= SIDEBAR ================= -->
+  <aside class="sidebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="side-scroll">
+      <div class="ws cur">
+        <div class="ws-head"><span class="idx">1</span><span class="name">mmux</span><span class="kb">⌃⌥1</span></div>
+        <div class="row sel" data-host="atlas">
+          <span class="st run">●</span>
+          <span class="t"><b>pty fan-out</b><span>feat/fanout</span></span>
+          <span class="hosts"><span class="dot atlas"></span><span class="dot mbp"></span></span>
+        </div>
+        <div class="row">
+          <span class="st wait">◆</span>
+          <span class="t"><b>keymap engine</b><span>feat/keymap · needs input</span></span>
+          <span class="hosts"><span class="dot mbp"></span></span>
+        </div>
+        <div class="row">
+          <span class="st done">✓</span>
+          <span class="t"><b>proto codec</b><span>feat/proto</span></span>
+          <span class="hosts"><span class="dot forge"></span></span>
+        </div>
+      </div>
+
+      <div class="ws">
+        <div class="ws-head"><span class="idx">2</span><span class="name">ledger-api</span><span class="kb">⌃⌥2</span></div>
+        <div class="row">
+          <span class="st run">●</span>
+          <span class="t"><b>migrate invoices</b><span>chore/invoices-v2</span></span>
+          <span class="hosts"><span class="dot forge"></span></span>
+        </div>
+        <div class="row">
+          <span class="st idle">○</span>
+          <span class="t"><b>main</b><span>main</span></span>
+          <span class="hosts"><span class="dot atlas"></span></span>
+        </div>
+      </div>
+
+      <div class="ws">
+        <div class="ws-head"><span class="idx">3</span><span class="name">dotfiles</span><span class="kb">⌃⌥3</span></div>
+        <div class="row">
+          <span class="st idle">○</span>
+          <span class="t"><b>shell</b><span>~/.config</span></span>
+          <span class="hosts"><span class="dot mbp"></span></span>
+        </div>
+      </div>
+    </div>
+    <div class="side-foot">
+      <div class="host" data-host="mbp" title="Click to change color"><span class="dot mbp"></span>mbp<span class="lat">local</span></div>
+      <div class="host" data-host="atlas" title="Click to change color"><span class="dot atlas"></span>atlas<span class="lat">18 ms</span></div>
+      <div class="host" data-host="forge" title="Click to change color"><span class="dot forge"></span>forge<span class="lat">41 ms</span></div>
+      <div class="host prodhost" data-host="prod"><span class="dot prod"></span>prod-box<span class="lat" id="prodLat">corp · signed out</span></div>
+    </div>
+  </aside>
+
+  <!-- ================= PANES ================= -->
+  <div class="stage">
+    <div class="pane tall atlas focus" id="p1">
+      <div class="ph"><span class="dot atlas"></span><span class="h">atlas</span><span class="br">~/src/mmux.worktrees/feat-fanout</span><span class="grow"></span><span class="br">feat/fanout</span></div>
+      <pre class="scr"><span class="c-mut">❯</span> cargo test -p mmuxd pane::
+<span class="c-mut">   Compiling</span> mmux-vt v0.1.0
+<span class="c-mut">   Compiling</span> mmuxd v0.1.0
+<span class="c-mut">    Finished</span> test profile in 6.41s
+<span class="c-mut">     Running</span> unittests src/lib.rs
+
+running 7 tests
+test pane::spawn_sets_winsize ... <span class="c-ok">ok</span>
+test pane::sigint_reaches_child ... <span class="c-ok">ok</span>
+test pane::eio_on_exit_emits_exited ... <span class="c-ok">ok</span>
+test pane::fanout_two_subscribers ... <span class="c-ok">ok</span>
+test pane::lagging_client_gets_resync ... <span class="c-err">FAILED</span>
+test pane::resume_from_seq ... <span class="c-ok">ok</span>
+test pane::snapshot_roundtrip ... <span class="c-ok">ok</span>
+
+failures:
+---- pane::lagging_client_gets_resync ----
+thread panicked at crates/mmuxd/src/pty/fanout.rs:142
+  expected <span class="c-fg">Resync { seq: 1048576 }</span>
+       got <span class="c-fg">Data { seq: 1048576, len: 4096 }</span>
+
+test result: <span class="c-err">FAILED</span>. 6 passed; 1 failed
+
+<span class="c-mut">❯</span> <span class="cursor"></span></pre>
+      <div class="rz"></div>
+    </div>
+
+    <div class="pane mbp" id="p2">
+      <div class="ph"><span class="dot mbp"></span><span class="h">mbp</span><span class="br">nvim · fanout.rs</span><span class="grow"></span></div>
+      <pre class="scr"><span class="c-mut">134</span>   <span class="c-p">fn</span> <span class="c-b">push</span>(&amp;<span class="c-p">mut</span> self, frame: Frame) {
+<span class="c-mut">135</span>       <span class="c-p">if</span> self.queued + frame.len() &gt; self.cap {
+<span class="c-mut">136</span>           self.state = State::Lagging;
+<span class="c-mut">137</span>           self.queue.clear();
+<span class="c-mut">138</span>           <span class="c-p">return</span>;
+<span class="c-mut">139</span>       }
+<span class="c-mut">140</span>       <span class="c-p">if</span> self.state == State::Lagging {
+<span class="c-mut">141</span>           <span class="c-mut">// TODO: emit resync once drained</span>
+<span class="c-mut">142</span>       }
+<span class="c-mut">143</span>       self.queued += frame.len();
+<span class="c-mut">144</span>       self.queue.push_back(frame);
+<span class="c-mut">145</span>   }
+<span class="c-mut">  NORMAL  fanout.rs                     140:9</span></pre>
+      <div class="rz"></div>
+    </div>
+
+    <div class="pane forge" id="p3">
+      <div class="ph"><span class="dot forge"></span><span class="h">forge</span><span class="br">~/src/mmux</span><span class="grow"></span><span class="br">bench</span></div>
+      <pre class="scr"><span class="c-mut">❯</span> cargo bench -p mmuxd fanout
+fanout/1_sub/64KiB    time: [<span class="c-fg">38.2 µs</span> 38.6 µs 39.1 µs]
+fanout/8_sub/64KiB    time: [<span class="c-fg">71.9 µs</span> 72.4 µs 73.0 µs]
+                      change: <span class="c-ok">−12.4%</span> (p = 0.00 &lt; 0.05)
+fanout/lagging/1MiB   time: [<span class="c-fg">212 µs</span> 215 µs 219 µs]
+
+<span class="c-mut">❯</span> <span class="cursor"></span></pre>
+      <div class="rz"></div>
+    </div>
+  </div>
+
+  <!-- ================= INSPECTOR ================= -->
+  <aside class="insp">
+    <div class="tabs" role="tablist" aria-label="Inspector">
+      <button class="tab on" data-tab="diff" style="--tab-c: var(--atlas)"><span class="dot atlas"></span>Changes<span class="x">×</span></button>
+      <button class="tab" data-tab="doc" style="--tab-c: var(--forge)"><span class="dot forge"></span>design.html<span class="x">×</span></button>
+      <button class="tab" data-tab="pr" style="--tab-c: var(--mbp)"><span class="dot mbp"></span>PR #14<span class="x">×</span></button>
+      <button class="tab" data-tab="log" style="--tab-c: var(--forge)"><span class="dot forge"></span>log<span class="x">×</span></button>
+      <button class="tab-add" id="add" title="Open resource (⌃S o)">+</button>
+    </div>
+    <div class="ibody">
+
+      <section data-tab="diff" class="on">
+        <div class="isub"><span class="dot atlas"></span>atlas · feat/fanout<span class="grow"></span>2 files · <span style="color:var(--addfg)">+14</span> <span style="color:var(--delfg)">−3</span><button class="act">Stage all</button></div>
+        <div class="file">
+          <div class="fh">crates/mmuxd/src/pty/fanout.rs<span class="stat"><span class="a">+11</span> <span class="d">−3</span></span></div>
+          <div class="hunk">
+            <div class="hh"><span class="grow">@@ -132,13 +132,21 @@ impl Subscriber</span><button class="stage-btn">Stage hunk</button></div>
+            <div class="ln"><span class="n">134</span><span class="c">    fn push(&amp;mut self, frame: Frame) {</span></div>
+            <div class="ln d"><span class="n"></span><span class="c">        if self.queued &gt; self.cap {</span></div>
+            <div class="ln a"><span class="n">135</span><span class="c">        if self.queued + frame.len() &gt; self.cap {</span></div>
+            <div class="ln"><span class="n">136</span><span class="c">            self.state = State::Lagging;</span></div>
+            <div class="ln"><span class="n">137</span><span class="c">            self.queue.clear();</span></div>
+            <div class="ln d"><span class="n"></span><span class="c">            self.dropped += 1;</span></div>
+            <div class="ln"><span class="n">138</span><span class="c">            return;</span></div>
+            <div class="ln"><span class="n">139</span><span class="c">        }</span></div>
+            <div class="ln a"><span class="n">140</span><span class="c">        if self.state == State::Lagging {</span></div>
+            <div class="ln a"><span class="n">141</span><span class="c">            // TODO: emit resync once drained</span></div>
+            <div class="ln a"><span class="n">142</span><span class="c">        }</span></div>
+          </div>
+          <div class="hunk">
+            <div class="hh"><span class="grow">@@ -201,6 +209,10 @@ fn drain</span><button class="stage-btn">Stage hunk</button></div>
+            <div class="ln"><span class="n">209</span><span class="c">    let n = sub.queue.len();</span></div>
+            <div class="ln d"><span class="n"></span><span class="c">    sub.flush().await?;</span></div>
+            <div class="ln a"><span class="n">210</span><span class="c">    if sub.state == State::Lagging &amp;&amp; n == 0 {</span></div>
+            <div class="ln a"><span class="n">211</span><span class="c">        sub.send_resync(self.vt.snapshot()).await?;</span></div>
+            <div class="ln a"><span class="n">212</span><span class="c">        sub.state = State::Live;</span></div>
+            <div class="ln a"><span class="n">213</span><span class="c">    }</span></div>
+            <div class="ln a"><span class="n">214</span><span class="c">    sub.flush().await?;</span></div>
+          </div>
+        </div>
+        <div class="file">
+          <div class="fh">crates/mmuxd/tests/pane.rs<span class="stat"><span class="a">+3</span></span></div>
+          <div class="hunk">
+            <div class="hh"><span class="grow">@@ -88,0 +88,3 @@</span><button class="stage-btn">Stage hunk</button></div>
+            <div class="ln a"><span class="n">88</span><span class="c">    // slow client: never grant credit</span></div>
+            <div class="ln a"><span class="n">89</span><span class="c">    let slow = attach(&amp;d, pane, Credit(0)).await;</span></div>
+            <div class="ln a"><span class="n">90</span><span class="c">    flood(&amp;d, pane, 2 * MIB).await;</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section data-tab="doc">
+        <div class="isub"><span class="dot forge"></span>forge · ~/src/mmux/docs/design.html<span class="grow"></span><button class="act">Open in browser</button></div>
+        <div class="doc-frame">
+          <div class="url">file://forge/~/src/mmux/docs/design.html<span class="live">● live</span></div>
+          <article>
+            <h1>mmux design</h1>
+            <p class="lede">A Mac app that muxes terminal sessions across machines.</p>
+            <h2>Fan-out &amp; backpressure</h2>
+            <ol>
+              <li>Each subscriber has a bounded queue (default 1 MiB).</li>
+              <li>When a queue overflows, don't block the PTY. Mark the subscriber lagging, drop its queue, and send <code>pane.resync</code> once it drains.</li>
+              <li>The PTY reader never waits on a client.</li>
+            </ol>
+            <pre>reader → vt.feed → fan-out
+            ├─ live    → DATA{seq}
+            └─ lagging → RESYNC{snapshot}</pre>
+            <h2>Flow control</h2>
+            <p>Credit-based, as in SSH channels. The client grants each pane channel a window and tops it up with CREDIT frames.</p>
+          </article>
+        </div>
+      </section>
+
+      <section data-tab="pr">
+        <div class="isub"><span class="dot mbp"></span>mbp · gh<span class="grow"></span><button class="act">Open on GitHub</button></div>
+        <div class="pr">
+          <h3>Resync lagging subscribers instead of buffering</h3>
+          <div class="by">feat/fanout into main · opened 2 hours ago</div>
+          <div class="check"><span class="s" style="color:var(--addfg)">✓</span>fmt + clippy<span class="tm">0:41</span></div>
+          <div class="check"><span class="s" style="color:var(--addfg)">✓</span>proto · fuzz smoke<span class="tm">2:10</span></div>
+          <div class="check"><span class="s" style="color:var(--delfg)">✕</span>mmuxd tests (linux-musl)<span class="tm">3:02</span></div>
+          <div class="check"><span class="s c-mut">○</span>e2e over ssh<span class="tm">queued</span></div>
+          <p>Lagging subscribers drop their queue and get a snapshot once drained. Fixes stalls when one client is on a slow link.</p>
+        </div>
+      </section>
+
+      <section data-tab="log">
+        <div class="isub"><span class="dot forge"></span>forge · ~/.local/state/mmux/mmuxd.log<span class="grow"></span><button class="act">Follow</button></div>
+        <div class="log"><span class="c-mut">09:41:02</span> client hello name=mbp proto=1
+<span class="c-mut">09:41:02</span> attach pane=01JD7 resume_seq=88213
+<span class="c-mut">09:41:02</span> resume ok replayed=3.1KiB
+<span class="c-mut">09:42:17</span> git.changed wt=feat-fanout files=2
+<span class="c-mut">09:42:31</span> <span class="c-y">subscriber lagging</span> pane=01JD7 client=mbp
+<span class="c-mut">09:42:31</span> resync pane=01JD7 snapshot=48KiB
+<span class="c-mut">09:43:05</span> pane.command_finished exit=101
+<span class="c-mut">09:43:05</span> git.changed wt=feat-fanout files=2</div>
+      </section>
+    </div>
+
+    <!-- resource picker -->
+    <div class="picker" id="picker">
+      <input placeholder="Open a diff, file, page or log…" value="design">
+      <div class="pk-hosts">
+        <button><span class="dot mbp"></span>mbp</button>
+        <button><span class="dot atlas"></span>atlas</button>
+        <button class="on"><span class="dot forge"></span>forge</button>
+      </div>
+      <div class="pk-list">
+        <div class="pk on"><span class="ic">◧</span><span>design.html<span class="p">~/src/mmux/docs</span></span><span class="k">page</span></div>
+        <div class="pk"><span class="ic">≡</span><span>design.md<span class="p">~/src/ledger-api/docs</span></span><span class="k">file</span></div>
+        <div class="pk"><span class="ic">±</span><span>Changes in design-review<span class="p">ledger-api · worktree</span></span><span class="k">diff</span></div>
+        <div class="pk"><span class="ic">↻</span><span>localhost:5173/design<span class="p">dev server, port forwarded</span></span><span class="k">url</span></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ================= STATUS ================= -->
+  <div class="status">
+    <div class="drive"><span class="dot" style="background:var(--fn)"></span>claude is driving · opening design.html from forge <kbd style="font:10.5px var(--mono);color:var(--muted);border:1px solid var(--line2);border-radius:4px;padding:0 4px">esc</kbd> to stop</div>
+    <div class="mode"><span class="prefix-pill">⌃S</span><span class="m" id="modeName">main</span><span class="hint" id="modeHint"></span></div>
+    <span class="grow"></span>
+    <span class="ctx"><span class="dot atlas"></span>atlas · feat/fanout · ↑2</span>
+  </div>
+
+  <!-- palette -->
+  <div class="scrim" id="scrim"></div>
+  <div class="palette" id="palette">
+    <input placeholder="Type a command, pane or worktree" value="spl">
+    <div class="pgroup">
+      <div class="gl">Commands</div>
+      <div class="pi on"><span class="ic">⫿</span><span class="grow"><mark>Spl</mark>it right <span class="sub">on atlas</span></span><kbd>⌃S \</kbd></div>
+      <div class="pi"><span class="ic">⊟</span><span class="grow"><mark>Spl</mark>it down</span><kbd>⌃S -</kbd></div>
+      <div class="pi"><span class="ic">⫿</span><span class="grow"><mark>Spl</mark>it right on… <span class="sub">choose a machine</span></span><kbd></kbd></div>
+    </div>
+    <div class="pgroup">
+      <div class="gl">Panes</div>
+      <div class="pi"><span class="ic"><span class="dot forge"></span></span><span class="grow">cargo bench <span class="sub">forge · mmux · <mark>spl</mark>ice-bench</span></span></div>
+    </div>
+  </div>
+
+  <!-- agent ghost pointer -->
+  <div class="ghost" aria-hidden="true"><span class="rip"></span>
+    <svg width="18" height="22" viewBox="0 0 18 22"><path d="M1 1 L1 17 L5.5 13 L8.5 20 L11.5 18.7 L8.6 12 L14.5 12 Z" fill="var(--fn)" stroke="var(--term)" stroke-width="1.4" stroke-linejoin="round"/></svg>
+    <span class="tag">claude</span></div>
+
+  <!-- connect sheet -->
+  <div class="sheet" id="sheet" role="dialog" aria-label="Connecting to prod-box">
+    <h4><span class="dot prod"></span>Connecting to prod-box</h4>
+    <div class="via">via corp connector · prod-box-17.internal</div>
+    <ol class="steps">
+      <li class="ok"><span class="g">✓</span>VPN connected<span class="d">corp-vpn</span></li>
+      <li class="ok"><span class="g">✓</span>Kerberos ticket<span class="d">valid 10h</span></li>
+      <li class="now"><span class="g">●</span>Okta verification code<span class="d">corp-ssh</span></li>
+    </ol>
+    <div class="otp"><span>4</span><span>8</span><span>2</span><span class="cur"></span><span></span><span></span></div>
+    <ol class="steps">
+      <li class="todo"><span class="g">○</span>Check mmuxd on prod-box<span class="d"></span></li>
+      <li class="todo"><span class="g">○</span>Attach 2 panes<span class="d"></span></li>
+    </ol>
+    <div class="btns"><button>Cancel</button><button class="primary">Verify</button></div>
+  </div>
+</div>
+
+<section class="notes">
+  <h3>What the mocks show</h3>
+  <ol>
+    <li><b>Sidebar</b> (like herdr): workspaces 1–9 match <code>⌃⌥1..9</code>. Each session row shows its status (running, needs input, done, idle), branch, and the machines its panes are on.</li>
+    <li><b>Machine color</b> is the only accent color. It appears on the line over the focused pane, the pane header, inspector tabs, the status bar and the host list.</li>
+    <li><b>Panes from different machines</b> in one tab: atlas runs tests, mbp runs nvim, forge runs benchmarks. Panes without focus are dimmed.</li>
+    <li><b>Status bar</b> shows the current mode and a pending prefix, plus where the focused pane is: machine, branch, commits ahead.</li>
+  </ol>
+  <h3>Color</h3>
+  <ol>
+    <li>Themes are one set of named colors (<code>[theme] name</code>), switchable above. Dracula is there because it's your herdr theme. You can also import a Ghostty theme, and each theme sets the terminal colors as well.</li>
+    <li>Each machine's color comes from the theme's machine palette by default, or set it with <code>[hosts.atlas] color = "#f0b36a"</code>. Click a machine at the bottom of the sidebar to try other colors.</li>
+    <li>Optional: <code>[workspaces.N] color</code> and colors for session status.</li>
+  </ol>
+  <h3>Agent control</h3>
+  <ol>
+    <li><code>mmux ctl</code> lets an agent read state and the element tree, press keys, move and click the pointer, and take screenshots.</li>
+    <li>While an agent is driving, a ghost pointer and a status line show it. Esc or any real input takes control back.</li>
+  </ol>
+  <h3>Connecting</h3>
+  <ol>
+    <li>How mmux reaches each machine is pluggable. ssh is the default, and a command or script connector can wrap VPNs, kinit, bastion scripts, SSM or IAP.</li>
+    <li>Connector steps and prompts (codes, device-login URLs) appear in a native sheet. Steps that need a terminal run in a temporary pane.</li>
+    <li>When a token expires, only the steps that need re-running run again. Hosts using the same connector share one login.</li>
+  </ol>
+  <h3>Inspector</h3>
+  <ol>
+    <li>Tabs hold <i>resources</i>: a diff, a rendered HTML page, a PR, a log, a file, a URL from a dev server. Each one comes from a specific machine and shows that machine's color.</li>
+    <li><b>+</b> (or <code>⌃S o</code>) opens a picker: choose a machine, then search across its worktrees, files, open ports and logs.</li>
+    <li>Pages stay live. The daemon watches the file and pushes changes, so editing <code>design.html</code> on forge refreshes the tab.</li>
+    <li>By default the inspector follows the focused pane: its Changes tab switches to that pane's worktree. Pinned tabs stay put.</li>
+  </ol>
+</section>
+
+<script>
+const win = document.getElementById('win');
+const CAPTIONS = {
+  default: "Focused pane on atlas has a failing test. Its diff is open in the inspector. Panes from three machines share one tab.",
+  palette: "⌘K (or ⌃S :). Commands, panes and worktrees on every machine, matched fuzzily. Shortcuts shown on each result come from your config.",
+  picker: "+ in the inspector. Pick a machine, then search across its files, worktree diffs, logs and forwarded dev servers.",
+  resize: "⌃S r enters resize mode. h j k l resize, = balances, esc leaves. The mode stays visible in the status bar.",
+  prefix: "After ⌃S, the status bar shows the pending prefix. Pressing it twice sends ⌃S to the pane.",
+  focus: "⌃S i hides the inspector. The panes take the full width.",
+  agent: "An agent drives the app through `mmux ctl`: click --el insp.tab:doc. The ghost pointer and status line show it happening. Esc or any real input takes control back.",
+  connect: "A host behind corporate access. Its connector runs VPN and kinit, then asks for an Okta code in a native sheet. Every step comes from config."
+};
+const MODES = {
+  default: ["main", ""], palette: ["main", ""], picker: ["main", ""], focus: ["main", ""], connect: ["main", ""], agent: ["main", ""],
+  resize: ["resize", " <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> resize · <kbd>=</kbd> balance · <kbd>esc</kbd> done"],
+  prefix: ["main", " <kbd>h</kbd><kbd>j</kbd><kbd>k</kbd><kbd>l</kbd> focus · <kbd>c</kbd> tab · <kbd>\\</kbd> split · <kbd>o</kbd> open · <kbd>r</kbd> resize"]
+};
+function setState(s) {
+  document.querySelectorAll('.switcher button').forEach(b => b.classList.toggle('on', b.dataset.state === s));
+  win.classList.toggle('palette-on', s === 'palette');
+  win.classList.toggle('picker-on', s === 'picker');
+  win.classList.toggle('resize', s === 'resize');
+  win.classList.toggle('prefix', s === 'prefix');
+  win.classList.toggle('no-insp', s === 'focus');
+  win.classList.toggle('connect-on', s === 'connect');
+  win.classList.toggle('agent-on', s === 'agent');
+  document.getElementById('prodLat').textContent = s === 'connect' ? 'connecting…' : 'corp · signed out';
+  document.getElementById('modeName').textContent = MODES[s][0];
+  document.getElementById('modeHint').innerHTML = MODES[s][1];
+  document.getElementById('caption').textContent = CAPTIONS[s];
+  current = s;
+}
+let current = 'default';
+document.querySelectorAll('.switcher button').forEach(b => b.onclick = () => setState(b.dataset.state));
+document.getElementById('scrim').onclick = () => setState('default');
+document.getElementById('add').onclick = () => setState(current === 'picker' ? 'default' : 'picker');
+
+// inspector tabs
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  document.querySelectorAll('.ibody > section').forEach(s => s.classList.toggle('on', s.dataset.tab === t.dataset.tab));
+});
+
+// pane focus
+const panes = [...document.querySelectorAll('.pane')];
+panes.forEach(p => p.onclick = () => panes.forEach(x => x.classList.toggle('focus', x === p)));
+
+// sidebar selection
+document.querySelectorAll('.row').forEach(r => r.onclick = () => document.querySelectorAll('.row').forEach(x => x.classList.toggle('sel', x === r)));
+
+// keys
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setState(current === 'palette' ? 'default' : 'palette'); }
+  else if (e.key === 'Escape') setState('default');
+});
+// themes
+document.querySelectorAll('#themes button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#themes button').forEach(x => x.classList.toggle('on', x === b));
+  document.documentElement.dataset.theme = b.dataset.theme;
+  document.documentElement.style.removeProperty('--mbp');
+  document.documentElement.style.removeProperty('--atlas');
+  document.documentElement.style.removeProperty('--forge');
+});
+// per-machine color: [hosts.<name>] color = "..."; click a host to cycle
+const HOST_COLORS = ['#8fb8ff','#f0b36a','#7fd6b4','#ff8fb1','#c7a6ff','#f5d06a','#6fd3e0','#ff9e7a'];
+document.querySelectorAll('.host').forEach(h => h.onclick = () => {
+  const v = '--' + h.dataset.host;
+  const cur = getComputedStyle(document.documentElement).getPropertyValue(v).trim().toLowerCase();
+  const i = HOST_COLORS.indexOf(cur);
+  document.documentElement.style.setProperty(v, HOST_COLORS[(i + 1) % HOST_COLORS.length]);
+});
+// deep links: mocks.html#state=palette&theme=paper[&shot]
+function applyHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  const th = h.get('theme');
+  if (th) { const b = document.querySelector(`#themes button[data-theme="${th}"]`); if (b) b.click(); }
+  setState(CAPTIONS[h.get('state')] ? h.get('state') : 'default');
+  document.body.classList.toggle('shot', h.has('shot'));
+}
+window.addEventListener('hashchange', applyHash);
+applyHash();
+</script>
+</body>
+</html>

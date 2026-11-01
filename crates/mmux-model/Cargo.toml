@@ -1,0 +1,19 @@
+[package]
+name = "mmux-model"
+description = "mmux pure app logic: store, layout, commands, config, keymap, themes, element tree, when-exprs (no I/O)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mmux-proto = { path = "../mmux-proto" }
+regex = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+toml_edit = { version = "0.22", features = ["parse", "serde"] }
+
+[dev-dependencies]
+proptest = { workspace = true }

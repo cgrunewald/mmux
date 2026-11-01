@@ -1,0 +1,22 @@
+@intent {"intent":"connect_cancel"}
+{"cmd":"keys","args":{"keys":"<C-s>\\<C-s>-<C-s>\\<C-s>-<C-s>\\<C-s>-<C-s>\\<C-s>-<C-s>\\<C-s>-<C-s>\\<C-s>-"}}
+SHOT 01-many-splits
+STATE panes
+{"cmd":"keys","args":{"keys":"<C-s>r"}}
+{"cmd":"keys","args":{"keys":"hhhhhhhhhhjjjjjjjjjjllllllllllkkkkkkkkkk=<Esc>"}}
+SHOT 02-resize-storm
+{"cmd":"keys","args":{"keys":"<C-s>z<C-s>z<C-s>z<C-s>i<C-s>i<C-s>b<C-s>b<D-k><Esc><D-k><Esc><C-s>o<Esc>"}}
+SHOT 03-toggle-storm
+STATE
+{"cmd":"keys","args":{"keys":"<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x<C-s>x"}}
+SHOT 04-close-all
+STATE panes
+{"cmd":"keys","args":{"keys":"<C-s>x<C-s>z<C-s>r<C-s>h"}}
+SHOT 05-ops-on-empty
+STATE mode
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+{"cmd":"keys","args":{"keys":"<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c<C-s>c"}}
+SHOT 06-many-tabs
+{"cmd":"keys","args":{"keys":"<C-s>wn"}}
+SHOT 07-worktree-fast
+STATE view.toasts

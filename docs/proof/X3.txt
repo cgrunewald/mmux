@@ -1,0 +1,77 @@
+X3 proof
+Recorded 2026-11-30 9:22 AM MST. Hosts: macOS aarch64 (dev box); Linux aarch64 musl in docker
+(`mmux-e2e-machine:plugins-node` = e2e/docker/Dockerfile incl. the new `nodejs` package; and live host `atlas`, which has no node yet).
+
+Commands:
+  cargo test -p mmux-plugin-sdk -p mmux-plugin-host --features mmux-plugin-sdk/tokio
+    (workspace briefly unloadable due to another agent's half-written crates/mmux-ffi, so the already-built
+     test binaries in target/debug/deps were run directly; same sources)
+  (cd plugins/examples/hello-world && cargo test)
+  (cd sdk/ts && npm run build && npm test) ; (cd plugins/examples/pr-status && npm run build)
+  Linux: mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmux-plugin-host -p mmux-plugin-sdk \
+           --features mmux-plugin-sdk/tokio --tests --bins ; plugins/examples/hello-world/build.sh --target aarch64-unknown-linux-musl
+         copy binaries + plugin.toml/dist/fixtures -> container; run with MMUX_TEST_PLUGIN_BIN / MMUX_HELLO_WORLD_BIN / MMUX_REPO_ROOT
+         docker build -t mmux-e2e-machine:plugins-node e2e/docker ; docker run ... run.sh      (node v20.15.1)
+         scp -> atlas:~/plugin-test ; ssh atlas ~/plugin-test/run.sh                           (pr-status tests SKIP: no node)
+
+What was built:
+Permission-gated API: method->permission table + event-topic gating (policy.rs), plugin->daemon calls forwarded as
+PluginRequest{plugin,method,params,reply} only after the check, host-local view.update/notify/subscribe/fs.read
+(worktree-scoped), pane.decorate forwarded; plugin.view_updated / plugin.notify emitted as mmux-proto EventData;
+view.render validated against the SDK view schema.
+
+== macOS (relevant tests) ==
+test policy::tests::access_table ... ok
+test policy::tests::event_perms ... ok
+test convert::tests::roundtrip ... ok
+test convert::tests::typed_proto_values_survive ... ok
+test notify_view_update_and_decorate ... ok
+test view_render_validation ... ok
+test fs_read_is_worktree_scoped ... ok
+test lazy_activation_on_matching_event ... ok
+test permission_denial ... ok
+test pr_status_without_git_read_is_denied ... ok
+
+== Linux aarch64 musl, docker mmux-e2e-machine:plugins-node (relevant tests) ==
+test convert::tests::typed_proto_values_survive ... ok
+test convert::tests::roundtrip ... ok
+test policy::tests::access_table ... ok
+test policy::tests::event_perms ... ok
+test notify_view_update_and_decorate ... ok
+test lazy_activation_on_matching_event ... ok
+test view_render_validation ... ok
+test fs_read_is_worktree_scoped ... ok
+test permission_denial ... ok
+test pr_status_without_git_read_is_denied ... ok
+
+== Full suite totals ==
+macOS:
+-- mmux_plugin_sdk-73e6c4d95d676894
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+-- mmux_plugin_host-910ebb27a2824735
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+-- host-444e3616edbefbac
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.50s
+-- examples-b52c1e655d51d91d
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+Linux docker (node 20):
+== unit-sdk
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+== unit-host
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== host
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+== examples
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+== sdk/ts (node --test)
+Linux atlas (no node; pr-status tests skip):
+uname: Linux aarch64  node: none
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== mmuxd wiring (2026-11-30 9:54 AM MST) — crates/mmuxd/tests/wire.rs over the real socket; mac + atlas (aarch64-musl) all green
+- plugin.install (hello-world) into the daemon plugins dir, plugin.enable, plugin.command greet → "Hello, Ada!"; plugin.notify reaches subscribers; plugin.list running
+- pr-status (node; atlas node v20.15.1): plugin.view for a real worktree on branch "feature" → "#42 Extend notes…" (plugin→daemon git.status request path)
+- pane.write → bytes in pane; pane.decorate → pane.decorated event + badge stored on Pane

@@ -1,0 +1,49 @@
+P1 — mmux-proto frame layer + FrameCodec          run 2026-11-30 7:53 AM MST
+=====================================================================
+Spec: docs/design.html §6 Framing (+ FETCH=6 / PORTFWD=7 from §11)
+Code: crates/mmux-proto/src/{frame.rs,channel.rs,stream.rs,harness.rs}
+Tests: crates/mmux-proto/tests/frames.rs, tests/harness.rs
+Fixture: crates/mmux-proto/tests/fixtures/hello_request.hex (regen: MMUX_BLESS=1)
+Fuzz: crates/mmux-proto/fuzz (own [workspace], not a root member; `cargo check` there OK, not run)
+
+Commands
+  cargo test -p mmux-proto --test frames --test harness
+  cargo clippy -p mmux-proto --all-targets   -> 0 warnings
+  cargo build (workspace)                    -> ok, no libfuzzer dependency
+
+What each test proves
+  prop_frames_roundtrip_split_reads      512 cases: 1-16 random frames, all 7 kinds, random payloads, cut at random boundaries
+  prop_frames_roundtrip_byte_at_a_time   512 cases: decode fed one byte at a time
+  prop_data_accessor                     DATA seq:u64be + bytes
+  prop_decoder_never_panics              random junk -> Ok/Err, never panic
+  oversize_frame_rejected_on_decode_from_header_alone   len=1MiB+1 / u32::MAX -> FrameError::Oversize from 4 header bytes
+  oversize_frame_rejected_on_encode      encoder refuses, writes nothing
+  max_size_frame_accepted                len == 1 MiB exactly decodes
+  malformed_frames_rejected              undersize, unknown kind, CTRL off ch0, non-CTRL on ch0, short DATA, bad CREDIT
+  close_and_fetch_payloads_roundtrip     CLOSE msgpack reason, FETCH req/resp, PORTFWD raw
+  credit_accessor / channel_allocator_skips_ctrl_and_never_reuses
+  golden_hello_request_frame             byte-exact hello Request frame vs committed hex
+  handshake_attach_stream_and_events     duplex harness: hello/welcome, pane.attach resumed, DATA, event, unknown method err, INPUT
+
+Golden frame (decoded): len=0x7a kind=1 ch=0 msgpack
+  {"request":{"id":1,"method":"hello","params":{"proto":1,"client_name":"mmux-app",
+   "client_id":"01J8T5CY4TQKFF04HMASW9NF6Y","caps":["git","resume"]}}}
+
+Test summary (pasted)
+     Running tests/frames.rs (target/debug/deps/frames-6738c6f4538117ac)
+test channel_allocator_skips_ctrl_and_never_reuses ... ok
+test credit_accessor ... ok
+test oversize_frame_rejected_on_encode ... ok
+test oversize_frame_rejected_on_decode_from_header_alone ... ok
+test malformed_frames_rejected ... ok
+test close_and_fetch_payloads_roundtrip ... ok
+test golden_hello_request_frame ... ok
+test max_size_frame_accepted ... ok
+test prop_data_accessor ... ok
+test prop_decoder_never_panics ... ok
+test prop_frames_roundtrip_byte_at_a_time ... ok
+test prop_frames_roundtrip_split_reads ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+     Running tests/harness.rs (target/debug/deps/harness-aed5e1155a288574)
+test handshake_attach_stream_and_events ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

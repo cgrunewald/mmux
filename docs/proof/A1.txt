@@ -1,0 +1,56 @@
+A1 Swift shell — DONE (SwiftPM, headless build)
+Built: app/Package.swift (targets MmuxUI = pure views, mmux = executable + FFI adapter), scripts/build-app.sh
+(bundle app/build/mmux.app: Contents/MacOS/{mmux,mmux-ctl}, Info.plist, ad-hoc signed). RootView places every
+view at core rects (sidebar_rect, inspector_rect, status_rect, tabs_rect, pane rects); CoreBridge maps FFI
+records -> view structs by JSON (StateDiff.changed sections merged by ViewModelMerger) so fields core adds flow
+through. Themes: core ViewModel.theme drives everything; app/Sources/MmuxUI/Theme.swift holds the 4 mock
+themes (docs/mocks.html CSS vars + machine colours) for previews/tests only.
+Deviation: AppKit NSView drawing instead of SwiftUI chrome (needed for in-process offscreen render via
+cacheDisplay; SwiftUI does not render reliably offscreen). Menu bar from command registry: NOT done (no FFI list).
+Evidence: docs/img/app/*.png; live run docs/img/app/live-atlas-forge.png (A1/A2 with real ssh hosts).
+
+Commands (all from repo root, macOS, Xcode 27.2):
+  scripts/build-xcframework.sh          # Rust core -> app/Frameworks (runtime agent's script)
+  scripts/build-app.sh                  # swift build -c release -> app/build/mmux.app
+  (cd app && swift test)                # MmuxUI unit tests (no core needed)
+  scripts/ui-test.sh                    # ctl-driven golden images vs app/Tests/approved
+
+Unit tests (cd app && swift test): Executed 22 tests, with 0 failures
+  PASS ColorTests testBuiltinThemesHaveAllTokens
+  PASS ColorTests testParse
+  PASS CtlDecodeTests testDecode
+  PASS CtlDecodeTests testImageCompare
+  PASS GlyphTests testCacheAndFallback
+  PASS GlyphTests testMetricsSnapToPixels
+  PASS GridBufferTests testCursorMoveMarksRows
+  PASS GridBufferTests testFullThenPartial
+  PASS GridBufferTests testWideRunsAndResize
+  PASS MergerTests testDecodesCoreShapeWithoutExtFields
+  PASS MergerTests testFullThenSectionDiff
+  PASS PaneViewTests testSubscribesAndRendersFramesFromSource
+  PASS RendererTests testBackgroundsGlyphsUnderlineCursor
+  PASS RendererTests testUnfocusedCursorIsHollowAndSelectionDrawn
+  PASS RootViewTests testEveryMockStateAndThemeRenders
+  PASS RootViewTests testKeysGoToCoreRaw
+  PASS RootViewTests testLayoutFollowsCoreRectsAndReportsElementFrames
+  PASS RootViewTests testPaletteFieldEditsLocallyAndSendsQueryIntent
+  PASS RootViewTests testPopoverElements
+  PASS RootViewTests testResizeModeOutlinesFocusedPane
+  PASS RootViewTests testShotWithCropAndMarks
+  PASS RootViewTests testSynthesizedClickReachesCoreAsSynthetic
+
+UI tests (scripts/ui-test.sh, real app + real core, fixture three-hosts.json, offscreen):
+  ui-test: 12/12 passed
+  PASS default: compare: mean=0.000 differing=0.0000% OK
+  PASS palette: compare: mean=0.000 differing=0.0000% OK
+  PASS picker: compare: mean=0.000 differing=0.0000% OK
+  PASS resize: compare: mean=0.000 differing=0.0000% OK
+  PASS prefix: compare: mean=0.000 differing=0.0000% OK
+  PASS focus: compare: mean=0.000 differing=0.0000% OK
+  PASS connect: compare: mean=0.000 differing=0.0000% OK
+  PASS agent: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-graphite: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-dracula: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-nightfall: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-paper: compare: mean=0.000 differing=0.0000% OK
+

@@ -1,0 +1,19 @@
+== Z10 (2026-11-30): mmux ctl --os — real system-wide CGEvents ==
+Built:
+- config `[ctl] os_input = false` default; `mmux-ctl --os <click|move|drag|scroll|keys|type> …` refused unless enabled.
+- ctl wraps the request in CtlUiRequest::Os; returns {hit, rect, os:true, state_after} like the synthetic path.
+- app/Sources/MmuxUI/OSInput.swift: AXIsProcessTrusted check, window->screen coords, CGEvents posted to the HID tap
+  (tagged eventSourceUserData so the app treats them as agent input); replies after the app received the last up-event.
+- scripts/os-e2e.sh (refuses outside the VM): grants Accessibility + PostEvent in the guest's TCC.db (guest SIP disabled
+  via recovery csrutil — VM only), launches via `open -n`, keeps display awake, clicks real elements by id.
+Tests: ctl os_input_is_off_by_default_and_wraps_requests ok; swift Wave12Tests (os decode, click/keys events) ok.
+Command: scripts/vm-run.sh 'scripts/os-e2e.sh'
+PASS --os refused while [ctl] os_input is off
+PASS os click hit sheet.connect.otp
+PASS OTP typed + ⏎ as OS key events connected prod-box
+PASS os click hit insp.tab:doc (rect {"h":43,"w":107.8564453125,"x":664.88671875,"y":0})
+PASS state_after.inspector_tab = design.html
+PASS os ⌘K opened the palette (state_after.palette_open)
+PASS os Esc closed it
+os-e2e: 7 passed, 0 failed
+Notes: guest was at the lock screen (events went to loginwindow) — unlocked over VNC, screen lock disabled in guest.

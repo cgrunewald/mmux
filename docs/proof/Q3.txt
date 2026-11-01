@@ -1,0 +1,62 @@
+Q3 — Command registry + parser        run 2026-11-30 8:40 AM MST
+=====================================================================
+Crate: crates/mmux-model (pure: no I/O, no async in our code; mmux-core re-exports it).
+Commands
+  cargo test -p mmux-model                       -> 158 passed, 0 failed (11 test binaries)
+  cargo clippy -p mmux-model --all-targets       -> 0 warnings
+Spec: §13 "Command language" table + herdr alias table
+Code: src/command.rs (hand-written parser; clap not used — the same string is parsed from bindings/palette/CLI/plugins)
+Tests: tests/command.rs
+
+What was built
+  Command enum for the full table: focus/move/swap/join-with, split [--host] [--cmd], resize dir|smart|smart-opposite ±n,
+  balance-sizes, zoom, flatten-tab, layout, workspace <n|name> (+ --position), workspace-back-and-forth,
+  move-pane-to-workspace, tab new|next|prev|close|rename|<n>, pane new|close|kill|respawn|detach|mark, session new|attach|rename,
+  send-keys, send-prefix, worktree new [--branch --base --prompt], git stage|unstage hunk|file, git commit, nvim open,
+  palette, panel toggle, mode, reload-config, exec-and-forget, notify, plugin <id>.<cmd>, inspector toggle|picker|next|
+  prev|pin|close|open <kind> <host>:<uri>, repeat, talk, say, cancel; aerospace names (flatten-workspace-tree,
+  move-node-to-workspace) accepted
+  Display = canonical string; parse(display(c)) == c for every form (tested)
+  Chains: arrays in config and `;` in one string. Shell-like quoting tokenizer.
+  Registry (name, usage, group, description, examples) + 48 herdr aliases (focus_pane_left, switch_workspace {}, …)
+  Keymap::list() = `mmux keys --list` export (name, args, group, description, herdr aliases, default bindings) — in keymap.rs
+
+Test output (cargo test -p mmux-model --test <name> -- --test-threads=1)
+
+--- tests/command.rs
+test aerospace_names_accepted ... ok
+test chains ... ok
+test errors ... ok
+test every_command_in_the_table ... ok
+test groups ... ok
+test herdr_aliases_all_resolve ... ok
+test parsed_shapes ... ok
+test registry_examples_parse ... ok
+test tokenizer_quotes ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+--- tests/keymap.rs
+test aerospace_chain_and_g_g_sequences ... ok
+test char_layout_matches_by_character ... ok
+test custom_prefix_moves_prefix_bindings ... ok
+test double_prefix_sends_literal ... ok
+test focus_context_bindings ... ok
+test herdr_defaults_work ... ok
+test keys_list_export ... ok
+test lookup_and_display_bindings ... ok
+test mode_fallthrough_and_one_shot ... ok
+test modes_resize_repeat_and_exit ... ok
+test nested_mux_all_but_cmd ... ok
+test nested_mux_rule_can_be_overridden ... ok
+test none_unbinds_and_user_overrides_default ... ok
+test passthrough_lists_for_nvim ... ok
+test prefix_sequences ... ok
+test prefix_timeout_and_which_key ... ok
+test ranges_pass_key_as_argument ... ok
+test repeat_last_command ... ok
+test shell_commands_and_ranges ... ok
+test timeout_zero_waits_forever ... ok
+test unbound_after_prefix_cancels ... ok
+test when_bindings_most_specific_first ... ok
+test when_prefix_binding_does_not_hide_plain_prefix_bindings ... ok
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s

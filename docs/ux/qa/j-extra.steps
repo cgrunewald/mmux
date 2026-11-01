@@ -1,0 +1,81 @@
+CFG [ctl]
+CFG require_approval = ["pointer", "send-keys"]
+# connect sheet: Esc and Cancel-button paths
+SHOT 01-sheet
+TREE
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+SHOT 02-esc-on-sheet
+STATE connect
+{"cmd":"click","args":{"el":"sidebar.host:prod-box"}}
+SLEEP 1
+SHOT 03-click-prodbox-approval
+STATE connect
+STATE driving
+{"cmd":"approve","args":{"group":"pointer"}}
+{"cmd":"click","args":{"el":"sidebar.host:prod-box"}}
+SLEEP 1
+SHOT 03b-click-prodbox-approved
+STATE connect
+{"cmd":"approve","args":{"group":"bogus"}}
+{"cmd":"send-keys","args":{"pane":"atlas","keys":"echo hi<CR>"}}
+{"cmd":"approve","args":{"group":"send-keys"}}
+{"cmd":"send-keys","args":{"pane":"atlas","keys":"echo hi<CR>"}}
+SHOT 03c-sendkeys-approved
+# hot reload theme
+SH printf '[theme]\nname = "dracula"\n' >> "$CFGFILE"
+SLEEP 1.5
+SHOT 04-hot-reload-dracula
+STATE theme
+SH printf '[keys]\nprefix = "ctrl+s"\nbogus_action = "prefix+q"\n[theme\n' >> "$CFGFILE"
+SLEEP 1.5
+SHOT 05-broken-config
+STATE config_diagnostics
+STATE view.toasts
+SH printf '[theme]\nname = "nightfall"\n' > "$CFGFILE"
+SLEEP 1.5
+SHOT 06-fixed-config
+STATE theme
+# palette: rename tab / new worktree / palette prefix preview
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"rename tab"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 07-rename-tab-from-palette
+STATE
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"new worktree"}}
+SHOT 08-new-worktree-query
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 09-new-worktree
+STATE
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# choose-host flow
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+{"cmd":"type","args":{"text":"split right on"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 10-choose-host
+STATE palette
+{"cmd":"type","args":{"text":"forge"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SHOT 11-split-on-forge
+STATE focused_pane
+# plugin form: focused field, Enter submits?
+{"cmd":"fixture","args":{"switch":"plugin-form"}}
+SLEEP 0.6
+{"cmd":"click","args":{"el":"plugin.field:title"}}
+{"cmd":"keys","args":{"keys":"Milk"}}
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SLEEP 0.6
+SHOT 12-form-enter
+STATE text_field
+STATE view.toasts
+{"cmd":"keys","args":{"keys":"<C-s>"}}
+SLEEP 0.6
+SHOT 13-prefix-in-field
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+{"cmd":"click","args":{"el":"plugin.field:pri"}}
+{"cmd":"keys","args":{"keys":"abc"}}
+SHOT 14-number-field-letters
+{"cmd":"keys","args":{"keys":"<Tab>"}}
+STATE text_field
+SHOT 15-tab-in-field

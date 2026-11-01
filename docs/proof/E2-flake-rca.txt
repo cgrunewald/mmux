@@ -1,0 +1,227 @@
+E2 flake RCA — m_e2_nested_herdr_tmux_over_ssh_fidelity, tmux leg        2026-11-30 MST
+Symptom (final matrix, 2:56-3:01 PM MST): "⌃S prefix + c → window 1" PASS, then
+"timeout waiting for tmux: mouse probe ready"; window 1 active and blank (no prompt) for 30 s.
+Passed 3/3 on rerun (after 3:00 PM MST).
+
+VERDICT: test sequencing bug (not an mmux byte-delivery bug). Fixed in the test.
+
+1. Mechanism (three links, each proven below)
+   1. Clock-matching predicate. The "new window" wait was `s.contains("1:")`. The inner tmux's
+      default status-right is `"forge" %H:%M %d-%b-%y`, and the containers run UTC. For the whole
+      UTC hour 21 (2:00-2:59 PM MST; also 01/11 UTC) the clock reads `21:xx`, so the predicate
+      matched the screen *before* tmux acted on ⌃S c. The "previous window" wait (`KEYS-42`) then
+      matched window 0's still-visible text too. Net: ⌃S c, ⌃S p and the probe command reached
+      tmux back to back. The failing matrix ran at ~2:59 PM MST = 21:59 UTC; reruns were after 22:00.
+   2. tmux assume-paste-time (default 1 ms). Keys that arrive within 1 ms of the previous key are
+      treated as a paste: key bindings are skipped and the bytes go to the active pane. ⌃S c had
+      just made window 1 active, so `^S p clear; python3 /tmp/fx.py mouse\r` was typed into window 1.
+   3. ^S = XOFF. Window 1's zsh had not started ZLE yet (pty still icanon/echo, ixon on), so the
+      line discipline stopped output: zsh's prompt write blocks, the pane stays blank forever,
+      and the probe never runs. Status shows `0:zsh- 1:zsh*` — the reported signature.
+
+2. Evidence (forced experiment: one pane.write of "\x13c\x13pclear; python3 /tmp/fx.py mouse\r",
+   i.e. the hour-21 timeline made deterministic; captures via tmux inside mmux-e2e-forge)
+   assume-paste-time = 1 (tmux default)          | assume-paste-time = 0 (control)
+   windows: 0 active=0, 1 active=1                 | 0 active=1, 1 active=0
+   capture inner:1: (empty)                         | capture inner:0: MOUSE-READY
+   stty window-1 pty: ixon icanon echo             | (window 0 ran the probe)
+   zsh pid state=S wchan=wait_woken (blocked write) |
+   daemon screen: blank + "[inner] 0:zsh- 1:zsh*"  | daemon screen: MOUSE-READY, "0:python3*"
+   then `tmux send-keys -t inner:1 C-q` (XON) un-freezes window 1 and shows exactly what was
+   pasted into it:
+       forge:~% pclear; python3 /tmp/fx.py mouse
+       zsh: command not found: pclear
+       MOUSE-READY
+   -> the literal "p" (and ^S before it) went to window 1 as text; bindings were bypassed.
+   Same bytes, only assume-paste-time changed -> outcome flips. mmux delivered every byte in
+   order (pane input is a single ordered queue: mmuxd pane.rs PaneCmd::Input -> pending).
+   Ruled out: CPU contention alone (8/8 with up to 2x18 busy loops in atlas+forge), zsh newuser/
+   compinit (window 1 drew its prompt by the first poll in 10/10 instrumented runs), snapshot staleness (daemon screen matched tmux
+   capture-pane in every dump), case-e ordering with e1 (12/12 full case e before the fix).
+   Clock link reproduced: status-right "21:00" made the "1:" wait pass on the pre-⌃S-c screen
+   (CHECK line printed "[inner] 0:tmux* ... 21:00" for "→ window 1").
+
+3. Fix (crates/mmux-cli/tests/matrix.rs; no sleeps, no weaker assertions)
+   1. tmux_current_window(screen): parses the `[inner]` status line and returns the window-list
+      token ending in `*`; clock tokens never end in `*`.
+   2. e2: ⌃S c waits for current window == 1 AND window 1's prompt drawn (and no KEYS-42), then
+      ⌃S p waits for current window == 0 AND KEYS-42. Each prefix chord is now causally after
+      tmux acted on the previous one (redraw -> daemon snapshot -> next write), so it can never
+      fall inside assume-paste-time. New check: "e.tmux keys: ⌃S prefix + p → back to window 0".
+   3. e1 (same latent bug, `contains("1:") && s != ready`): tmux leg now waits for current window == 1.
+   4. Timeout diagnostics: wait_daemon / wait_cli_screen dump inner tmux windows + capture-pane
+      from forge on timeout.
+   5. Regression unit test (no docker): tmux_current_window_ignores_the_status_clock
+      (21:59 / 11:01 / 21:00 clocks, python3 window name, non-status text -> None).
+
+4. Verification
+   - cargo test -p mmux-cli --test matrix tmux_current_window -> 1 passed
+   - fixed test with status-right forced to "21:00" (the trigger condition): 5/5 PASS
+   - e2e/matrix/run.sh e --no-dist --no-proof, 20 consecutive runs: PASS 20/20
+     (all 3 e tests each run; 20/20 logs carry the new ⌃S p check; first test start (3:29:11 PM MST),
+     last e3 start (3:37:42 PM MST); per-run logs kept outside the repo)
+
+5. Follow-up (not fixed, out of scope): under artificial CPU load (busy loops) one run failed
+   the herdr leg "e.herdr resize: inner tty follows 100x30: inner stty size 0x0" (SIZE line not
+   parsed). Not seen without load.
+
+======================================================================================
+Addendum (orchestrator follow-up) — herdr leg "e.herdr resize: inner stty size 0x0" under CPU load
+VERDICT: test read a half-drawn screen (not a 0x0 winsize). mmux never sends 0x0. Separately the
+audit found and fixed a real mmuxd dropped-resize race (not this failure's cause).
+
+A1. Mechanism: wait predicate accepted the partially echoed command line
+   - Old wait: any line with "SIZE=" && trim().len() > 6 && !contains("$("). Old parse:
+     text after "SIZE=", split at 'x', else unwrap_or((0,0)).
+   - zsh echoes `clear; echo SIZE=$(stty size | tr ' ' x)` and herdr redraws in pieces. A snapshot
+     taken mid-redraw shows `│forge% clear; echo SIZE=$` (cut before "("). That line passes the
+     predicate (herdr's `│` border makes len > 6, no "$(" yet), the parse finds no 'x' -> (0,0)
+     -> "inner stty size 0x0". It is a parse default, not a stty value.
+   - Evidence (RSCAN experiment, CPU load = 18 busy loops each in atlas+forge, daemon screen polled
+     back to back right after the write, every distinct SIZE= line printed):
+       RSCAN herdr +  10ms "│forge% clear; echo SIZE=$"  old-pred=true   <- the 0x0 read
+       RSCAN herdr +  25ms "│SIZE=29x73"                 old-pred=true
+     Also seen: "│forge% clear; echo SIZE=$(stty size | tr ' ' x)" old-pred=false (whole line).
+     In every scan the true value (herdr 29x73, tmux 29x100, plain 30x100) was on screen within
+     13-45 ms, so the inner pty had its size well before the read. No 0x0 stty output was ever seen.
+A2. mmuxd resize path (audited)
+   - 0x0 impossible: clamped three times: daemon PaneResize (cols/rows .max(1)), actor
+     PaneCmd::Resize (.max(1)), pty::set_winsize (.max(1)). TIOCSWINSZ is one ioctl; the kernel
+     raises SIGWINCH on the foreground group after the new size is stored, so a program woken by
+     SIGWINCH always reads the new size. The inner (herdr) pty is sized by herdr, not by mmux.
+   - Real bug found (fixed): Daemon::apply_size skipped a Resize when the wanted size equalled
+     info.pane.size, but the actor only updates info when it *handles* the command. With the actor
+     behind (busy pane / load), A->B->A drops the final A: the pane stays at B while every client
+     wants A. Fix: PaneHandle::size_sent records the last Resize queued (under its own lock);
+     PaneHandle::request_size compares against that, so the last command queued is always the
+     latest wanted size, and exact repeats are still coalesced.
+     Regression tests (crates/mmuxd/src/pane.rs, mod size_tests; the actor never runs = maximal lag):
+       resize_back_to_spawn_size_is_not_dropped_while_actor_lags  — old logic: left [100x30],
+         right [100x30, 120x36] (FAILED); new: ok
+       redundant_resizes_are_coalesced  — ok
+     cargo test -p mmuxd: all pass (incl. server.rs size_policy_latest_active_client).
+A3. Test fix (crates/mmux-cli/tests/matrix.rs)
+   - Command prints `SIZE=$(stty size | tr ' ' x).`; parse_stty_size() needs `SIZE=<n>x<n>.`.
+     The wait predicate is the parser, so neither the echoed command (`SIZE=$(`), a partial echo
+     (`SIZE=$`) nor a partly drawn value (`SIZE=29x7`) can be read. Same expected sizes as before.
+   - Unit test parse_stty_size_needs_the_whole_value (the RSCAN lines above, all -> None; full -> Some).
+A4. Verification (dist rebuilt with the mmuxd fix; MMUX_BOOTSTRAP=hash reinstalls on atlas/forge)
+   - cargo test -p mmux-cli --test matrix parse_stty_size tmux_current_window -> 2 passed
+   - cargo test -p mmuxd -> all pass (size_tests 2/2)
+   - case e 10x UNDER LOAD (18 busy loops each in atlas+forge, 3:51-3:58 PM MST):
+       e1 10/10, e2 10/10 (herdr resize 29x73 in every run), e3 9/10 -> run-level 9/10
+   - case e 10x NO LOAD (3:58-4:02 PM MST): 10/10
+A5. New finding, not fixed (mechanism unproven): under load one run failed
+   m_e3_pane_program_detection "K5 tmux exit → program None" (tmux was detected; the \x02d detach
+   sent right after the pane.program=tmux event apparently never detached it within 15 s).
+   Hypothesis: same class as above — keys sent before tmux's client is in raw mode / attached.
+   Needs its own RCA; not seen without load.
+
+======================================================================================
+Addendum 2 — m_e3_pane_program_detection under CPU load. Two separate mechanisms, both proven.
+
+B1. "K5 tmux exit → program None" — TEST timing (tmux assume-paste), not mmux detection latency
+   - e3 sent ⌃B d the moment pane.program == "tmux". That flips when the tmux *client* takes the
+     foreground, before the server has made session k5 (server startup ~110 ms under load).
+   - Evidence (tmux -vv server log on atlas, failing run; times are epoch s):
+       .299485 server started
+       .407837 new session k5 $0
+       .408806 keys are 2 (\002d)            <- 0.97 ms after session creation
+       .408836 session k5 pasting (flag 0)   <- ⌃B judged pasted (assume-paste-time 1 ms)
+       .408848 writing key 0x64 (d) to %0    <- "d" typed into the inner bash, no detach
+     Daemon screen: "atlas:/tmp/k5log$ d" above "[k5] 0:bash*" (tmux still attached).
+     atlas ps: tmux client "S+" (foreground) on the pane's pty, server alive. So pane.program
+     correctly stayed "tmux": nothing exited. No pane.program events at all in the 15 s window.
+   - Detection-latency candidate ruled out: tmux never exited. Separately, poll_program runs every
+     100 ms while the pane is hot (input/output within 3 s); a detach produces both.
+   - Fix (test): after "pane.program = tmux", wait for tmux's own status line "[k5] 0:" on the
+     daemon screen before sending ⌃B d. Same rule as e1/e2: a mux gets keys only after it drew.
+B2. Next under-load failure (after B1 fix): "K5 pane.program = ssh: Some(\"bash\")" — PRODUCT bug
+   - Mechanism: a job shell forks, puts the child in its own pgrp and gives it the terminal
+     *before* the child execs. A poll in that gap reads /proc/<pgrp>/comm = "bash". poll_program
+     cached by pgrp only (`if pg == last_pgrp return`), and exec keeps the pgrp, so the name
+     stayed "bash" for the whole ssh session (test saw "bash" and no "ssh" for 20 s). Load
+     widens the fork->exec gap, so it surfaced only under load.
+   - Fix (crates/mmuxd/src/pane.rs poll_program): re-read the leader's name every poll while a
+     foreground job (pgrp != shell) is up; events still only on a change. Cost: one comm read per
+     100 ms tick while hot, per 10 s when idle.
+   - Regression test (crates/mmuxd/tests/server.rs pane_events_title_bell_program_kill): in a
+     job-control shell run `sh -c 'sleep 1; exec sleep 31'` (leader execs after taking the tty,
+     same pgrp); the last pane.program event must be "sleep".
+       old logic: FAILED "pane.program stuck at the pre-exec name"; new: ok (1.7 s).
+   - mmuxd suite: all pass except 4 review2 git tests ("timeout waiting for worktree.create")
+     that fail identically with the old pane.rs; the host was at load average 60-120 from other
+     work at the time (environmental, unrelated).
+B3. Verification (dist rebuilt with both mmuxd fixes)
+   - cargo test -p mmuxd --test server pane_events_title_bell_program_kill -> ok
+   - case e 10x UNDER LOAD (18 busy loops each in atlas+forge; host itself at load avg 60-120),
+     (4:32:46 PM MST) .. (4:55:20 PM MST): 11 runs, 10 valid PASS; run 1 FAILED before any test
+     logic ran: "No space left on device" compiling the matrix test (host disk 100% full, infra),
+     so one replacement run was added. Per test over all 11: e1 11/11, e2 11/11, e3 10/10 valid
+     (+1 ENOSPC). All 10 valid e3 runs: "pane.program = ssh: Some(\"ssh\")" and "tmux exit → None".
+   - case e 10x NO LOAD, (4:55:43 PM MST) .. (5:00:34 PM MST): 10/10
+   - Note: the host disk is at 100% (~3-6 GiB free). The scratchpad's ws/ (42 GiB) and target/
+     (85 GiB) are the large items; I did not delete anything.
+
+======================================================================================
+Addendum 3 — (1) mmuxd review2 tests time out under `cargo test --workspace`;
+             (2) matrix case g "bulk 200M covered" short by 1,076,656 bytes.
+
+C1. review2: worktree.create took > 20 s — PRODUCT latency (FSEvents watcher setup), test-harness timeout
+   - RPC error text (all 5 tests, testclient.rs:242 `ok()`):
+       "worktree.create transport: unexpected frame: timeout waiting for worktree.create"
+     The 20 s limit is the test client's (TestClient::call). The daemon has no timeout on
+     worktree.create; a real user just waits, so the latency is the product's problem.
+   - Where the time went (git trace2 over review2 + timers in mmux-git):
+       git itself: every git process < 0.1 s except the first commit/list (0.8 s).
+       sync_worktrees -> status::snapshot: 2-7 ms. watch::scan: < 1 ms.
+       watch::start (notify RecommendedWatcher = FSEvents on macOS): 0.9-10.5 s per worktree
+       with review2's 9 tests in parallel; single test: main worktree 1.4 s, linked 2.6 s.
+     Per call (linked worktree, single test): watch(tree) 507 ms, watch(gitdir) 508 ms,
+     watch(.git) 500 ms, watch(refs) 543 ms, watch(logs) 521 ms. Each watch() whose path is not
+     already covered changes the stream's roots, and notify's FSEvents backend then restarts
+     the stream (stop + join of the runloop thread + FSEventStreamCreate/Start resuming from
+     the last event id). A linked worktree has 4 roots outside its tree, so it paid 5 restarts.
+     It ran inside the worktree.create RPC on an async worker thread. With other binaries and
+     parallel tests on the host's fseventsd it reached 10 s+, then 20 s.
+   - Fix (crates/mmux-git):
+     1. watch.rs: new watch_plan() puts every path in ONE Watcher::update_paths batch, which
+        notify's FSEvents backend applies with at most one stream restart. Required ops (tree,
+        gitdir) still fail the watcher; optional ones (common dir, refs, logs) are skipped if
+        they fail, as before. inotify still gets its per-directory watches.
+     2. service.rs start_watch: watch::start runs in spawn_blocking, off the async worker
+        serving the RPC.
+     Measured after (single test): linked worktree watch::start 2.58 s -> 0.51 s (one stream
+     start); review2 in parallel: 1.6-4.5 s worst case vs 10.5 s before.
+   - Regression test: watch::plan_tests::linked_worktree_paths_are_one_batch_with_tree_and_gitdir_required
+     (one batch, order, required count for FSEvents / inotify / polling).
+     mmux-git suite 61/61; linked_worktree_is_watched_separately etc. still pass (coverage kept).
+
+C2. case g: the check counted from the first DATA, not from the start of the stream — TEST accounting
+   - flood() set `start` at the first DATA seq and ignored a resync that came before any DATA.
+     When the client lags in the first ~1 MiB, its first event is a resync, and the bytes
+     [0, snap.seq) count as neither received nor resync-skipped.
+   - Evidence (bulk phase alone 25x, every DATA/resync logged): 24/25 covered all
+     211,791,588 bytes. The short run:
+       +322ms RESET(before start) snap.seq 1619074     <- first event is a resync
+       ... 26 resets, 0 DATA gaps, end = 211791588     <- every offset to the end delivered
+       "covered 210172514 of 211791588 (short 1619074)" = exactly the first resync's seq.
+     The reported failure fits the same pattern: 210714932 + 1076656 = 211791588, so the
+     stream reached the final byte and only the start offset (1,076,656) was missing.
+     No bytes were lost.
+   - Fix (matrix.rs flood): count from the attach seq (ap.next_seq(), 0 for a fresh spawn). A
+     resync before the first DATA advances `end` like any other. New checks
+     "g.200M contiguous" and "g.bulk contiguous": every DATA must continue the last DATA or
+     resync seq (gaps == 0). That makes "no silent loss" an explicit assertion.
+C3. Real mmux bug found while proving C2 (not this failure's cause): a lagging client got no
+    final state when the pane exited.
+   - outq writer: `if q.lagging && !q.resync_pending && q.credit > 0 && !q.closing` -> a lagging
+     channel that is closing is never resynced. On pane exit, CLOSE goes out and the client
+     keeps a stale screen and never learns the output tail.
+   - Fix (crates/mmuxd/src/pane.rs finish): a subscriber still lagging at exit gets a resync
+     (snapshot at the final seq) queued ahead of its CLOSE.
+   - Regression test (crates/mmuxd/tests/server.rs lagging_client_gets_final_resync_when_pane_exits):
+     client b grants no credit, pane writes 2.5 MiB + FLOOD-DONE and exits. b must get a resync
+     with seq >= 2,621,440 whose snapshot shows FLOOD-DONE before CLOSE.
+       old: FAILED "a final resync before CLOSE"; new: ok. server.rs 17/17.
+C4. Verification (orchestrator, agent died on a network error): cargo test --workspace x3 = 674 passed / 0 failed each; dist all targets; case g 10/10; full matrix 16/16.

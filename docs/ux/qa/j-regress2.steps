@@ -1,0 +1,101 @@
+@intent {"intent":"connect_cancel"}
+# --- plugin form deep checks
+{"cmd":"fixture","args":{"switch":"plugin-form"}}
+SLEEP 0.6
+SHOT 01-form
+TREE
+{"cmd":"click","args":{"el":"plugin.field:title"}}
+STATE focus
+{"cmd":"keys","args":{"keys":"Draft"}}
+{"cmd":"keys","args":{"keys":"<C-A-2>"}}
+SLEEP 0.4
+{"cmd":"keys","args":{"keys":"<C-A-1>"}}
+SLEEP 0.4
+SHOT 02-after-ws-roundtrip
+{"cmd":"click","args":{"el":"insp.tab:diff"}}
+{"cmd":"keys","args":{"keys":"<C-s>]"}}
+{"cmd":"click","args":{"el":"insp.tab:diff"}}
+{"cmd":"click","args":{"el":"insp.tab:plugin-todo.add"}}
+SLEEP 0.4
+SHOT 03-after-tab-roundtrip
+STATE view.inspector.content.model.body
+{"cmd":"click","args":{"el":"plugin.field:title"}}
+{"cmd":"keys","args":{"keys":"<Tab>"}}
+STATE text_field
+{"cmd":"keys","args":{"keys":"<S-Tab>"}}
+STATE text_field
+# submit with empty required title
+{"cmd":"keys","args":{"keys":"<D-a><BS>"}}
+SHOT 04-cleared
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SLEEP 0.6
+SHOT 05-submit-empty-required
+STATE view.toasts
+{"cmd":"type","args":{"text":"Ship it"}}
+{"cmd":"click","args":{"el":"plugin.field:pri=3"}}
+{"cmd":"click","args":{"el":"plugin.act:0"}}
+SLEEP 0.8
+SHOT 06-submitted-click
+STATE view.toasts
+STATE view.inspector.content
+# double submit
+{"cmd":"click","args":{"el":"plugin.field:title"}}
+{"cmd":"type","args":{"text":"Twice"}}
+{"cmd":"keys","args":{"keys":"<CR><CR>"}}
+SLEEP 0.8
+SHOT 07-double-enter
+{"cmd":"events","args":{}}
+STATE view.toasts
+# --- picker elements (M7) and host filter
+{"cmd":"keys","args":{"keys":"<Esc><C-s>o"}}
+TREE
+{"cmd":"click","args":{"el":"picker.host:atlas"}}
+SHOT 08-picker-atlas
+STATE view.picker
+{"cmd":"click","args":{"el":"picker.item:0"}}
+SLEEP 1
+SHOT 09-picker-item-click
+STATE view.inspector.tabs
+# many tabs -> overflow +N
+{"cmd":"keys","args":{"keys":"<C-s>o"}}
+{"cmd":"keys","args":{"keys":"<Down><Down><Down><CR>"}}
+{"cmd":"keys","args":{"keys":"<C-s>o"}}
+{"cmd":"keys","args":{"keys":"<Down><Down><Down><Down><CR>"}}
+{"cmd":"keys","args":{"keys":"<C-s>o"}}
+{"cmd":"keys","args":{"keys":"<Down><Down><Down><Down><Down><CR>"}}
+SLEEP 1
+SHOT 10-many-insp-tabs
+TREE
+{"cmd":"click","args":{"x":1458,"y":21}}
+SHOT 11-plus-click
+STATE focus
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+# --- inspector git round trip (B1)
+{"cmd":"click","args":{"el":"insp.tab:diff"}}
+SLEEP 0.5
+STATE view.inspector.content.summary
+{"cmd":"click","args":{"el":"insp.diff.stage:444a5e71eb7005f0"}}
+SLEEP 0.6
+SHOT 12-staged-one
+STATE view.inspector.content.summary
+STATE view.toasts
+{"cmd":"run","args":{"command":"inspector select hunk:f966b7eec3c4899e"}}
+{"cmd":"run","args":{"command":"git discard hunk"}}
+SLEEP 0.6
+SHOT 13-discarded
+STATE view.inspector.content.summary
+{"cmd":"click","args":{"el":"insp.diff.stage_all"}}
+SLEEP 0.6
+SHOT 14-stage-all
+STATE view.inspector.content.staged
+{"cmd":"click","args":{"el":"insp.diff.unstage_all"}}
+SLEEP 0.6
+SHOT 15-unstage-all
+STATE view.inspector.content.summary
+{"cmd":"run","args":{"command":"git discard hunk"}}
+STATE view.toasts
+{"cmd":"click","args":{"el":"insp.diff.hunk:0f21e90c123e6b43"}}
+SLEEP 1
+SHOT 16-nvim-open
+STATE focused_pane
+STATE view.toasts

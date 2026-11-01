@@ -1,0 +1,28 @@
+//! mmux-ffi: the Mac app's Rust side (design.html §11, D16) behind a hand-written C ABI
+//! (include/mmux_core.h; Swift wrapper in swift/; packaged by scripts/build-xcframework.sh).
+//!
+//! - [`core`]: `Core` — tokio runtime, AppState store, effect executor, per-pane
+//!   libghostty-vt terminals → `PaneFrame`s, observer emitter thread.
+//! - [`hosts`]: HostConn per host (Live config / Fixture fakes), connect sheet UI.
+//! - [`fixture`]: Fixture mode (Z7).
+//! - [`config_watch`]: config load, watch, hot reload.
+//! - [`journal`]: app journal (Y8).
+//! - [`ctl`] / [`ctl_client`]: `mmux ctl` server + client (Z1/Z3/Z6/K3).
+//! - [`scheme`]: `mmux://` (I3 app side).
+//! - [`capi`]: `extern "C"` functions (the ABI); [`types`]: records crossing it.
+
+pub mod capi;
+pub mod config_watch;
+pub mod core;
+pub mod ctl;
+pub mod ctl_client;
+pub mod fixture;
+pub mod hosts;
+pub mod journal;
+pub mod panes;
+pub mod scheme;
+pub mod services;
+pub mod types;
+
+pub use crate::core::{Core, Observer};
+pub use types::*;

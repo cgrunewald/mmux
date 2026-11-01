@@ -1,0 +1,50 @@
+A9 Connect sheet — DONE (view); prompt API pending
+Steps (done/active/pending/failed, ext detail), active-step prompt as OTP boxes (ext code_len) or a text field,
+secret masking, error block (ext error), Cancel/Verify are Swift controls -> connect_cancel / connect_submit.
+Shot: connect.png (fixture). Will move to the prompt API (on_prompt/prompt_reply) when it lands.
+
+Commands (all from repo root, macOS, Xcode 27.2):
+  scripts/build-xcframework.sh          # Rust core -> app/Frameworks (runtime agent's script)
+  scripts/build-app.sh                  # swift build -c release -> app/build/mmux.app
+  (cd app && swift test)                # MmuxUI unit tests (no core needed)
+  scripts/ui-test.sh                    # ctl-driven golden images vs app/Tests/approved
+
+Unit tests (cd app && swift test): Executed 22 tests, with 0 failures
+  PASS ColorTests testBuiltinThemesHaveAllTokens
+  PASS ColorTests testParse
+  PASS CtlDecodeTests testDecode
+  PASS CtlDecodeTests testImageCompare
+  PASS GlyphTests testCacheAndFallback
+  PASS GlyphTests testMetricsSnapToPixels
+  PASS GridBufferTests testCursorMoveMarksRows
+  PASS GridBufferTests testFullThenPartial
+  PASS GridBufferTests testWideRunsAndResize
+  PASS MergerTests testDecodesCoreShapeWithoutExtFields
+  PASS MergerTests testFullThenSectionDiff
+  PASS PaneViewTests testSubscribesAndRendersFramesFromSource
+  PASS RendererTests testBackgroundsGlyphsUnderlineCursor
+  PASS RendererTests testUnfocusedCursorIsHollowAndSelectionDrawn
+  PASS RootViewTests testEveryMockStateAndThemeRenders
+  PASS RootViewTests testKeysGoToCoreRaw
+  PASS RootViewTests testLayoutFollowsCoreRectsAndReportsElementFrames
+  PASS RootViewTests testPaletteFieldEditsLocallyAndSendsQueryIntent
+  PASS RootViewTests testPopoverElements
+  PASS RootViewTests testResizeModeOutlinesFocusedPane
+  PASS RootViewTests testShotWithCropAndMarks
+  PASS RootViewTests testSynthesizedClickReachesCoreAsSynthetic
+
+UI tests (scripts/ui-test.sh, real app + real core, fixture three-hosts.json, offscreen):
+  ui-test: 12/12 passed
+  PASS default: compare: mean=0.000 differing=0.0000% OK
+  PASS palette: compare: mean=0.000 differing=0.0000% OK
+  PASS picker: compare: mean=0.000 differing=0.0000% OK
+  PASS resize: compare: mean=0.000 differing=0.0000% OK
+  PASS prefix: compare: mean=0.000 differing=0.0000% OK
+  PASS focus: compare: mean=0.000 differing=0.0000% OK
+  PASS connect: compare: mean=0.000 differing=0.0000% OK
+  PASS agent: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-graphite: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-dracula: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-nightfall: compare: mean=0.000 differing=0.0000% OK
+  PASS theme-paper: compare: mean=0.000 differing=0.0000% OK
+

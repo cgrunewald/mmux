@@ -1,0 +1,137 @@
+use mmux_model::command::*;
+use mmux_model::layout::{Dir, SplitDir};
+
+fn p(s: &str) -> Command {
+    parse(s).unwrap_or_else(|e| panic!("{s}: {e}"))
+}
+
+/// Every command form from the §13 command table parses, and Display round-trips.
+#[test]
+fn every_command_in_the_table() {
+    let all = [
+        "focus left", "focus down", "focus up", "focus right", "focus next", "focus prev", "focus last",
+        "focus pane atlas/01JD7", "focus panel git", "focus agent next", "focus agent prev",
+        "move left", "move down", "move up", "move right",
+        "swap left", "swap down", "swap up", "swap right",
+        "join-with left", "join-with down", "join-with up", "join-with right",
+        "split right", "split down", "split right --host forge", "split down --host forge --cmd 'make test'",
+        "split left", "split up",
+        "resize left 2", "resize down 2", "resize up 2", "resize right 2", "resize smart -50", "resize smart +50", "resize smart-opposite +5",
+        "balance-sizes", "zoom", "flatten-tab",
+        "layout tiles horizontal vertical", "layout accordion horizontal vertical", "layout tiles", "layout v_accordion",
+        "workspace 1", "workspace a", "workspace-back-and-forth", "move-pane-to-workspace 3",
+        "tab new", "tab next", "tab prev", "tab close", "tab rename", "tab rename build logs", "tab 3",
+        "pane new", "pane new --host forge", "pane new --kind nvim", "pane new --host atlas --kind nvim",
+        "pane close", "pane kill", "pane respawn", "pane detach", "pane mark herdr",
+        "session new", "session new api --host atlas", "session attach main", "session rename", "session rename web",
+        "send-keys '<C-c>'", "send-prefix",
+        "worktree new", "worktree new --branch fix-123", "worktree new --branch fix --base main --prompt", "worktree new --prompt",
+        "git stage hunk", "git stage file", "git unstage hunk", "git unstage file", "git commit --prompt", "git commit --message 'fix: x'",
+        "nvim open", "nvim open hunk", "nvim open file",
+        "palette", "panel toggle git", "panel toggle sidebar", "mode resize", "mode main", "reload-config",
+        "exec-and-forget open -a Safari", "notify build done", "plugin todo.add milk eggs",
+        "inspector toggle", "inspector picker", "inspector next", "inspector prev", "inspector pin", "inspector close",
+        "inspector open page forge:~/src/mmux/docs/design.html", "inspector open diff atlas:/src/app",
+        "repeat", "talk", "cancel", "say hello world",
+    ];
+    for s in all {
+        let c = p(s);
+        let shown = c.to_string();
+        let again = p(&shown);
+        assert_eq!(c, again, "{s} -> {shown}");
+        assert!(!c.title().is_empty());
+        assert!(registry().iter().any(|r| r.name == c.spec_name()), "no registry entry for {s}");
+    }
+}
+
+#[test]
+fn parsed_shapes() {
+    assert_eq!(p("focus left"), Command::Focus(FocusTarget::Dir(Dir::Left)));
+    assert_eq!(p("split right --host forge"), Command::Split { dir: SplitDir::Right, host: Some("forge".into()), cmd: None });
+    assert_eq!(p("split down --cmd=htop"), Command::Split { dir: SplitDir::Down, host: None, cmd: Some("htop".into()) });
+    assert_eq!(p("resize smart -50"), Command::Resize { target: ResizeTarget::Smart, amount: -50 });
+    assert_eq!(p("resize smart +50"), Command::Resize { target: ResizeTarget::Smart, amount: 50 });
+    assert_eq!(p("workspace --position 10"), Command::Workspace("10".into()));
+    assert_eq!(p("workspace focus --position 10"), Command::Workspace("10".into()));
+}
+
+#[test]
+fn aerospace_names_accepted() {
+    assert_eq!(p("flatten-workspace-tree"), Command::FlattenTab);
+    assert_eq!(p("move-node-to-workspace 2"), Command::MovePaneToWorkspace("2".into()));
+}
+
+#[test]
+fn herdr_aliases_all_resolve() {
+    for a in herdr_aliases() {
+        let s = a.expand(Some("3"));
+        let c = parse(&s).unwrap_or_else(|e| panic!("alias {} -> {s}: {e}", a.name));
+        // the alias name itself is also a command
+        let via = if a.takes_arg { parse(&format!("{} 3", a.name)) } else { parse(a.name) };
+        assert_eq!(via.unwrap(), c, "{}", a.name);
+    }
+    assert_eq!(p("switch_workspace 4"), Command::Workspace("4".into()));
+    assert_eq!(p("focus_pane_left"), Command::Focus(FocusTarget::Dir(Dir::Left)));
+    assert!(parse("switch_workspace").is_err());
+}
+
+#[test]
+fn registry_examples_parse() {
+    for s in registry() {
+        assert!(!s.examples.is_empty(), "{} has no examples", s.name);
+        for e in s.examples {
+            let c = parse(e).unwrap_or_else(|err| panic!("{e}: {err}"));
+            assert_eq!(c.spec_name(), s.name, "{e}");
+        }
+    }
+}
+
+#[test]
+fn chains() {
+    let v = parse_chain("reload-config; mode main").unwrap();
+    assert_eq!(v, vec![Command::ReloadConfig, Command::Mode("main".into())]);
+    assert!(parse_chain("  ").is_err());
+}
+
+#[test]
+fn errors() {
+    for (s, frag) in [
+        ("", "empty"),
+        ("fly away", "unknown command"),
+        ("focus sideways", "usage"),
+        ("split right --bogus x", "unknown flag"),
+        ("split right --host", "needs a value"),
+        ("resize left", "usage"),
+        ("resize left x", "bad amount"),
+        ("layout diagonal", "unknown layout"),
+        ("tab 0", "usage"),
+        ("pane new --kind emacs", "unknown pane kind"),
+        ("git push", "usage"),
+        ("plugin nodot", "usage"),
+        ("inspector open movie x:y", "unknown resource kind"),
+        ("zoom please", "unexpected"),
+        ("notify 'unterminated", "unterminated"),
+        ("send-keys <Q-x>", "send-keys"),
+        ("mode", "usage"),
+    ] {
+        let e = parse(s).unwrap_err();
+        assert!(e.message.contains(frag), "{s:?}: {e}");
+    }
+}
+
+#[test]
+fn tokenizer_quotes() {
+    assert_eq!(tokenize(r#"a 'b c' "d \"e\"" f\ g"#).unwrap(), vec!["a", "b c", "d \"e\"", "f g"]);
+    let c = p(r#"notify "it's done""#);
+    assert_eq!(c, Command::Notify("it's done".into()));
+    assert_eq!(p(&c.to_string()), c);
+}
+
+#[test]
+fn groups() {
+    assert_eq!(p("focus left").group(), Group::Focus);
+    assert_eq!(p("split right").group(), Group::Layout);
+    assert_eq!(p("tab new").group(), Group::Tabs);
+    assert_eq!(p("inspector toggle").group(), Group::Inspector);
+    assert_eq!(p("mode resize").group(), Group::Modes);
+}

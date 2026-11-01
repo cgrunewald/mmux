@@ -1,0 +1,26 @@
+Z3 — ctl pointer + shot via Swift (on_ctl_request → ctl_reply), element tree, marks        run 2026-11-30 9:53 AM MST
+===================================================================================
+Commands
+  cargo test -p mmux-ffi                         -> 24 passed, 0 failed (5 test binaries; 3 consecutive clean runs)
+  cargo clippy -p mmux-ffi --all-targets         -> 0 warnings in mmux-ffi
+  VERIFY=1 scripts/build-xcframework.sh          -> app/Frameworks/MmuxCore.xcframework (release, aarch64-apple-darwin)
+                                                    + swift build + swift test: 2 XCTest passed (SmokeTests, FixtureTests)
+What was built
+  click/hover/move/drag/scroll (point or --el; element centers come from core's element tree + Swift-reported frames)
+  forwarded as CtlUiRequest {click|move|drag|scroll|keys|shot|approve} to Swift; Swift synthesizes NSEvents / renders,
+  answers with ctl_reply(id, {ok,path,w,h}); 10 s timeout; core computes hit (element::hit_test) + state_after
+  shot --marks: element::marks → labelled rects sent to Swift, label→id map returned; --el/--pane crop
+  Ghost pointer: Intent::AgentDriving (ViewModel.driving + status "claude is driving · esc to stop")
+Tests (fake observer answers like the app, from its callback thread = re-entrancy):
+  tests/ctl.rs socket_is_private_and_every_command_round_trips (click --el / x y --right --double --mods, hover, move,
+  drag, scroll, shot + marks + crop), esc_or_real_input_stops_the_agent; Swift FixtureTests (real socket → Swift → reply)
+
+Test output (cargo test -p mmux-ffi)
+
+--- tests/ctl.rs
+test require_approval_asks_once ... ok
+test esc_or_real_input_stops_the_agent ... ok
+test events_follow_streams ... ok
+test socket_is_private_and_every_command_round_trips ... ok
+test wait_message_gets_the_users_message_with_context ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s

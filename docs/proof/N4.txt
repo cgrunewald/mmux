@@ -1,0 +1,29 @@
+N4 — mmux.nvim (Lua): buffer/cursor/diagnostics notifications → daemon        run 2026-11-30 MST
+=====================================================================
+Built (plugins/nvim/)
+  lua/mmux/init.lua   setup{cursor_debounce_ms=100, max_diagnostics=20, enabled=true}, attach/detach, channels, snapshot
+  plugin/mmux.lua     auto-setup (opt out: vim.g.mmux_no_auto_setup = 1)
+  tests/test_mmux_nvim.py + tests/run.sh   fake mmux broker (python3 stdlib msgpack-rpc) vs `nvim --headless --clean --listen`
+Discovery: the broker calls nvim_set_client_info("mmux", {}, "remote", {}, {}) after connecting; the plugin rpcnotifies
+  every channel whose client name is "mmux" (nvim_list_chans, rescanned on ChanInfo/ChanOpen) or that registered with
+  require('mmux').attach(chan). New broker → full snapshot (buffer, cursor, diagnostics). No mmux channel → no-op.
+Notifications ([2, method, [map]]):
+  mmux_buffer      {event=enter|write|delete, buf, path, modified, filetype}
+  mmux_cursor      {buf, path, line, col}   1-based, debounced (CursorMoved/I) + CursorHold
+  mmux_diagnostics {buf, path, counts{error,warn,info,hint}, items[{line,col,severity,message,source}]} most severe first, capped
+Daemon follow-up (crates/mmuxd, infra-owned, not done here): NvimClient::connect must call nvim_set_client_info("mmux",…)
+  and on_message must turn mmux_* notifications into events (e.g. nvim.buffer / nvim.cursor / nvim.diagnostics{pane,…}).
+Host safety: only headless nvim (not a mux), started and killed by the test itself; no herdr/tmux/zellij.
+
+Command
+  plugins/nvim/tests/run.sh      (3 extra consecutive runs: 6/6 each; no leftover nvim processes)
+
+Output
+NVIM v0.12.5
+test no_broker_is_noop ... ok
+test attach_sends_snapshot ... ok
+test buffer_enter_write_delete ... ok
+test cursor_is_debounced ... ok
+test diagnostics_counts_and_items ... ok
+test explicit_attach_and_dead_channel ... ok
+test result: ok. 6 passed; 0 failed

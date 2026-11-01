@@ -1,0 +1,61 @@
+@intent {"intent":"connect_cancel"}
+{"cmd":"fixture","args":{"switch":"plugin-form"}}
+SLEEP 0.6
+SHOT 01-form
+TREE
+{"cmd":"click","args":{"el":"plugin.field:title"}}
+STATE text_field
+{"cmd":"keys","args":{"keys":"Buy oat milk"}}
+SHOT 02-typed
+{"cmd":"type","args":{"text":" & bread <script>"}}
+SHOT 03-typed-more
+{"cmd":"keys","args":{"keys":"<C-s>i"}}
+SHOT 04-prefix-while-field
+STATE
+{"cmd":"keys","args":{"keys":"<C-s>i"}}
+{"cmd":"keys","args":{"keys":"<Tab>"}}
+SHOT 05-tab
+STATE text_field
+{"cmd":"keys","args":{"keys":"<CR>"}}
+SLEEP 0.6
+SHOT 06-enter
+STATE view.toasts
+{"cmd":"find","args":{"query":"submit"}}
+{"cmd":"find","args":{"query":"plugin.act"}}
+{"cmd":"click","args":{"el":"plugin.act:0"}}
+SLEEP 0.6
+SHOT 07-submit-click
+STATE view.toasts
+STATE view.inspector
+# submit empty required
+{"cmd":"click","args":{"el":"plugin.field:title"}}
+{"cmd":"keys","args":{"keys":"<D-a><BS>"}}
+SHOT 08-cleared
+{"cmd":"click","args":{"el":"plugin.act:0"}}
+SLEEP 0.6
+SHOT 09-submit-empty
+STATE view.toasts
+# click elsewhere, then type: should go to pane not field
+{"cmd":"click","args":{"x":400,"y":300}}
+STATE text_field
+{"cmd":"type","args":{"text":"zz"}}
+SHOT 10-after-blur
+# tree
+{"cmd":"fixture","args":{"switch":"plugin-tree"}}
+SLEEP 0.6
+SHOT 11-tree
+TREE
+{"cmd":"find","args":{"query":"plugin.item"}}
+{"cmd":"keys","args":{"keys":"<C-s>]"}}
+SLEEP 0.5
+SHOT 12-tree-next
+{"cmd":"fixture","args":{"switch":"plugin-table"}}
+SLEEP 0.6
+SHOT 13-table
+{"cmd":"fixture","args":{"switch":"plugin-md"}}
+SLEEP 0.6
+SHOT 14-md
+{"cmd":"fixture","args":{"switch":"plugin-invalid"}}
+SLEEP 0.6
+SHOT 15-invalid
+{"cmd":"fixture","args":{"switch":"does-not-exist"}}

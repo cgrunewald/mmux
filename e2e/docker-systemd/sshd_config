@@ -1,0 +1,10 @@
+# mmux e2e (sysd): key auth only, user dev only; PAM on so pam_systemd gives the
+# session XDG_RUNTIME_DIR and a user manager (systemctl --user works over ssh).
+PermitRootLogin no
+AllowUsers dev
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM yes
+MaxStartups 100:30:200
+MaxSessions 50

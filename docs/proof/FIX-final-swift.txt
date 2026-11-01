@@ -1,0 +1,49 @@
+FIX-final (Swift owner) — final review fix round, app/ + scripts/ui-test.sh
+Outcomes per finding: docs/ux/FIXES-final.md (## Swift). Rust coordination: docs/ffi-api.md §7.
+
+Built
+- PaneView: header text on the traffic-light line (y 21); state as plain meaning-colour text (no pill), branch dropped
+  before the path; dead-end panes (exited / conn dead) draw no cursor; core `actions` as one dim bottom line; zoom label;
+  header dot dims with conn; resize outline 8pt clear of glyphs; no trap on off-view panes (Int(NaN)).
+- Diff: split + unified wrap (word-aware, hanging indent, per-hunk dedent in split), gutters both sides, text actions
+  (Stage · Discard, Stage all), counts always right-aligned, file cursor = accent bar.
+- Inspector: tab strip shrink/window/+N (never under "+"), sentence-case plugin tabs, × baseline, "!" on invalid tab,
+  sub-header `● host · rest` (rest in SF Mono), toolbar as text actions, page edge to edge, quiet error bodies.
+- Plugin views: 13pt disclosure, square checkbox icons, flush table cells, 1–3 segmented priority, friendly invalid state
+  (+ Open plugin.toml · Reload ids), form: values persist per view across hide/show, ⏎ submits, Tab cycles, submit
+  reported as plugin.act:<n> with mouse hint plugin.form.submit.
+- Popovers: palette top/width/height clamp + scroll-to-selection, picker row/x clamp, which-key wraps columns into rows,
+  splits long groups, fixed keycap cells, header hierarchy; SF Symbols for ⫿ ⊟ ↻; click outside closes palette/picker.
+- Sidebar: list clipped above the host footer, attention outranks branch, light-theme dim. Connect: OTP digits only,
+  spacing. Draw.text draws nothing when maxWidth < 4 (0-wide rects overprinted).
+- ui-test.sh: page / plugin-form / selection end with user_input; 15 themed states (paper-*, dracula-*).
+
+Commands
+  (cd app && swift test)
+  scripts/build-app.sh && scripts/vm-run.sh 'scripts/ui-test.sh'
+  scripts/vm-run.sh 'docs/ux/qa/run-journey.sh j-plugin j-small j-picker'
+
+Results
+  swift test: Executed 52 tests, with 0 failures (FinalFixTests: 11 new tests — testWrapNeverDropsCode,
+    testSplitDiffRowsGrowWithWrappedLines, testDiffActionsAreTextAndCountsStayRight, testInspectorTabsFitOrOverflowBeforePlus,
+    testHeaderDropsBranchBeforePath, testExitedPaneHasActionsAndNoCursor, testPluginFormPersistsAcrossHideShowAndSubmitsOnEnter,
+    testInvalidPluginViewIsFriendly, testCheckboxIconsAndSegments, testWhichKeyColumnsBalance, testPopoversFitSmallWindow)
+
+== Final run (frozen core, REBUILD_CORE=1), 2026-11-30
+swift test: Executed 54 tests, with 0 failures
+APPROVE=1 after review: 41 shots pixel-identical to the reviewed set, `terminal` changed (core padding via ghostty_config) and was reviewed
+scripts/vm-run.sh 'scripts/ui-test.sh' → ui-test: 42/42 passed
+journeys: j-small fails=0, j-plugin fails=1 (intended negative step: unknown switch), j-inspector fails=1 (no element insp.diff.unstage_all → core element tree, ffi-api §7.2 S→R7)
+
+== Round 2 (after RUST R2 DONE), 2026-11-30
+swift test: 63 tests, 0 failures (R2Tests.swift new)
+REBUILD_CORE=1 scripts/build-app.sh; reviewed whichkey/paper-/nightfall-whichkey, diff-split/paper-/dracula-/nightfall-diff-split, default; APPROVE=1
+scripts/vm-run.sh 'scripts/ui-test.sh' → ui-test: 44/44 passed
+all 19 QA journeys rc=0; fails: j-agent 10, j-connect 2, j-extra 3, j-inspector 1, j-plugin 1, j-regress 3, j-regress2 5, j-selection 1, j-theme 1, others 0 (all probes/journey-state, see FIXES-final Round 2 Swift)
+
+== Round 3 (after the Rust round-3 marker), 2026-11-30
+swift test: 67 tests, 0 failures
+Theme.swift synced to ffi-api §7.3; REBUILD_CORE=1; all 44 shots reviewed (contact sheets + full-size whichkey/diff-split/terminal); APPROVE=1
+scripts/vm-run.sh 'scripts/ui-test.sh' → ui-test: 44/44 passed
+21 QA journeys rc=0; fails: j-agent 10, j-connect 2, j-extra 3, j-inspector 1, j-plugin 1, j-r3probe 3, j-regress 3, j-regress2 1, j-selection 1, j-theme 1, j-r3form 0, others 0
+open (Rust): ctl `keys` routes ⌃/⌘ chord lists to core while a text field has focus (ctl.rs:431), so ctl ⌘A never reaches the field

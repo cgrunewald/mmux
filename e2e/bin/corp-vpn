@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fake corporate VPN for e2e: a marker file e2e/.state/vpn-up.
+#   corp-vpn up | down | status     (status: exit 0 if up, 3 if down)
+set -euo pipefail
+STATE="${MMUX_E2E_STATE:-$(cd "$(dirname "$0")/.." && pwd)/.state}"
+case "${1:-status}" in
+  up)     mkdir -p "$STATE"; date -u +%FT%TZ > "$STATE/vpn-up"; echo "corp-vpn: connected" >&2 ;;
+  down)   rm -f "$STATE/vpn-up"; echo "corp-vpn: disconnected" >&2 ;;
+  status) if [ -f "$STATE/vpn-up" ]; then echo "connected since $(cat "$STATE/vpn-up")"; else echo "disconnected"; exit 3; fi ;;
+  *)      echo "usage: corp-vpn up|down|status" >&2; exit 2 ;;
+esac

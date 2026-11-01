@@ -1,0 +1,50 @@
+H1 — Re-exec upgrade handoff   run 2026-11-30 11:18 AM MST
+=====================================================================
+Spec: H1 row (serialize state + fds + vt snapshots; execve new binary; resume), §15 upgrade.
+Code: crates/mmuxd/src/handoff.rs (new), pane.rs (PaneCmd::Handoff / Actor::hand_off), main.rs (SIGUSR2,
+      serve --handoff-fd, inherited listener), lifecycle.rs (upgrade), daemon.rs (Config.handoff,
+      begin_handoff, adopt, scrollback_overrides: one self-contained block).
+
+How it works
+  mmuxd upgrade ─SIGUSR2→ daemon: freeze every pane actor (flush input, drain the kernel buffer into the vt,
+  save screen file, snapshot_encode = screen + scrollback + modes + Kitty images), take back the PTY master
+  (CLOEXEC cleared) + child pid + seq → manifest (sessions, scrollback overrides, panes) in a memory-only fd
+  (memfd on Linux / unlinked POSIX shm on macOS; never a file on disk). Titles + last_command are redacted and
+  secret env overrides dropped, the same way the journal does it (config::redact_command, is_secret_env).
+  The listening socket is a dup kept for the handoff → execv(<path recorded at startup>, serve --socket S
+  --handoff-fd N). The pid stays the same: PTY children stay our children (waitpid works) and systemd/launchd
+  see the same main pid. The new image adopts the listener + masters, restarts the actors at the old seq
+  (clients resume with resume_seq → Resumed, no snapshot) and restarts nvim brokers. The exec closes client
+  connections; clients reconnect.
+  Failed exec → the old image re-adopts its own manifest and keeps running ("resuming in place").
+  The upgrade CLI verifies: the old connection closes, a new handshake shows a changed started_at, and the
+  pid file is unchanged. Otherwise it falls back to the restart path. `mmuxd upgrade --restart` = old behaviour.
+
+Commands + output
+  cargo test -p mmuxd --test handoff -- --nocapture ; cargo test -p mmuxd --lib handoff ; --test pty program_names
+    round 1: mmuxd upgrade: re-exec handoff (pid 54047 kept, 2 live pane(s) kept), now 0.1.0
+    round 2: mmuxd upgrade: re-exec handoff (pid 54047 kept, 2 live pane(s) kept), now 0.1.0
+    test failed_exec_resumes_in_place ... ok
+    test upgrade_hands_off_live_panes_by_reexec ... ok
+    test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.61s
+    test handoff::tests::manifest_is_memory_only_and_redacted ... ok
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.01s
+    test program_names_are_normalized ... ok
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+  upgrade_hands_off_live_panes_by_reexec: shell pane (with a shell variable) + ticking command pane + a Kitty
+    image; two upgrades in a row; asserts same daemon pid, pane processes alive, started_at changed, pane order,
+    screen without a restore divider, Kitty image kept, attach resume_seq == pre-upgrade seq → Resumed, the
+    same shell still has its variable (POST-kept-42), and the command pane kept counting.
+  Under systemd (docker sysd, see R3.txt): same MainPID, /proc/<pid>/exe "(deleted)" before → installed file after,
+    pane process alive, session kept.
+  docker e2e (forge, crates/mmux-cli/tests/e2e.rs e2e_6 + matrix m_f): bootstrap's `mmuxd upgrade` re-execs in place
+    (same pid, /proc/<pid>/exe = ~/.local/bin/mmuxd); updated from the old "new pid" expectation.
+  Whole crate: cargo test -p mmuxd → 83 passed, 0 failed (lib 17, bridge 4, handoff 2, nvim 2, pty 8, restore 5,
+    review 5, review2 9, server 16, shell 3, w8 6, wire 6).
+
+Deviations
+  - Panes that had already exited at handoff time are dropped (journal PaneRemove) rather than carried as exited.
+  - Plugin processes are stopped before the exec and restarted by the new image. In the in-place fallback they
+    stay stopped until the next restart.
+  - Restored metadata is the redacted form (orchestrator ask, F9). After an upgrade, a secret-bearing
+    last_command/title shows redacted until the shell or program updates it.

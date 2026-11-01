@@ -1,0 +1,109 @@
+T1 — Theme system (mmux-model::theme)                run 2026-11-30 8:14 AM MST
+=====================================================================
+Spec: docs/design.html §11 "Color & themes", §12 UX rules / Themes; token values from docs/mocks.html lines 8-66
+Code:  crates/mmux-model/src/theme.rs   (pure: no I/O; file text comes in through a load closure)
+Tests: crates/mmux-model/tests/theme.rs
+
+What was built
+  Color            #rgb/#rrggbb/#rrggbbaa/rgb()/rgba(float)/bare rrggbb parse; Display; serde as string; luminance, mix, with_alpha
+  Theme            name, appearance, 21 UI tokens (term side insp line line2 fg muted faint hover sel add del addfg
+                   delfg ok err warn kw fn text pop), machine palette, ansi[16], bg/fg/cursor/selection
+  Built-ins        graphite (default, = :root), dracula, nightfall, paper (light); override blocks inherit :root
+                   exactly as the CSS cascade does; dracula ANSI = official Dracula palette
+  Ghostty import   parse_ghostty_theme (key = value, palette = N=#hex, comments, quotes; unknown keys ignored;
+                   bad colors/indices -> ThemeDiag{line,col}); theme_from_ghostty derives UI tokens + machine
+                   palette, appearance by background luminance; with a base theme only terminal colors are taken
+  Theme files      parse_theme_file (TOML: name, appearance, inherits, [colors], machine, ansi[16], bg/fg/cursor/
+                   selection_*), unknown token/key and bad colors reported with line:col
+  Resolution       resolve_theme(ThemeSettings{name, ghostty, auto(light,dark), colors}, Appearance, load):
+                   auto light/dark, builtin or file, ghostty merge, token overrides, default graphite
+  Host colors      assign_host_colors: [hosts.X] color overrides win without consuming a slot; others take
+                   palette slots in HostId order (wrap) -> stable regardless of input order
+  libghostty       ghostty_config_lines(theme) -> palette/background/foreground/cursor-color/selection-* lines
+
+Not in this crate: hot reload (file watch) is the I/O layer's job — mmux-core re-reads the files and feeds
+Intent::ConfigLoaded; the store then calls resolve_theme again.
+
+Commands
+  Developed and tested in a scratch standalone copy of the crate (the real crate was being written concurrently):
+    CARGO_TARGET_DIR=<scratch>/target cargo test --test theme
+    cargo clippy --all-targets   -> 0 warnings
+  Files copied verbatim into crates/mmux-model; re-run in-tree with: cargo test -p mmux-model --test theme
+
+Output (36 passed, 0 failed)
+test builtins_exist_and_have_every_token ... ok
+test color_display_and_serde_roundtrip ... ok
+test color_luminance ... ok
+test color_parse_errors ... ok
+test color_parse_functions ... ok
+test color_parse_hex_forms ... ok
+test dracula_matches_block_and_inherits_root ... ok
+test ghostty_config_lines_roundtrip ... ok
+test ghostty_empty_and_comments_only ... ok
+test ghostty_parse_errors_have_line_numbers ... ok
+test ghostty_parse_sample ... ok
+test graphite_matches_root ... ok
+test host_colors_duplicates_and_empty_palette ... ok
+test host_colors_in_palette_order_by_id ... ok
+test host_colors_override_does_not_consume_slot ... ok
+test host_colors_wrap ... ok
+test nightfall_matches_block_and_inherits_root ... ok
+test paper_matches_block_and_is_light ... ok
+test prop_color_display_parse_roundtrip ... ok
+test prop_host_colors_stable_under_permutation ... ok
+test resolve_auto_follows_appearance ... ok
+test resolve_builtin_name ... ok
+test resolve_builtin_plus_ghostty_merges ... ok
+test resolve_default_is_graphite ... ok
+test resolve_errors ... ok
+test resolve_ghostty_alone_derives_ui ... ok
+test resolve_theme_file_and_overrides ... ok
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test theme_file_bad_color_and_ansi_len_and_unknown_key ... ok
+test theme_file_defaults_to_graphite ... ok
+test theme_file_full_ansi ... ok
+test theme_file_parse ... ok
+test theme_file_unknown_token_error ... ok
+test theme_from_ghostty_dark_detection ... ok
+test theme_from_ghostty_derives_light_ui ... ok
+test theme_from_ghostty_with_base_keeps_ui ... ok
+test theme_serde_roundtrip ... ok
+
+In-tree run (run 2026-11-30 8:40 AM MST): cargo test -p mmux-model --test theme
+test builtins_exist_and_have_every_token ... ok
+test color_display_and_serde_roundtrip ... ok
+test color_luminance ... ok
+test color_parse_errors ... ok
+test color_parse_functions ... ok
+test color_parse_hex_forms ... ok
+test dracula_matches_block_and_inherits_root ... ok
+test ghostty_config_lines_roundtrip ... ok
+test ghostty_empty_and_comments_only ... ok
+test ghostty_parse_errors_have_line_numbers ... ok
+test ghostty_parse_sample ... ok
+test graphite_matches_root ... ok
+test host_colors_duplicates_and_empty_palette ... ok
+test host_colors_in_palette_order_by_id ... ok
+test host_colors_override_does_not_consume_slot ... ok
+test host_colors_wrap ... ok
+test nightfall_matches_block_and_inherits_root ... ok
+test paper_matches_block_and_is_light ... ok
+test prop_color_display_parse_roundtrip ... ok
+test prop_host_colors_stable_under_permutation ... ok
+test resolve_auto_follows_appearance ... ok
+test resolve_builtin_name ... ok
+test resolve_builtin_plus_ghostty_merges ... ok
+test resolve_default_is_graphite ... ok
+test resolve_errors ... ok
+test resolve_ghostty_alone_derives_ui ... ok
+test resolve_theme_file_and_overrides ... ok
+test theme_file_bad_color_and_ansi_len_and_unknown_key ... ok
+test theme_file_defaults_to_graphite ... ok
+test theme_file_full_ansi ... ok
+test theme_file_parse ... ok
+test theme_file_unknown_token_error ... ok
+test theme_from_ghostty_dark_detection ... ok
+test theme_from_ghostty_derives_light_ui ... ok
+test theme_from_ghostty_with_base_keeps_ui ... ok
+test theme_serde_roundtrip ... ok
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s

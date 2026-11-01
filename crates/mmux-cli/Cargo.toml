@@ -1,0 +1,30 @@
+[package]
+name = "mmux-cli"
+description = "mmux CLI: hosts, host test, ls, new, attach, send, kill, forget, snapshot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mmux"
+path = "src/main.rs"
+
+[dependencies]
+mmux-core = { path = "../mmux-core" }
+mmux-model = { path = "../mmux-model" }
+serde_json = { workspace = true }
+mmux-proto = { path = "../mmux-proto" }
+mmux-vt = { path = "../mmux-vt" }
+anyhow = { workspace = true }
+bytes = { workspace = true }
+clap = { workspace = true }
+libc = { workspace = true }
+nix = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+mmux-ffi = { path = "../mmux-ffi" }
+serde_json = { workspace = true }
+mmux-core = { path = "../mmux-core", features = ["fake"] }
+tempfile = { workspace = true }

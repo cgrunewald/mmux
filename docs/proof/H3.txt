@@ -1,0 +1,86 @@
+H3 — perf pass (throughput, keystroke latency over ssh, 100 idle panes)        run 2026-11-30 10:48 AM MST
+=========================================================================
+Machine: Apple M5 Max, 18 cores, 128 GB, macOS 26.6.2; Docker 29.3.0 (linux/arm64 e2e harness, atlas = Linux aarch64);
+rustc 1.95.0, release. Local benches: private mmuxd (target/release/mmuxd, temp HOME, /tmp/mxb*/d.sock), killed after.
+ssh bench: docker atlas via e2e/.state/ssh_config, mmuxd bootstrapped from target/dist (hash embedded at build time),
+holds /tmp/mmux-e2e.lock; its session is killed at the end. No app launched, no herdr/tmux/zellij (HOST SAFETY).
+Code: crates/mmux-ffi/tests/bench_s3.rs (h3_* ignored tests)
+
+Commands
+  cargo build --release -p mmuxd
+  cargo test --release -p mmux-ffi --test bench_s3 --no-run
+  (cd crates/mmux-ffi; <bench_s3> --ignored --nocapture --exact h3_c_100_idle_panes_cpu)
+  (cd crates/mmux-ffi; <bench_s3> --ignored --nocapture --exact h3_d_cat_1gib_throughput)
+  flock /tmp/mmux-e2e.lock <bench_s3> --ignored --nocapture --exact h3_e_ssh_atlas_keystroke_and_throughput
+
+Results
+  c  100 idle shell panes (/bin/sh), 10 s window after 3 s settle:
+       mmuxd 3.3 % of one core (100 panes) / 5.4 % (200 panes: the Core phase adds 100 tabs to the same daemon);
+       HostConn client attached to all 100: 0.01 %; Core (100 emulators + frame pump): 0.03 %.
+       → idle daemon cost ≈ 0.03 %/pane; worth a look by the daemon owner (should be ~0 with no output).
+  d  cat 1 GiB (yes <100 chars> | head -c 1G, 1.08 GB after onlcr) local mmuxd → HostConn: 78.5 MB/s, all bytes,
+       0 resets; mmuxd 16.9 s CPU (bottleneck, >1 core), client 5.9 s.
+       Variance: an earlier run under heavy parallel cargo builds gave 38.8 MB/s with 12 resyncs (1.6 % of bytes
+       replaced by snapshots) — a slow client is resynced instead of back-pressuring the PTY (by design, §5).
+  e  ssh → docker atlas, raw `cat` echo (stty raw -echo), 15 ms between keys:
+       idle   p50 1.39 ms  p99 2.36 ms  (n=200)
+       loaded p50 1.99 ms  p99 4.81 ms  (n=100, while a 200 MiB flood runs on another pane of the same connection)
+       flood throughput over ssh: 34.2 MB/s, 0 bytes lost.
+     Earlier runs: idle p99 2.46 / loaded p99 6.69 ms; matrix case g (infra's test) idle p99 3.30 / loaded p99 2.46 ms.
+
+W8 re-run (2026-11-30 11:14 AM MST, daemon owner; details in docs/proof/W8-daemon.txt)
+  Cause: every pane actor ran a 100 ms interval (tcgetpgrp + waitpid + save check) → 1000 wakeups/s at 100 panes.
+  Fix: deadline-driven actor (100 ms polling only ≤3 s after I/O, 10 s idle net, SIGCHLD for exit), journal fsync
+  tick skips clean journals.
+  c  before 3.20 % (BENCH_C_CORE=0)   after 0.00 % / 0.10 % (two runs)
+     full run: METRIC h3.c.mmuxd_cpu_pct: 0.00 · h3.c.core.mmuxd_cpu_pct: 0.20 (was 5.40) · core_process 0.04 %
+  d  after: 76.6 MB/s, all 1084372931 bytes, 0 resets (before 78.5 MB/s; noise)
+
+Follow-ups (not mine to edit)
+  - crates/mmux-cli/tests/matrix.rs m_g_perf: `head -c 200M` is rejected by atlas's head (got 29 bytes = error text),
+    so g.throughput is 0; use a byte count (`head -c 209715200`) like bench_s3 h3_e. Owner: infra agent.
+  - idle CPU of mmuxd with 100 panes (3.3 %) → daemon owner. DONE in W8 (see above).
+
+Output
+== h3_c_100_idle_panes_cpu (10:48:02 AM MST)
+mmuxd: /Users/calvin/projects/multimachinemux/target/release/mmuxd
+METRIC h3.c.panes: 100
+METRIC h3.c.window_s: 10.0
+METRIC h3.c.mmuxd_cpu_pct: 3.30
+METRIC h3.c.hostconn_client_cpu_pct: 0.01
+METRIC h3.c.core_panes: 100
+METRIC h3.c.core.mmuxd_cpu_pct: 5.40
+METRIC h3.c.core_process_cpu_pct: 0.03
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 30.74s
+== h3_d_cat_1gib_throughput (10:48:33 AM MST)
+mmuxd: /Users/calvin/projects/multimachinemux/target/release/mmuxd
+METRIC h3.d.bytes_expected: 1084372931
+METRIC h3.d.bytes_received: 1084372931
+METRIC h3.d.resets: 0
+METRIC h3.d.elapsed_s: 13.81
+METRIC h3.d.throughput_MB_s: 78.5
+METRIC h3.d.mmuxd_cpu_s: 16.92
+METRIC h3.d.client_cpu_s: 5.86
+METRIC h3.d.bytes_skipped_by_resync: 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 14.22s
+== h3_e_ssh_atlas_keystroke_and_throughput (10:48:47 AM MST)
+METRIC h3.e.echo_idle_n: 200
+METRIC h3.e.echo_idle_p50_ms: 1.39
+METRIC h3.e.echo_idle_p99_ms: 2.36
+METRIC h3.e.echo_loaded_n: 100
+METRIC h3.e.echo_loaded_p50_ms: 1.99
+METRIC h3.e.echo_loaded_p99_ms: 4.81
+METRIC h3.e.ssh_bytes_received: 211791588
+METRIC h3.e.ssh_throughput_MB_s: 34.2
+METRIC h3.e.ssh_bytes_lost_to_resync: 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 11.07s
+
+W10 re-run: ssh throughput in matrix case g (2026-11-30 12:21 PM MST; details + raw output in docs/proof/W10.txt)
+  Question: g showed ~3 MiB/s over ssh vs 78 MB/s local (d). Answer: different workload, pty-bound.
+  Baselines (atlas, same commands):  raw ssh /dev/zero 214-216 MiB/s · ssh -tt /dev/zero 88-90
+    yes|head ("y\n", busybox):  raw pty reader 4.4 · ssh -tt 3.3-4.3 · mmux 4.3-4.4 (116-129 % of ssh -tt)
+    bulk (100-col lines, dd bs=65536):  raw pty 148 · ssh no-pty 107-171 · ssh -tt 55-97 · mmux 103-111 MiB/s
+      (115-120 % of ssh -tt, 67-68 % of ssh no-pty, ~50 % of raw /dev/zero ssh)
+  Bottleneck: the remote Linux pty line discipline with small writes (~1.5 M lines/s), not mmuxd/bridge/credit.
+  mmuxd serve 87 % (busiest thread 23 %), bridge 33 %, client 0.15 s CPU per 180 MiB; credit window 512 K-8 M no effect.
+  g now also measures the bulk flood and the ssh baselines in-test (METRIC g.bulk_* / g.baseline.*).

@@ -1,0 +1,88 @@
+//! Test fixture plugin for mmux-plugin-host tests (built with the Rust SDK).
+//!
+//! `mmux-plugin-fixture [normal|crash-on-init|memhog|cpuhog]`. Command/view ids are
+//! prefixed with `$MMUX_PLUGIN_NAME.`:
+//! * `.init` → the `initialize` params it received
+//! * `.echo` → its args
+//! * `.call` `{method, params}` → `{ok: result}` or `{err: {code, message}}`
+//! * `.hang` → never answers; `.crash` → exits 7
+//! * `.notify` → sends `notify` + `view.update(<name>.good)`
+//! * `.events` → topics received so far
+//! * views: `.good` (markdown), `.bad` (tree with duplicate ids), `.wrongkind` (markdown
+//!   rendered for a view declared as tree)
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use mmux_plugin_sdk::view::TreeItem;
+use mmux_plugin_sdk::{NotifyLevel, Plugin, View};
+use serde_json::{json, Value};
+
+fn main() {
+    let mode = std::env::args().nth(1).unwrap_or_else(|| "normal".into());
+    let name = std::env::var("MMUX_PLUGIN_NAME").unwrap_or_else(|_| "fixture".into());
+    let id = |s: &str| format!("{name}.{s}");
+    let init_seen = Rc::new(RefCell::new(Value::Null));
+    let events = Rc::new(RefCell::new(Vec::<String>::new()));
+
+    let (i1, i2, e1, e2) = (init_seen.clone(), init_seen.clone(), events.clone(), events.clone());
+    let good = id("good");
+    let plugin = Plugin::new()
+        .on_initialize(move |ctx| {
+            *i1.borrow_mut() = serde_json::to_value(ctx.init).unwrap();
+            match mode.as_str() {
+                "crash-on-init" => std::process::exit(3),
+                "memhog" => {
+                    std::thread::spawn(|| {
+                        let mut hog: Vec<Vec<u8>> = vec![];
+                        for _ in 0..1024 {
+                            hog.push(vec![1u8; 4 << 20]); // 4 MiB, touched
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(3600));
+                    });
+                }
+                "cpuhog" => {
+                    std::thread::spawn(|| {
+                        let mut x: u64 = 0;
+                        loop {
+                            x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                        }
+                    });
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+        .command(&id("init"), move |_, _| Ok(i2.borrow().clone()))
+        .command(&id("echo"), |_, p| Ok(json!({"args": p.args, "context": p.context})))
+        .command(&id("call"), |ctx, p| {
+            let m = p.args["method"].as_str().unwrap_or_default().to_owned();
+            Ok(match ctx.call(&m, p.args["params"].clone()) {
+                Ok(v) => json!({"ok": v}),
+                Err(e) => json!({"err": {"code": e.code, "message": e.message}}),
+            })
+        })
+        .command(&id("hang"), |_, _| {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+            Ok(Value::Null)
+        })
+        .command(&id("crash"), |_, _| std::process::exit(7))
+        .command(&id("notify"), move |ctx, _| {
+            ctx.notify(NotifyLevel::Warn, "fixture says hi")?;
+            ctx.view_update(&good)?;
+            Ok(Value::Null)
+        })
+        .command(&id("events"), move |_, _| Ok(json!(e1.borrow().clone())))
+        .on_event("*", move |ctx, ev| {
+            e2.borrow_mut().push(ev.topic.clone());
+            let _ = ctx.notify(NotifyLevel::Info, format!("event {}", ev.topic));
+        })
+        .view(&id("good"), |_, p| Ok(View::markdown(format!("# good\ncontext: {}", json!(p.context)))))
+        .view(&id("bad"), |_, _| Ok(View::tree(vec![TreeItem::new("dup", "a"), TreeItem::new("dup", "b")])))
+        .view(&id("wrongkind"), |_, _| Ok(View::markdown("not a tree")));
+    if let Err(e) = plugin.run() {
+        eprintln!("fixture: {e}");
+        std::process::exit(1);
+    }
+}

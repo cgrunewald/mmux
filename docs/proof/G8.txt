@@ -1,0 +1,68 @@
+G8 (partial: pure part) — Git/sidebar view models        run 2026-11-30 8:40 AM MST
+=====================================================================
+Crate: crates/mmux-model (pure: no I/O, no async in our code; mmux-core re-exports it).
+Commands
+  cargo test -p mmux-model                       -> 158 passed, 0 failed (11 test binaries)
+  cargo clippy -p mmux-model --all-targets       -> 0 warnings
+Code: src/view.rs (SidebarView, SessionRow, HostRow, Status glyphs), src/store.rs view() sidebar section; git hunk actions
+  as intents/effects (git stage|unstage hunk|file, nvim open hunk -> Effect::Git / Effect::NvimOpen with focus context)
+Tests: tests/store.rs::sidebar_rows_status_glyphs_and_host_dots, machine_color_is_the_focus_cue, keymap focus_context_bindings
+Built: sidebar rows = workspaces (index, name, active, pane count, colour), sessions grouped by name across hosts with
+  status glyph ● ◆ ✓ ○ (waiting wins; warn colour), branch, machine dots in machine colours, running pulse flag;
+  hosts with state + latency.
+Remaining (not built here): diff display rows incl. aligned side-by-side (needs mmux-git diff types) — left for the
+  core/git owner.
+
+--- tests/store.rs
+test agent_driving_and_take_back ... ok
+test auto_light_dark ... ok
+test close_and_exit ... ok
+test config_reload_keeps_last_good ... ok
+test connect_sheet ... ok
+test directional_focus_and_mru_through_commands ... ok
+test drag_split_intent ... ok
+test errors_become_toasts_not_panics ... ok
+test first_pane_new_tab_then_splits_across_hosts ... ok
+test hooks_run ... ok
+test inspector_follow_focus_and_pinning ... ok
+test keys_drive_the_store ... ok
+test layout_commands_via_store ... ok
+test machine_color_is_the_focus_cue ... ok
+test nested_mux_status_and_passthrough ... ok
+test notify_delivery ... ok
+test palette_bindings_lookup_and_recents ... ok
+test persistence_roundtrip_and_effect ... ok
+test repeat_via_store ... ok
+test resize_effects_follow_layout ... ok
+test resize_mode_status_bar ... ok
+test sidebar_rows_status_glyphs_and_host_dots ... ok
+test state_diff_sections ... ok
+test tabs ... ok
+test wait_expressions_over_state ... ok
+test workspaces_and_back_and_forth ... ok
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+
+Wave 7: live diffs + diff rows + hunk actions (core)        run 2026-11-30 10:59 AM MST
+======================================================================
+Built
+- Changes tab loads via git.diff on the pane's host (worktree id or path → repo.list/worktree.list);
+  falls back to the staged diff when nothing is unstaged; reloads on git.changed.
+- mmux-model/src/diffrows.rs: aligned side-by-side SplitRow (del run paired with add run, filler cells).
+- Diff view: layout unified|split, cursor (hunk:/file:), selected flags, old_no, stage/unstage/discard ids.
+- Commands: git discard hunk|file, git stage|unstage all, inspector select …, inspector layout ….
+- Hunk actions → Effect::GitApply → git.stage / git.unstage / git.discard (raw; mmuxd lacks it) → reload.
+
+Commands
+cargo test -p mmux-model --test wave7
+cargo test -p mmux-ffi --test wave7   (headless core: fixture mode + in-process FakeDaemon; no app, no host input)
+
+Output
+test hunk_open_line_is_the_first_changed_line ... ok
+test split_rows_pair_dels_with_adds_and_keep_context_on_both_sides ... ok
+test hunk_actions_become_git_apply_effects_on_the_diffs_host ... ok
+test diff_cursor_layout_and_selected_flags ... ok
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+test live_diff_from_git_diff_and_hunk_actions_go_to_the_daemon ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s

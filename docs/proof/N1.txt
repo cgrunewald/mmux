@@ -1,0 +1,36 @@
+mmuxd N1 proof — nvim panes + broker (§9)
+Recorded 2026-11-30 ~8:35 AM MST. Hosts: macOS aarch64 + Linux aarch64 musl (docker host atlas, nvim 0.10.0). Crate: crates/mmuxd.
+
+== Built ==
+src/nvim.rs: own msgpack-rpc client on rmpv (nvim-rs is LGPL, not used): requests [0,id,m,args], responses
+  [1,id,err,res], notifications ignored, nvim->us requests answered with an error. 10 s call timeout.
+pane.spawn{kind: nvim} -> `nvim --listen <runtime>/mmux/nvim-<pane>.sock [args]` (socket dir = daemon socket dir).
+Broker polls for the socket (50 ms, 20 s), connects, emits nvim.attached{pane, socket}; :mksession! to
+<state>/nvim/<pane>.vim 2 s after activity and on shutdown (unless private / persistence off).
+
+== Tests ==
+nvim::nvim_broker_open_exec_list_mksession_restore (real nvim: mac v0.12.5, atlas v0.10.0): nvim.attached with the
+  expected socket, nvim.exec "echo 40 + 2" = 42, session file written on idle and mentions the open file, restore -S.
+
+== Commands ==
+macOS:  cargo test -p mmuxd   (via scratch workspace; repo root was broken by another agent's WIP crates/mmux-ffi)
+        cargo clippy -p mmuxd --all-targets  -> 0 warnings
+Linux:  mise exec zig@0.16.0 -- cargo zigbuild --target aarch64-unknown-linux-musl -p mmuxd --tests --bins
+        atlas:~/mmuxd-test2: MMUXD_BIN=$PWD/mmuxd ./<unit|pty|server|shell|bridge|review|restore|nvim>
+== Results (both hosts identical) ==
+== unit
+test result: ok. 14 passed; 0 failed; 0 ignored
+== pty
+test result: ok. 7 passed; 0 failed; 0 ignored
+== server
+test result: ok. 16 passed; 0 failed; 0 ignored
+== shell
+test result: ok. 3 passed; 0 failed; 0 ignored
+== bridge
+test result: ok. 4 passed; 0 failed; 1 ignored
+== review
+test result: ok. 5 passed; 0 failed; 0 ignored
+== restore
+test result: ok. 5 passed; 0 failed; 0 ignored
+== nvim
+test result: ok. 1 passed; 0 failed; 0 ignored

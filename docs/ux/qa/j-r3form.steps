@@ -1,0 +1,13 @@
+@intent {"intent":"connect_cancel"}
+{"cmd":"fixture","args":{"switch":"plugin-form"}}
+{"cmd":"click","args":{"el":"plugin.field:title"}}
+{"cmd":"type","args":{"text":"abcd"}}
+{"cmd":"keys","args":{"keys":"<BS><BS>"}}
+STATE view.inspector.content.model.body.fields.0
+SHOT 01-after-bs
+{"cmd":"keys","args":{"keys":"<Left>X<Del>"}}
+STATE view.inspector.content.model.body.fields.0
+{"cmd":"keys","args":{"keys":"<D-a>"}}
+{"cmd":"type","args":{"text":"Z"}}
+STATE view.inspector.content.model.body.fields.0
+SHOT 02-after-edit

@@ -1,0 +1,449 @@
+//! Element tree (§14, Z2): semantic ids/roles/labels from the view model; Swift reports
+//! frames after layout; hit-testing, `find`, and `--marks` labels are computed here.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::layout::RectF;
+use crate::view::ViewModel;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Element {
+    pub id: String,
+    pub role: String,
+    pub label: String,
+    pub rect: Option<RectF>,
+    /// e.g. focused, active, selected, pinned, dimmed, running
+    pub state: Vec<String>,
+    pub children: Vec<Element>,
+}
+
+impl Element {
+    fn new(id: impl Into<String>, role: &str, label: impl Into<String>) -> Self {
+        Element { id: id.into(), role: role.into(), label: label.into(), rect: None, state: vec![], children: vec![] }
+    }
+    fn at(mut self, r: Option<RectF>) -> Self {
+        self.rect = r;
+        self
+    }
+    fn st(mut self, cond: bool, s: &str) -> Self {
+        if cond {
+            self.state.push(s.into());
+        }
+        self
+    }
+    fn kids(mut self, c: Vec<Element>) -> Self {
+        self.children = c;
+        self
+    }
+
+    /// Depth-first iteration.
+    pub fn walk<'a>(&'a self, out: &mut Vec<&'a Element>) {
+        out.push(self);
+        for c in &self.children {
+            c.walk(out);
+        }
+    }
+
+    pub fn flatten(&self) -> Vec<&Element> {
+        let mut v = Vec::new();
+        self.walk(&mut v);
+        v
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Element> {
+        self.flatten().into_iter().find(|e| e.id == id)
+    }
+}
+
+/// Build the tree for one window. `frames` (from `core.frames`) supply rects for chrome
+/// Swift lays out; core-computed rects (panes, handles, chrome regions) are used otherwise.
+pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> Element {
+    let f = |id: &str, core: Option<RectF>| frames.get(id).copied().or(core);
+    let Some(w) = vm.windows.iter().find(|w| w.id == window) else {
+        return Element::new(format!("window:{window}"), "window", "window");
+    };
+    let mut root = Element::new(format!("window:{window}"), "window", format!("workspace {}", w.workspace));
+    let mut kids = Vec::new();
+
+    // sidebar
+    if vm.sidebar.visible {
+        let mut s = Vec::new();
+        for r in &vm.sidebar.workspaces {
+            s.push(Element::new(&r.id, "workspace", format!("{} {}", r.index, r.name)).at(f(&r.id, None)).st(r.active, "active"));
+        }
+        for r in &vm.sidebar.sessions {
+            let hosts: Vec<&str> = r.host_dots.iter().map(|d| d.name.as_str()).collect();
+            let label = format!("{} {}{} {}", r.glyph, r.name, r.branch.as_ref().map(|b| format!(" {b}")).unwrap_or_default(), hosts.join(" "));
+            s.push(Element::new(&r.id, "session", label).at(f(&r.id, None)).st(r.active, "active").st(true, status_state(r.status)));
+        }
+        for r in &vm.sidebar.hosts {
+            let label = if r.label.is_empty() { format!("{} {}{}", r.name, r.state, r.latency.as_ref().map(|l| format!(" {l}")).unwrap_or_default()) } else { format!("{} {}", r.name, r.label) };
+            s.push(Element::new(&r.id, "host", label).at(f(&r.id, None)).st(true, &r.state));
+        }
+        kids.push(Element::new("sidebar", "sidebar", "sidebar").at(f("sidebar", w.sidebar_rect)).kids(s));
+    }
+
+    // tabs
+    let tabs: Vec<Element> = w.tabs.iter().map(|t| Element::new(&t.id, "tab", t.name.clone()).at(f(&t.id, None)).st(t.active, "active")).collect();
+    kids.push(Element::new("tabs", "tabbar", "tabs").at(f("tabs", Some(w.tabs_rect))).kids(tabs));
+
+    // panes
+    let mut panes = Vec::new();
+    for p in &w.panes {
+        let label = format!("{} {}{}", p.header.machine, p.header.cwd, p.header.branch.as_ref().map(|b| format!(" {b}")).unwrap_or_default());
+        panes.push(
+            Element::new(&p.id, "pane", label)
+                .at(f(&p.id, Some(p.rect)))
+                .st(p.focused, "focused")
+                .st(p.dimmed, "dimmed")
+                .st(p.zoomed, "zoomed")
+                .st(p.exited, "exited"),
+        );
+    }
+    for h in &w.handles {
+        let id = format!("handle:{}-{}", h.path.iter().map(|i| i.to_string()).collect::<Vec<_>>().join("."), h.boundary);
+        panes.push(Element::new(&id, "splitter", "split handle").at(f(&id, Some(h.rect))));
+    }
+    kids.push(Element::new("panes", "group", "panes").at(f("panes", Some(w.pane_area))).kids(panes));
+
+    // inspector
+    if vm.inspector.visible {
+        let tabs: Vec<Element> = vm
+            .inspector
+            .tabs
+            .iter()
+            .map(|t| {
+                Element::new(&t.id, "tab", format!("{} {}", t.title, t.host))
+                    .at(f(&t.id, None))
+                    .st(t.active, "active")
+                    .st(t.pinned, "pinned")
+                    .st(t.follow, "following")
+            })
+            .collect();
+        let mut ik = tabs;
+        // QA N14: the inspector "+" (new tab) button — Swift reports its frame as `insp.add`.
+        ik.push(Element::new("insp.add", "button", "New inspector tab").at(f("insp.add", None)));
+        let mut body = Vec::new();
+        if let Some(crate::view::InspectorContentView::Diff(d)) = &vm.inspector.content {
+            // Every diff action button the Swift side draws is reachable by id (S→R7: unstage_all, discard, unstage).
+            let btn = |id: &String, label: &str| (!id.is_empty()).then(|| Element::new(id, "button", label.to_string()).at(f(id, None)));
+            if d.staged {
+                body.extend(btn(&d.unstage_all_id, "Unstage all"));
+            } else {
+                body.extend(btn(&d.stage_all_id, &format!("Stage all {}", d.summary)));
+            }
+            for file in &d.files {
+                let mut kids: Vec<Element> = Vec::new();
+                if !d.staged {
+                    kids.extend(btn(&file.stage_id, "Stage file"));
+                    kids.extend(btn(&file.discard_id, "Discard file"));
+                }
+                kids.extend(file.hunks.iter().map(|h| {
+                    let actions: Vec<Element> = if d.staged {
+                        btn(&h.unstage_id, "Unstage hunk").into_iter().collect()
+                    } else {
+                        btn(&h.stage_id, "Stage hunk").into_iter().chain(btn(&h.discard_id, "Discard hunk")).collect()
+                    };
+                    Element::new(&h.id, "hunk", h.header.clone()).at(f(&h.id, None)).kids(actions)
+                }));
+                body.push(Element::new(&file.id, "file", format!("{} +{} −{}", file.path, file.added, file.deleted)).at(f(&file.id, None)).kids(kids));
+            }
+        }
+        // X4: plugin view elements (toolbar actions, rows, form fields, submit) by their core ids
+        if let Some(crate::view::InspectorContentView::Plugin { model: Some(m), .. }) = &vm.inspector.content {
+            use crate::pluginview::PluginBody;
+            let title = |id: &str| m.actions.iter().find(|a| a.id == id).map(|a| a.title.clone()).unwrap_or_default();
+            for a in &m.toolbar {
+                body.push(Element::new(a, "button", title(a)).at(f(a, None)));
+            }
+            match &m.body {
+                PluginBody::Tree { rows } | PluginBody::List { rows } => {
+                    for r in rows {
+                        body.push(Element::new(&r.id, "row", r.label.clone()).at(f(&r.id, None)).st(r.has_children && r.expanded, "expanded"));
+                    }
+                }
+                PluginBody::Table { rows, .. } => {
+                    for r in rows {
+                        body.push(Element::new(&r.id, "row", r.cells.join(" · ")).at(f(&r.id, None)));
+                    }
+                }
+                PluginBody::Form { fields, submit } => {
+                    for fl in fields {
+                        if let Some(segs) = fl.segments() {
+                            // segmented number control: one clickable element per value (`<field id>=<n>`)
+                            let kids: Vec<Element> = segs
+                                .iter()
+                                .map(|n| {
+                                    let id = format!("{}={}", fl.id, n);
+                                    let on = fl.value.as_f64().map(|v| v as i64 == *n).unwrap_or(false);
+                                    Element::new(&id, "segment", format!("{} {}", fl.label, n)).at(f(&id, None)).st(on, "selected")
+                                })
+                                .collect();
+                            body.push(Element::new(&fl.id, "segmented", fl.label.clone()).at(f(&fl.id, None)).st(fl.required, "required").kids(kids));
+                            continue;
+                        }
+                        let role = if fl.input == "checkbox" { "checkbox" } else { "textfield" };
+                        body.push(Element::new(&fl.id, role, fl.label.clone()).at(f(&fl.id, None)).st(fl.required, "required"));
+                    }
+                    if let Some(sb) = submit {
+                        body.push(Element::new(sb, "button", title(sb)).at(f(sb, None)));
+                    }
+                }
+                PluginBody::Markdown { .. } | PluginBody::Invalid { .. } => {}
+            }
+        }
+        ik.push(Element::new("insp.content", "content", "inspector content").at(f("insp.content", None)).kids(body));
+        kids.push(Element::new("insp", "inspector", "inspector").at(f("insp", w.inspector_rect)).kids(ik));
+    }
+
+    // status bar
+    let mut sl = Vec::new();
+    if let Some(m) = &vm.status.mode {
+        sl.push(format!("mode {m}"));
+    }
+    if let Some(p) = &vm.status.pending {
+        sl.push(p.clone());
+    }
+    if let Some(k) = &vm.status.keys_to {
+        sl.push(k.clone());
+    }
+    if let Some(d) = &vm.status.driving {
+        sl.push(d.clone());
+    }
+    if let Some(m) = &vm.status.machine {
+        sl.push(m.name.clone());
+    }
+    kids.push(Element::new("status", "statusbar", sl.join(" · ")).at(f("status", Some(w.status_rect))));
+
+    // popovers (on top: last)
+    if let Some(wk) = &vm.which_key {
+        let mut items = Vec::new();
+        let mut i = 0;
+        for g in &wk.groups {
+            for e in &g.entries {
+                let id = format!("whichkey.item:{i}");
+                items.push(Element::new(&id, "menuitem", format!("{} {}", e.key, e.title)).at(f(&id, None)));
+                i += 1;
+            }
+        }
+        kids.push(Element::new("whichkey", "popover", format!("after {}", wk.sequence)).at(f("whichkey", None)).kids(items));
+    }
+    if let Some(p) = &vm.palette {
+        let mut items = vec![Element::new("palette.input", "textfield", p.query.clone()).at(f("palette.input", None))];
+        for (i, it) in p.items.iter().enumerate() {
+            let label = format!("{}{}", it.item.c.title, it.item.c.binding.as_ref().map(|b| format!(" {b}")).unwrap_or_default());
+            items.push(Element::new(&it.id, "option", label).at(f(&it.id, None)).st(i == p.selected, "selected"));
+        }
+        kids.push(Element::new("palette", "popover", "command palette").at(f("palette", None)).kids(items));
+    }
+    if let Some(p) = vm.picker.as_ref().filter(|_| vm.focus == "picker") {
+        // M7: the picker's input, host chips and rows are addressable (ctl click --el …)
+        let mut items = vec![Element::new("picker.input", "textfield", p.query.clone()).at(f("picker.input", None))];
+        for h in &p.hosts {
+            // Swift reports chips as `picker.host:<PickerHostView.id>`
+            let id = format!("picker.host:{}", h.id);
+            items.push(Element::new(&id, "button", h.name.clone()).at(f(&id, None)).st(h.active, "selected"));
+        }
+        for (i, it) in p.items.iter().enumerate() {
+            items.push(Element::new(&it.id, "option", format!("{} {} {}", it.title, it.host, it.path)).at(f(&it.id, None)).st(i == p.selected, "selected"));
+        }
+        kids.push(Element::new("picker", "popover", "open resource").at(f("picker", None)).kids(items));
+    } else if vm.focus == "picker" {
+        kids.push(Element::new("picker", "popover", "open resource").at(f("picker", None)));
+    }
+    if let Some(c) = &vm.connect {
+        let mut items: Vec<Element> =
+            c.steps.iter().enumerate().map(|(i, s)| Element::new(format!("sheet.connect.step:{i}"), "step", format!("{} {}", s.name, s.state)).at(f(&format!("sheet.connect.step:{i}"), None)).st(true, &s.state)).collect();
+        if let Some(pr) = &c.prompt {
+            items.push(Element::new("sheet.connect.otp", "textfield", pr.clone()).at(f("sheet.connect.otp", None)).st(c.secret, "secret"));
+        }
+        kids.push(Element::new(&c.id, "sheet", format!("connecting {}", c.host)).at(f(&c.id, None)).kids(items));
+    }
+    for t in &vm.toasts {
+        let id = format!("toast:{}", t.id);
+        kids.push(Element::new(&id, "toast", t.text.clone()).at(f(&id, None)).st(true, &t.level));
+    }
+    root.rect = frames.get(&root.id).copied().or(Some(RectF { x: 0.0, y: 0.0, w: w.status_rect.w, h: w.status_rect.y + w.status_rect.h }));
+    root.children = kids;
+    root
+}
+
+fn status_state(s: crate::view::Status) -> &'static str {
+    match s {
+        crate::view::Status::Running => "running",
+        crate::view::Status::Waiting => "waiting",
+        crate::view::Status::Done => "done",
+        crate::view::Status::Idle => "idle",
+    }
+}
+
+/// Deepest, top-most element containing the point. Later siblings are on top
+/// (popovers are added last).
+pub fn hit_test(root: &Element, x: f64, y: f64) -> Option<&Element> {
+    fn go(e: &Element, x: f64, y: f64) -> Option<&Element> {
+        for c in e.children.iter().rev() {
+            if let Some(h) = go(c, x, y) {
+                return Some(h);
+            }
+        }
+        // groups without own rect can still contain hits via children only
+        match e.rect {
+            Some(r) if r.contains(x, y) && r.w > 0.0 && r.h > 0.0 => Some(e),
+            _ => None,
+        }
+    }
+    go(root, x, y)
+}
+
+/// M3: a point inside `id`'s rect where [`hit_test`] lands on `id` (or one of its
+/// children). Tries the center first, then a 9×5 grid. `Err(top id)` when every sample is
+/// covered by another element.
+pub fn press_point(root: &Element, id: &str) -> Result<(f64, f64), String> {
+    let Some(e) = root.get(id) else { return Err(String::new()) };
+    let Some(r) = e.rect else { return Err(String::new()) };
+    let mine = |x: f64, y: f64| hit_test(root, x, y).map(|h| h.id == id || e.get(&h.id).is_some());
+    let (cx, cy) = r.center();
+    let mut first_cover = None;
+    match mine(cx, cy) {
+        Some(true) => return Ok((cx, cy)),
+        Some(false) => first_cover = hit_test(root, cx, cy).map(|h| h.id.clone()),
+        None => {}
+    }
+    for j in 1..=5 {
+        for k in 1..=9 {
+            let (x, y) = (r.x + r.w * k as f64 / 10.0, r.y + r.h * j as f64 / 6.0);
+            match mine(x, y) {
+                Some(true) => return Ok((x, y)),
+                Some(false) if first_cover.is_none() => first_cover = hit_test(root, x, y).map(|h| h.id.clone()),
+                _ => {}
+            }
+        }
+    }
+    Err(first_cover.unwrap_or_else(|| "nothing (zero-size element)".into()))
+}
+
+/// One term of a find query.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Term {
+    Role(String),
+    /// glob over ids (`*` any run)
+    Id(String),
+    LabelContains(String),
+    LabelEq(String),
+    State(String),
+    Text(String),
+}
+
+/// Parse `role:tab label~=design`, `id:pane:*`, `state:focused`, plain text.
+pub fn parse_query(q: &str) -> Vec<Term> {
+    let mut out = Vec::new();
+    for tok in split_query(q) {
+        let t = if let Some(v) = tok.strip_prefix("role:") {
+            Term::Role(v.into())
+        } else if let Some(v) = tok.strip_prefix("id:") {
+            Term::Id(v.into())
+        } else if let Some(v) = tok.strip_prefix("label~=") {
+            Term::LabelContains(v.into())
+        } else if let Some(v) = tok.strip_prefix("label=") {
+            Term::LabelEq(v.into())
+        } else if let Some(v) = tok.strip_prefix("state:") {
+            Term::State(v.into())
+        } else {
+            Term::Text(tok)
+        };
+        out.push(t);
+    }
+    out
+}
+
+fn split_query(q: &str) -> Vec<String> {
+    // whitespace split with "quoted values"
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut inq = false;
+    for c in q.chars() {
+        match c {
+            '"' | '\'' => inq = !inq,
+            c if c.is_whitespace() && !inq => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+pub fn glob(pat: &str, s: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = s.chars().collect();
+    let (mut pi, mut ti, mut star, mut mark) = (0, 0, None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            mark = ti;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn matches(e: &Element, terms: &[Term]) -> bool {
+    terms.iter().all(|t| match t {
+        Term::Role(r) => e.role == *r,
+        Term::Id(g) => glob(g, &e.id),
+        Term::LabelContains(s) => e.label.to_lowercase().contains(&s.to_lowercase()),
+        Term::LabelEq(s) => e.label == *s,
+        Term::State(s) => e.state.iter().any(|x| x == s),
+        Term::Text(s) => {
+            let s = s.to_lowercase();
+            e.label.to_lowercase().contains(&s) || e.id.to_lowercase().contains(&s)
+        }
+    })
+}
+
+/// `mmux ctl find <query>`.
+pub fn find<'a>(root: &'a Element, query: &str) -> Vec<&'a Element> {
+    let terms = parse_query(query);
+    root.flatten().into_iter().filter(|e| !std::ptr::eq(*e, root) && matches(e, &terms)).collect()
+}
+
+/// `shot --marks`: numbered labels for visible leaf-ish elements with rects.
+/// Returns (mark number → id) in tree order.
+pub fn marks(root: &Element) -> Vec<(usize, String)> {
+    root.flatten()
+        .into_iter()
+        .filter(|e| e.rect.is_some_and(|r| r.w > 0.0 && r.h > 0.0))
+        .filter(|e| !matches!(e.role.as_str(), "window" | "group" | "tabbar"))
+        .enumerate()
+        .map(|(i, e)| (i + 1, e.id.clone()))
+        .collect()
+}
+
+/// Ingest frames reported by Swift: replaces the window's map.
+pub fn ingest_frames(store: &mut BTreeMap<u64, BTreeMap<String, RectF>>, window: u64, frames: Vec<(String, RectF)>) {
+    store.insert(window, frames.into_iter().collect());
+}
+
+/// Center point of an element, for `click --el`.
+pub fn center(root: &Element, id: &str) -> Option<(f64, f64)> {
+    root.get(id).and_then(|e| e.rect).map(|r| r.center())
+}

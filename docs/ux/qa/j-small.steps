@@ -1,0 +1,13 @@
+SIZE 700x450
+SHOT 00-sheet-small
+@intent {"intent":"connect_cancel"}
+SHOT 01-small
+{"cmd":"keys","args":{"keys":"<D-k>"}}
+SHOT 02-small-palette
+{"cmd":"keys","args":{"keys":"<Esc><C-s>"}}
+SLEEP 0.7
+SHOT 03-small-whichkey
+{"cmd":"keys","args":{"keys":"<Esc><C-s>o"}}
+SHOT 04-small-picker
+{"cmd":"keys","args":{"keys":"<Esc>"}}
+STATE view.windows

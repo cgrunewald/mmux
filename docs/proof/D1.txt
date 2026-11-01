@@ -1,0 +1,68 @@
+mmuxd D1 proof — PTY spawn (§5)
+Recorded 2026-11-30 8:27 AM MST. Hosts: macOS aarch64 (dev box) + Linux aarch64 musl in docker host `atlas`
+(e2e harness). No copyleft code read or used. Crate: crates/mmuxd (new).
+
+== Built ==
+crates/mmuxd/src/pty.rs
+- posix_openpt(O_RDWR|O_NOCTTY) + FD_CLOEXEC -> grantpt -> unlockpt -> ptsname (mutex) -> open slave O_NOCTTY|O_CLOEXEC
+- slave termios: IXON/IXOFF cleared (⌃S never freezes), IUTF8 set; TIOCSWINSZ before fork
+- child via std Command + pre_exec: setsid -> ioctl(0, TIOCSCTTY) -> signal dispositions reset to SIG_DFL + empty mask;
+  dup2 0/1/2 = slave, env (complete, TERM=xterm-256color, MMUX_PANE, MMUX_SESSION, COLORTERM, TERM_PROGRAM=mmux,
+  MMUX_SHELL_INTEGRATION_DIR), chdir (falls back to $HOME), exec (login shells get argv0 "-zsh"/"-fish")
+- parent: closes slave, master O_NONBLOCK -> AsyncFd (pane actor)
+- read_master: EIO (Linux) and 0 (macOS) both map to Eof; try_wait/wait_blocking decode code|signal
+- foreground_pgrp = tcgetpgrp(master); process_name: Linux /proc/<pid>/comm, macOS proc_name()/proc_pidpath()
+- spawn retries PTY-setup failures twice with a fresh PTY (missing program is not retried)
+crates/mmuxd/src/shellint.rs — shell-integration/ embedded with include_dir!, installed to
+  ~/.local/share/mmux/shell-integration on daemon start; zsh: ZDOTDIR=<dir>/zsh + MMUX_ORIG_ZDOTDIR (only if the user
+  had ZDOTDIR); bash: --rcfile <dir>/bash/mmux.bash -i; fish: --init-command "source …/mmux.fish"; skipped when
+  argv has non-login args or MMUX_SHELL_INTEGRATION=0.
+
+== Commands ==
+macOS:
+  cargo test -p mmuxd                         # from repo root (lib 6, bridge 4 (+1 ignored ssh e2e), pty 7, server 16, shell 3)
+  cargo clippy -p mmuxd --all-targets         # 0 warnings
+  ./target/debug/mmuxd --selftest             # PASS
+Linux (aarch64-unknown-linux-musl, statically linked):
+  mise exec zig@0.16.0 -- cargo zigbuild -p mmuxd --target aarch64-unknown-linux-musl --bins --tests
+  scp mmuxd + test binaries -> atlas:~/mmuxd-test/   (isolated dir; another agent's daemon was using ~/.local/bin/mmuxd)
+  ssh -F e2e/.state/ssh_config atlas 'cd ~/mmuxd-test && MMUXD_BIN=$PWD/mmuxd ./<unit|pty|server|shell|bridge>'
+  ssh -F e2e/.state/ssh_config atlas '~/mmuxd-test/mmuxd --selftest'
+Real ssh transport:
+  MMUX_E2E_SSH_CONFIG=e2e/.state/ssh_config MMUX_E2E_HOST=atlas MMUX_E2E_REMOTE_MMUXD=/home/dev/mmuxd-test/mmuxd \
+    cargo test -p mmuxd --test bridge -- --ignored ssh_bridge_to_remote_host
+
+== Test output ==
+-- macOS: tests/pty.rs
+test eio_or_eof_after_child_exits ... ok
+test exit_code_is_reported ... ok
+test env_cwd_and_no_leaked_fds ... ok
+test ctrl_c_sends_sigint_to_foreground ... ok
+test ixon_is_off ... ok
+test resize_reaches_stty_size ... ok
+test foreground_program_detection ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+-- Linux (atlas): same binary set, pty
+test eio_or_eof_after_child_exits ... ok
+test env_cwd_and_no_leaked_fds ... ok
+test exit_code_is_reported ... ok
+test ctrl_c_sends_sigint_to_foreground ... ok
+test ixon_is_off ... ok
+test foreground_program_detection ... ok
+test resize_reaches_stty_size ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+-- macOS: unit (shellint)
+test shellint::tests::inject_rules ... ok
+test shellint::tests::embedded_tree_has_all_shells ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+-- Linux (atlas): same binary set, unit
+test shellint::tests::inject_rules ... ok
+test shellint::tests::embedded_tree_has_all_shells ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== Coverage ==
+Coverage: exit code (exit_code_is_reported), EIO/EOF on exit (eio_or_eof_after_child_exits), resize -> `stty size`
+(resize_reaches_stty_size), ^C -> SIGINT kills fg `sleep` (ctrl_c_sends_sigint_to_foreground), IXON off: `stty -a`
+shows -ixon AND ^S passes through cat without freezing (ixon_is_off), env TERM/cwd/controlling tty + no daemon fd
+leaked into the child (env_cwd_and_no_leaked_fds), tcgetpgrp/proc name (foreground_program_detection),
+shell-integration embed/install/inject rules (shellint::tests).

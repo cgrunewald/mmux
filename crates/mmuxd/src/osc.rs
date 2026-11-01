@@ -1,0 +1,197 @@
+//! Incremental OSC scanner for the shell-integration marks the emulator
+//! doesn't surface: OSC 133 (A/B/C/D;exit) and OSC 1337;MmuxCmd=<base64>.
+//! Title (OSC 0/2) and cwd (OSC 7) come from mmux-vt directly.
+//!
+//! Sequences may be split across reads; the scanner keeps state between
+//! [`OscScanner::feed`] calls. Terminators: BEL or ST (`ESC \`).
+
+use base64::Engine;
+
+/// Cap on a captured OSC payload; longer ones are dropped.
+const MAX_OSC: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mark {
+    /// OSC 133;A
+    PromptStart,
+    /// OSC 133;B
+    PromptEnd,
+    /// OSC 133;C
+    CommandStart,
+    /// OSC 133;D[;exit]
+    CommandEnd { exit: Option<i32> },
+    /// OSC 1337;MmuxCmd=<base64 command line>
+    CommandLine(String),
+}
+
+#[derive(Debug, Default)]
+enum St {
+    #[default]
+    Ground,
+    Esc,
+    Osc,
+    OscEsc,
+}
+
+#[derive(Debug, Default)]
+pub struct OscScanner {
+    st: St,
+    buf: Vec<u8>,
+    overflow: bool,
+}
+
+impl OscScanner {
+    pub fn new() -> Self { Self::default() }
+
+    /// Scan `bytes`, appending recognised marks to `out`.
+    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<Mark>) {
+        for &b in bytes {
+            match self.st {
+                St::Ground => {
+                    if b == 0x1b {
+                        self.st = St::Esc;
+                    }
+                }
+                St::Esc => self.esc(b),
+                St::Osc => match b {
+                    0x07 => self.finish(out),
+                    0x1b => self.st = St::OscEsc,
+                    0x18 | 0x1a => self.st = St::Ground,
+                    _ => {
+                        if self.buf.len() < MAX_OSC {
+                            self.buf.push(b);
+                        } else {
+                            self.overflow = true;
+                        }
+                    }
+                },
+                St::OscEsc => {
+                    if b == b'\\' {
+                        self.finish(out);
+                    } else {
+                        self.esc(b);
+                    }
+                }
+            }
+        }
+    }
+
+    fn esc(&mut self, b: u8) {
+        self.st = match b {
+            b']' => {
+                self.buf.clear();
+                self.overflow = false;
+                St::Osc
+            }
+            0x1b => St::Esc,
+            _ => St::Ground,
+        };
+    }
+
+    fn finish(&mut self, out: &mut Vec<Mark>) {
+        self.st = St::Ground;
+        if self.overflow {
+            return;
+        }
+        if let Some(m) = parse(&self.buf) {
+            out.push(m);
+        }
+        self.buf.clear();
+    }
+}
+
+fn parse(p: &[u8]) -> Option<Mark> {
+    if let Some(rest) = p.strip_prefix(b"133;") {
+        let mut it = rest.split(|&c| c == b';');
+        return match it.next()? {
+            b"A" => Some(Mark::PromptStart),
+            b"B" => Some(Mark::PromptEnd),
+            b"C" => Some(Mark::CommandStart),
+            b"D" => {
+                let exit = it.next().and_then(|e| std::str::from_utf8(e).ok()).and_then(|e| e.trim().parse().ok());
+                Some(Mark::CommandEnd { exit })
+            }
+            _ => None,
+        };
+    }
+    if let Some(b64) = p.strip_prefix(b"1337;MmuxCmd=") {
+        let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim_ascii()).ok()?;
+        return Some(Mark::CommandLine(String::from_utf8_lossy(&raw).into_owned()));
+    }
+    None
+}
+
+/// `file://host/path%20x` → `/path x`. Plain paths pass through.
+pub fn file_url_path(uri: &str) -> String {
+    let path = match uri.strip_prefix("file://") {
+        Some(rest) => match rest.find('/') {
+            Some(i) => &rest[i..],
+            None => "/",
+        },
+        None => uri,
+    };
+    percent_decode(path)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan_chunks(chunks: &[&[u8]]) -> Vec<Mark> {
+        let mut s = OscScanner::new();
+        let mut out = Vec::new();
+        for c in chunks {
+            s.feed(c, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn marks_bel_and_st() {
+        let cmd = base64::engine::general_purpose::STANDARD.encode("cargo test -p mmuxd");
+        let s = format!("x\x1b]133;A\x07$ \x1b]133;B\x1b\\\x1b]1337;MmuxCmd={cmd}\x1b\\\x1b]133;C\x07out\x1b]133;D;2\x1b\\");
+        assert_eq!(
+            scan_chunks(&[s.as_bytes()]),
+            vec![
+                Mark::PromptStart,
+                Mark::PromptEnd,
+                Mark::CommandLine("cargo test -p mmuxd".into()),
+                Mark::CommandStart,
+                Mark::CommandEnd { exit: Some(2) }
+            ]
+        );
+    }
+
+    #[test]
+    fn split_across_reads_byte_by_byte() {
+        let s = b"\x1b]133;D;0\x1b\\\x1b]2;title\x07\x1b[31m\x1b]133;D\x07";
+        let chunks: Vec<&[u8]> = s.chunks(1).collect();
+        assert_eq!(scan_chunks(&chunks), vec![Mark::CommandEnd { exit: Some(0) }, Mark::CommandEnd { exit: None }]);
+    }
+
+    #[test]
+    fn file_urls() {
+        assert_eq!(file_url_path("file://host/tmp/a%20b"), "/tmp/a b");
+        assert_eq!(file_url_path("file:///x"), "/x");
+        assert_eq!(file_url_path("/plain"), "/plain");
+        assert_eq!(file_url_path("file://h/100%"), "/100%");
+    }
+}

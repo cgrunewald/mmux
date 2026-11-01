@@ -1,0 +1,383 @@
+//! `mmux` CLI (L1, R8): a thin layer over mmux-core.
+//!
+//! ```text
+//! mmux hosts                                list configured hosts
+//! mmux host test <name> [--no-install]      prepare → probe/bootstrap → stream → handshake, verbose
+//! mmux ls [host]                            sessions and panes
+//! mmux new [host] [-s name] [-d] [-- cmd…]  new session + pane, then attach (unless -d)
+//! mmux attach <host>[:<pane|session>]       raw-mode attach; detach with C-\ d
+//! mmux send <host>:<pane|session> <text>    type text into a pane (pane.write; -e: \n \r \t \e \xNN escapes)
+//! mmux kill <host>:<pane|session> [--signal N]   kill a pane (pane id) or a whole session (name/id)
+//! mmux forget <host>:<session>              delete a session and everything saved for it
+//! mmux snapshot <host>:<pane|session> [--text]  daemon's screen snapshot (raw VT bytes, or rendered text)
+//! mmux skill install [--dir D] [--print]    write SKILL.md for agents (generated from the registry)
+//! mmux <command…> [--json]                  run a command in the running app (K3), e.g. `mmux split right`
+//! mmux app <command…>                       same, for commands named like a CLI subcommand
+//! ```
+//! Hosts come from `~/.config/mmux/config.toml` (`$MMUX_CONFIG`); unknown
+//! names are plain ssh targets, `local` is this machine.
+
+mod app;
+mod attach;
+mod hosttest;
+
+use std::{sync::Arc, time::Duration};
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand};
+use mmux_core::{
+    bootstrap::BootstrapOpts,
+    conn::{ConnError, ConnectOpts, HostConn},
+    connector::{ui::TerminalUi, Registry, Ui},
+};
+use mmux_proto::{
+    ids::{ClientId, PaneId},
+    error::ErrorCode,
+    methods::{m, Empty, PaneKillParams, PaneSpawnParams, PaneWriteParams, SessionCreateParams, SessionRef},
+    model::{PaneKind, Session, Size},
+};
+
+#[derive(Parser)]
+#[command(name = "mmux", version, about = "multi-machine terminal multiplexer CLI")]
+struct Cli {
+    /// Verbose connect output.
+    #[arg(short, long, global = true)]
+    verbose: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List configured hosts.
+    Hosts,
+    /// Host diagnostics.
+    Host {
+        #[command(subcommand)]
+        cmd: HostCmd,
+    },
+    /// List sessions and panes.
+    Ls { host: Option<String> },
+    /// Create a session with one pane and attach to it.
+    New {
+        host: Option<String>,
+        /// Session name.
+        #[arg(short = 's', long)]
+        name: Option<String>,
+        /// Don't attach; print <host>:<pane>.
+        #[arg(short = 'd', long)]
+        detached: bool,
+        /// Command to run instead of a shell.
+        #[arg(last = true)]
+        cmd: Vec<String>,
+    },
+    /// Attach to <host>:<pane|session> (C-\ d detaches).
+    Attach { target: String },
+    /// Send text to <host>:<pane|session>.
+    Send {
+        target: String,
+        text: String,
+        /// Interpret escapes: \n \r \t \e \\ \xNN.
+        #[arg(short = 'e')]
+        escapes: bool,
+        /// Append Enter (\r).
+        #[arg(long)]
+        enter: bool,
+    },
+    /// Kill <host>:<pane> (signal, default SIGHUP) or <host>:<session> (whole session).
+    Kill {
+        target: String,
+        #[arg(long)]
+        signal: Option<i32>,
+    },
+    /// Delete <host>:<session> and everything saved for it (journal, screens).
+    Forget { target: String },
+    /// Print the daemon's snapshot of <host>:<pane|session>.
+    Snapshot {
+        target: String,
+        /// Render to plain text (visible screen) instead of raw VT bytes.
+        #[arg(long)]
+        text: bool,
+    },
+    /// Agent skill (Z8).
+    Skill {
+        #[command(subcommand)]
+        cmd: SkillCmd,
+    },
+    /// Run a command in the running app (`mmux app split right`).
+    App {
+        /// ctl socket (default $MMUX_CTL).
+        #[arg(long)]
+        socket: Option<std::path::PathBuf>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
+    },
+    /// Any other word: a command for the running app (`mmux split right --host forge`).
+    #[command(external_subcommand)]
+    External(Vec<String>),
+}
+
+#[derive(Subcommand)]
+enum SkillCmd {
+    /// Write SKILL.md (default ~/.claude/skills/mmux/).
+    Install {
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+        /// Print to stdout instead of writing.
+        #[arg(long)]
+        print: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum HostCmd {
+    /// Run prepare, probe/bootstrap, stream and handshake with step output.
+    Test {
+        name: String,
+        /// Don't install/upgrade mmuxd, only report.
+        #[arg(long)]
+        no_install: bool,
+    },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+    let code = rt.block_on(async move {
+        match run(cli).await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("mmux: {e:#}");
+                1
+            }
+        }
+    });
+    // stdin reader threads may still be blocked in read(2); don't wait for them.
+    std::process::exit(code);
+}
+
+async fn run(cli: Cli) -> Result<i32> {
+    let cmd = match cli.cmd {
+        Cmd::Skill { cmd: SkillCmd::Install { dir, print } } => return app::skill_install(dir, print),
+        Cmd::App { socket, words } => return app::run_app_command(&words, socket.as_deref()),
+        Cmd::External(words) => return app::run_app_command(&words, None),
+        c => c,
+    };
+    let cli = Cli { verbose: cli.verbose, cmd };
+    let reg = Registry::load_default().context("config")?;
+    let ui: Ui = Arc::new(TerminalUi::new(cli.verbose || std::env::var_os("MMUX_VERBOSE").is_some()));
+    match cli.cmd {
+        Cmd::Hosts => {
+            let hosts = reg.hosts();
+            if hosts.is_empty() {
+                println!("no hosts in {} (any ssh target works: mmux ls <host>)", mmux_core::connector::config::default_path().display());
+            }
+            for h in hosts {
+                let kind = reg.config.connector(&h.connect).map(|c| c.kind()).unwrap_or("?");
+                let via = if h.connect == kind { String::new() } else { format!(" via {}", h.connect) };
+                println!("{:<16} {:<8} {}{}", h.name, kind, h.target, via);
+            }
+            Ok(0)
+        }
+        Cmd::Host { cmd: HostCmd::Test { name, no_install } } => hosttest::run(&reg, &name, !no_install, cli.verbose).await,
+        Cmd::Ls { host } => {
+            let host = host.unwrap_or_else(|| "local".into());
+            let hc = connect(&reg, &host, &ui, false).await?;
+            let sessions = hc.call::<m::SessionList>(&Empty {}).await?.sessions;
+            if sessions.is_empty() {
+                println!("{host}: no sessions");
+            }
+            for s in sessions {
+                println!("{host}  {}  {}  {:?}  {} pane(s)", s.name, s.id, s.state, s.panes.len());
+                for p in &s.panes {
+                    println!("  pane {host}:{p}");
+                }
+            }
+            hc.close();
+            Ok(0)
+        }
+        Cmd::New { host, name, detached, cmd } => {
+            let host = host.unwrap_or_else(|| "local".into());
+            let hc = connect(&reg, &host, &ui, !detached).await?;
+            let name = name.unwrap_or_else(|| format!("s{}", &ClientId::new().to_string()[20..]).to_lowercase());
+            let s = hc.call::<m::SessionCreate>(&SessionCreateParams { name, worktree: None, cwd: None }).await?;
+            let size = attach::term_size().unwrap_or(Size { cols: 80, rows: 24 });
+            let (kind, argv) = if cmd.is_empty() { (PaneKind::Shell, None) } else { (PaneKind::Command, Some(cmd)) };
+            let (pane, ap) = hc.spawn(&PaneSpawnParams { session: s.id, kind, argv, cwd: None, env: None, size, private: false }).await?;
+            if detached {
+                println!("{host}:{}", pane.id);
+                ap.detach().await.ok();
+                hc.close();
+                return Ok(0);
+            }
+            eprint!("[mmux: {host}:{} session {}]\r\n", pane.id, s.name);
+            attach::attach(ap).await
+        }
+        Cmd::Attach { target } => {
+            let (host, what) = split_target(&target);
+            let hc = connect(&reg, host, &ui, true).await?;
+            let pane = resolve_pane(&hc, what).await?;
+            let ap = hc.attach(pane, attach::term_size()).await?;
+            attach::attach(ap).await
+        }
+        Cmd::Send { target, text, escapes, enter } => {
+            let (host, what) = split_target(&target);
+            let hc = connect(&reg, host, &ui, false).await?;
+            let pane = resolve_pane(&hc, what).await?;
+            let mut bytes = if escapes { unescape(&text)? } else { text.into_bytes() };
+            if enter {
+                bytes.push(b'\r');
+            }
+            match hc.call::<m::PaneWrite>(&PaneWriteParams { pane, bytes: bytes.clone() }).await {
+                Err(ConnError::Rpc(e)) if e.code == ErrorCode::UnknownMethod => {
+                    // older daemon: attach + INPUT
+                    let ap = hc.attach(pane, None).await?;
+                    ap.input(&bytes).await?;
+                    // let the INPUT frame go out before detaching
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    ap.detach().await.ok();
+                }
+                r => {
+                    r?;
+                }
+            }
+            hc.close();
+            Ok(0)
+        }
+        Cmd::Kill { target, signal } => {
+            let (host, what) = split_target(&target);
+            if what.is_empty() {
+                bail!("kill: need <host>:<pane|session>");
+            }
+            let hc = connect(&reg, host, &ui, false).await?;
+            let sessions = hc.call::<m::SessionList>(&Empty {}).await?.sessions;
+            if let Some(s) = sessions.iter().find(|s| s.name == what || s.id.to_string() == what) {
+                hc.call::<m::SessionKill>(&SessionRef { session: s.id }).await?;
+                println!("killed session {host}:{}", s.name);
+            } else {
+                let pane: PaneId = what.parse().map_err(|_| anyhow!("{host}: no pane or session {what:?}"))?;
+                hc.call::<m::PaneKill>(&PaneKillParams { pane, signal }).await?;
+                println!("killed pane {host}:{pane}");
+            }
+            hc.close();
+            Ok(0)
+        }
+        Cmd::Forget { target } => {
+            let (host, what) = split_target(&target);
+            let hc = connect(&reg, host, &ui, false).await?;
+            let sessions = hc.call::<m::SessionList>(&Empty {}).await?.sessions;
+            let Some(s) = sessions.iter().find(|s| s.name == what || s.id.to_string() == what) else {
+                bail!("{host}: no session {what:?}");
+            };
+            hc.call::<m::SessionForget>(&SessionRef { session: s.id }).await?;
+            println!("forgot session {host}:{}", s.name);
+            hc.close();
+            Ok(0)
+        }
+        Cmd::Snapshot { target, text } => {
+            let (host, what) = split_target(&target);
+            let hc = connect(&reg, host, &ui, false).await?;
+            let pane = resolve_pane(&hc, what).await?;
+            let snap = hc.wait_client(Duration::from_secs(30)).await?.pane_snapshot(pane).await?;
+            hc.close();
+            use std::io::Write;
+            if text {
+                print!("{}", render_text(&snap)?);
+            } else {
+                std::io::stdout().write_all(&snap.bytes)?;
+            }
+            Ok(0)
+        }
+        Cmd::Skill { .. } | Cmd::App { .. } | Cmd::External(_) => unreachable!("handled before config load"),
+    }
+}
+
+/// Visible screen of a snapshot as text (trailing blanks trimmed).
+pub fn render_text(s: &mmux_proto::methods::Snapshot) -> Result<String> {
+    let mut t = mmux_vt::Terminal::new(s.size.cols.max(1), s.size.rows.max(1), 0).map_err(|e| anyhow!("vt: {e}"))?;
+    t.feed(&s.bytes);
+    let txt = t.text(mmux_vt::TextRange::Viewport);
+    let mut lines: Vec<&str> = txt.lines().map(str::trim_end).collect();
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
+/// `host:what` → (host, what). `what` may be empty.
+fn split_target(t: &str) -> (&str, &str) { t.split_once(':').unwrap_or((t, "")) }
+
+async fn connect(reg: &Registry, host: &str, ui: &Ui, reconnect: bool) -> Result<HostConn> {
+    let h = reg.host(host);
+    let connector = reg.connector_for(&h).map_err(|f| anyhow!("{f}"))?;
+    let opts = ConnectOpts {
+        client_name: "mmux-cli".into(),
+        bootstrap: Some(BootstrapOpts::default()),
+        reconnect,
+        ..Default::default()
+    };
+    HostConn::connect(host, connector, ui.clone(), opts).await.map_err(|f| anyhow!("{host}: {f}"))
+}
+
+/// Pane id, session id or session name (first pane). Empty: first session.
+async fn resolve_pane(hc: &HostConn, what: &str) -> Result<PaneId> {
+    let sessions: Vec<Session> = hc.call::<m::SessionList>(&Empty {}).await?.sessions;
+    if let Ok(p) = what.parse::<PaneId>() {
+        if sessions.iter().any(|s| s.panes.contains(&p)) || !sessions.iter().any(|s| s.id.to_string() == what) {
+            return Ok(p);
+        }
+    }
+    let s = if what.is_empty() {
+        sessions.first()
+    } else {
+        sessions.iter().find(|s| s.name == what || s.id.to_string() == what)
+    };
+    let Some(s) = s else { bail!("{}: no pane or session {what:?}", hc.name()) };
+    s.panes.first().copied().ok_or_else(|| anyhow!("session {} has no panes", s.name))
+}
+
+fn unescape(s: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' || i + 1 == b.len() {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        match b[i] {
+            b'n' => out.push(b'\n'),
+            b'r' => out.push(b'\r'),
+            b't' => out.push(b'\t'),
+            b'e' => out.push(0x1b),
+            b'\\' => out.push(b'\\'),
+            b'x' => {
+                let hex = s.get(i + 1..i + 3).ok_or_else(|| anyhow!("bad \\x escape"))?;
+                out.push(u8::from_str_radix(hex, 16).map_err(|_| anyhow!("bad \\x{hex}"))?);
+                i += 2;
+            }
+            c => {
+                out.push(b'\\');
+                out.push(c);
+            }
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_and_escapes() {
+        assert_eq!(split_target("atlas:work"), ("atlas", "work"));
+        assert_eq!(split_target("atlas"), ("atlas", ""));
+        assert_eq!(unescape(r"echo hi\r").unwrap(), b"echo hi\r");
+        assert_eq!(unescape(r"\e[A\x41\\\q").unwrap(), b"\x1b[AA\\\\q");
+        assert!(unescape(r"\x4").is_err());
+    }
+}

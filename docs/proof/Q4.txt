@@ -1,0 +1,102 @@
+Q4 — Config schema + diagnostics + last-good (pure part)        run 2026-11-30 8:40 AM MST
+=====================================================================
+Crate: crates/mmux-model (pure: no I/O, no async in our code; mmux-core re-exports it).
+Commands
+  cargo test -p mmux-model                       -> 158 passed, 0 failed (11 test binaries)
+  cargo clippy -p mmux-model --all-targets       -> 0 warnings
+Spec: §13 (both forms, [[keys.command]], [[keys.when]], [mode.X]), "Other config"
+Code: src/config.rs (parse_config, check, default_config, merge_settings), src/store.rs (ConfigLoaded -> last good)
+Tests: tests/config.rs (golden: tests/fixtures/bad.toml -> tests/fixtures/bad.expected, bless with MMUX_BLESS=1),
+       tests/store.rs::config_reload_keeps_last_good, tests/fixtures/herdr_user.toml (the user's real herdr config)
+
+What was built
+  toml_edit spans -> file:line:col (1-based, unicode columns) for every diagnostic; conflicts carry a related "note" location
+  Sections: [keys] (prefix, prefix_timeout_ms, which_key_delay_ms, key_notation, layout, herdr actions, [[keys.command]],
+  [[keys.when]], [keys.global]), [mode.X] (binding, fallthrough, repeat), [theme] (name, ghostty, auto, colors, status),
+  [font] (raw), ghostty_config, [hosts.X] (color, ssh, default_session, env, shell + raw table for connectors),
+  [repos."path"], [ui] (sidebar_position, toast, gaps, focus_follows_mouse, inspector, sidebar_visible), [hooks]
+  (after-startup, on-focus-changed, on-worktree-created; run by the store), [ctl], [restore] + [connectors] (raw pass-through),
+  [workspaces.N] (name, color). Unknown sections/keys = warnings; type/value errors = errors.
+  check(file, text, load) = `mmux config check` (parse + keymap compile + theme resolution)
+  Intent::ConfigLoaded: errors -> config rejected, last good stays active, toast with first error, diagnostics kept in state
+Remaining for I/O layer: file watch + reading the file; theme/ghostty file reading (Intent::ThemeSources).
+
+Golden (tests/fixtures/bad.expected):
+bad.toml:6:21: error: prefix_timeout_ms must be a non-negative integer
+bad.toml:19:18: error: theme.colors.fg: invalid color "#zzz"
+bad.toml:19:25: error: unknown color token `glow` (one of: term, side, insp, line, line2, fg, muted, faint, hover, sel, add, del, addfg, delfg, ok, err, warn, kw, fn, text, pop)
+bad.toml:22:10: error: hosts.atlas.color: invalid color "orange"
+bad.toml:25:10: error: toast `loud`: use app|system|off
+bad.toml:3:20: error: bad key `ctrl+alt+hh`: unknown key `hh`
+bad.toml:4:1: error: unknown action `teleport` (see `mmux keys --list` for action names)
+bad.toml:5:16: error: action `split_right` takes no argument, so a range key can't be used
+bad.toml:12:9: error: bad when `pane.kidn == 'nvim'`: unknown field `pane.kidn` (allowed: focus, pane.kind, pane.program, pane.title, pane.host, pane.worktree, pane.alt_screen, pane.cwd, pane.branch, mode, workspace)
+bad.toml:11:33: error: `fly away`: unknown command `fly` (see `mmux keys --list`)
+bad.toml:15:10: error: unknown mode `nowhere` (define [mode.nowhere.binding])
+
+Test output (cargo test -p mmux-model --test <name> -- --test-threads=1)
+
+--- tests/config.rs
+test check_api_resolves_themes ... ok
+test conflicts_show_both_locations ... ok
+test defaults_are_clean ... ok
+test diagnostics_golden ... ok
+test hooks_and_ctl_validation ... ok
+test locations_are_one_based_and_unicode_aware ... ok
+test same_command_twice_is_a_warning ... ok
+test spec_example_config_parses_clean ... ok
+test syntax_error_has_line_and_col ... ok
+test users_real_herdr_config_is_accepted ... ok
+test when_scoped_bindings_dont_conflict_with_plain ... ok
+test workspace_section ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+--- tests/store.rs
+test agent_driving_and_take_back ... ok
+test auto_light_dark ... ok
+test close_and_exit ... ok
+test config_reload_keeps_last_good ... ok
+test connect_sheet ... ok
+test directional_focus_and_mru_through_commands ... ok
+test drag_split_intent ... ok
+test errors_become_toasts_not_panics ... ok
+test first_pane_new_tab_then_splits_across_hosts ... ok
+test hooks_run ... ok
+test inspector_follow_focus_and_pinning ... ok
+test keys_drive_the_store ... ok
+test layout_commands_via_store ... ok
+test machine_color_is_the_focus_cue ... ok
+test nested_mux_status_and_passthrough ... ok
+test notify_delivery ... ok
+test palette_bindings_lookup_and_recents ... ok
+test persistence_roundtrip_and_effect ... ok
+test repeat_via_store ... ok
+test resize_effects_follow_layout ... ok
+test resize_mode_status_bar ... ok
+test sidebar_rows_status_glyphs_and_host_dots ... ok
+test state_diff_sections ... ok
+test tabs ... ok
+test wait_expressions_over_state ... ok
+test workspaces_and_back_and_forth ... ok
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+
+Q4 (I/O part) — config load, watch, hot reload in mmux-ffi        run 2026-11-30 9:53 AM MST
+===========================================================
+Commands
+  cargo test -p mmux-ffi                         -> 24 passed, 0 failed (5 test binaries; 3 consecutive clean runs)
+  cargo clippy -p mmux-ffi --all-targets         -> 0 warnings in mmux-ffi
+  VERIFY=1 scripts/build-xcframework.sh          -> app/Frameworks/MmuxCore.xcframework (release, aarch64-apple-darwin)
+                                                    + swift build + swift test: 2 XCTest passed (SmokeTests, FixtureTests)
+What was built: crates/mmux-ffi src/config_watch.rs — $MMUX_CONFIG or <config_dir>/config.toml read at startup,
+  polled every 250 ms (mtime/size, then content compare) → Intent::ConfigLoaded; Effect::ReloadConfig reloads now;
+  model keeps the last good config, diagnostics → error toasts (onToast) + readstate.config_diagnostics;
+  keymap/theme/ctl settings apply live. Fixture mode watches too unless the fixture embeds its own config.
+Test output (cargo test -p mmux-ffi --test config_journal)
+
+--- tests/config_journal.rs
+test journal_torn_last_line_is_discarded ... ok
+test fixture_layout_is_journaled ... ok
+test app_journal_round_trip ... ok
+test config_hot_reload_and_bad_config_keeps_last_good ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s

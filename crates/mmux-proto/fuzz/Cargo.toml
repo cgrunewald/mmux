@@ -1,0 +1,27 @@
+# Standalone cargo-fuzz package; its own [workspace] keeps it out of the
+# root workspace so `cargo build` never touches libfuzzer.
+[package]
+name = "mmux-proto-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bytes = "1"
+tokio-util = { version = "0.7", features = ["codec"] }
+mmux-proto = { path = ".." }
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false

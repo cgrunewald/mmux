@@ -1,0 +1,82 @@
+R8 — mmux host test   run 2026-11-30 8:25 AM MST
+=====================================================================
+Spec: task R8: run prepare/exec/stream for a host with verbose step output; exit codes for CI.
+Code: crates/mmux-cli/src/hosttest.rs
+
+Built
+  [1/5] config (connector + kind + target; -v prints host.* fields) · [2/5] prepare · [3/5] exec probe
+  (uname, mmuxd version, service manager) · [4/5] bootstrap (installs/upgrades per policy;
+  --no-install reports the decision) · [5/5] stream + handshake (welcome, session.list).
+  Each step prints timing; failures print message, exit status, stderr lines and the classify result.
+  Exit codes: 0 ok, 2 config, 3 prepare, 4 exec/probe, 5 bootstrap, 6 stream/handshake.
+
+Commands
+  cargo test -p mmux-core -p mmux-cli          # unit + in-process (fake daemon / pty) tests
+  scripts/e2e-run.sh        # = e2e-up.sh; dist.sh --target aarch64-unknown-linux-musl; cargo test -p mmux-cli --test e2e -- --ignored --test-threads=1
+  (run here with --no-dist after a separate scripts/dist.sh --target aarch64-unknown-linux-musl)
+
+Results
+  test host_test_local_ok_and_failures_exit_codes ... ok
+    local → 0 with all 5 steps + welcome; a command connector whose stream exits 255 "token expired"
+    → 6 with "stderr| brk: token expired" and "classify → Reauth"; a failing before step → 3 with its
+    stderr; an unresolvable implicit ssh host → 4.
+
+e2e
+  test e2e_1_bootstrap_atlas_forge_from_scratch ... --- mmux host test atlas
+  [1/5] config
+        host atlas (configured) → connector ssh (kind ssh), target atlas
+        ok (0 ms) 
+  [2/5] prepare
+        ok (0 ms) (nothing to prepare)
+  [3/5] exec: probe (uname -sm; mmuxd --version)
+        ok (115 ms) Linux aarch64 · mmuxd missing · service manager None
+  [4/5] bootstrap
+        ok (758 ms) installed aarch64-unknown-linux-musl (mmuxd not installed) sha256 366539b6f1271482d0cd8f76136c4a035e469e21dc358bcdf4a4555986c2fd9d
+        hint: no user service manager; the bridge starts mmuxd on demand
+  [5/5] stream + handshake
+        stream: ssh atlas
+        welcome: proto 1 · mmuxd 0.1.0 · linux/aarch64 · host_id 01M8PGYXPJBNWSY4SD855P144E · caps ["resume"]
+        ok (133 ms) 0 session(s)
+  atlas: all checks passed
+         …  Probe host
+        ok  Probe host: Linux aarch64 · mmuxd missing
+           install: mmuxd not installed
+         …  Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB)
+        ok  Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB)
+    note   installed mmuxd 0.1.0 (aarch64-unknown-linux-musl)
+        ok  Service: None
+    note   no user service manager; the bridge starts mmuxd on demand
+  
+  atlas: no sessions
+  
+  --- mmux host test forge
+  [1/5] config
+        host forge (configured) → connector ssh (kind ssh), target forge
+        ok (0 ms) 
+  [2/5] prepare
+        ok (0 ms) (nothing to prepare)
+  [3/5] exec: probe (uname -sm; mmuxd --version)
+        ok (90 ms) Linux aarch64 · mmuxd missing · service manager None
+  [4/5] bootstrap
+        ok (717 ms) installed aarch64-unknown-linux-musl (mmuxd not installed) sha256 366539b6f1271482d0cd8f76136c4a035e469e21dc358bcdf4a4555986c2fd9d
+        hint: no user service manager; the bridge starts mmuxd on demand
+  [5/5] stream + handshake
+        stream: ssh forge
+        welcome: proto 1 · mmuxd 0.1.0 · linux/aarch64 · host_id 01M8PGYZRGKDTAZQ2G4BRY186P · caps ["resume"]
+        ok (119 ms) 0 session(s)
+  forge: all checks passed
+         …  Probe host
+        ok  Probe host: Linux aarch64 · mmuxd missing
+           install: mmuxd not installed
+         …  Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB)
+        ok  Install mmuxd (aarch64-unknown-linux-musl, 5324 KiB)
+    note   installed mmuxd 0.1.0 (aarch64-unknown-linux-musl)
+        ok  Service: None
+    note   no user service manager; the bridge starts mmuxd on demand
+  
+  forge: no sessions
+  
+  ok
+
+REVIEW-1 fixes — run 2026-11-30 9:32 AM MST (unit: cargo test -p mmux-core -p mmux-cli = 73 passed; e2e: scripts/e2e-run.sh = 6/6 passed)
+  - host test uses the checked bootstrap (embedded hash + upgrade); e2e_1 6/6 run green.

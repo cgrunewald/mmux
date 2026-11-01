@@ -1,0 +1,152 @@
+H2 — QUIC transport (quinn + mTLS, pinned certs; connection migration; same protocol)   run 2026-11-30 10:44 AM MST
+==========================================================================================================
+Spec: design.html task H2, §7 Transport/Connectors, §16 Security. Linux musl build, docker harness (atlas + client container).
+
+Built
+  crates/mmux-quic (new; MIT/Apache deps only: quinn 0.11 MIT/Apache, rustls 0.23 Apache/ISC/MIT, rcgen 0.14
+  MIT/Apache, ring 0.17 Apache-2.0 AND ISC, rustls-webpki ISC, sha2 MIT/Apache; no aws-lc/openssl; 62 deps,
+  all checked against deny.toml's allow list via cargo metadata — cargo-deny is not installed on this host)
+    - identity.rs: self-signed ECDSA P-256 identities (`server`/`client`) in ~/.config/mmux/quic (0700, keys
+      0600, atomic writes); Fingerprint = sha256(DER cert), parses sha256:<hex> / hex / AA:BB:.. / pairing
+      blob `mmux-quic:v1:sha256:<hex>`; AuthorizedClients file (authorize/revoke/parse, labels, comments).
+    - verify.rs: rustls verifiers that pin instead of a CA: client pins the server cert fingerprint;
+      server requires a client cert whose fingerprint is in authorized_clients (re-read per handshake →
+      pair/revoke without restart). Handshake signatures are still verified against the pinned cert.
+    - net.rs: TLS 1.3 only, ALPN "mmux/1", no 0-RTT, keepalive 4 s, idle timeout 20 s, exactly one
+      client-opened bidi stream (server allows 1 bidi, 0 uni). QuicStream = that stream as tokio
+      AsyncRead/AsyncWrite (errors carry the close reason, e.g. "certificate"); Listener::bind/accept/
+      handshake; connect() with PinMismatch error; client rebind() for migration.
+  crates/mmuxd
+    - src/quic.rs: bind (identity + ClientAuth::File), accept loop → server::handle_conn (the same code path
+      as unix-socket connections: hello/welcome, sessions, resume_seq, rate limits); peer-uid check replaced
+      by the cert pin; logs "QUIC client migrated (same connection) from=… to=…" on path changes.
+    - `mmuxd serve --quic ADDR` (also $MMUX_QUIC_LISTEN, set by the flag so it survives the H1 re-exec
+      upgrade and reaches the --daemonize child) or daemon.toml `[quic] listen = "0.0.0.0:7787"`, `dir = …`;
+      off by default. Explicit flag that can't bind = exit 1; bad config = logged, QUIC disabled.
+    - `mmuxd quic-pair` prints the pairing blob (stdout) + instructions (stderr); `--client` prints this
+      machine's client fingerprint; `--authorize FP [--label L]`, `--revoke FP`, `--dir D`.
+  crates/mmux-core/src/connector/quic.rs (+ ConnectorConfig::Quic, registry arm, Cargo dep)
+    - [connectors.X] kind="quic", fingerprint (required), addr (default "{target}", port 7787; {target}
+      {name} {user} {host.<key>} expand verbatim), identity (dir). open_stream = mmux_quic::connect;
+      remote()=false (no bootstrap/exec over QUIC; exec returns a clear error).
+    - classify: pin mismatch / refused certificate / ALPN → Fatal (no retry storm), incompatible → Fatal,
+      network/timeouts/drops → Retry → HostConn's existing reconnect + pane.attach{resume_seq}.
+
+Commands
+  cargo test -p mmux-quic
+  cargo test -p mmuxd --lib quic && cargo test -p mmuxd --test quic
+  cargo test -p mmux-core --lib connector::quic       (full: cargo test -p mmux-core = 74 passed)
+  mise exec zig@0.16.0 -- cargo zigbuild --release --target aarch64-unknown-linux-musl -p mmuxd
+  mise exec zig@0.16.0 -- cargo zigbuild --release --target aarch64-unknown-linux-musl -p mmux-quic --example quic_e2e_client
+  crates/mmux-quic/e2e/docker-e2e.sh                  (harness up via scripts/e2e-up.sh)
+
+Unit + in-process results (all on loopback with real quinn endpoints)
+  test net::tests::default_port ... ok
+  test identity::tests::fingerprint_forms ... ok
+  test identity::tests::authorized_clients_file ... ok
+  test identity::tests::load_or_create_is_stable_and_private ... ok
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+  test wrong_alpn_is_rejected ... ok
+  test wrong_server_fingerprint_is_rejected ... ok
+  test client_without_certificate_is_rejected ... ok
+  test unpaired_client_certificate_is_rejected ... ok
+  test connection_migrates_to_a_new_client_socket ... ok
+  test framed_protocol_round_trips_over_one_stream ... ok
+  test pairing_file_is_reread_without_restart ... ok
+  test plaintext_is_rejected ... ok
+  test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+  test quic::tests::listen_forms ... ok
+  test quic::tests::pair_commands ... ok
+  test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.04s
+  test daemon_toml_quic_section ... ok
+  test quic_client_shares_sessions_with_socket_clients ... ok
+  test quic_reconnect_resumes_by_seq ... ok
+  test binary_quic_pair_and_serve_flag ... ok
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 1.49s
+  test connector::quic::tests::classification ... ok
+  test connector::quic::tests::config_and_registry ... ok
+  test connector::quic::tests::unpaired_client_is_fatal_for_host_conn ... ok
+  test connector::quic::tests::open_stream_pins_and_creates_identity ... ok
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.54s
+  test policy::tests::access_table ... ok
+  test policy::tests::pane_permissions_cover_their_methods ... ok
+  test policy::tests::globs ... ok
+  test policy::tests::event_perms ... ok
+  test policy::tests::nvim_events_need_pane_read_and_discard_needs_git_write ... ok
+  test policy::tests::activation ... ok
+  test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+  mmuxd tests/quic.rs (full run, 6 passed):
+  test daemon_toml_quic_section ... ok
+  test unpaired_and_wrong_pin_never_reach_the_protocol ... ok   (unpaired: "…handshake failed: error 49: invalid peer certificate")
+  test quic_client_shares_sessions_with_socket_clients ... ok    (QUIC + unix-socket clients on one pane)
+  test quic_reconnect_resumes_by_seq ... ok                      (Resumed{seq}, only missed bytes replayed)
+  test binary_quic_pair_and_serve_flag ... ok                    (real binary: quic-pair, --authorize, serve --quic)
+  test migration_keeps_the_pane_stream_without_resync ... ok     (3 client socket rebinds mid-stream: 600 lines once, gaps 0, no resync)
+  test result: ok. 6 passed; 0 failed
+  mmux-quic connection_migrates_to_a_new_client_socket: daemon's remote_address follows each hop; same connection.
+  Totals: mmux-quic 12, mmuxd quic 8 (2 lib + 6 integration), mmux-core connector::quic 4, plugin-host policy 6 (1 new).
+
+Docker e2e (crates/mmux-quic/e2e/docker-e2e.sh): mmuxd (linux musl release) on atlas as `dev`, isolated
+HOME/socket under /tmp/mmux-quic-e2e, UDP 47787; client = examples/quic_e2e_client (mmux-core HostConn +
+quic connector) in container mmux-e2e-quicclient on mmux-e2e_public. Everything removed on exit (trap).
+  == setup  (output dir /private/tmp/claude-501/-Users-calvin-projects-multimachinemux/078e77b0-d30a-490f-a325-bf2856686dbf/scratchpad/e2e3)
+    daemon pairing blob: mmux-quic:v1:sha256:d3760e04de4a3dacea61bc3c5d746b5e56e8c07d44e73919eb7ddb5f90b4e32a
+  2026-11-30T18:40:12.225809Z  INFO mmuxd::quic: QUIC listening addr=0.0.0.0:47787 fingerprint=sha256:d3760e04de4a3dacea61bc3c5d746b5e56e8c07d44e73919eb7ddb5f90b4e32a
+    client fingerprint: sha256:7358581a60959c415d9548714b9ff606dece91232d9386d8265c97934901db13
+    client container 172.20.0.5/16 -> atlas 172.20.0.2:47787/udp
+  == sec: authentication
+      CONNECT-FAILED handshake: connection closed: read: io: connection lost: aborted by peer: the cryptographic handshake failed: error 49: invalid peer certificate: ApplicationVerificationFailure
+    PASS  unpaired client cert refused (exit 3, authentication failure)
+    PASS  daemon logged the unpaired fingerprint
+      authorized sha256:7358581a60959c415d9548714b9ff606dece91232d9386d8265c97934901db13
+      CONNECT-FAILED stream: QUIC authentication failed: server certificate fingerprint mismatch: pinned sha256:dfdd1a223214ace37c80b44751decaa7947a75342b2eee2b7a2b52985c4744b0, server presented sha256:d3760e04de4a3dacea61bc3c5d746b5e56e8c07d44e73919eb7ddb5f90b4e32a (re-pair: mmuxd quic-pair on the host)
+    PASS  wrong server fingerprint refused (exit 3, mismatch)
+    PASS  plaintext UDP datagram: no reply
+    PASS  plaintext TCP to the QUIC port: refused
+  == A: client IP change mid-stream (QUIC connection migration)
+    18:40:19 client eth0 172.20.0.5/16 -> 172.20.0.105/16
+      1796064017.054 connected
+      RESULT {"lines":900,"want":900,"exactly_once_in_order":true,"seq_gaps":0,"connects":1,"retries":0,"events":[]}
+    PASS  A: client address changed
+    PASS  A: all lines exactly once, in order
+    PASS  A: one connection, no reconnect, no resync
+    PASS  A: daemon followed the same connection to the new address
+      daemon: 2026-11-30T18:40:19.563320Z  INFO mmuxd::quic: QUIC client migrated (same connection) from=172.20.0.5:43708 to=172.20.0.105:43708
+  == B: 8 s UDP partition (< 20 s idle timeout)
+    18:40:39 UDP 47787 DROP on atlas
+    18:40:47 restored
+      1796064037.506 connected
+      RESULT {"lines":900,"want":900,"exactly_once_in_order":true,"seq_gaps":0,"connects":1,"retries":0,"events":[]}
+    PASS  B: all lines exactly once, in order
+    PASS  B: same connection survived the partition (no reconnect, no resync)
+  == C: 30 s UDP partition (> idle timeout) -> reconnect + resume_seq
+    18:40:59 UDP 47787 DROP on atlas
+    18:41:29 restored
+      1796064056.939 connected
+      1796064083.150 event Reconnecting("drop: read: io: connection lost: timed out")
+      1796064090.379 event Reconnected { resumed: true }
+      RESULT {"lines":2000,"want":2000,"exactly_once_in_order":true,"seq_gaps":0,"connects":2,"retries":0,"events":["Reconnecting(\"drop: read: io: connection lost: timed out\")", "Reconnected { resumed: true }"]}
+    PASS  C: all lines exactly once, in order
+    PASS  C: reconnected and resumed by seq (no Reset)
+  == daemon log (QUIC lines)
+      2026-11-30T18:40:12.683289Z  WARN mmux_quic::verify: QUIC: unpaired client certificate rejected (pair it: mmuxd quic-pair --authorize sha256:7358581a60959c415d9548714b9ff606dece91232d9386d8265c97934901db13) client=sha256:7358581a60959c415d9548714b9ff606dece91232d9386d8265c97934901db13
+      2026-11-30T18:40:12.683353Z  WARN mmuxd::quic: QUIC handshake: the cryptographic handshake failed: error 49: invalid peer certificate: ApplicationVerificationFailure
+      2026-11-30T18:40:12.853774Z  WARN mmuxd::quic: QUIC handshake: aborted by peer: the cryptographic handshake failed: error 49: invalid peer certificate: ApplicationVerificationFailure
+      2026-11-30T18:40:17.053171Z  INFO mmuxd::quic: QUIC client connected peer=sha256:7358581a60959c415d9548714b9ff606dece91232d9386d8265c97934901db13 remote=172.20.0.5:43708
+      2026-11-30T18:40:19.563320Z  INFO mmuxd::quic: QUIC client migrated (same connection) from=172.20.0.5:43708 to=172.20.0.105:43708
+      2026-11-30T18:40:37.506165Z  INFO mmuxd::quic: QUIC client connected peer=sha256:7358581a60959c415d9548714b9ff606dece91232d9386d8265c97934901db13 remote=172.20.0.105:60261
+      2026-11-30T18:40:56.938389Z  INFO mmuxd::quic: QUIC client connected peer=sha256:7358581a60959c415d9548714b9ff606dece91232d9386d8265c97934901db13 remote=172.20.0.105:38522
+      2026-11-30T18:41:30.378346Z  INFO mmuxd::quic: QUIC client connected peer=sha256:7358581a60959c415d9548714b9ff606dece91232d9386d8265c97934901db13 remote=172.20.0.105:56478
+  == 13 passed, 0 failed
+  (A ≈ "netcut by address change": eth0 172.20.0.5 → .105 mid-stream; QUIC migrated, no reconnect.
+   B/C cut UDP 47787 on atlas with iptables DROP — scripts/e2e-netcut.sh only drops tcp/22, so the
+   script applies the same method to the QUIC port and always removes the rules.)
+
+Size: mmuxd aarch64 linux musl dist profile 10.05 MB (was 8.90 MB staged before H2; budget 15 MB).
+
+Deviations
+  - No Tailscale in the harness: the docker bridge network stands in for the tailnet (QUIC/mTLS is
+    independent of the underlay; addr is any reachable host:port, e.g. "{target}.tailnet.ts.net").
+  - Pinned self-signed certs instead of a CA (brief: per-host self-signed + pinning). Pairing is two
+    commands (`mmuxd quic-pair` on the host → client config; `quic-pair --client` here → `--authorize` there).
+  - QUIC connector has no exec/upload/bootstrap (protocol-only stream); install/upgrade stays on ssh.

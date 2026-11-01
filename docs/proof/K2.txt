@@ -1,0 +1,63 @@
+K2 — Default keymap        run 2026-11-30 8:40 AM MST
+=====================================================================
+Crate: crates/mmux-model (pure: no I/O, no async in our code; mmux-core re-exports it).
+Commands
+  cargo test -p mmux-model                       -> 158 passed, 0 failed (11 test binaries)
+  cargo clippy -p mmux-model --all-targets       -> 0 warnings
+Spec: §13 example "defaults mirror your herdr config", K2 row; ~/.config/herdr/config.toml [keys]; ~/.aerospace.toml style
+Code: src/config.rs DEFAULT_CONFIG
+Tests: tests/config.rs::defaults_are_clean, users_real_herdr_config_is_accepted; tests/keymap.rs::herdr_defaults_work,
+       prefix_sequences, modes_resize_repeat_and_exit, nested_mux_all_but_cmd, lookup_and_display_bindings
+
+Defaults
+  prefix ctrl+s (1500 ms timeout, which-key 400 ms); ctrl+alt+h/j/k/l + prefix+h/j/k/l + cmd+alt+h/j/k/l focus;
+  ctrl+alt+1..9 + cmd+1..9 workspaces; ctrl+alt+t / prefix+c / cmd+t new tab; prefix+n next tab; ctrl+alt+p / prefix+p
+  prev tab; ctrl+alt+m / ctrl+alt+, previous/next agent (user's herdr); prefix+\ / prefix+- splits; prefix+z zoom;
+  cmd+k / prefix+space palette; prefix+o picker; prefix+i inspector; prefix+[ ] inspector tabs; prefix+. repeat;
+  prefix+a talk; prefix+r -> mode resize (hjkl/arrows ±2, shift ±10, = balance, esc/enter exit);
+  alt-shift-; -> mode service (esc reload, r flatten, w worktree, z zoom, alt-shift-hjkl join-with);
+  [[keys.when]] nested-mux rule (all-but-cmd), git-panel + inspector:diff hunk keys (s/u/S/o)
+  User's real herdr config parses with 0 errors (herdr-only sections are warnings).
+
+Test output (cargo test -p mmux-model --test <name> -- --test-threads=1)
+
+--- tests/config.rs
+test check_api_resolves_themes ... ok
+test conflicts_show_both_locations ... ok
+test defaults_are_clean ... ok
+test diagnostics_golden ... ok
+test hooks_and_ctl_validation ... ok
+test locations_are_one_based_and_unicode_aware ... ok
+test same_command_twice_is_a_warning ... ok
+test spec_example_config_parses_clean ... ok
+test syntax_error_has_line_and_col ... ok
+test users_real_herdr_config_is_accepted ... ok
+test when_scoped_bindings_dont_conflict_with_plain ... ok
+test workspace_section ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+--- tests/keymap.rs
+test aerospace_chain_and_g_g_sequences ... ok
+test char_layout_matches_by_character ... ok
+test custom_prefix_moves_prefix_bindings ... ok
+test double_prefix_sends_literal ... ok
+test focus_context_bindings ... ok
+test herdr_defaults_work ... ok
+test keys_list_export ... ok
+test lookup_and_display_bindings ... ok
+test mode_fallthrough_and_one_shot ... ok
+test modes_resize_repeat_and_exit ... ok
+test nested_mux_all_but_cmd ... ok
+test nested_mux_rule_can_be_overridden ... ok
+test none_unbinds_and_user_overrides_default ... ok
+test passthrough_lists_for_nvim ... ok
+test prefix_sequences ... ok
+test prefix_timeout_and_which_key ... ok
+test ranges_pass_key_as_argument ... ok
+test repeat_last_command ... ok
+test shell_commands_and_ranges ... ok
+test timeout_zero_waits_forever ... ok
+test unbound_after_prefix_cancels ... ok
+test when_bindings_most_specific_first ... ok
+test when_prefix_binding_does_not_hide_plain_prefix_bindings ... ok
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s

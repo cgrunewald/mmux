@@ -1,0 +1,8 @@
+[Unit]
+Description=mmux e2e: seed ssh keys from /run/mmux-e2e
+Before=ssh.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mmux-seed
+[Install]
+WantedBy=multi-user.target

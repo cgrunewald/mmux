@@ -1,0 +1,88 @@
+@intent {"intent":"connect_cancel"}
+SHOT 01-changes
+{"cmd":"click","args":{"el":"insp.tab:doc"}}
+SLEEP 2
+SHOT 02-page
+{"cmd":"click","args":{"el":"insp.tab:pr"}}
+SLEEP 1
+SHOT 03-pr
+STATE view.inspector.content
+{"cmd":"click","args":{"el":"insp.tab:log"}}
+SLEEP 1
+SHOT 04-log
+STATE view.inspector.content
+{"cmd":"click","args":{"el":"insp.tab:diff"}}
+SLEEP 0.5
+# unified -> split
+{"cmd":"run","args":{"command":"inspector layout split"}}
+SHOT 05-split
+{"cmd":"run","args":{"command":"inspector layout toggle"}}
+SHOT 06-unified-again
+{"cmd":"run","args":{"command":"inspector layout toggle"}}
+SHOT 07-split-again
+{"cmd":"run","args":{"command":"inspector layout unified"}}
+# cursor
+{"cmd":"run","args":{"command":"inspector select next"}}
+{"cmd":"run","args":{"command":"inspector select next"}}
+SHOT 08-cursor
+STATE view.inspector.content.cursor
+{"cmd":"run","args":{"command":"inspector select next"}}
+{"cmd":"run","args":{"command":"inspector select next"}}
+{"cmd":"run","args":{"command":"inspector select next"}}
+{"cmd":"run","args":{"command":"inspector select next"}}
+{"cmd":"run","args":{"command":"inspector select next"}}
+STATE view.inspector.content.cursor
+{"cmd":"run","args":{"command":"inspector select prev"}}
+STATE view.inspector.content.cursor
+TREE
+# stage first hunk via button click
+{"cmd":"hover","args":{"el":"insp.diff.hunk:444a5e71eb7005f0"}}
+SHOT 09-hover-hunk
+{"cmd":"click","args":{"el":"insp.diff.stage:444a5e71eb7005f0"}}
+SLEEP 0.5
+SHOT 10-staged-hunk
+STATE view.inspector.content
+TREE
+{"cmd":"click","args":{"el":"insp.diff.stage_all"}}
+SLEEP 0.5
+SHOT 11-stage-all
+STATE view.inspector.content
+{"cmd":"click","args":{"el":"insp.diff.unstage_all"}}
+SLEEP 0.5
+SHOT 12-unstage-all
+STATE view.inspector.content.summary
+# discard
+{"cmd":"run","args":{"command":"inspector select hunk:f966b7eec3c4899e"}}
+{"cmd":"run","args":{"command":"git discard hunk"}}
+SLEEP 0.5
+SHOT 13-discard
+STATE view.inspector.content.summary
+# focus inspector + keys s/u/o
+{"cmd":"click","args":{"el":"insp.content"}}
+STATE focus
+{"cmd":"keys","args":{"keys":"s"}}
+SHOT 14-key-s
+{"cmd":"keys","args":{"keys":"u"}}
+SHOT 15-key-u
+# hunk click -> nvim open (r3: list live hunk ids first)
+{"cmd":"find","args":{"query":"role:hunk"}}
+STATE focus
+{"cmd":"click","args":{"el":"insp.diff.hunk:0f21e90c123e6b43"}}
+SLEEP 1
+SHOT 16-hunk-click
+STATE focused_pane
+STATE view.toasts
+{"cmd":"click","args":{"el":"insp.diff.file:crates/mmuxd/src/pty/fanout.rs","double":true}}
+SLEEP 1
+SHOT 17-file-dblclick
+STATE view.toasts
+# close tab x, pin
+{"cmd":"run","args":{"command":"inspector close"}}
+SHOT 18-closed-tab
+STATE workspaces.1.inspector
+{"cmd":"run","args":{"command":"inspector close"}}
+{"cmd":"run","args":{"command":"inspector close"}}
+{"cmd":"run","args":{"command":"inspector close"}}
+{"cmd":"run","args":{"command":"inspector close"}}
+SHOT 19-all-closed
+{"cmd":"run","args":{"command":"inspector close"}}

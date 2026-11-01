@@ -1,0 +1,7 @@
+SHOT 00-start
+STATE
+TREE
+@intent {"intent":"connect_cancel"}
+SHOT 01-after-cancel
+STATE
+{"cmd":"help","args":{}}

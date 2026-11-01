@@ -1,0 +1,33 @@
+mmux: ctl /var/folders/d2/cndgr02j083cw6875vd85pc80000gn/T/tmp.u3NyzSlpdn/data/ctl.sock
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/01-sheet.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"sheet.connect.otp","state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QECCRF8GJV3BMFXW6GFD7M","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/02-three-digits.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"text_field","state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QECCRF8GJV3BMFXW6GFD7M","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/03-backspace.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"sheet.connect.otp","state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QECCRF8GJV3BMFXW6GFD7M","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/04-letters.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"sheet.connect.otp","state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QECCRF8GJV3BMFXW6GFD7M","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/05-overflow.png","w":1480}}
+{"id":null,"ok":true,"result":{"digits":6,"error":null,"host_id":"06DGWPVM35KEM2AK600S25ZAQM","prompt":"Okta verification code","secret":false,"steps":[{"detail":"corp-vpn","name":"VPN connected","state":"done"},{"detail":"valid 10h","name":"Kerberos ticket","state":"done"},{"detail":"corp-ssh","name":"Okta verification code","state":"active"},{"name":"Check mmuxd on prod-box","state":"pending"},{"name":"Restore sessions","state":"pending"}]}}
+{"id":null,"ok":true,"result":{"hit":"text_field","state_after":{"driving":false,"focus":"pane","inspector_tab":"Changes","mode":"main","palette_open":false,"pane":"atlas/01M8QECCRF8GJV3BMFXW6GFD7M","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/06-after-enter.png","w":1480}}
+{"id":null,"ok":true,"result":null}
+{"id":null,"ok":true,"result":{"atlas":{"id":"1JR1ZP20C3V57Q10A4KV48KB8C","latency_ms":18,"local":false,"state":"connected"},"forge":{"id":"1AJHH7T043V57Q10A2SYYJBG9R","latency_ms":41,"local":false,"state":"connected"},"mbp":{"id":"56HMPEDPCBB0H86VDWF5H1DDX2","latency_ms":null,"local":true,"state":"connected"},"prod-box":{"id":"06DGWPVM35KEM2AK600S25ZAQM","latency_ms":null,"local":false,"state":"connected"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/07-later.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"keys","results":[{"key":"cmd+k","result":"consumed"}],"state_after":{"driving":false,"focus":"palette","inspector_tab":"Changes","mode":"main","palette_open":true,"pane":"atlas/01M8QECCRF8GJV3BMFXW6GFD7M","pending_prefix":null,"tab":"1","workspace":"1"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/08-cmdk-under-sheet.png","w":1480}}
+{"id":null,"ok":true,"result":{"hit":"keys","results":[{"key":"ctrl+alt+2","result":"consumed"}],"state_after":{"driving":false,"focus":"pane","inspector_tab":"todo","mode":"main","palette_open":false,"pane":null,"pending_prefix":null,"tab":null,"workspace":"2"}}}
+{"id":null,"ok":true,"result":"2"}
+{"id":null,"ok":true,"result":{"hit":"keys","results":[{"key":"esc","result":"ignored"}],"state_after":{"driving":false,"focus":"pane","inspector_tab":"todo","mode":"main","palette_open":false,"pane":null,"pending_prefix":null,"tab":null,"workspace":"2"}}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/09-esc.png","w":1480}}
+{"id":null,"ok":true,"result":null}
+{"id":null,"ok":true,"result":{"hit":"sidebar.host:prod-box","label":"prod-box connected","point":[116.0,840.25],"rect":{"h":23.5,"w":216.0,"x":8.0,"y":828.5},"role":"host","state_after":{"driving":true,"focus":"pane","inspector_tab":"todo","mode":"main","palette_open":false,"pane":null,"pending_prefix":null,"tab":null,"workspace":"2"},"target":"sidebar.host:prod-box"}}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/10-click-prodbox.png","w":1480}}
+{"id":null,"ok":true,"result":null}
+{"id":null,"ok":true,"result":[]}
+{"error":"no element `sheet.connect.cancel`","id":null,"ok":false}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/11-cancel-btn.png","w":1480}}
+{"id":null,"ok":true,"result":null}
+{"error":"connect prod-box: unknown command `connect` (see `mmux keys --list`)","id":null,"ok":false}
+{"id":null,"ok":true,"result":{"h":860,"marks":{},"path":"/Users/lume/mmux/docs/img/qa/j-connect/12-run-connect.png","w":1480}}
+{"id":null,"ok":true,"result":null}

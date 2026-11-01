@@ -1,0 +1,12 @@
+{"agent":"claude","args":{"el":"insp.tab:doc"},"cmd":"move","pid":27534,"ts_ms":1796083147577}
+{"agent":"claude","args":{"el":"insp.tab:doc"},"cmd":"click","pid":27534,"ts_ms":1796083148904}
+{"agent":"claude","args":{"el":"insp.tab:diff"},"cmd":"click","pid":27534,"ts_ms":1796083152888}
+{"agent":"claude","args":{"keys":"<Esc>"},"cmd":"keys","pid":27534,"ts_ms":1796083153613}
+{"agent":"claude","args":{"command":"bogus-command --x"},"cmd":"run","pid":27534,"ts_ms":1796083157692}
+{"agent":"claude","args":{"command":"split right --host nosuchhost"},"cmd":"run","pid":27534,"ts_ms":1796083158840}
+{"agent":"claude","args":{"command":"workspace 2; workspace 1"},"cmd":"run","pid":27534,"ts_ms":1796083160173}
+{"agent":"claude","args":{"keys":"<C-q-z>"},"cmd":"keys","pid":27534,"ts_ms":1796083160899}
+{"agent":"claude","args":{"keys":"<Foo>"},"cmd":"keys","pid":27534,"ts_ms":1796083161312}
+{"agent":"claude","args":{"keys":""},"cmd":"keys","pid":27534,"ts_ms":1796083161719}
+{"agent":"claude","args":{"text":""},"cmd":"type","pid":27534,"ts_ms":1796083162132}
+{"agent":"claude","args":{"keys":"echo hi<CR>","pane":"atlas"},"cmd":"send-keys","pid":27534,"ts_ms":1796083164595}
