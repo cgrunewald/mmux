@@ -26,8 +26,8 @@ public enum Snapshot {
         view.cacheDisplay(in: full, to: rep)
         if !marks.isEmpty, let ctx = NSGraphicsContext(bitmapImageRep: rep) {
             NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = ctx
-            // flip to top-left coordinates
+            // flip to top-left coordinates; a flipped context so text isn't drawn upside down
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx.cgContext, flipped: true)
             let xf = NSAffineTransform()
             xf.translateX(by: 0, yBy: size.height)
             xf.scaleX(by: 1, yBy: -1)

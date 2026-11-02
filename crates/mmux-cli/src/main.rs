@@ -102,6 +102,12 @@ enum Cmd {
         #[arg(long)]
         text: bool,
     },
+    /// Every command and herdr action name with its key bindings (defaults + your config).
+    Keys {
+        /// List them (the only mode; kept for `mmux keys --list` in error messages).
+        #[arg(long)]
+        list: bool,
+    },
     /// Agent skill (Z8).
     Skill {
         #[command(subcommand)]
@@ -203,9 +209,29 @@ fn main() {
     std::process::exit(code);
 }
 
+/// `mmux keys --list`: one line per command — usage, bindings, herdr action names.
+fn keys_list() -> Result<i32> {
+    use mmux_model::config::{default_config, parse_config};
+    let path = mmux_core::connector::config::default_path();
+    let user = std::fs::read_to_string(&path).ok().and_then(|t| parse_config(&path.display().to_string(), &t).0);
+    let (km, _) = mmux_model::keymap::compile(&default_config(), user.as_ref());
+    for e in km.list() {
+        let usage = if e.args.is_empty() { e.name.clone() } else if e.args.starts_with(&e.name) { e.args.clone() } else { format!("{} {}", e.name, e.args) };
+        println!("{usage}\n    {}", e.description);
+        for b in &e.default_bindings {
+            println!("    {b}");
+        }
+        if !e.herdr_aliases.is_empty() {
+            println!("    actions: {}", e.herdr_aliases.join(", "));
+        }
+    }
+    Ok(0)
+}
+
 async fn run(cli: Cli) -> Result<i32> {
     let cmd = match cli.cmd {
         Cmd::Skill { cmd: SkillCmd::Install { dir, print } } => return app::skill_install(dir, print),
+        Cmd::Keys { .. } => return keys_list(),
         Cmd::App { socket, words } => return app::run_app_command(&words, socket.as_deref()),
         Cmd::External(words) => return app::run_app_command(&words, None),
         c => c,
@@ -335,7 +361,7 @@ async fn run(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Skill { .. } | Cmd::App { .. } | Cmd::External(_) => unreachable!("handled before config load"),
+        Cmd::Skill { .. } | Cmd::App { .. } | Cmd::External(_) | Cmd::Keys { .. } => unreachable!("handled before config load"),
     }
 }
 

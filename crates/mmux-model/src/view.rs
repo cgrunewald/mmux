@@ -283,6 +283,10 @@ pub struct SidebarView {
 pub struct KeyHint {
     pub key: String,
     pub title: String,
+    /// What clicking the hint runs (status bar): a command, or `@prefix` to press the prefix key.
+    /// None for hints that stand for several keys (`h j k l focus`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

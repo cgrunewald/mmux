@@ -1255,7 +1255,7 @@ impl AppState {
         let mut hints = vec![];
         for (c, t) in [(Command::Split { dir: SplitDir::Right, host: None, cmd: None }, "split"), (Command::Session(SessionCmd::New { name: None, host: None }), "new session"), (Command::Palette, "commands")] {
             if let Some(k) = km.display_binding(&c) {
-                hints.push(KeyHint { key: k, title: t.into() });
+                hints.push(KeyHint { key: k, title: t.into(), command: Some(c.to_string()) });
             }
         }
         EmptyView { title: format!("No panes in {name}"), detail, hints }
@@ -2372,6 +2372,9 @@ impl AppState {
                 }
                 Err(e) => self.toast(e, "error"),
             },
+            // Workspace › Session › Pane: next/prev step through the sidebar's session rows
+            // (opening a session that has no view yet); one row or none: cycle views as before
+            TabCmd::Next | TabCmd::Prev if self.session_step(if matches!(t, TabCmd::Next) { 1 } else { -1 }, fx) => {}
             TabCmd::Next | TabCmd::Prev | TabCmd::Select(_) => {
                 if let Some(ws) = self.workspace_mut() {
                     let n = ws.tabs.len();
@@ -2854,6 +2857,34 @@ impl AppState {
 
     /// M10: ask for text in the palette (Rename tab, worktree branch); ⏎ runs
     /// `<command> <text>`, esc cancels.
+    /// Step `delta` rows through the current workspace's sessions in the sidebar: focus the
+    /// session's pane if it has a view, else attach it. False when there is nothing to step to.
+    fn session_step(&mut self, delta: i32, fx: &mut Vec<Effect>) -> bool {
+        let ws = self.ws_index();
+        let rows: Vec<(String, bool)> = self
+            .view()
+            .sidebar
+            .groups
+            .into_iter()
+            .find(|g| g.index == ws)
+            .map(|g| g.sessions.into_iter().map(|r| (r.name, r.active)).collect())
+            .unwrap_or_default();
+        if rows.len() < 2 {
+            return false;
+        }
+        let n = rows.len() as i32;
+        let cur = rows.iter().position(|r| r.1).map(|i| i as i32).unwrap_or(if delta > 0 { -1 } else { 0 });
+        let name = rows[(cur + delta).rem_euclid(n) as usize].0.clone();
+        let pane = self.all_panes().into_iter().find(|p| self.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name.as_str()));
+        if let Some(p) = pane {
+            self.set_focus_pane(p, fx);
+            self.inspector_follow(fx);
+        } else if let Some(s) = self.sessions.iter().find(|s| s.name == name) {
+            fx.push(Effect::SessionAttach { host_id: s.host_id, name: s.id.to_string() });
+        }
+        true
+    }
+
     /// `session new`: a session on `host` (else the focused pane's machine), named `name`
     /// or the first free `shell`, `shell 2`, … (sidebar rows go by name).
     fn new_session(&mut self, name: Option<String>, host: Option<String>, fx: &mut Vec<Effect>) {
@@ -3328,7 +3359,7 @@ impl AppState {
             let short = if seq.len() == 1 && seq[0] == km.prefix { status_prefix_hints(km) } else { vec![] };
             if short.is_empty() {
                 for e in self.engine.which_key(km).into_iter().take(10) {
-                    hints.push(KeyHint { key: e.key, title: e.title });
+                    hints.push(KeyHint { key: e.key, title: e.title, command: None });
                 }
             } else {
                 hints = short;
@@ -3340,7 +3371,7 @@ impl AppState {
             for b in km.bindings.iter().filter(|b| b.mode == self.engine.mode && b.when.is_none()) {
                 let k = keys::seq_glyph(&b.seq);
                 if seen.insert(k.clone()) {
-                    hints.push(KeyHint { key: k, title: b.title() });
+                    hints.push(KeyHint { key: k, title: b.title(), command: None });
                 }
             }
         }
@@ -3356,14 +3387,14 @@ impl AppState {
         let zoomed = self.tab().is_some_and(|t| t.zoomed.is_some());
         if zoomed && hints.is_empty() && self.engine.mode == "main" {
             let key = km.display_binding(&Command::Zoom).unwrap_or_else(|| "zoom".into());
-            hints.push(KeyHint { key, title: "unzoom".into() });
+            hints.push(KeyHint { key, title: "unzoom".into(), command: Some(Command::Zoom.to_string()) });
         }
         // m14: idle main mode still says how to get going (after a prefix timeout too)
         if hints.is_empty() && self.engine.mode == "main" && self.engine.pending_seq().is_none() {
             if let Some(k) = km.display_binding(&Command::Palette) {
-                hints.push(KeyHint { key: k, title: "commands".into() });
+                hints.push(KeyHint { key: k, title: "commands".into(), command: Some(Command::Palette.to_string()) });
             }
-            hints.push(KeyHint { key: km.prefix.glyph(), title: "keys".into() });
+            hints.push(KeyHint { key: km.prefix.glyph(), title: "keys".into(), command: Some("@prefix".into()) });
         }
         let status = StatusView {
             zoomed,
@@ -3408,7 +3439,7 @@ impl AppState {
             let mut groups: Vec<WhichKeyGroup> = Vec::new();
             for e in entries {
                 let t = e.group.title().to_string();
-                let hint = KeyHint { key: e.key, title: e.title };
+                let hint = KeyHint { key: e.key, title: e.title, command: None };
                 match groups.iter_mut().find(|g| g.title == t) {
                     Some(g) => g.entries.push(hint),
                     None => groups.push(WhichKeyGroup { title: t, entries: vec![hint] }),
@@ -3481,7 +3512,7 @@ impl AppState {
                     EmptyView {
                         title: "Nothing open".into(),
                         detail: "Diffs, files, pages and logs from any machine open here.".into(),
-                        hints: vec![KeyHint { key: open, title: "open".into() }],
+                        hints: vec![KeyHint { key: open, title: "open".into(), command: None }],
                     }
                 }),
             }
@@ -3560,7 +3591,7 @@ fn short_hints(km: &Keymap, mode: &str, prefix: Option<keys::Chord>, want: &[(&[
     for (cmds, title) in want.iter().copied() {
         let keys: Vec<String> = cmds.iter().filter_map(|c| key_for(c)).collect();
         if keys.len() == cmds.len() {
-            out.push(KeyHint { key: keys.join(" "), title: title.to_string() });
+            out.push(KeyHint { key: keys.join(" "), title: title.to_string(), command: (cmds.len() == 1).then(|| cmds[0].to_string()) });
         }
     }
     out

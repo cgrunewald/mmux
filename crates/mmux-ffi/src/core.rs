@@ -2043,6 +2043,26 @@ impl Inner {
             self.apply(Intent::Command {
                 text: format!("tab {n}"),
             });
+        } else if let Some(n) = id.strip_prefix("status.hint:") {
+            // a status-bar hint does what its key does (`⌘K commands` → palette, `⌃S keys` → the prefix)
+            let cmd = {
+                let s = self.st.lock().unwrap();
+                n.parse::<usize>().ok().and_then(|i| s.app.view().status.hints.get(i).and_then(|h| h.command.clone()))
+            };
+            match cmd.as_deref() {
+                Some("@prefix") => {
+                    let prefix = self.st.lock().unwrap().app.active.keymap.prefix;
+                    let k = crate::types::KeyInput::from_model(&mmux_model::keys::KeyEvent::from_chord(prefix), true);
+                    self.key_event(&k);
+                }
+                Some(c) => {
+                    self.apply(Intent::Command { text: c.to_string() });
+                }
+                None => {}
+            }
+        } else if id == "insp.close" {
+            // the active inspector tab's ×
+            self.apply(Intent::Command { text: "inspector close".into() });
         } else if id == "insp.add" {
             // "+": the resource picker (same as ⌃S o)
             self.apply(Intent::Command { text: "inspector picker".into() });
