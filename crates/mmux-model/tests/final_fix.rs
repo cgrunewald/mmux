@@ -690,3 +690,21 @@ fn picker_offers_closed_tabs_back() {
     h.run(Intent::PickerAccept);
     assert_eq!(h.s.workspace().unwrap().inspector.tabs.len(), 1, "accepting reopens it");
 }
+
+/// A machine's connect sheet closes when the machine comes up, even on the reconnect path
+/// (no ConnectDone), instead of sitting there with a failed step and a Verify button.
+#[test]
+fn connect_sheet_closes_when_its_machine_connects() {
+    let mut h = H::new();
+    h.run(Intent::HostUpdate { host_id: ATLAS, name: "atlas".into(), state: ConnState::Reconnecting, latency_ms: None, local: false });
+    let step = |name: &str, state: &str| ConnectStep { name: name.into(), state: state.into(), detail: None };
+    h.run(Intent::ConnectProgress { host_id: ATLAS, steps: vec![step("Sign in (ssh)", "failed")], prompt: None, secret: false, digits: None });
+    assert!(h.s.connect.is_some(), "a step opens the sheet");
+    h.run(Intent::HostUpdate { host_id: FORGE, name: "forge".into(), state: ConnState::Connected, latency_ms: None, local: false });
+    assert!(h.s.connect.is_some(), "another machine connecting leaves it");
+    h.run(Intent::HostUpdate { host_id: ATLAS, name: "atlas".into(), state: ConnState::Connected, latency_ms: None, local: false });
+    assert!(h.s.connect.is_none());
+    // a late step for the connected machine doesn't bring it back
+    h.run(Intent::ConnectProgress { host_id: ATLAS, steps: vec![step("atlas: reconnected", "done")], prompt: None, secret: false, digits: None });
+    assert!(h.s.connect.is_none());
+}

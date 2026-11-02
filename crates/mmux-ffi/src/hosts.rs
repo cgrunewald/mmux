@@ -80,8 +80,18 @@ impl PromptUi for AppUi {
         };
         {
             let mut s = self.steps.lock().unwrap();
-            match s.iter_mut().find(|x| x.name == step) {
-                Some(x) => x.state = st.into(),
+            // "Probe host: Linux x86_64 · mmuxd 0.1.0" is how "Probe host" finishes: one row
+            let base = |n: &str| n.split(':').next().unwrap_or(n).trim().to_string();
+            match s.iter().position(|x| base(&x.name) == base(step)) {
+                Some(k) => {
+                    // a step starting again is a new attempt: what came after it is stale
+                    // (the old "✕ Sign in" under a fresh probe)
+                    if st == "active" && s[k].state != "active" {
+                        s.truncate(k + 1);
+                    }
+                    s[k].name = step.into();
+                    s[k].state = st.into();
+                }
                 None => s.push(ConnectStep {
                     name: step.into(),
                     state: st.into(),
