@@ -3855,6 +3855,14 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
         Intent::HostUpdate { host_id, name, state, latency_ms, local } => {
             if state == ConnState::Connected {
                 s.host_retry.remove(&host_id);
+                // connected is the end of that machine's sheet, whichever path got there (a
+                // reconnect never sends ConnectDone and left a stale ✗ Sign in + Verify up)
+                if s.connect.as_ref().is_some_and(|c| c.host_id == host_id) {
+                    s.connect = None;
+                    if s.focus == FocusArea::Sheet {
+                        s.focus = FocusArea::Pane;
+                    }
+                }
             }
             let (connector, order) = s.host_meta.get(&host_id).cloned().unwrap_or_default();
             s.hosts.insert(host_id, HostState { id: host_id, name, state, latency_ms, local, connector, order });
@@ -4025,6 +4033,18 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             }
         }
         Intent::InspectorClose { index } => s.inspector_close(index, &mut fx),
+        // a step that lands after its machine is already up ("omarchy: reconnected") doesn't
+        // reopen the sheet: connected is its end
+        Intent::ConnectProgress { host_id, prompt: None, .. }
+            if s.hosts.get(&host_id).is_some_and(|h| h.state == ConnState::Connected) =>
+        {
+            if s.connect.as_ref().is_some_and(|c| c.host_id == host_id) {
+                s.connect = None;
+                if s.focus == FocusArea::Sheet {
+                    s.focus = FocusArea::Pane;
+                }
+            }
+        }
         Intent::ConnectProgress { host_id, steps, prompt, secret, digits } => {
             if prompt.is_some() {
                 s.focus = FocusArea::Sheet;
@@ -4034,7 +4054,8 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             s.connect = Some(ConnectSheet { host_id, steps, prompt, secret, digits, error: None, remember });
         }
         Intent::ConnectSubmit { text } => {
-            if let Some(c) = &mut s.connect {
+            // nothing asked: nothing to answer (Enter on a sheet that only shows steps)
+            if let Some(c) = s.connect.as_mut().filter(|c| c.prompt.is_some()) {
                 // R-SSHPASS: a password is sent exactly as typed (spaces are part of it)
                 let t = if c.secret && c.digits.is_none() { text.as_str() } else { text.trim() };
                 match c.digits {

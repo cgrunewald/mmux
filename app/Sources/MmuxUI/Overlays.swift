@@ -404,18 +404,27 @@ public final class ConnectOverlay: ChromeView {
         y += 14 - 14 + 0
         // buttons
         let bf = UITheme.sans(12.5, .medium)
-        let primary = m.error != nil ? "Retry" : "Verify"
-        let pw = Draw.width(primary, bf) + 28
+        // the primary button names what it does: try again after a failure, send the code or
+        // password the prompt asks for; while steps just run there is nothing to press but Cancel
+        // (with no prompt there is nothing to send: a dropped machine reconnects from its sidebar row)
+        let primary: String? = !hasPrompt ? nil
+            : m.error != nil ? "Retry"
+            : m.secret && m.digits == nil && m.code_len == nil ? "Sign in" : "Verify"
+        let running = m.steps.contains { $0.state == "active" }
+        let cancel = hasPrompt || running ? "Cancel" : "Close"
+        let pw = primary.map { Draw.width($0, bf) + 28 } ?? 0
         let pr = CGRect(x: r.maxX - 20 - pw, y: r.maxY - 16 - 28, width: pw, height: 28)
-        Draw.fill(pr, host, radius: 7)
-        // V-r2 N2: the label takes whichever of dark ink / white reads best on the host colour (≥ 4.5:1 when possible)
-        Draw.text(primary, x: pr.minX + 14, midY: pr.midY, font: bf, color: m.on_color.map(CSSColor.parse) ?? CSSColor.bestInk(on: host))
-        let cw = Draw.width("Cancel", bf) + 28
-        let cr = CGRect(x: pr.minX - 8 - cw, y: pr.minY, width: cw, height: 28)
+        if let primary {
+            Draw.fill(pr, host, radius: 7)
+            // V-r2 N2: the label takes whichever of dark ink / white reads best on the host colour (≥ 4.5:1 when possible)
+            Draw.text(primary, x: pr.minX + 14, midY: pr.midY, font: bf, color: m.on_color.map(CSSColor.parse) ?? CSSColor.bestInk(on: host))
+        }
+        let cw = Draw.width(cancel, bf) + 28
+        let cr = CGRect(x: primary == nil ? r.maxX - 20 - cw : pr.minX - 8 - cw, y: pr.minY, width: cw, height: 28)
         Draw.stroke(cr, t["line2"], radius: 7)
-        Draw.text("Cancel", x: cr.minX + 14, midY: cr.midY, font: bf, color: t["muted"])
+        Draw.text(cancel, x: cr.minX + 14, midY: cr.midY, font: bf, color: t["muted"])
         els.append(("sheet.connect.cancel", cr))
-        els.append(("sheet.connect.submit", pr))
+        if primary != nil { els.append(("sheet.connect.submit", pr)) }
         elements = els
     }
 }
