@@ -249,7 +249,7 @@ ol.dense ol, ol.dense ul, ul.dense ul { margin: 2px 0; }
   <li><b>Mental model: Workspace › Session › Pane.</b>
     <ul>
       <li><b>Workspace</b>: a desk (<code>⌃⌥1..9</code>), a heading in the sidebar. Named by its number until renamed (double-click the heading, or <code>workspace rename</code>).</li>
-      <li><b>Session</b>: one task, a shell or a git worktree on one machine. A sidebar row under its workspace; selecting it shows its panes in the centre. It lives on that machine's daemon and survives restarts. Rename by double-clicking the row (<code>session rename</code>).</li>
+      <li><b>Session</b>: one task, a shell or a git worktree on one machine. A sidebar row under its workspace; selecting it shows its panes in the centre; clicking the selected row again steps to the session's next view, if it has more than one. It lives on that machine's daemon and survives restarts. Rename by double-clicking the row (<code>session rename</code>).</li>
       <li><b>Pane</b>: one terminal. A session's splits can pull in panes from other machines.</li>
       <li>There is <b>no tab bar</b>: a tab is just the layout a session is shown with, so the sidebar is the one place to switch. <code>⌃S c</code>, <code>⌘T</code> and the palette's <i>New session</i> all run <code>session new</code>; <code>tab next/prev/close/rename</code> act on the session being shown.</li>
     </ul></li>
@@ -702,7 +702,8 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
       <li><b>Live reload.</b> An open page watches its file. A write or rename emits <code>resource.changed</code> with no content. The app bumps the tab's <code>rev</code>, and WKWebView calls <code>reloadFromOrigin()</code>.</li>
     </ol></li>
   <li><b>Following:</b> the Changes tab follows the focused pane's worktree by default. Pinning a tab stops that. Opened tabs are saved with each workspace.</li>
-  <li>Keys: <code>⌃S o</code> opens the picker, <code>+</code> in the tab strip opens the picker too (element <code>insp.add</code>), <code>⌃S i</code> or <code>›</code> (<code>insp.collapse</code>) collapses the inspector to a rail and <code>‹</code> (<code>insp.expand</code>) brings it back, <code>⌃S [ / ]</code> switches tabs. In the inspector, <code>when focus == 'inspector:diff'</code> bindings apply.</li>
+  <li>Picker rows come from each connected machine's daemon (<code>resource.list</code> for the typed text: worktree diffs as <i>Changes · branch</i>, files, pages, logs, listening ports), plus inspector tabs closed this run. With no text: the focused pane's Changes first, then tabs you closed, then that machine's pages and files; ports last.</li>
+  <li>Keys: <code>⌃S o</code> opens the picker, <code>+</code> in the tab strip opens the picker too (element <code>insp.add</code>), <code>⌃S i</code> (with no tabs open: the picker) or <code>›</code> (<code>insp.collapse</code>) collapses the inspector to a rail and <code>‹</code> (<code>insp.expand</code>) brings it back, <code>⌃S [ / ]</code> switches tabs. In the inspector, <code>when focus == 'inspector:diff'</code> bindings apply.</li>
 </ol>
 
 <h3>Color &amp; themes</h3>

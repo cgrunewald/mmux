@@ -641,3 +641,52 @@ fn close_x_and_status_hints_are_elements() {
     let k = hints.iter().position(|k| k.title == "keys").unwrap();
     assert_eq!(hints[k].command.as_deref(), Some("@prefix"));
 }
+
+#[test]
+fn inspector_toggle_with_nothing_open_offers_the_picker_and_typing_searches_the_machines() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    assert!(h.s.workspace().unwrap().inspector.tabs.is_empty());
+    let fx = h.cmd("inspector toggle");
+    assert!(h.s.picker.is_some(), "with no tabs, show-inspector opens the picker");
+    assert!(fx.iter().any(|e| matches!(e, Effect::ResourcePicker)));
+    let fx = h.run(Intent::PickerQuery { query: "report".into() });
+    assert!(fx.iter().any(|e| matches!(e, Effect::ResourcePicker)), "a new query asks the machines again");
+    // with the picker closed, the status bar offers the way back (no "+" without a tab strip)
+    h.run(Intent::PickerClose);
+    let hints = h.s.view().status.hints;
+    let i = hints.iter().find(|k| k.title == "inspector").expect("an inspector hint");
+    assert_eq!(i.command.as_deref(), Some("inspector picker"));
+}
+
+/// With no query the picker leads with the focused machine's Changes and pages; ports go last.
+#[test]
+fn picker_ranks_this_machines_changes_before_ports() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    let here = h.s.focused_pane().unwrap().host_id;
+    let other = if here == ATLAS { FORGE } else { ATLAS };
+    let e = |host_id, kind: &str, title: &str| PickerEntry { host_id, kind: kind.into(), uri: title.into(), title: title.into(), path: String::new() };
+    let entries = vec![e(other, "url", ":1234"), e(here, "url", ":3000"), e(other, "diff", "main"), e(here, "diff", "main"), e(here, "page", "report.html"), e(here, "diff", "title-fix")];
+    h.run(Intent::PickerCatalog { entries });
+    let p = h.s.focused_pane().unwrap();
+    h.run(Intent::PaneUpdate { pane: p, info: PaneInfo { pane: Some(p), worktree: Some("title-fix".into()), ..Default::default() } });
+    h.cmd("inspector picker");
+    let got: Vec<String> = h.s.picker_items().iter().map(|e| e.title.clone()).collect();
+    assert_eq!(got, ["title-fix", "main", "report.html", ":3000", "main", ":1234"], "the focused pane's worktree leads");
+}
+
+/// A closed inspector tab is offered back by the picker (gitignored build output like
+/// `out/report.html` is never in a machine's file list).
+#[test]
+fn picker_offers_closed_tabs_back() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    h.cmd("inspector open page forge:~/src/demo/out/report.html");
+    h.cmd("inspector close");
+    h.cmd("inspector picker");
+    let items = h.s.picker_items();
+    assert_eq!(items.first().map(|e| e.uri.as_str()), Some("~/src/demo/out/report.html"));
+    h.run(Intent::PickerAccept);
+    assert_eq!(h.s.workspace().unwrap().inspector.tabs.len(), 1, "accepting reopens it");
+}

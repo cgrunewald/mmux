@@ -680,6 +680,9 @@ pub struct AppState {
     pub picker: Option<PickerState>,
     /// Resources the picker offers (`Intent::PickerCatalog`).
     pub picker_catalog: Vec<PickerEntry>,
+    /// Inspector tabs closed this run, newest first: the picker offers them back.
+    #[serde(default)]
+    pub picker_recent: Vec<PickerEntry>,
     pub panes: BTreeMap<PaneRef, PaneInfo>,
     pub sessions: Vec<SessionInfo>,
     pub focus: FocusArea,
@@ -770,6 +773,7 @@ impl AppState {
             text_field: None,
             picker: None,
             picker_catalog: Vec::new(),
+            picker_recent: Vec::new(),
             panes: BTreeMap::new(),
             sessions: vec![],
             focus: FocusArea::Pane,
@@ -884,10 +888,14 @@ impl AppState {
     /// Picker rows for the current query / host chip, best first (max 8).
     pub fn picker_items(&self) -> Vec<&PickerEntry> {
         let Some(p) = &self.picker else { return vec![] };
+        let n_catalog = self.picker_catalog.len();
+        let mut seen = std::collections::BTreeSet::new();
         let mut v: Vec<(i64, usize, &PickerEntry)> = self
             .picker_catalog
             .iter()
+            .chain(self.picker_recent.iter())
             .enumerate()
+            .filter(|(_, e)| seen.insert((e.host_id, e.kind.clone(), e.uri.clone())))
             .filter(|(_, e)| p.host.is_none_or(|h| h == e.host_id))
             .filter(|(_, e)| self.hosts.get(&e.host_id).is_some_and(|h| h.state == ConnState::Connected))
             .filter_map(|(i, e)| {
@@ -907,7 +915,25 @@ impl AppState {
                     .map(|s| (s, i, e))
             })
             .collect();
-        v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        // ties (every row, with no query): the focused pane's machine first, then what you most
+        // likely came for — its Changes, then pages / files / logs, listening ports last
+        let here = self.focused_pane().map(|p| p.host_id);
+        let wt = self.focused_info().and_then(|i| i.worktree.clone());
+        // (the focused pane's own Changes first; tabs you just closed right after Changes)
+        let rank = |i: usize, e: &PickerEntry| {
+            let k = match e.kind.as_str() {
+                "diff" if Some(&e.uri) == wt.as_ref() => -1,
+                _ if i >= n_catalog => 1,
+                "diff" => 0,
+                "page" => 2,
+                "file" => 3,
+                "log" => 4,
+                "pr" => 5,
+                _ => 6,
+            };
+            (Some(e.host_id) != here, k)
+        };
+        v.sort_by(|a, b| b.0.cmp(&a.0).then(rank(a.1, a.2).cmp(&rank(b.1, b.2))).then(a.1.cmp(&b.1)));
         v.into_iter().take(8).map(|x| x.2).collect()
     }
 
@@ -2481,6 +2507,10 @@ impl AppState {
 
     fn inspector_cmd(&mut self, i: InspectorCmd, fx: &mut Vec<Effect>) {
         match i {
+            // nothing to show: "show the inspector" means choose something to put in it
+            InspectorCmd::Toggle if self.workspace().is_none_or(|w| w.inspector.tabs.is_empty()) => {
+                return self.inspector_cmd(InspectorCmd::Picker, fx);
+            }
             InspectorCmd::Toggle => self.inspector_visible = !self.inspector_visible,
             InspectorCmd::Picker => {
                 self.picker = Some(PickerState::default());
@@ -2572,12 +2602,17 @@ impl AppState {
             return;
         }
         let t = ws.inspector.tabs.remove(idx);
+        let path = if t.resource.kind == "diff" { String::new() } else { tilde(&t.resource.uri) };
+        let back = PickerEntry { host_id: t.resource.host_id, kind: t.resource.kind.clone(), uri: t.resource.uri.clone(), title: t.title.clone(), path };
         if ws.inspector.active >= ws.inspector.tabs.len() {
             ws.inspector.active = ws.inspector.tabs.len().saturating_sub(1);
         } else if ws.inspector.active > idx {
             ws.inspector.active -= 1;
         }
         fx.push(Effect::CloseResource { host_id: t.resource.host_id, kind: t.resource.kind, uri: t.resource.uri });
+        self.picker_recent.retain(|e| !(e.host_id == back.host_id && e.uri == back.uri));
+        self.picker_recent.insert(0, back);
+        self.picker_recent.truncate(10);
     }
 
     /// Remove a pane from whatever tab holds it; empty tabs close.
@@ -3395,6 +3430,13 @@ impl AppState {
                 hints.push(KeyHint { key: k, title: "commands".into(), command: Some(Command::Palette.to_string()) });
             }
             hints.push(KeyHint { key: km.prefix.glyph(), title: "keys".into(), command: Some("@prefix".into()) });
+            // the inspector (and its "+") hides when its last tab closes: say how to bring one back
+            if fp.is_some() && self.workspace().is_some_and(|w| w.inspector.tabs.is_empty()) {
+                let c = Command::Inspector(InspectorCmd::Picker);
+                if let Some(k) = km.display_binding(&c) {
+                    hints.push(KeyHint { key: k, title: "inspector".into(), command: Some(c.to_string()) });
+                }
+            }
         }
         let status = StatusView {
             zoomed,
@@ -3942,6 +3984,8 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             if let Some(p) = s.picker.as_mut() {
                 p.query = query;
                 p.selected = 0;
+                // the machines search for the new text (resource.list)
+                fx.push(Effect::ResourcePicker);
             }
         }
         Intent::PickerMove { delta } => {

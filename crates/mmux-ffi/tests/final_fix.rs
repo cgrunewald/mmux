@@ -760,3 +760,25 @@ fn r3_n18_new_worktree_path_is_home_relative_without_dotdot() {
         tabs
     );
 }
+
+/// No tab bar: a second view of the same session is reached by clicking its sidebar row again.
+#[test]
+fn clicking_the_active_session_row_again_steps_to_its_other_view() {
+    use mmux_model::store::{Intent, PaneInfo};
+    let h = fixture();
+    let (first, name) = h.core.with_state(|s| {
+        let p = s.focused_pane().unwrap();
+        (p, s.panes.get(&p).and_then(|i| i.session_name.clone()).expect("fixture pane has a session"))
+    });
+    ok(&h, "run", json!({"command": "tab new"}));
+    until("second view", T, || h.core.with_state(|s| s.focused_pane().is_some_and(|p| p != first)));
+    let second = h.core.with_state(|s| s.focused_pane().unwrap());
+    let mut info = h.core.with_state(|s| s.panes.get(&second).cloned().unwrap_or_default());
+    info.session_name = Some(name.clone());
+    h.core.dispatch(Intent::PaneUpdate { pane: second, info: PaneInfo { pane: Some(second), ..info } });
+    let row = format!("sidebar.session:{name}");
+    h.core.click(&row, 1);
+    until("back on the first view", T, || h.core.with_state(|s| s.focused_pane() == Some(first)));
+    h.core.click(&row, 1);
+    until("on to the second view", T, || h.core.with_state(|s| s.focused_pane() == Some(second)));
+}
