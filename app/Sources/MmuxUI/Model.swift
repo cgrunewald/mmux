@@ -174,7 +174,9 @@ public struct TreeRowModel: Codable, Equatable, Sendable {
 public struct KeyHintModel: Codable, Equatable, Sendable {
     public var key: String
     public var title: String
-    public init(key: String, title: String) { self.key = key; self.title = title }
+    /// What a click runs (status bar); nil: not clickable.
+    public var command: String? = nil
+    public init(key: String, title: String, command: String? = nil) { self.key = key; self.title = title; self.command = command }
 }
 
 public struct StatusModel: Codable, Equatable, Sendable {

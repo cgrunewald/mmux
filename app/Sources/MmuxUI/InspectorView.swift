@@ -158,6 +158,7 @@ public final class InspectorView: ChromeView {
         let collapse = CGRect(x: bounds.width - 30, y: 0, width: 26, height: InspectorView.tabsH - 1)
         let fit = InspectorView.fitTabs(natural, active: m.tabs.firstIndex { $0.active } ?? 0, avail: add.minX - 7 - 4)
         var x: CGFloat = 7
+        var closeRect: CGRect?
         for (i, tw) in fit.visible {
             let tab = m.tabs[i]
             let r = CGRect(x: x, y: 0, width: tw, height: InspectorView.tabsH - 1)
@@ -168,11 +169,14 @@ public final class InspectorView: ChromeView {
             if tab.active {
                 if invalid { Draw.text("!", x: tx + 4, midY: mid, font: UITheme.sans(11.5, .bold), color: t["err"]) }
                 // × on the label's baseline: same size as the label
-                Draw.text("×", x: tx + (invalid ? 14 : 6), midY: mid - 0.5, font: f, color: t["faint"])
+                let cx = tx + (invalid ? 14 : 6)
+                Draw.text("×", x: cx, midY: mid - 0.5, font: f, color: t["faint"])
+                closeRect = CGRect(x: cx - 5, y: 0, width: 18, height: InspectorView.tabsH - 1)
                 Draw.fill(CGRect(x: x + 8, y: InspectorView.tabsH - 2, width: tw - 16, height: 1), c)  // UX-1 #11: 1px
             }
             if tab.pinned { Draw.dot(t["faint"], center: CGPoint(x: r.maxX - 4, y: 12), d: 3) }
             els.append((tab.id, r))
+            if tab.active, let cr = closeRect { els.append(("insp.close", cr)) }
             x += tw
         }
         if fit.hidden > 0 {

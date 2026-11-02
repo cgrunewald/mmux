@@ -120,6 +120,8 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
                     .st(t.active, "active")
                     .st(t.pinned, "pinned")
                     .st(t.follow, "following")
+                    // the active tab's ×: Swift reports its frame as `insp.close`
+                    .kids(if t.active { vec![Element::new("insp.close", "button", format!("Close {}", t.title)).at(f("insp.close", None))] } else { vec![] })
             })
             .collect();
         let mut ik = if vm.inspector.collapsed { Vec::new() } else { tabs };
@@ -220,7 +222,19 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
     if let Some(m) = &vm.status.machine {
         sl.push(m.name.clone());
     }
-    kids.push(Element::new("status", "statusbar", sl.join(" · ")).at(f("status", Some(w.status_rect))));
+    // clickable hints (`⌘K commands`, `⌃S keys`, `c session`…): Swift reports each as `status.hint:<i>`
+    let hint_kids: Vec<Element> = vm
+        .status
+        .hints
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.command.is_some())
+        .map(|(i, h)| {
+            let id = format!("status.hint:{i}");
+            Element::new(&id, "button", format!("{} {}", h.key, h.title)).at(f(&id, None))
+        })
+        .collect();
+    kids.push(Element::new("status", "statusbar", sl.join(" · ")).at(f("status", Some(w.status_rect))).kids(hint_kids));
 
     // popovers (on top: last)
     if let Some(wk) = &vm.which_key {

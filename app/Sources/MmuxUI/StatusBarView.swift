@@ -12,6 +12,7 @@ public final class StatusBarView: ChromeView {
         Draw.fill(bounds, t["term"])
         Draw.fill(CGRect(x: 0, y: 0, width: bounds.width, height: 1), t["line"])
         guard let s = model else { elements = [("status", bounds)]; return }
+        var hintEls: [(String, CGRect)] = []
         let mid = bounds.midY + 0.5
         var x: CGFloat = 12
         let small = UITheme.sans(11.5)
@@ -52,11 +53,15 @@ public final class StatusBarView: ChromeView {
                         + Draw.width(" " + h.title, small) + Draw.width(" · ", small)
                     if x + need > leftLimit { x = Draw.text(" · …", x: x, midY: mid, font: small, color: t["faint"]); break }
                     if i > 0 { x = Draw.text(" · ", x: x, midY: mid, font: small, color: t["faint"]) }
+                    let hintX = x
                     let keys = h.key.split(separator: " ").map(String.init)
                     for (j, k) in keys.enumerated() {
                         x = Draw.kbd(k, x: x + (j > 0 ? 3 : 0), midY: mid, theme: t)
                     }
                     x = Draw.text(" " + h.title, x: x, midY: mid, font: small, color: t["faint"])
+                    if h.command != nil {
+                        hintEls.append(("status.hint:\(i)", CGRect(x: hintX - 3, y: 0, width: x - hintX + 6, height: bounds.height)))
+                    }
                 }
             }
             if let k = s.keys_to { x = Draw.text(k, x: x + 14, midY: mid, font: small, color: t["muted"]) }
@@ -69,6 +74,6 @@ public final class StatusBarView: ChromeView {
                                        font: UITheme.mono(11), color: t["faint"])
             if let m = s.machine { Draw.dot(CSSColor.parse(m.color), center: CGPoint(x: start - 6 - 3.5, y: mid)) }
         }
-        elements = [("status", bounds)]
+        elements = [("status", bounds)] + hintEls
     }
 }

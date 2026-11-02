@@ -600,3 +600,44 @@ fn workspace_session_pane_model() {
     h.cmd("tab rename");
     assert_eq!(h.s.palette.prompt.as_ref().map(|p| p.title.as_str()), Some("Rename session"));
 }
+
+/// Next / previous session walk the sidebar's session rows, opening one that has no view yet.
+#[test]
+fn next_session_walks_the_sidebar_rows() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    let p = h.s.focused_pane().unwrap();
+    let (a, b) = (SessionId::from_u128(0xA), SessionId::from_u128(0xB));
+    for (id, name) in [(a, "alpha"), (b, "beta")] {
+        h.run(Intent::SessionUpdate { session: SessionInfo { host_id: p.host_id, id, name: name.into(), workspace: Some(h.s.ws_index()), ..Default::default() } });
+    }
+    h.run(Intent::PaneUpdate { pane: p, info: PaneInfo { pane: Some(p), session_id: Some(a), session_name: Some("alpha".into()), ..Default::default() } });
+    let fx = h.cmd("tab next");
+    assert!(fx.iter().any(|e| matches!(e, Effect::SessionAttach { name, .. } if *name == b.to_string())), "beta has no view: attach it · {fx:?}");
+    // two rows: previous wraps to beta too
+    let fx = h.cmd("tab prev");
+    assert!(fx.iter().any(|e| matches!(e, Effect::SessionAttach { name, .. } if *name == b.to_string())), "{fx:?}");
+    // a row that has a view is focused, not attached: beta gets a pane in a second view
+    h.cmd("tab new");
+    let q = h.s.focused_pane().unwrap();
+    h.run(Intent::PaneUpdate { pane: q, info: PaneInfo { pane: Some(q), session_id: Some(b), session_name: Some("beta".into()), ..Default::default() } });
+    let fx = h.cmd("tab next");
+    assert!(!fx.iter().any(|e| matches!(e, Effect::SessionAttach { .. })), "{fx:?}");
+    assert_eq!(h.s.focused_pane(), Some(p), "back on alpha's view");
+}
+
+/// Drawn controls are elements: the active inspector tab's × and the status bar's hints.
+#[test]
+fn close_x_and_status_hints_are_elements() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    reduce(&mut h.s, Intent::InspectorOpen { host_id: MBP, kind: "page".into(), uri: "/r.html".into(), title: None });
+    let t = h.s.element_tree(1);
+    assert_eq!(t.get("insp.close").map(|e| e.role.as_str()), Some("button"));
+    let hints = &h.s.view().status.hints;
+    let i = hints.iter().position(|k| k.title == "commands").expect("⌘K commands hint");
+    assert_eq!(hints[i].command.as_deref(), Some("palette"));
+    assert!(t.get(&format!("status.hint:{i}")).is_some());
+    let k = hints.iter().position(|k| k.title == "keys").unwrap();
+    assert_eq!(hints[k].command.as_deref(), Some("@prefix"));
+}

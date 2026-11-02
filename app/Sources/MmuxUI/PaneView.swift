@@ -93,9 +93,9 @@ public final class PaneView: ChromeView {
     /// A6 pane state (core's overlay line): plain text in its meaning colour in the header (no pill).
     var stateText: String? { model.overlay ?? (model.exited ? "exited" : nil) }
 
-    /// Header text line: centred on the window's top chrome line (traffic lights / inspector tabs at y 22)
-    /// for panes in the top row; same offset inside every other header.
-    static let headerMid: CGFloat = 21
+    /// Header text line: centred on the window's top chrome line, the inspector tab labels'
+    /// (`InspectorView.tabsH / 2` = 22), for panes in the top row; same offset inside every other header.
+    static let headerMid: CGFloat = InspectorView.tabsH / 2
 
     /// What fits in the header, right to left: state (always), diagnostics, zoom, branch (dropped first),
     /// then the cwd/path gets the rest and is truncated only when nothing else can go.
