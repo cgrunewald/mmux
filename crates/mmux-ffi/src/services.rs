@@ -1311,3 +1311,49 @@ pub fn reload_host(i: &Arc<Inner>, h: &Arc<HostHandle>) {
         i.spawn(async move { load_resource(&i2, &h2, &kind, &uri).await });
     }
 }
+
+/// Resource picker (`+`, ⌃S o): ask every connected machine's daemon for what it can open
+/// (`resource.list`: worktree diffs, files / pages / logs under its worktrees, listening ports)
+/// for the current query, and replace that machine's rows in the picker catalog. Answers for
+/// an older query are dropped. Fixture hosts have no connection and keep their canned catalog.
+pub fn picker_search(i: &Arc<Inner>) {
+    let (query, hosts) = {
+        let s = i.st.lock().unwrap();
+        let Some(p) = s.app.picker.as_ref() else { return };
+        let hosts: Vec<HostId> = s
+            .app
+            .hosts
+            .values()
+            .filter(|h| h.state == mmux_model::store::ConnState::Connected)
+            .map(|h| h.id)
+            .collect();
+        (p.query.trim().to_string(), hosts)
+    };
+    for hid in hosts {
+        let Some(h) = i.host(&hid) else { continue };
+        let (i2, q) = (i.clone(), query.clone());
+        i.spawn(async move {
+            let Ok(list) = h
+                .conn
+                .call::<m::ResourceList>(&ResourceListParams { kind: None, query: q.clone() })
+                .await
+            else {
+                return;
+            };
+            i2.mutate(|app| {
+                if app.picker.as_ref().map(|p| p.query.trim()) != Some(q.as_str()) {
+                    return;
+                }
+                app.picker_catalog.retain(|e| e.host_id != hid);
+                app.picker_catalog.extend(list.resources.into_iter().map(|e| mmux_model::store::PickerEntry {
+                    host_id: hid,
+                    // a worktree's diff is what the inspector calls "Changes"
+                    title: if e.resource.kind == ResourceKind::Diff { format!("Changes · {}", e.title) } else { e.title },
+                    kind: e.resource.kind.to_string(),
+                    uri: e.resource.uri,
+                    path: e.detail.map(|d| mmux_model::store::tilde(&d)).unwrap_or_default(),
+                }));
+            });
+        });
+    }
+}

@@ -1006,7 +1006,7 @@ impl Inner {
             Effect::CloseResource { host_id, kind, uri } => {
                 crate::services::close_resource(self, host_id, kind, uri)
             }
-            Effect::ResourcePicker => {}
+            Effect::ResourcePicker => crate::services::picker_search(self),
             Effect::RunShell { command } => {
                 self.spawn(async move {
                     let mut c = tokio::process::Command::new("/bin/sh");
@@ -2097,9 +2097,26 @@ impl Inner {
         } else if let Some(name) = id.strip_prefix("sidebar.session:") {
             let p = {
                 let s = self.st.lock().unwrap();
-                s.app.all_panes().into_iter().find(|p| {
-                    s.app.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name)
-                })
+                let mine: Vec<_> = s
+                    .app
+                    .all_panes()
+                    .into_iter()
+                    .filter(|p| s.app.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name))
+                    .collect();
+                // already on this row: step to its next view (a row can hold several — same-named
+                // sessions on two machines, or a session shown twice), so every view stays reachable
+                // without a tab bar
+                let here = s.app.focused_pane().filter(|f| mine.contains(f));
+                match (here, s.app.tab()) {
+                    (Some(f), Some(t)) => {
+                        let at = mine.iter().position(|x| *x == f).unwrap_or(0);
+                        (1..mine.len())
+                            .map(|k| mine[(at + k) % mine.len()])
+                            .find(|c| !t.layout.contains(*c))
+                            .or(Some(f))
+                    }
+                    _ => mine.first().copied(),
+                }
             };
             if let Some(pane) = p {
                 self.apply(Intent::Focus { pane });
