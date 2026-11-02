@@ -294,3 +294,10 @@ RUST R3 DONE
   no click handler). Collapse/expand are `insp.collapse` / `insp.expand`.
 - New: `session new` opens the session (attach, like M11's row click); `ui.focus_follows_mouse` defaults on and is
   implemented; an unnamed workspace reads "Workspace 1" instead of "1 1".
+
+### Workspace › Session › Pane (2026-12-01, first-run dry run)
+
+- Tabs and sessions listed the same thing twice (tab bar `1 2 3 4` + sidebar rows). The tab bar is gone; a tab
+  is the view of one session and the sidebar is the one switcher. `new_tab` keys (⌃S c, ⌘T) run `session new`.
+- New sessions are named `shell`, `shell 2`, … Workspaces rename (`workspace rename`, double-click the heading);
+  sessions rename by double-clicking the row. After a relaunch the session rows come back (daemon `session.list`).

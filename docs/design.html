@@ -246,7 +246,14 @@ ol.dense ol, ol.dense ul, ul.dense ul { margin: 2px 0; }
 <div class="callout"><b>Confirmed decisions (2026-11-30)</b>
 <ol class="dense">
   <li><b>Multi-Mac sizing:</b> letterbox. The pane takes the size of the most recently active client.</li>
-  <li><b>New sessions:</b> one terminal, opened and focused right away (the same as clicking its sidebar row). No layout templates. Profiles come later.</li>
+  <li><b>Mental model: Workspace › Session › Pane.</b>
+    <ul>
+      <li><b>Workspace</b>: a desk (<code>⌃⌥1..9</code>), a heading in the sidebar. Named by its number until renamed (double-click the heading, or <code>workspace rename</code>).</li>
+      <li><b>Session</b>: one task, a shell or a git worktree on one machine. A sidebar row under its workspace; selecting it shows its panes in the centre. It lives on that machine's daemon and survives restarts. Rename by double-clicking the row (<code>session rename</code>).</li>
+      <li><b>Pane</b>: one terminal. A session's splits can pull in panes from other machines.</li>
+      <li>There is <b>no tab bar</b>: a tab is just the layout a session is shown with, so the sidebar is the one place to switch. <code>⌃S c</code>, <code>⌘T</code> and the palette's <i>New session</i> all run <code>session new</code>; <code>tab next/prev/close/rename</code> act on the session being shown.</li>
+    </ul></li>
+  <li><b>New sessions:</b> one terminal, opened and focused right away (the same as clicking its sidebar row), named <code>shell</code>, <code>shell 2</code>, … until renamed. No layout templates. Profiles come later.</li>
   <li><b>Plugins:</b> on the daemon only in v1, with UI as a declared schema. No app plugins.</li>
   <li><b>Name:</b> <code>mmux</code> / <code>mmuxd</code>.</li>
   <li><b>Persistence:</b> restore as much as possible after daemon restarts and reboots, like herdr. A journal on disk (§15).</li>
@@ -642,7 +649,7 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
 
 <div class="grid2">
   <div class="card"><h4>Layout</h4><ul class="dense">
-    <li>Window › Workspace (indexed 1..9, a..z) › Tab › split tree. Leaves are <code>PaneRef{host_id, pane_id}</code>, so a tab can mix hosts.</li>
+    <li>Window › Workspace (indexed 1..9, a..z) › Tab › split tree. Leaves are <code>PaneRef{host_id, pane_id}</code>, so a tab can mix hosts. A tab is the view of one session (§ mental model); there is no tab bar.</li>
     <li>Saved by core to <code>~/Library/Application Support/mmux/workspaces/*.json</code>. Layouts confined to one session are also <code>layout.put</code> to the daemon to sync between Macs.</li>
     <li>Commands for zoom, swap, join-with, move to workspace, balance, and resizing (smart or directional).</li>
   </ul></div>
@@ -891,7 +898,7 @@ passthrough = "all-but-cmd"        # every ctrl/alt key, ⌃S included, goes to 
   <tr><th>Group</th><th>Commands</th></tr>
   <tr><td>focus / move</td><td><code>focus left|down|up|right|next|prev|last</code> · <code>focus pane &lt;ref&gt;</code> · <code>focus panel &lt;name&gt;</code> · <code>move left|…</code> · <code>swap left|…</code> · <code>join-with left|…</code></td></tr>
   <tr><td>layout</td><td><code>split right|down [--host h] [--cmd …]</code> · <code>resize left|…|smart ±n</code> · <code>balance-sizes</code> · <code>zoom</code> · <code>flatten-tab</code> · <code>layout tiles|accordion horizontal|vertical</code></td></tr>
-  <tr><td>workspace / tab</td><td><code>workspace &lt;n|name&gt;</code> · <code>workspace-back-and-forth</code> · <code>move-pane-to-workspace &lt;n&gt;</code> · <code>tab new|next|prev|close|rename</code></td></tr>
+  <tr><td>workspace / tab</td><td><code>workspace &lt;n|name&gt;</code> · <code>workspace rename [name]</code> · <code>workspace-back-and-forth</code> · <code>move-pane-to-workspace &lt;n&gt;</code> · <code>tab next|prev|close|rename</code> (the session being shown; <code>new_tab</code> keys run <code>session new</code>)</td></tr>
   <tr><td>pane / session</td><td><code>pane new [--host] [--kind nvim]</code> · <code>pane close|kill|respawn</code> · <code>session new|attach|rename</code> (<code>new</code> also opens it) · <code>send-keys &lt;keys&gt;</code> · <code>send-prefix</code></td></tr>
   <tr><td>git / worktree / nvim</td><td><code>worktree new [--branch] [--base] [--prompt]</code> · <code>git stage hunk|file</code> · <code>git commit --prompt</code> · <code>nvim open [hunk|file]</code></td></tr>
   <tr><td>ui / meta</td><td><code>palette</code> · <code>panel toggle &lt;name&gt;</code> · <code>mode &lt;name&gt;</code> · <code>reload-config</code> · <code>exec-and-forget &lt;sh&gt;</code> · <code>notify &lt;text&gt;</code> · <code>plugin &lt;id&gt;.&lt;cmd&gt; [args]</code></td></tr>

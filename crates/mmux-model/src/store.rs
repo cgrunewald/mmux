@@ -1253,7 +1253,7 @@ impl AppState {
         };
         let km = &self.active.keymap;
         let mut hints = vec![];
-        for (c, t) in [(Command::Split { dir: SplitDir::Right, host: None, cmd: None }, "split"), (Command::Tab(TabCmd::New), "new tab"), (Command::Palette, "commands")] {
+        for (c, t) in [(Command::Split { dir: SplitDir::Right, host: None, cmd: None }, "split"), (Command::Session(SessionCmd::New { name: None, host: None }), "new session"), (Command::Palette, "commands")] {
             if let Some(k) = km.display_binding(&c) {
                 hints.push(KeyHint { key: k, title: t.into() });
             }
@@ -1313,9 +1313,8 @@ impl AppState {
             None => (0.0, vp.w),
         };
         let status = RectF { x: sx0, y: (vp.h - metrics::STATUS_H).max(0.0), w: (sx1 - sx0).max(0.0), h: metrics::STATUS_H };
-        // a tab strip only when the workspace has more than one tab (mock: none)
-        let ntabs = self.workspaces.get(&w.workspace).map(|ws| ws.tabs.len()).unwrap_or(0);
-        let tabs_h = if ntabs > 1 { metrics::TABS_H } else { 0.0 };
+        // Workspace › Session › Pane: sessions are switched from the sidebar, so no tab bar
+        let tabs_h = 0.0;
         let tabs = RectF { x: x0, y: 0.0, w: (x1 - x0).max(0.0), h: tabs_h };
         let gap = self.active.config.ui.gaps;
         let area = RectF {
@@ -2183,6 +2182,21 @@ impl AppState {
                     self.switch_ws(&p);
                 }
             }
+            Command::WorkspaceRename(None) => {
+                let ws = self.ws_index();
+                let cur = self.workspaces.get(&ws).map(|w| w.name.clone()).unwrap_or_default();
+                let shown = if cur == ws { format!("workspace {ws}") } else { cur };
+                self.open_prompt("Rename workspace", "workspace rename", &format!("New name for {shown}"));
+            }
+            Command::WorkspaceRename(Some(n)) => {
+                let ws = self.ws_index();
+                self.ensure_ws(&ws);
+                if let Some(w) = self.workspaces.get_mut(&ws) {
+                    let n = n.trim();
+                    // an empty name goes back to the number ("Workspace 1")
+                    w.name = if n.is_empty() { ws.clone() } else { n.to_string() };
+                }
+            }
             Command::MovePaneToWorkspace(n) => {
                 let Some(target) = ws_index(&n) else {
                     self.toast(format!("no workspace `{n}`"), "error");
@@ -2211,15 +2225,12 @@ impl AppState {
             Command::Tab(t) => self.tab_cmd(t, &mut fx),
             Command::Pane(p) => self.pane_cmd(p, &mut fx),
             Command::Session(s) => match s {
-                SessionCmd::New { name, host } => match self.host_for(&host) {
-                    Ok(h) => fx.push(Effect::SessionNew { host_id: h, name }),
-                    Err(e) => self.toast(e, "error"),
-                },
+                SessionCmd::New { name, host } => self.new_session(name, host, &mut fx),
                 SessionCmd::Attach(name) => match self.host_for(&None) {
                     Ok(h) => fx.push(Effect::SessionAttach { host_id: h, name }),
                     Err(e) => self.toast(e, "error"),
                 },
-                SessionCmd::Rename(None) => self.open_prompt("Rename session", "session rename", "New session name"),
+                SessionCmd::Rename(None) => self.rename_session_prompt("session rename"),
                 SessionCmd::Rename(Some(name)) => {
                     if let Some(p) = self.focused_pane() {
                         let sid = self.panes.get(&p).and_then(|i| i.session_id);
@@ -2352,6 +2363,8 @@ impl AppState {
 
     fn tab_cmd(&mut self, t: TabCmd, fx: &mut Vec<Effect>) {
         match t {
+            // low-level: a view with a fresh shell. People get `session new` (⌃S c, ⌘T,
+            // palette), so every view they open is a session in the sidebar.
             TabCmd::New => match self.host_for(&None) {
                 Ok(h) => {
                     let ws = self.ws_index();
@@ -2387,17 +2400,15 @@ impl AppState {
                     fx.push(Effect::ClosePane { pane: p });
                 }
             }
-            TabCmd::Rename(None) => {
-                let ph = self.tab().map(|t| format!("New name for tab {}", t.name)).unwrap_or_else(|| "New tab name".into());
-                if self.tab().is_some() {
-                    self.open_prompt("Rename tab", "tab rename", &ph);
-                } else {
-                    self.toast("no tab to rename", "info");
-                }
-            }
+            // `tab rename` renames the session the tab shows
+            TabCmd::Rename(None) => self.rename_session_prompt("tab rename"),
             TabCmd::Rename(Some(n)) => {
                 if let Some(t) = self.tab_mut() {
-                    t.name = n;
+                    t.name = n.clone();
+                }
+                if let Some(p) = self.focused_pane() {
+                    let sid = self.panes.get(&p).and_then(|i| i.session_id);
+                    fx.push(Effect::SessionRename { host_id: p.host_id, session: sid, name: n });
                 }
             }
         }
@@ -2843,6 +2854,31 @@ impl AppState {
 
     /// M10: ask for text in the palette (Rename tab, worktree branch); ⏎ runs
     /// `<command> <text>`, esc cancels.
+    /// `session new`: a session on `host` (else the focused pane's machine), named `name`
+    /// or the first free `shell`, `shell 2`, … (sidebar rows go by name).
+    fn new_session(&mut self, name: Option<String>, host: Option<String>, fx: &mut Vec<Effect>) {
+        match self.host_for(&host) {
+            Ok(h) => {
+                let name = name.unwrap_or_else(|| {
+                    let taken = |n: &str| self.sessions.iter().any(|s| s.name == n);
+                    (1..).map(|i| if i == 1 { "shell".to_string() } else { format!("shell {i}") }).find(|n| !taken(n)).expect("a free name")
+                });
+                fx.push(Effect::SessionNew { host_id: h, name: Some(name) });
+            }
+            Err(e) => self.toast(e, "error"),
+        }
+    }
+
+    /// Ask for a session name; ⏎ runs `command <text>` (`tab rename` also names the view).
+    fn rename_session_prompt(&mut self, command: &str) {
+        let cur = self.focused_info().and_then(|i| i.session_name.clone());
+        match cur {
+            Some(n) => self.open_prompt("Rename session", command, &format!("New name for {n}")),
+            None if self.focused_pane().is_some() => self.open_prompt("Rename session", command, "New session name"),
+            None => self.toast("no session to rename", "info"),
+        }
+    }
+
     pub fn open_prompt(&mut self, title: &str, command: &str, placeholder: &str) {
         self.engine.cancel();
         self.palette = PaletteState {
@@ -3488,7 +3524,7 @@ impl AppState {
 fn status_prefix_hints(km: &Keymap) -> Vec<KeyHint> {
     const WANT: [(&[&str], &str); 5] = [
         (&["focus left", "focus down", "focus up", "focus right"], "focus"),
-        (&["tab new"], "tab"),
+        (&["session new"], "session"),
         (&["split right"], "split"),
         (&["inspector picker"], "open"),
         (&["mode resize"], "resize"),

@@ -6,7 +6,7 @@ use mmux_model::palette::PaletteAction;
 use mmux_model::store::*;
 use mmux_model::layout::RectF;
 use mmux_model::KeyResult;
-use mmux_proto::ids::{HostId, PaneId};
+use mmux_proto::ids::{HostId, PaneId, SessionId};
 
 const ATLAS: HostId = HostId::from_u128(0x0A);
 const FORGE: HostId = HostId::from_u128(0x0F);
@@ -84,8 +84,8 @@ fn b2_close_ranks_close_pane_first_and_close_tab_asks() {
     h.cmd("split down --host forge");
     h.palette("close");
     assert_eq!(first_title(&h.s), "Close pane");
-    // choose "Close tab": the first ⏎ only asks
-    let i = h.s.palette.items.iter().position(|i| i.c.title == "Close tab").expect("close tab row");
+    // choose "Close session": the first ⏎ only asks
+    let i = h.s.palette.items.iter().position(|i| i.c.title == "Close session").expect("close tab row");
     h.run(Intent::PaletteMove { delta: i as i32 });
     h.run(Intent::PaletteAccept);
     assert_eq!(h.panes(), 3, "nothing closed yet");
@@ -110,8 +110,8 @@ fn b2_cancel_and_esc_keep_everything() {
     let mut h = H::new();
     h.cmd("tab new");
     h.cmd("split right");
-    h.palette("close tab");
-    let i = h.s.palette.items.iter().position(|i| i.c.title == "Close tab").unwrap();
+    h.palette("close session");
+    let i = h.s.palette.items.iter().position(|i| i.c.title == "Close session").unwrap();
     h.run(Intent::PaletteMove { delta: i as i32 - h.s.palette.selected as i32 });
     h.run(Intent::PaletteAccept);
     h.run(Intent::PaletteMove { delta: 1 }); // Cancel
@@ -571,4 +571,32 @@ fn palette_offers_new_session_and_splits_per_machine() {
     h.palette("new session");
     let t = titles(&h);
     assert!(t.iter().any(|x| x == "New session on…") && !t.iter().any(|x| x.ends_with(" on atlas")), "{t:?}");
+}
+
+/// Workspace › Session › Pane: no tab strip, New session gets a free name, workspaces
+/// and sessions rename from the palette.
+#[test]
+fn workspace_session_pane_model() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    let w = &h.s.view().windows[0];
+    assert_eq!(w.tabs_rect.h, 0.0, "no tab strip");
+    // ⌃S c / ⌘T / palette New session: `session new` with the first free name
+    let fx = h.cmd("session new");
+    assert!(fx.iter().any(|e| matches!(e, Effect::SessionNew { name: Some(n), .. } if n == "shell")), "{fx:?}");
+    h.run(Intent::SessionUpdate { session: SessionInfo { host_id: MBP, id: SessionId::from_u128(7), name: "shell".into(), ..Default::default() } });
+    let fx = h.cmd("session new");
+    assert!(fx.iter().any(|e| matches!(e, Effect::SessionNew { name: Some(n), .. } if n == "shell 2")), "{fx:?}");
+    // workspace rename: prompt, then the name; empty goes back to "Workspace 1"
+    h.cmd("workspace rename");
+    assert_eq!(h.s.palette.prompt.as_ref().map(|p| p.command.as_str()), Some("workspace rename"));
+    reduce(&mut h.s, Intent::PaletteQuery { query: "demo".into() });
+    reduce(&mut h.s, Intent::PaletteAccept);
+    assert_eq!(h.s.workspaces[&h.s.ws_index()].name, "demo");
+    assert_eq!(h.s.view().sidebar.groups[0].name, "demo");
+    h.cmd("workspace rename \"\"");
+    assert_eq!(h.s.workspaces[&h.s.ws_index()].name, "1");
+    // `tab rename` asks for the session's name
+    h.cmd("tab rename");
+    assert_eq!(h.s.palette.prompt.as_ref().map(|p| p.title.as_str()), Some("Rename session"));
 }

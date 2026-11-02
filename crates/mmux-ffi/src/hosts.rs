@@ -430,7 +430,11 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
                         .iter_mut()
                         .find(|o| o.host_id == hid && o.id == s.id)
                     {
-                        Some(o) => o.name = s.name.clone(),
+                        Some(o) => {
+                            if o.name != s.name {
+                                crate::core::rename_session_local(app, hid, s.id, &s.name);
+                            }
+                        }
                         None => app.sessions.push(crate::core::session_info(
                             hid,
                             s.id,
@@ -544,6 +548,44 @@ async fn attach_restored(i: &Arc<Inner>, h: &Arc<HostHandle>) {
             _ => i.apply(Intent::PaneClosed { pane: p }),
         }
     }
+    restore_sessions(i, h).await;
+}
+
+/// After a relaunch the layouts come back from the app's state but the sidebar's
+/// session rows don't: ask the daemon which sessions the restored panes belong to
+/// and put those rows (and the panes' session) back.
+async fn restore_sessions(i: &Arc<Inner>, h: &Arc<HostHandle>) {
+    let Ok(list) = h
+        .conn
+        .call::<mmux_proto::methods::m::SessionList>(&mmux_proto::methods::Empty {})
+        .await
+    else {
+        return;
+    };
+    let hid = h.id;
+    i.mutate(|app| {
+        let shown: std::collections::BTreeSet<_> = app
+            .all_panes()
+            .into_iter()
+            .filter(|p| p.host_id == hid)
+            .map(|p| p.pane_id)
+            .collect();
+        for s in &list.sessions {
+            if !s.panes.iter().any(|p| shown.contains(p)) {
+                continue;
+            }
+            if !app.sessions.iter().any(|o| o.host_id == hid && o.id == s.id) {
+                app.sessions.push(crate::core::session_info(hid, s.id, &s.name, None, Status::Idle));
+            }
+            for p in &s.panes {
+                let r = mmux_model::layout::PaneRef::new(hid, *p);
+                if let Some(info) = app.panes.get_mut(&r) {
+                    info.session_id.get_or_insert(s.id);
+                    info.session_name.get_or_insert_with(|| s.name.clone());
+                }
+            }
+        }
+    });
 }
 
 /// R2 N9: reconnect a host that is signed out / offline / failed (sidebar host click):

@@ -53,14 +53,14 @@ fn herdr_defaults_work() {
     let mut t = T::new("");
     assert_eq!(t.press("ctrl+alt+h"), cmds(&["focus left"]));
     assert_eq!(t.press("ctrl+alt+3"), cmds(&["workspace 3"]));
-    assert_eq!(t.press("ctrl+alt+t"), cmds(&["tab new"]));
+    assert_eq!(t.press("ctrl+alt+t"), cmds(&["session new"]));
     assert_eq!(t.press("ctrl+alt+p"), cmds(&["tab prev"]));
     assert_eq!(t.press("ctrl+alt+m"), cmds(&["focus agent prev"]));
     assert_eq!(t.press("cmd+k"), cmds(&["palette"]));
     // ⌘ alternates (K5)
     assert_eq!(t.press("cmd+alt+l"), cmds(&["focus right"]));
     assert_eq!(t.press("cmd+7"), cmds(&["workspace 7"]));
-    assert_eq!(t.press("cmd+t"), cmds(&["tab new"]));
+    assert_eq!(t.press("cmd+t"), cmds(&["session new"]));
     // unbound keys go to the pane
     assert_eq!(t.press("x"), KeyResult::Passthrough);
     assert_eq!(t.press("ctrl+c"), KeyResult::Passthrough);
@@ -390,7 +390,7 @@ fn keys_list_export() {
 fn mode_fallthrough_true_still_reaches_main() {
     let mut t = T::new("[mode.resize]\nfallthrough = true\n");
     t.e.set_mode("resize");
-    assert_eq!(t.press("ctrl+alt+t"), cmds(&["tab new"]));
+    assert_eq!(t.press("ctrl+alt+t"), cmds(&["session new"]));
 }
 
 #[test]
