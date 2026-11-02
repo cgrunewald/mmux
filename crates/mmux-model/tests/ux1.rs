@@ -126,7 +126,7 @@ fn session_rows_show_pane_machine_dots_and_attention() {
 #[test]
 fn status_bar_context_has_branch_and_ahead_and_mode_label() {
     let mut s = state();
-    let mut fx = reduce(&mut s, Intent::Command { text: "tab new --host atlas".into() });
+    let mut fx = reduce(&mut s, Intent::Command { text: "pane new --host atlas".into() });
     let req = fx.drain(..).find_map(|e| if let Effect::SpawnPane { request, .. } = e { Some(request) } else { None }).expect("spawn");
     let p = mmux_model::layout::PaneRef::new(ATLAS, PaneId::from_u128(7));
     reduce(&mut s, Intent::PaneSpawned { request: req, pane: p });
@@ -252,9 +252,9 @@ fn daemon_session_updates_keep_sidebar_fields_and_explicit_workspace_wins() {
 // ---------------------------------------------------------------- round 2 (C1–C10)
 
 #[test]
-fn tab_strip_only_with_two_tabs_and_status_spans_content_side() {
+fn no_tab_strip_and_status_spans_content_side() {
     let mut s = state();
-    let mut fx = reduce(&mut s, Intent::Command { text: "tab new --host atlas".into() });
+    let mut fx = reduce(&mut s, Intent::Command { text: "pane new --host atlas".into() });
     let req = fx.drain(..).find_map(|e| if let Effect::SpawnPane { request, .. } = e { Some(request) } else { None }).unwrap();
     reduce(&mut s, Intent::PaneSpawned { request: req, pane: mmux_model::layout::PaneRef::new(ATLAS, PaneId::from_u128(1)) });
     let w = &s.view().windows[0];
@@ -263,12 +263,12 @@ fn tab_strip_only_with_two_tabs_and_status_spans_content_side() {
     assert_eq!((w.status_rect.x, w.status_rect.w), (232.0, 1480.0 - 232.0));
     let p = &w.panes[0];
     assert_eq!((p.header_rect.h, p.term_rect.x - p.rect.x, p.term_rect.y - p.rect.y), (26.0, 14.0, 32.0));
-    let mut fx = reduce(&mut s, Intent::Command { text: "tab new --host forge".into() });
+    let mut fx = reduce(&mut s, Intent::Command { text: "pane new --host forge".into() });
     let req = fx.drain(..).find_map(|e| if let Effect::SpawnPane { request, .. } = e { Some(request) } else { None }).unwrap();
     reduce(&mut s, Intent::PaneSpawned { request: req, pane: mmux_model::layout::PaneRef::new(FORGE, PaneId::from_u128(2)) });
     let w = &s.view().windows[0];
-    assert_eq!(w.tabs_rect.h, mmux_model::view::metrics::TABS_H);
-    assert_eq!(w.pane_area.y, mmux_model::view::metrics::TABS_H);
+    // Workspace › Session › Pane: sessions switch from the sidebar, never a tab strip
+    assert_eq!((w.tabs_rect.h, w.pane_area.y), (0.0, 0.0));
     // sidebar on the right: status bar from 0 to the sidebar
     reduce(&mut s, Intent::ConfigLoaded { file: "c.toml".into(), text: "[ui]\nsidebar_position = \"right\"\n".into() });
     let w = &s.view().windows[0];

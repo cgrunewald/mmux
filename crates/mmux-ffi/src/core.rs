@@ -986,13 +986,17 @@ impl Inner {
                     let (Some(h), Some(id)) = (i.host(&host_id), session) else {
                         return;
                     };
-                    let _ = h
+                    let ok = h
                         .conn
                         .call::<m::SessionRename>(&mmux_proto::methods::SessionRenameParams {
                             session: id,
-                            name,
+                            name: name.clone(),
                         })
-                        .await;
+                        .await
+                        .is_ok();
+                    if ok {
+                        i.mutate(|app| rename_session_local(app, host_id, id, &name));
+                    }
                 });
             }
             Effect::OpenResource { host_id, kind, uri } => {
@@ -2022,8 +2026,18 @@ impl Inner {
             return;
         }
         if let Some(n) = id.strip_prefix("sidebar.ws:") {
+            // double-click a workspace heading: rename it (the first click already switched;
+            // a second `workspace n` could bounce back-and-forth)
+            let text = if count >= 2 {
+                "workspace rename".to_string()
+            } else {
+                format!("workspace {n}")
+            };
+            self.apply(Intent::Command { text });
+        } else if count >= 2 && id.starts_with("sidebar.session:") {
+            // double-click a session row: rename it (the first click opened it)
             self.apply(Intent::Command {
-                text: format!("workspace {n}"),
+                text: "session rename".into(),
             });
         } else if let Some(n) = id.strip_prefix("tab:") {
             self.apply(Intent::Command {
@@ -2357,6 +2371,25 @@ async fn pane_task(
 }
 
 /// Session info helper for hosts/fixtures.
+/// A session's new name in the sidebar row and on its panes (rows and row clicks go by name).
+pub fn rename_session_local(app: &mut mmux_model::store::AppState, host_id: HostId, id: SessionId, name: &str) {
+    if let Some(s) = app.sessions.iter_mut().find(|s| s.host_id == host_id && s.id == id) {
+        s.name = name.to_string();
+    }
+    for (p, info) in app.panes.iter_mut() {
+        if p.host_id == host_id && info.session_id == Some(id) {
+            info.session_name = Some(name.to_string());
+        }
+    }
+    for w in app.workspaces.values_mut() {
+        for t in w.tabs.iter_mut() {
+            if t.layout.leaves().iter().any(|p| p.host_id == host_id) && app.synced_tabs.get(&t.id.0) == Some(&(host_id, id)) {
+                t.name = name.to_string();
+            }
+        }
+    }
+}
+
 pub fn session_info(
     host_id: HostId,
     id: SessionId,

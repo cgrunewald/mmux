@@ -17,7 +17,6 @@ pub mod metrics {
     /// Collapsed inspector: a rail with the expand button and the tab count.
     pub const INSPECTOR_RAIL_W: f64 = 28.0;
     pub const STATUS_H: f64 = 26.0;
-    pub const TABS_H: f64 = 30.0;
     /// Pane header line (mock: 26pt, 11.5pt text).
     pub const PANE_HEADER_H: f64 = 26.0;
     /// Terminal grid padding inside a pane (mock: 14pt sides, 6pt under the header).

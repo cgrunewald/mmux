@@ -572,7 +572,7 @@ fn fixture_ux1_round2_matches_the_mock() {
         hints,
         [
             ("h j k l", "focus"),
-            ("c", "tab"),
+            ("c", "session"),
             ("\\", "split"),
             ("o", "open"),
             ("r", "resize")

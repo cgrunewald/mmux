@@ -157,8 +157,17 @@ fn m5_run_errors_are_ok_false() {
 fn m6_state_after_reports_the_new_pane_and_tab() {
     let h = fixture();
     let before = ok(&h, "state", json!({"path": "focused_pane"}));
-    let r = ok(&h, "keys", json!({"keys": "<C-s>c"}));
-    assert_eq!(r["state_after"]["tab"], "2", "{r}");
+    // ⌃S c is New session: the daemon creates it, then its tab opens
+    ok(&h, "keys", json!({"keys": "<C-s>c"}));
+    let mut tab = json!(null);
+    for _ in 0..100 {
+        tab = ok(&h, "state", json!({"path": "view.windows.0.tabs"}));
+        if tab.as_array().is_some_and(|t| t.len() == 2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(tab.as_array().map(|t| t.len()), Some(2), "{tab}");
     let r = ok(&h, "keys", json!({"keys": "<C-s>\\"}));
     let p = r["state_after"]["pane"].as_str().unwrap().to_string();
     assert_ne!(Some(p.as_str()), before.as_str());

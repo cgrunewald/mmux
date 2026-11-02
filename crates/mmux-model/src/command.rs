@@ -168,6 +168,8 @@ pub enum Command {
     Layout(Vec<LayoutArg>),
     Workspace(String),
     WorkspaceBackAndForth,
+    /// `workspace rename [name]`: no name asks in the palette; an empty name goes back to the number.
+    WorkspaceRename(Option<String>),
     MovePaneToWorkspace(String),
     Tab(TabCmd),
     Pane(PaneCmd),
@@ -485,6 +487,7 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
                         Command::Workspace(n.clone())
                     }
                     Some("back-and-forth") => Command::WorkspaceBackAndForth,
+                    Some("rename") => Command::WorkspaceRename((a.pos.len() > 1).then(|| a.pos[1..].join(" "))),
                     Some(n) => {
                         no_more(&a, 1, "workspace <n|name>")?;
                         Command::Workspace(n.to_string())
@@ -759,6 +762,8 @@ impl fmt::Display for Command {
             Layout(v) => write!(f, "layout {}", v.iter().map(|a| a.name()).collect::<Vec<_>>().join(" ")),
             Workspace(n) => write!(f, "workspace {}", quote(n)),
             WorkspaceBackAndForth => f.write_str("workspace-back-and-forth"),
+            WorkspaceRename(None) => f.write_str("workspace rename"),
+            WorkspaceRename(Some(n)) => write!(f, "workspace rename {}", quote(n)),
             MovePaneToWorkspace(n) => write!(f, "move-pane-to-workspace {}", quote(n)),
             Tab(t) => match t {
                 TabCmd::New => f.write_str("tab new"),
@@ -900,6 +905,7 @@ impl Command {
             Layout(_) => "layout",
             Workspace(_) => "workspace",
             WorkspaceBackAndForth => "workspace-back-and-forth",
+            WorkspaceRename(_) => "workspace",
             MovePaneToWorkspace(_) => "move-pane-to-workspace",
             Tab(_) => "tab",
             Pane(_) => "pane",
@@ -966,12 +972,13 @@ impl Command {
             Layout(v) => format!("Layout {}", v.iter().map(|a| a.name()).collect::<Vec<_>>().join(" / ")),
             Workspace(n) => format!("Workspace {n}"),
             WorkspaceBackAndForth => "Previous workspace".into(),
+            WorkspaceRename(_) => "Rename workspace".into(),
             MovePaneToWorkspace(n) => format!("Move pane to workspace {n}"),
-            Tab(TabCmd::New) => "New tab".into(),
-            Tab(TabCmd::Next) => "Next tab".into(),
-            Tab(TabCmd::Prev) => "Previous tab".into(),
-            Tab(TabCmd::Close) => "Close tab".into(),
-            Tab(TabCmd::Rename(_)) => "Rename tab".into(),
+            Tab(TabCmd::New) => "New session".into(),
+            Tab(TabCmd::Next) => "Next session".into(),
+            Tab(TabCmd::Prev) => "Previous session".into(),
+            Tab(TabCmd::Close) => "Close session".into(),
+            Tab(TabCmd::Rename(_)) => "Rename session".into(),
             Tab(TabCmd::Select(n)) => format!("Tab {n}"),
             Pane(PaneCmd::New { .. }) => "New pane".into(),
             Pane(PaneCmd::Close) => "Close pane".into(),
@@ -1088,10 +1095,10 @@ static REGISTRY: &[CommandSpec] = &[
     spec!("zoom", "zoom", Layout, "Toggle zoom of the focused pane", ["zoom"]),
     spec!("flatten-tab", "flatten-tab", Layout, "Flatten the tab's split tree", ["flatten-tab"]),
     spec!("layout", "layout tiles|accordion horizontal|vertical", Layout, "Set the parent split's layout (first value that differs applies)", ["layout tiles horizontal vertical", "layout accordion"]),
-    spec!("workspace", "workspace <n|name>", Tabs, "Switch workspace", ["workspace 1", "workspace a"]),
+    spec!("workspace", "workspace <n|name>|rename [name]", Tabs, "Switch or rename a workspace", ["workspace 1", "workspace a", "workspace rename"]),
     spec!("workspace-back-and-forth", "workspace-back-and-forth", Tabs, "Switch to the previous workspace", ["workspace-back-and-forth"]),
     spec!("move-pane-to-workspace", "move-pane-to-workspace <n>", Tabs, "Move the focused pane to another workspace", ["move-pane-to-workspace 2"]),
-    spec!("tab", "tab new|next|prev|close|rename [name]|<n>", Tabs, "Tab operations", ["tab new", "tab next", "tab prev", "tab close", "tab rename build", "tab 2"]),
+    spec!("tab", "tab new|next|prev|close|rename [name]|<n>", Tabs, "Tab operations", ["tab next", "tab prev", "tab close", "tab rename build", "tab 2"]),
     spec!("pane", "pane new [--host h] [--kind nvim] | close | kill | respawn | detach | mark <program>", Panes, "Pane operations", ["pane new", "pane new --host forge --kind nvim", "pane close", "pane kill", "pane respawn", "pane detach", "pane mark herdr"]),
     spec!("session", "session new [name] [--host h] | attach <name> | rename [name]", Panes, "Session operations", ["session new", "session attach main", "session rename api"]),
     spec!("send-keys", "send-keys <keys>", Panes, "Write keys straight to the focused pane", ["send-keys '<C-c>'"]),
@@ -1163,7 +1170,8 @@ static HERDR_ALIASES: &[HerdrAlias] = &[
     alias!("switch_workspace", "workspace {}", arg),
     alias!("move_pane_to_workspace", "move-pane-to-workspace {}", arg),
     alias!("previous_workspace", "workspace-back-and-forth"),
-    alias!("new_tab", "tab new"),
+    // Workspace › Session › Pane: the tab a person opens is a session
+    alias!("new_tab", "session new"),
     alias!("next_tab", "tab next"),
     alias!("previous_tab", "tab prev"),
     alias!("close_tab", "tab close"),
