@@ -16,12 +16,20 @@
 //! - [`nvim`]: msgpack-rpc nvim broker (§9, N1/N2).
 //! - [`paths`]: socket/state/data directory resolution.
 //! - [`open`]: `pane.open` / `mmux open` / OSC 1337;MmuxOpen (R-OPEN).
+//! - [`bus`], [`busqueue`], [`hooks`], [`rport`], [`busplugins`], [`buscli`]: the bus,
+//!   durable queue, hook bundles, bridge listeners, plugin sinks and `mmux signal|listen`
+//!   (docs/relay.html).
 
 pub mod bridge;
+pub mod bus;
+pub mod buscli;
+pub mod busplugins;
+pub mod busqueue;
 pub mod cli;
 pub mod config;
 pub mod daemon;
 pub mod handoff;
+pub mod hooks;
 pub mod journal;
 pub mod lifecycle;
 pub mod nvim;
@@ -33,6 +41,7 @@ pub mod paths;
 pub mod pty;
 pub mod quic;
 pub mod ring;
+pub mod rport;
 pub mod selftest;
 pub mod server;
 pub mod shellint;

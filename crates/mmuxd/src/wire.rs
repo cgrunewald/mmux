@@ -71,7 +71,7 @@ pub fn start(
                     d.worktree_gone(c.id); // removed, here or from outside
                 }
             }
-            emit(&d.bus, ev);
+            emit(&d.events, ev);
         }
     });
 
@@ -81,7 +81,7 @@ pub fn start(
     tokio::spawn(async move {
         while let Some(ev) = events.recv().await {
             let Some(d) = w.upgrade() else { break };
-            emit(&d.bus, ev);
+            emit(&d.events, ev);
         }
     });
 
@@ -111,7 +111,7 @@ pub fn start(
 
     // pane cwd/command → worktree + git refresh. Its own bus receiver, so
     // nothing plugins do can delay it (review-2 F1).
-    let mut bus = d.bus.subscribe();
+    let mut bus = d.events.subscribe();
     let w = Arc::downgrade(d);
     tokio::spawn(async move {
         loop {
@@ -127,7 +127,7 @@ pub fn start(
 
     // every daemon event → plugins (permission-gated, per-plugin bounded
     // queues; only a lazy activation is awaited here)
-    let mut bus = d.bus.subscribe();
+    let mut bus = d.events.subscribe();
     let w = Arc::downgrade(d);
     tokio::spawn(async move {
         loop {

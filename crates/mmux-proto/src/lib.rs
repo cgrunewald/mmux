@@ -5,7 +5,8 @@
 //! 2. [`envelope`]: msgpack (named/map encoding) CTRL envelope: Request / Response / Event.
 //! 3. [`methods`] / [`events`]: typed method params/results and event payloads,
 //!    with an `Unknown` escape hatch carrying a raw msgpack [`Value`].
-//! 4. [`model`], [`ids`], [`handshake`], [`channel`], [`stream`]: data types.
+//! 4. [`model`], [`ids`], [`handshake`], [`channel`], [`stream`]: data types;
+//!    [`relay`]: bus + relay wire types (docs/relay.html).
 //! 5. [`harness`]: `framed(duplex)` helpers for in-process client/server tests.
 
 pub mod channel;
@@ -18,6 +19,7 @@ pub mod harness;
 pub mod ids;
 pub mod methods;
 pub mod model;
+pub mod relay;
 pub mod stream;
 pub mod value;
 

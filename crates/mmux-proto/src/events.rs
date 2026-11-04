@@ -1,6 +1,7 @@
 //! Typed events (§6 topics, plus §5 pane.command_started, §9
 //! pane.focus_request, §11 resource.changed, §13 pane.program).
-//! Events are only sent for topics the client subscribed to (`host.subscribe`).
+//! Events are only sent for topics the client subscribed to (`host.subscribe`),
+//! except the bus + relay events (`bus.*`, `relay.*`), which go to one connection.
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -9,6 +10,7 @@ use crate::{
     ids::{PaneId, RepoId, ResourceId, SessionId, WorktreeId},
     methods::{PaneDecorateParams, PaneOpenResult, ResourceContent, Snapshot},
     model::*,
+    relay::{BusMsg, RelayAccepted, RelayDetached},
     value::{from_value, to_value, Value},
 };
 
@@ -274,6 +276,11 @@ topics! {
     ResourceChanged = "resource.changed": ResourceChanged;
     // R-OPEN: a pane asked clients to open a page / file / URL (`pane.open`).
     PaneOpen = "pane.open": PaneOpenResult;
+    // bus + relay (docs/relay.html): sent to one connection, regardless of `host.subscribe`
+    BusOutbound = "bus.outbound": BusMsg;
+    BusInbound = "bus.inbound": BusMsg;
+    RelayAccepted = "relay.accepted": RelayAccepted;
+    RelayDetached = "relay.detached": RelayDetached;
 }
 
 /// Remainder of a chunked snapshot (see `Snapshot::chunk_id`). Sent only to the

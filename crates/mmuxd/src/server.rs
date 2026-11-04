@@ -209,7 +209,7 @@ where
     });
 
     // Events for subscribed topics.
-    let mut bus = daemon.bus.subscribe();
+    let mut bus = daemon.events.subscribe();
     let ectx = ctx.clone();
     let etask = tokio::spawn(async move {
         loop {

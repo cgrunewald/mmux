@@ -12,6 +12,9 @@
 //! mmux snapshot <host>:<pane|session> [--text]  daemon's screen snapshot (raw VT bytes, or rendered text)
 //! mmux skill install [--dir D] [--print]    write SKILL.md for agents (generated from the registry)
 //! mmux open <path|url>                      (inside a pane) open it in the app's inspector (R-OPEN)
+//! mmux signal <topic> [json|-] [--to N] …     publish on the bus (docs/relay.html)
+//! mmux listen <pattern>… [--once] [--json]   print bus messages
+//! mmux relay … | bridge … | push …           the Mac-side relay, its rules, bridges and pushes
 //! mmux daemon <serve|bridge|upgrade|…>      the per-machine daemon (also run as `mmuxd`, a link to this binary)
 //! mmux ctl <cmd> …                          drive the running app over its ctl socket (macOS)
 //! mmux <command…> [--json]                  run a command in the running app (K3), e.g. `mmux split right`
@@ -23,6 +26,7 @@
 mod app;
 mod attach;
 mod hosttest;
+mod relay;
 
 use std::{sync::Arc, time::Duration};
 
@@ -170,6 +174,10 @@ fn multi_call(args: &[String]) -> Option<i32> {
         }
         "ctl" => Some(ctl(args[2..].to_vec())),
         "open" => Some(mmuxd::open::cli(&args[2..])),
+        "signal" => Some(mmuxd::buscli::signal(&args[2..])),
+        "listen" => Some(mmuxd::buscli::listen(&args[2..])),
+        // docs/relay.html: args start at the verb (`relay` | `bridge` | `push`)
+        "relay" | "bridge" | "push" => Some(relay::run(&args[1..])),
         // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
         "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,

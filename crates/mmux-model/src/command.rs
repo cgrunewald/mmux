@@ -153,6 +153,18 @@ pub enum InspectorCmd {
     Layout(String),
 }
 
+/// `relay open|config` · `relay kill-bridge <id>` (docs/relay.html).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayCmd {
+    /// Open / focus the Relay inspector tab.
+    Open,
+    /// Close a bridge's live connections.
+    KillBridge(String),
+    /// Open relay.toml.
+    Config,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "args", rename_all = "snake_case")]
 pub enum Command {
@@ -192,6 +204,7 @@ pub enum Command {
     Notify(String),
     Plugin { id: String, cmd: String, args: Vec<String> },
     Inspector(InspectorCmd),
+    Relay(RelayCmd),
     Repeat,
     Talk,
     Say(String),
@@ -688,6 +701,12 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
                 _ => return cerr(format!("usage: {u}")),
             }
         }
+        "relay" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["open"] => Command::Relay(RelayCmd::Open),
+            ["config"] => Command::Relay(RelayCmd::Config),
+            ["kill-bridge", id] => Command::Relay(RelayCmd::KillBridge(id.to_owned())),
+            _ => return cerr("usage: relay open|config | relay kill-bridge <id>"),
+        },
         "repeat" => simple(rest, Command::Repeat)?,
         "talk" => simple(rest, Command::Talk)?,
         "cancel" => simple(rest, Command::Cancel)?,
@@ -871,6 +890,9 @@ impl fmt::Display for Command {
                 InspectorCmd::Select(t) => write!(f, "inspector select {}", quote(t)),
                 InspectorCmd::Layout(l) => write!(f, "inspector layout {l}"),
             },
+            Relay(RelayCmd::Open) => f.write_str("relay open"),
+            Relay(RelayCmd::Config) => f.write_str("relay config"),
+            Relay(RelayCmd::KillBridge(id)) => write!(f, "relay kill-bridge {}", quote(id)),
             Repeat => f.write_str("repeat"),
             Talk => f.write_str("talk"),
             Cancel => f.write_str("cancel"),
@@ -926,6 +948,7 @@ impl Command {
             Say(_) => "say",
             Plugin { .. } => "plugin",
             Inspector(_) => "inspector",
+            Relay(_) => "relay",
             Repeat => "repeat",
             Talk => "talk",
             Cancel => "cancel",
@@ -1020,6 +1043,9 @@ impl Command {
             Inspector(InspectorCmd::Follow) => "Inspector follows focus".into(),
             Inspector(InspectorCmd::Select(t)) => format!("Select {t}"),
             Inspector(InspectorCmd::Layout(l)) => format!("Diff layout {l}"),
+            Relay(RelayCmd::Open) => "Relay: open".into(),
+            Relay(RelayCmd::Config) => "Relay: edit relay.toml".into(),
+            Relay(RelayCmd::KillBridge(id)) => format!("Relay: kill bridge {id}"),
             Repeat => "Repeat last command".into(),
             Talk => "Message the assistant".into(),
             Cancel => "Cancel".into(),
@@ -1116,6 +1142,7 @@ static REGISTRY: &[CommandSpec] = &[
     spec!("say", "say <text>", Other, "Show one line in the status bar", ["say hello"]),
     spec!("plugin", "plugin <id>.<cmd> [args]", Other, "Run a plugin command", ["plugin todo.add milk"]),
     spec!("inspector", "inspector toggle|picker|next|prev|pin|close|follow · inspector open <kind> <host>:<uri> · inspector select hunk:<id>|file:<path>|next|prev · inspector layout unified|split|toggle", Inspector, "Inspector tabs and the Changes diff", ["inspector toggle", "inspector picker", "inspector next", "inspector prev", "inspector pin", "inspector close", "inspector follow", "inspector open page forge:~/src/mmux/docs/design.html", "inspector select next", "inspector select file:src/main.rs", "inspector layout split"]),
+    spec!("relay", "relay open|config · relay kill-bridge <id>", Inspector, "The relay: its inspector tab, bridges and relay.toml", ["relay open", "relay config"]),
     spec!("repeat", "repeat", Other, "Repeat the last command", ["repeat"]),
     spec!("talk", "talk", Other, "Send a message to a connected assistant", ["talk"]),
     spec!("cancel", "cancel", Other, "Close popovers / take back control", ["cancel"]),

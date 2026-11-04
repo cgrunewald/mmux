@@ -93,7 +93,14 @@ pub struct Daemon {
     pub host_id: HostId,
     pub started_at: u64,
     pub hostname: String,
-    pub bus: broadcast::Sender<Event>,
+    /// Daemon events fanned out to subscribed connections (`host.subscribe`).
+    pub events: broadcast::Sender<Event>,
+    /// The bus (docs/relay.html): sinks, listeners, the attached relay.
+    pub bus: Arc<crate::bus::Bus>,
+    /// Hook bundles under `<data_dir>/hooks/`.
+    pub hooks: Arc<crate::hooks::Hooks>,
+    /// Bridge listeners (`relay.listen`).
+    pub rports: Arc<crate::rport::RPorts>,
     pub(crate) sessions: Mutex<BTreeMap<SessionId, Session>>,
     /// Per-session `[restore] scrollback` override.
     session_scrollback: Mutex<HashMap<SessionId, bool>>,
@@ -112,6 +119,7 @@ pub struct Daemon {
     /// Caller context for plugin→daemon requests.
     pub(crate) plugin_conn: Arc<ConnCtx>,
     /// Plugin `pane.attach` output streams: (plugin, pane) → (generation, stop).
+    #[allow(clippy::type_complexity)]
     plugin_streams: Mutex<HashMap<(String, PaneId), (u64, oneshot::Sender<()>)>>,
     /// Client connections that sent requests (for `client.list`, §4 Client).
     clients: Mutex<HashMap<u64, std::sync::Weak<ConnCtx>>>,
@@ -175,12 +183,16 @@ impl Daemon {
         } else {
             (None, State::default())
         };
-        let (bus, _) = broadcast::channel(4096);
+        let (events_tx, _) = broadcast::channel(4096);
         let (notes, mut notes_rx) = mpsc::unbounded_channel();
         let mut gc = mmux_git::Config { host_id, watch: cfg.git_watch, ..Default::default() };
         cfg.daemon.git.apply(&mut gc); // [git] watch budget + per-repo worktree roots (review-2 F14)
         let (git, git_events) = mmux_git::GitService::new(gc);
         let plugins_dir = cfg.plugins_dir.clone().unwrap_or_else(|| crate::paths::data_dir().join("plugins"));
+        // hooks live next to the plugins dir (`<data_dir>/hooks`, docs/relay.html)
+        let data_dir = plugins_dir.parent().map(Path::to_path_buf).unwrap_or_else(crate::paths::data_dir);
+        let bus = crate::bus::Bus::new(&cfg.state_dir);
+        let hooks = crate::hooks::Hooks::load(&data_dir);
         let _ = std::fs::create_dir_all(&plugins_dir);
         let mut hc = mmux_plugin_host::HostConfig::new(plugins_dir);
         hc.host_version = crate::VERSION.to_owned();
@@ -192,7 +204,10 @@ impl Daemon {
             host_id,
             started_at: crate::now_ms(),
             hostname: hostname(),
+            events: events_tx,
             bus,
+            hooks,
+            rports: crate::rport::RPorts::new(),
             sessions: Mutex::new(BTreeMap::new()),
             session_scrollback: Mutex::new(HashMap::new()),
             panes: Mutex::new(HashMap::new()),
@@ -210,6 +225,8 @@ impl Daemon {
             clients: Mutex::new(HashMap::new()),
             open_limits: Default::default(),
         });
+        d.bus.set_sinks("hooks", d.hooks.sinks());
+        d.bus.set_sinks("plugins", crate::busplugins::plugin_sinks(&d.plugins));
         let ext = state.ext.clone();
         let weak = Arc::downgrade(&d);
         tokio::spawn(async move {
@@ -292,7 +309,7 @@ impl Daemon {
     fn tick(&self) -> u64 { self.activity.fetch_add(1, Ordering::Relaxed) }
 
     pub fn caps() -> Vec<String> {
-        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS].iter().map(|s| (*s).to_owned()).collect()
+        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY].iter().map(|s| (*s).to_owned()).collect()
     }
 
     pub fn welcome(&self) -> Welcome {
@@ -376,7 +393,7 @@ impl Daemon {
     fn session_changed(&self, id: SessionId) {
         let session = self.sessions.lock().unwrap().get(&id).cloned();
         self.journal_session(id);
-        emit(&self.bus, EventData::SessionChanged(events::SessionChanged { id, session }));
+        emit(&self.events, EventData::SessionChanged(events::SessionChanged { id, session }));
     }
 
     fn on_pane_exit(&self, id: PaneId) {
@@ -403,7 +420,7 @@ impl Daemon {
         let source = if p.source.is_empty() { "cli".to_owned() } else { p.source };
         let r = PaneOpenResult { pane: p.pane, kind, uri, source };
         tracing::info!(pane = %p.pane, "pane.open {} {} ({})", r.kind, r.uri, r.source);
-        emit(&self.bus, EventData::PaneOpen(r.clone()));
+        emit(&self.events, EventData::PaneOpen(r.clone()));
         Ok(r)
     }
 
@@ -513,7 +530,7 @@ impl Daemon {
             let info = PaneInfo { pane: hp.pane, seq: hp.seq, vt_path: self.pane_vt_path(session, id, private), max_lines: self.cfg.daemon.restore.max_lines };
             let opts = StartOpts { vt, seq_base: hp.seq, banner: Vec::new(), startup_input: None };
             let child = pty::PtyChild { master, pid: hp.pid };
-            match pane::start(info, child, opts, self.bus.clone(), self.notes.clone()) {
+            match pane::start(info, child, opts, self.events.clone(), self.notes.clone()) {
                 Ok(h) => {
                     self.panes.lock().unwrap().insert(id, h);
                     if let Some(s) = self.sessions.lock().unwrap().get_mut(&session) {
@@ -610,7 +627,7 @@ impl Daemon {
                         None => i.pane.badges.remove(&p.source),
                     };
                 }
-                emit(&self.bus, EventData::PaneDecorated(p));
+                emit(&self.events, EventData::PaneDecorated(p));
                 ok(&Empty {})
             }
             Call::PaneSetPrivate(p) => {
@@ -680,6 +697,19 @@ impl Daemon {
             | Call::ResourceOpen(_)
             | Call::ResourceClose(_)
             | Call::ResourcePortfwdOpen(_)) => self.git_call(conn, c, tr).await,
+            // bus + relay (docs/relay.html): bus.rs, rport.rs, hooks.rs
+            c @ (Call::BusPublish(_) | Call::BusDeliver(_) | Call::BusReply(_) | Call::BusAck(_) | Call::BusListen(_) | Call::RelayAttach(_)) => {
+                self.bus.call(self, conn, c).await
+            }
+            Call::RelayListen(p) => ok(&self.rports.listen(self, conn, p).await?),
+            Call::RelayUnlisten(p) => {
+                if self.bus.relay_conn() != Some(conn.id) {
+                    return Err(rpc(ErrorCode::PermissionDenied, "relay.unlisten: not the relay connection"));
+                }
+                self.rports.unlisten(&p.id);
+                ok(&Empty {})
+            }
+            c @ (Call::HookList(_) | Call::HookInstall(_) | Call::HookRemove(_)) => self.hooks.call(self, c).await,
             other => self.dispatch(conn, other).await,
         }
     }
@@ -1022,7 +1052,7 @@ impl Daemon {
         if opts.vt.is_none() {
             opts.vt = None;
         }
-        let h = pane::start(info, child, opts, self.bus.clone(), self.notes.clone()).map_err(|e| rpc(ErrorCode::Internal, e.to_string()))?;
+        let h = pane::start(info, child, opts, self.events.clone(), self.notes.clone()).map_err(|e| rpc(ErrorCode::Internal, e.to_string()))?;
         self.panes.lock().unwrap().insert(id, h.clone());
         let in_session = {
             let mut s = self.sessions.lock().unwrap();
@@ -1081,7 +1111,7 @@ impl Daemon {
             self.attach(conn, &h, Some(0)).await?.0
         };
         let pane = h.snapshot_info().pane;
-        emit(&self.bus, EventData::PaneSpawned(events::PaneSpawned { pane: pane.clone() }));
+        emit(&self.events, EventData::PaneSpawned(events::PaneSpawned { pane: pane.clone() }));
         self.session_changed(p.session);
         ok(&PaneSpawnResult { pane, channel })
     }
@@ -1091,7 +1121,7 @@ impl Daemon {
     pub(crate) fn spawn_detached(self: &Arc<Self>, session: SessionId, kind: PaneKind, cwd: String) -> Result<Arc<PaneHandle>, RpcError> {
         let req = SpawnReq { id: PaneId::new(), session, kind, argv: None, cwd, env: BTreeMap::new(), size: Size { cols: 120, rows: 40 }, private: false };
         let h = self.spawn_pane(req, StartOpts::default(), PaneState::Running, None)?;
-        emit(&self.bus, EventData::PaneSpawned(events::PaneSpawned { pane: h.snapshot_info().pane }));
+        emit(&self.events, EventData::PaneSpawned(events::PaneSpawned { pane: h.snapshot_info().pane }));
         self.session_changed(session);
         Ok(h)
     }
@@ -1265,7 +1295,7 @@ impl Daemon {
             let wbus = weak.clone();
             client.set_notify(Box::new(move |method, params| {
                 if let (Some(d), Some(ev)) = (wbus.upgrade(), nvim::plugin_event(id, method, params)) {
-                    emit(&d.bus, ev);
+                    emit(&d.events, ev);
                 }
             }));
             if let Err(e) = client.set_client_info().await {
@@ -1274,7 +1304,7 @@ impl Daemon {
             *np.client.lock().unwrap() = Some(client.clone());
             np.attached.notify_waiters();
             if let Some(d) = weak.upgrade() {
-                emit(&d.bus, EventData::NvimAttached(events::NvimAttached { pane: id, socket: socket.to_string_lossy().into_owned() }));
+                emit(&d.events, EventData::NvimAttached(events::NvimAttached { pane: id, socket: socket.to_string_lossy().into_owned() }));
             }
             // :mksession on idle (2 s after activity), for restore
             let mut saved_at = 0u64;
@@ -1359,7 +1389,7 @@ impl Daemon {
         if let Some(h) = self.pane(np.pane) {
             h.focused_at.store(self.tick(), Ordering::Relaxed);
         }
-        emit(&self.bus, EventData::PaneFocusRequest(events::PaneOnly { pane: np.pane }));
+        emit(&self.events, EventData::PaneFocusRequest(events::PaneOnly { pane: np.pane }));
         ok(&NvimOpenResult { pane: np.pane, spawned })
     }
 
@@ -1421,6 +1451,8 @@ impl Daemon {
 
     /// Connection closed: detach everything it had.
     pub fn conn_gone(&self, conn: &ConnCtx) {
+        self.bus.conn_gone(conn.id);
+        self.rports.conn_gone(conn.id);
         self.conn_streams_gone(conn);
         let chans: Vec<ChannelId> = conn.channels.lock().unwrap().keys().copied().collect();
         for ch in chans {

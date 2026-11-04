@@ -8,9 +8,11 @@
 //!   `pane.attach{resume_seq}`.
 //! - [`autoretry::AutoRetry`]: slow retries for hosts that gave up (R-AUTOCONNECT).
 //! - [`PortForward`]: loopback listener → PORTFWD channels (R-PORTFWD).
+//! - [`ChanStream`] / [`splice`]: PORTFWD channels as streams, channel ⇄ channel (relay bridges).
 
 pub mod autoretry;
 pub mod backoff;
+pub mod chanstream;
 pub mod client;
 pub mod snapshot;
 #[cfg(any(test, feature = "fake"))]
@@ -19,6 +21,7 @@ pub mod host;
 pub mod portfwd;
 
 pub use backoff::Backoff;
+pub use chanstream::{splice, ChanStream, SpliceCounters};
 pub use client::{ChanMsg, Client, ClientOpts, ConnError, PaneChannel, PaneInput, DEFAULT_WINDOW};
 pub use host::{AttachedPane, ConnState, ConnectOpts, HostConn, PaneOutput, Stats};
 pub use portfwd::{loopback_target, FwdStats, PortForward};

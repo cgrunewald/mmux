@@ -12,6 +12,7 @@
 //! - [`element`]: element tree, hit-testing, `find`, marks (Z2)
 //! - [`expr`]: `when` / `wait --for` language
 //! - [`palette`]: palette ranking (fuzzy + recents/frequency + key lookup)
+//! - [`relay`]: the Relay inspector tab, status item and toasts (docs/relay.html)
 
 pub mod command;
 pub mod config;
@@ -24,6 +25,7 @@ pub mod keys;
 pub mod layout;
 pub mod layoutsync;
 pub mod palette;
+pub mod relay;
 pub mod skill;
 pub mod pluginview;
 pub mod store;

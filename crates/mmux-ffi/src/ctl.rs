@@ -421,7 +421,7 @@ pub async fn handle(i: &Arc<Inner>, req: Value, pid: Option<i32>) -> Value {
         .get("agent")
         .and_then(|v| v.as_str())
         .map(str::to_string)
-        .unwrap_or_else(|| default_agent(&i));
+        .unwrap_or_else(|| default_agent(i));
     if i.down.load(Ordering::SeqCst) {
         return err(&id, "core is shut down");
     }

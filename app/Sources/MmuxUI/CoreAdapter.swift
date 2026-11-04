@@ -162,6 +162,11 @@ public enum CoreAdapter {
                 else if let t = m["title"] as? String { out["sub"] = sub(t) }
             }
             else if let p = c["view"] as? J, p["kind"] is String { out["plugin"] = p }
+        case "relay":
+            // docs/relay.html: core's RelayView as-is (RelayView.swift decodes and draws it)
+            out["kind"] = "relay"
+            out["sub"] = sub(c["header"])
+            out["relay"] = c
         case "error":
             // quiet state: a small red glyph, the message in muted text (no raw red developer error)
             out["kind"] = "error"

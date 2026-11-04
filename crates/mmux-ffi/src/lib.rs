@@ -23,6 +23,7 @@ pub mod hosts;
 pub mod install;
 pub mod journal;
 pub mod panes;
+pub mod relay;
 pub mod scheme;
 pub mod services;
 pub mod types;

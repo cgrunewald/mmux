@@ -289,6 +289,12 @@ extension InspectorContentView {
         }
     }
 
+    // MARK: relay (docs/relay.html; RelayView.swift draws it)
+
+    func layoutRelay(_ c: InspectorContent, y: CGFloat, draw: Bool, els: inout [(String, CGRect)]) -> CGFloat {
+        RelayView(model: c.relay ?? RelayModel()).layout(y: y, width: bounds.width, theme: theme, draw: draw, els: &els)
+    }
+
     // MARK: X4 plugin view model
 
     static let pRowH: CGFloat = 24
