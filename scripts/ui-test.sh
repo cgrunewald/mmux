@@ -20,6 +20,27 @@ mkdir -p "$OUT" "$APPROVED"
 j() { printf '{"cmd":"%s","args":%s}\n' "$1" "$2"; }
 # The fixture starts with prod-box's connect sheet open; close it with the intent the Cancel button sends.
 CANCEL_SHEET='@intent {"intent":"connect_cancel"}'
+RELAY_OPEN='@intent {"intent":"command","text":"relay open"}'
+# Relay states run on the fixture with a scripted relay; everything else on three-hosts (relay-free on purpose).
+fix_for() {
+  case "$1" in
+    *relay-empty) echo "$FIX" ;;
+    *relay*) echo "${MMUX_RELAY_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/relay-hosts.json}" ;;
+    *) echo "$FIX" ;;
+  esac
+}
+# Behaviour checks on the drive log (ctl replies, one JSON line each), beyond the golden image.
+check_for() {
+  case "$1" in
+    relay-kill)
+      # 1st find: the × is there; the click succeeds; 2nd find: gone (bridge down); the row is no longer "running"
+      local finds; finds="$(grep -o '"result":\[[^]]*\]' "$2" || true)"
+      local before after row; before="$(sed -n 1p <<<"$finds")"; after="$(sed -n 2p <<<"$finds")"; row="$(sed -n 3p <<<"$finds")"
+      [[ "$before" == *'insp.relay.kill:pg'* ]] || { echo "kill button not in the tree before the click: $before"; return 1; }
+      [[ "$after" != *'insp.relay.kill:pg'* ]] || { echo "bridge pg still has a kill button after ctl click --el: $after"; return 1; }
+      [[ "$row" == *'insp.relay.bridge:pg'* && "$row" != *running* ]] || { echo "bridge pg row still running: $row"; return 1; } ;;
+  esac
+}
 
 steps_for() {
   case "$1" in
@@ -55,6 +76,14 @@ steps_for() {
     pane-dead)    echo "$CANCEL_SHEET"; j fixture '{"switch":"pane-dead"}' ;;
     pane-exited)  echo "$CANCEL_SHEET"; j fixture '{"switch":"pane-exited"}' ;;
     reconnecting) echo "$CANCEL_SHEET"; j fixture '{"switch":"reconnecting"}' ;;
+    # bead 16 (docs/relay.html): the Relay tab over fixtures/relay-hosts.json (relay-empty: three-hosts, no relay)
+    relay|relay-empty) echo "$CANCEL_SHEET"; echo "$RELAY_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    # a relay.toml that fails to parse: the banner on top (the previous rules stay active)
+    relay-error)  echo "$CANCEL_SHEET"; echo "$RELAY_OPEN"; echo '@intent {"intent":"relay_event","event":{"type":"config_error","message":"line 4: expected `<src> -> <dst> <cap>`, got `forge => atlas topic:deploy.**`"}}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    # the bridge ×: `ctl click --el` must hit the drawn button and kill the bridge (checked in check_for)
+    relay-kill)   echo "$CANCEL_SHEET"; echo "$RELAY_OPEN"; echo "SLEEP 0.6"; j find '{"query":"id:insp.relay.kill:pg"}'
+                  j click '{"el":"insp.relay.kill:pg"}'; echo "SLEEP 0.6"; j find '{"query":"id:insp.relay.kill:pg"}'
+                  j find '{"query":"id:insp.relay.bridge:pg"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 1.4" ;;
     # theme coverage (§12 all four themes): <theme>-<state> = that state under paper / dracula
     paper-*|dracula-*|nightfall-*) steps_for "${1#*-}" ;;
   esac
@@ -78,10 +107,11 @@ run_one() {
     j shot "{\"out\":\"$png\",\"scale\":2}"
     sleep 1.5
     echo quit
-  } | MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$FIX" --drive --config "$cfg" --data "$WORK/data-$name" \
+  } | MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$(fix_for "$name")" --drive --config "$cfg" --data "$WORK/data-$name" \
       > "$WORK/$name.log" 2>&1
   if [[ ! -f "$png" ]]; then echo "FAIL $name: no shot"; sed 's/^/    /' "$WORK/$name.log" | tail -5; return 1; fi
   if grep -q '"ok":false' "$WORK/$name.log"; then echo "WARN $name: a ctl step failed:"; grep '"ok":false' "$WORK/$name.log" | sed 's/^/    /'; fi
+  local why; if ! why="$(check_for "$name" "$WORK/$name.log")"; then echo "FAIL $name: $why"; return 1; fi
   if [[ "${APPROVE:-0}" == 1 ]]; then cp "$png" "$APPROVED/$name.png"; echo "APPROVED $name"; return 0; fi
   if [[ ! -f "$APPROVED/$name.png" ]]; then echo "NEW  $name (no approved image; review $png, then APPROVE=1)"; return 1; fi
   local r; r="$("$APPBIN" --compare "$png" "$APPROVED/$name.png")"; local rc=$?
@@ -93,7 +123,8 @@ ALL="default palette picker resize prefix whichkey focus connect agent theme-gra
 WAVE7="diff-split diff-cursor plugin-tree plugin-table plugin-form plugin-md plugin-invalid page terminal selection"
 A6="pane-stale pane-dead pane-exited reconnecting"
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
-[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED"
+RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
+[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY"
 fail=0; n=0
 for s in ${ONLY:-$ALL}; do n=$((n+1)); run_one "$s" || fail=$((fail+1)); done
 echo "ui-test: $((n-fail))/$n passed"
