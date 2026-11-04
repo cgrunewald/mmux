@@ -334,3 +334,74 @@ fn units() {
     assert_eq!(bytes(999_999), "1.0 MB");
     assert_eq!(bytes(1_240_000_000), "1.2 GB");
 }
+
+// ------------------------------------------------------------- two clocks
+// The store's `now_ms` is the app clock (ms since start); feed times are unix ms.
+// `RelaySnapshot.clock_offset_ms` (wall − app, from mmux-ffi) joins them.
+
+/// App clock 10 s after start; wall clock T0 at that instant.
+const APP: u64 = 10_000;
+
+fn wall_state(offset: i64) -> AppState {
+    let mut s = state();
+    s.now_ms = APP; // state() ticked to T0; here the app clock is APP (Tick only moves forward)
+    reduce(&mut s, Intent::Relay { snapshot: RelaySnapshot { clock_offset_ms: offset, ..snapshot_with_routed() } });
+    s
+}
+
+/// Rules, plus one routed row 1 s ago and one 6 min ago (wall).
+fn snapshot_with_routed() -> RelaySnapshot {
+    RelaySnapshot {
+        rules: vec!["forge -> atlas topic:deploy.**".into()],
+        feed: vec![RelayFeedSnapshot { t_ms: T0 - 6 * 60_000, event: routed(1) }, RelayFeedSnapshot { t_ms: T0 - 1000, event: routed(2) }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn status_window_is_five_minutes_of_wall_time() {
+    let off = T0 as i64 - APP as i64;
+    let mut s = wall_state(off);
+    assert_eq!(s.relay.wall_ms(APP), T0);
+    assert_eq!(s.view().status.relay.as_deref(), Some("⇄ 1 msg"), "the 6-min-old row is outside the window");
+    // the app clock advances between snapshots; wall time follows it
+    reduce(&mut s, Intent::Tick { now_ms: APP + STATUS_WINDOW_MS - 1000 });
+    assert_eq!(s.view().status.relay.as_deref(), Some("⇄ 1 msg"));
+    reduce(&mut s, Intent::Tick { now_ms: APP + STATUS_WINDOW_MS - 999 });
+    assert_eq!(s.view().status.relay.as_deref(), Some("⇄ 1 rule"), "aged out with no new snapshot");
+    // offset 0 (fixtures): the two clocks are one, as before
+    let s = wall_state(0);
+    assert_eq!(s.view().status.relay.as_deref(), Some("⇄ 2 msgs"), "no offset: every row counts, as before");
+}
+
+#[test]
+fn event_rows_are_stamped_with_wall_time() {
+    let mut s = wall_state(T0 as i64 - APP as i64);
+    reduce(&mut s, Intent::Tick { now_ms: APP + 2000 });
+    event(&mut s, routed(7));
+    let v = s.relay.view(&colors, s.now_ms);
+    assert_eq!((v.feed[0].time.as_str(), v.feed[0].detail.as_str()), ("14:02:13", "7 ms"));
+    assert_eq!(s.view().status.relay.as_deref(), Some("⇄ 2 msgs"));
+}
+
+#[test]
+fn denial_dedupe_runs_on_wall_time_across_clock_jumps() {
+    let off = T0 as i64 - APP as i64;
+    let mut s = wall_state(off);
+    let deny = |s: &mut AppState| {
+        s.toasts.clear();
+        event(s, denied("topic:deploy.done"));
+        toasts(s).len()
+    };
+    assert_eq!(deny(&mut s), 1);
+    reduce(&mut s, Intent::Tick { now_ms: APP + 30_000 });
+    assert_eq!(deny(&mut s), 0, "30 s later: deduped");
+    // the Mac slept an hour: the app clock barely moved, the wall clock jumped
+    reduce(&mut s, Intent::Relay { snapshot: RelaySnapshot { clock_offset_ms: off + 3_600_000, ..snapshot_with_routed() } });
+    reduce(&mut s, Intent::Tick { now_ms: APP + 30_100 });
+    assert_eq!(deny(&mut s), 1, "an hour of wall time passed: toast again");
+    assert_eq!(deny(&mut s), 0);
+    // the wall clock stepped back (NTP): the entry from the "future" no longer blocks
+    reduce(&mut s, Intent::Relay { snapshot: RelaySnapshot { clock_offset_ms: off - 3_600_000, ..snapshot_with_routed() } });
+    assert_eq!(deny(&mut s), 1, "stepped back an hour: not stuck deduped");
+}

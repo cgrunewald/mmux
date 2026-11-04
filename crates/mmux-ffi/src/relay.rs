@@ -266,7 +266,7 @@ fn push_snapshots(i: &Arc<Inner>, relay: Relay, dirty: Arc<Notify>) {
         loop {
             dirty.notified().await;
             let Some(i) = w.upgrade() else { return };
-            i.apply(Intent::Relay { snapshot: snapshot(&relay.state(), utc_offset_min()) });
+            i.apply(Intent::Relay { snapshot: RelaySnapshot { clock_offset_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) - i.now_ms() as i64, ..snapshot(&relay.state(), utc_offset_min()) } });
             drop(i);
             tokio::time::sleep(SNAPSHOT_GAP).await;
         }
