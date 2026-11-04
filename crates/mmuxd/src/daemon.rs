@@ -225,8 +225,9 @@ impl Daemon {
             clients: Mutex::new(HashMap::new()),
             open_limits: Default::default(),
         });
+        d.hooks.bind(&d); // hooks.rs: MMUXD_SOCKET / MMUX_NODE for hook runs (bead 05, one-line exception)
         d.bus.set_sinks("hooks", d.hooks.sinks());
-        d.bus.set_sinks("plugins", crate::busplugins::plugin_sinks(&d.plugins));
+        crate::busplugins::watch(&d.bus, &d.plugins);
         let ext = state.ext.clone();
         let weak = Arc::downgrade(&d);
         tokio::spawn(async move {
