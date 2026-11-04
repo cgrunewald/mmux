@@ -16,5 +16,8 @@ and public specs, then implemented without reading the copyleft source.
 | boa_engine / boa_gc 0.22 (`mmux-herdr`) | MIT OR Unlicense | JS engine for herdr mods (one realm). Default features (float16, xsum, temporal); pulls icu_* (Unicode-3.0), temporal_rs, regress |
 | taffy 0.16 (`mmux-herdr`) | MIT | flexbox layout for herdr layouts and gpui-kit element trees |
 | serde, serde_json, thiserror, tokio (sync), tracing (`mmux-herdr`) | MIT OR Apache-2.0 / MIT | already workspace deps. All 156 normal deps of `mmux-herdr` are on the allow list (cargo metadata scan + `cargo deny check licenses`, 2026-12-04): MIT/Apache-2.0 (dual), MIT, Unicode-3.0, Unlicense OR MIT, Zlib, BSD-3-Clause OR MIT, Apache-2.0 OR BSL-1.0 |
+| herdr-app default mods `files`, `changes`, `menu`, `new-menu`, `machine-add`, `picker`, `worktree`, `prompt`, `confirm`, `toast` + `programs.json`, `keys.json`, `keys.macos.json` (`crates/mmux-herdr/defaults/`, h15) | Apache-2.0 | vendored unmodified, embedded in `mmux` and seeded into the herdr home with `LICENSE` + `NOTICE` (`licenses/herdr-app/`). `layouts/mmux.json` and `icons/{shell,program,agent}.svg` there are mmux's own |
+| herdr-app shipped JSON, herdr-layout-examples (`crates/mmux-herdr/tests/fixtures/ref/{app/defaults,ex}`) | Apache-2.0 | test fixtures only (not in binaries), with LICENSE |
+| Pixel HQ (github.com/bnhan2710/pixel-hq; `crates/mmux-herdr/tests/fixtures/ref/px`, `px-home`) | MIT | test fixtures only (not in binaries), with LICENSE |
 
 Rust crate licenses are checked with `cargo deny check licenses` (deny.toml).

@@ -1,0 +1,13 @@
+mmux-herdr test fixtures
+
+ref/        a copy of the reference corpus the tests read (CI has no harness/ref):
+  app/defaults/  herdr-app's shipped JSON files only (layouts, themes, mod.json,
+                 keys, programs). herdr-app, Apache-2.0: ref/app/defaults/LICENSE.
+  px/            Pixel HQ (https://github.com/bnhan2710/pixel-hq), unmodified,
+                 MIT: ref/px/LICENSE. Built on Pond Agents (MIT) and herdr's
+                 shipped mods (Apache-2.0), per its README.
+  ex/            herdr-layout-examples, unmodified, Apache-2.0: ref/ex/LICENSE.
+px-home/    a herdr home = `mmux herdr seed` (mmux defaults, crates/mmux-herdr/defaults)
+            + `mmux herdr add ref/px` (Home::add). Regenerate it the same way;
+            crates/mmux-cli/tests/herdr.rs fails when it drifts. Licenses:
+            px-home/licenses/herdr-app/ (seeded) and px-home/licenses/pixel-hq/.
