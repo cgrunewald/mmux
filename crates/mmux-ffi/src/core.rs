@@ -683,6 +683,7 @@ impl Inner {
         match self.mode.clone() {
             CoreMode::Fixture { path, .. } => {
                 crate::fixture::load(self, Path::new(&path))?;
+                crate::relay::start(self); // bead 15: the fixture's scripted relay (one-line exception)
                 let own_config = self
                     .fixture
                     .lock()
@@ -2065,6 +2066,23 @@ impl Inner {
                 }
                 None => {}
             }
+        } else if id.starts_with("insp.relay.kill:") {
+            // bead 16: a Relay bridge row's ×: the command the model bound to it (`relay kill-bridge <id>`)
+            let cmd = {
+                let s = self.st.lock().unwrap();
+                match &s.app.view().inspector.content {
+                    Some(mmux_model::view::InspectorContentView::Relay(r)) => {
+                        r.bridges.iter().find(|b| b.kill_id == id).map(|b| b.kill_command.clone())
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(text) = cmd {
+                self.apply(Intent::Command { text });
+            }
+        } else if id == "status.relay" {
+            // bead 16: the status bar's relay item opens the Relay tab
+            self.apply(Intent::Command { text: "relay open".into() });
         } else if id == "insp.close" {
             // the active inspector tab's ×
             self.apply(Intent::Command { text: "inspector close".into() });
