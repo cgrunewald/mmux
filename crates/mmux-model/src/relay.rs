@@ -15,6 +15,12 @@
 //! between snapshots; the next snapshot replaces everything. Times print as
 //! `14:02:11` in the app's zone ([`RelaySnapshot::utc_offset_min`], set by mmux-ffi).
 //!
+//! Two clocks: the store's `now_ms` is the app clock (ms since start, driven by
+//! `Intent::Tick`); feed times are wall clock (unix ms). Each snapshot carries
+//! [`RelaySnapshot::clock_offset_ms`] (wall − app, read by mmux-ffi at the same
+//! instant), so `wall = now + offset` between snapshots, and the 5-minute status
+//! window, event rows and the denial dedupe all run on wall time.
+//!
 //! ```text
 //!  Relay · 3 nodes · 2 bridges
 //!  ● forge  attached · 2 queued        ● atlas:5432 → forge:5432   up
@@ -53,6 +59,10 @@ pub struct RelaySnapshot {
     /// Not in `RelayState`: the app's UTC offset (minutes) for feed times; mmux-ffi
     /// sets it on every snapshot (serde default 0 = UTC).
     pub utc_offset_min: i32,
+    /// Not in `RelayState`: wall clock − app clock (ms) when mmux-ffi took the
+    /// snapshot (`unix_ms − Inner::now_ms()`). 0 (serde default) = the two clocks are
+    /// treated as one (fixtures, tests).
+    pub clock_offset_ms: i64,
 }
 
 /// Mirror of `mmux_relay::NodeState`.
@@ -249,13 +259,17 @@ impl RelayModel {
     ///   (from, to, what) per [`DENY_TOAST_MS`];
     /// - `ConfigError` → error `relay.toml: <message>`, once per distinct message;
     /// - `BridgeDown` with a reason → info `bridge pg down · <reason>`.
+    ///
+    /// `now_ms` is the app clock; rows and the dedupe use [`Self::wall_ms`].
     pub fn apply_event(&mut self, event: &Value, now_ms: u64) -> Vec<RelayToast> {
+        let now_ms = self.wall_ms(now_ms);
         let mut toasts = Vec::new();
         let snap = &mut self.snapshot;
         match s(event, "type") {
             "denied" => {
                 let (from, to, what) = (s(event, "from"), s(event, "to"), s(event, "what"));
-                self.denied_at.retain(|_, t| now_ms.saturating_sub(*t) < DENY_TOAST_MS);
+                // a wall clock that jumped back expires the entry too (no stuck dedupe)
+                self.denied_at.retain(|_, t| *t <= now_ms && now_ms - *t < DENY_TOAST_MS);
                 let key = format!("{from}\0{to}\0{what}");
                 if let std::collections::btree_map::Entry::Vacant(v) = self.denied_at.entry(key) {
                     v.insert(now_ms);
@@ -356,9 +370,15 @@ impl RelayModel {
         RelayView { header, nodes, bridges, feed, rules: snap.rules.clone(), config_error: snap.config_error.clone(), empty }
     }
 
-    /// Messages routed (ok or failed) in the last [`STATUS_WINDOW_MS`].
+    /// Wall clock (unix ms) at app-clock `now_ms`, from the last snapshot's offset.
+    pub fn wall_ms(&self, now_ms: u64) -> u64 {
+        (now_ms as i64).saturating_add(self.snapshot.clock_offset_ms).max(0) as u64
+    }
+
+    /// Messages routed (ok or failed) in the last [`STATUS_WINDOW_MS`] of wall time
+    /// before app-clock `now_ms`.
     pub fn routed_since(&self, now_ms: u64) -> usize {
-        let since = now_ms.saturating_sub(STATUS_WINDOW_MS);
+        let since = self.wall_ms(now_ms).saturating_sub(STATUS_WINDOW_MS);
         self.snapshot.feed.iter().filter(|f| f.t_ms >= since && s(&f.event, "type") == "routed").count()
     }
 
