@@ -11,6 +11,10 @@ rust-version.workspace = true
 name = "mmux"
 path = "src/main.rs"
 
+[[bin]]
+name = "hc"
+path = "src/bin/hc.rs"
+
 [dependencies]
 mmux-core = { path = "../mmux-core" }
 mmux-model = { path = "../mmux-model" }
