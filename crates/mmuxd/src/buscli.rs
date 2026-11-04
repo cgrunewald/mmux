@@ -15,10 +15,12 @@ use std::{io::Read, time::Duration};
 
 use mmux_plugin_host::convert::{json_to_mp, mp_to_json};
 use mmux_proto::{
-    error::{ErrorCode, RpcError},
+    error::{ErrorCode, ProtoError, RpcError},
     events::t,
-    methods::m,
-    relay::{BusKind, BusListenParams, BusMsg, BusPublishParams},
+    frame::FrameKind,
+    methods::{m, Method},
+    relay::{BusKind, BusListenParams, BusMsg, BusPublishParams, BusPublishResult, DEFAULT_REQUEST_TIMEOUT_MS},
+    Envelope, Frame, Request,
 };
 
 use crate::{open::cli_socket, testclient::TestClient};
@@ -156,9 +158,11 @@ pub fn signal(args: &[String]) -> i32 {
             return 1;
         }
     };
+    // The daemon bounds a request by its timeout; wait a little longer for its answer.
+    let wait_for = Duration::from_millis(if p.timeout_ms > 0 { p.timeout_ms } else if p.ttl_ms > 0 { p.ttl_ms } else { DEFAULT_REQUEST_TIMEOUT_MS }) + Duration::from_secs(5);
     let r = rt.block_on(async {
         let mut c = connect().await.map_err(|e| RpcError::new(ErrorCode::Internal, e))?;
-        c.call::<m::BusPublish>(&p).await.map_err(|e| e.to_rpc())?
+        publish(&mut c, &p, wait_for).await
     });
     match r {
         Ok(res) => {
@@ -172,6 +176,31 @@ pub fn signal(args: &[String]) -> i32 {
         Err(e) => {
             eprintln!("mmux signal: {}", e.message);
             exit_code(&e)
+        }
+    }
+}
+
+/// One `bus.publish` round trip, waiting up to `wait_for` for the response
+/// (`TestClient::call` gives up after 20 s; a request may wait longer).
+async fn publish(c: &mut TestClient, p: &BusPublishParams, wait_for: Duration) -> Result<BusPublishResult, RpcError> {
+    const ID: u64 = 1 << 32;
+    let internal = |e: ProtoError| RpcError::new(ErrorCode::Internal, e.to_string());
+    let params = mmux_proto::value::to_value(p).map_err(|e| e.to_rpc())?;
+    let req = Request { id: ID, method: m::BusPublish::NAME.into(), params };
+    c.send(Frame::ctrl(&Envelope::Request(req)).map_err(internal)?).await.map_err(internal)?;
+    let deadline = tokio::time::Instant::now() + wait_for;
+    loop {
+        let f = match tokio::time::timeout_at(deadline, c.recv()).await {
+            Ok(f) => f.map_err(internal)?,
+            Err(_) => return Err(RpcError::new(ErrorCode::Timeout, "no answer from mmuxd")),
+        };
+        if f.kind != FrameKind::Ctrl {
+            continue;
+        }
+        if let Ok(Envelope::Response(r)) = f.envelope() {
+            if r.id == ID {
+                return mmux_proto::value::from_params(&r.result?).map_err(|e| e.to_rpc());
+            }
         }
     }
 }
