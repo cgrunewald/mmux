@@ -2508,9 +2508,7 @@ impl AppState {
     fn inspector_cmd(&mut self, i: InspectorCmd, fx: &mut Vec<Effect>) {
         match i {
             // nothing to show: "show the inspector" means choose something to put in it
-            InspectorCmd::Toggle if self.workspace().is_none_or(|w| w.inspector.tabs.is_empty()) => {
-                return self.inspector_cmd(InspectorCmd::Picker, fx);
-            }
+            InspectorCmd::Toggle if self.workspace().is_none_or(|w| w.inspector.tabs.is_empty()) => self.inspector_cmd(InspectorCmd::Picker, fx),
             InspectorCmd::Toggle => self.inspector_visible = !self.inspector_visible,
             InspectorCmd::Picker => {
                 self.picker = Some(PickerState::default());
