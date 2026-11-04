@@ -1,0 +1,195 @@
+{
+ "snapshot": {
+  "nodes": [
+   {
+    "name": "mbp",
+    "attached": true,
+    "queued": 0,
+    "local": true
+   },
+   {
+    "name": "atlas",
+    "attached": true,
+    "queued": 2,
+    "local": false
+   },
+   {
+    "name": "forge",
+    "attached": true,
+    "queued": 0,
+    "local": false
+   }
+  ],
+  "bridges": [
+   {
+    "id": "pg",
+    "from": "atlas:5432",
+    "to": "forge:5432",
+    "up": true,
+    "active": 2,
+    "total": 18,
+    "bytes_up": 1234567,
+    "bytes_down": 4012345,
+    "error": null
+   },
+   {
+    "id": "redis",
+    "from": "forge:6379",
+    "to": "atlas:6379",
+    "up": false,
+    "active": 0,
+    "total": 0,
+    "bytes_up": 0,
+    "bytes_down": 0,
+    "error": "denied: mmux relay allow 'forge -> atlas port:6379'"
+   }
+  ],
+  "feed": [
+   {
+    "t_ms": 1796418060000,
+    "event": {
+     "type": "config_loaded",
+     "rules": 3,
+     "bridges": 2
+    }
+   },
+   {
+    "t_ms": 1796418061000,
+    "event": {
+     "type": "node_attached",
+     "node": "mbp",
+     "queued": 0
+    }
+   },
+   {
+    "t_ms": 1796418061500,
+    "event": {
+     "type": "node_attached",
+     "node": "atlas",
+     "queued": 2
+    }
+   },
+   {
+    "t_ms": 1796418062000,
+    "event": {
+     "type": "node_attached",
+     "node": "forge",
+     "queued": 0
+    }
+   },
+   {
+    "t_ms": 1796418063000,
+    "event": {
+     "type": "bridge_up",
+     "id": "pg"
+    }
+   },
+   {
+    "t_ms": 1796418063500,
+    "event": {
+     "type": "bridge_down",
+     "id": "redis",
+     "reason": "denied: mmux relay allow 'forge -> atlas port:6379'"
+    }
+   },
+   {
+    "t_ms": 1796418063600,
+    "event": {
+     "type": "denied",
+     "id": "redis",
+     "from": "forge",
+     "to": "atlas",
+     "what": "port:6379",
+     "allow_hint": "mmux relay allow 'forge -> atlas port:6379'"
+    }
+   },
+   {
+    "t_ms": 1796418070000,
+    "event": {
+     "type": "routed",
+     "id": "01JFX0000000000000000000A1",
+     "topic": "deploy.started",
+     "kind": "signal",
+     "from": "forge",
+     "to": "atlas",
+     "ok": true,
+     "ms": 9,
+     "error": null
+    }
+   },
+   {
+    "t_ms": 1796418080000,
+    "event": {
+     "type": "pushed",
+     "node": "atlas",
+     "name": "notify",
+     "sha256": "3f9a1c0e7b2d4a6f8e1c3b5d7f9a1c0e7b2d4a6f8e1c3b5d7f9a1c0e7b2d4a6f"
+    }
+   },
+   {
+    "t_ms": 1796418100000,
+    "event": {
+     "type": "routed",
+     "id": "01JFX0000000000000000000A2",
+     "topic": "notify.build",
+     "kind": "signal",
+     "from": "atlas",
+     "to": "mbp",
+     "ok": true,
+     "ms": 3,
+     "error": null
+    }
+   },
+   {
+    "t_ms": 1796418110000,
+    "event": {
+     "type": "routed",
+     "id": "01JFX0000000000000000000A3",
+     "topic": "db.query",
+     "kind": "request",
+     "from": "atlas",
+     "to": "forge",
+     "ok": false,
+     "ms": 4,
+     "error": "no handler for db.query"
+    }
+   }
+  ],
+  "rules": [
+   "forge -> atlas topic:deploy.**",
+   "atlas -> forge port:5432",
+   "* -> mac topic:notify.*"
+  ],
+  "config_error": null,
+  "utc_offset_min": -420
+ },
+ "events": [
+  {
+   "after_ms": 0,
+   "t_ms": 1796418120000,
+   "event": {
+    "type": "routed",
+    "id": "01JFX0000000000000000000A4",
+    "topic": "deploy.done",
+    "kind": "signal",
+    "from": "forge",
+    "to": "atlas",
+    "ok": true,
+    "ms": 12,
+    "error": null
+   }
+  },
+  {
+   "after_ms": 0,
+   "t_ms": 1796418131000,
+   "event": {
+    "type": "denied",
+    "id": "01JFX0000000000000000000A5",
+    "from": "atlas",
+    "to": "forge",
+    "what": "topic:deploy.rollback",
+    "allow_hint": "mmux relay allow 'atlas -> forge topic:deploy.rollback'"
+   }
+  }
+ ]
+}
