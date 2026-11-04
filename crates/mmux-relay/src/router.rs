@@ -120,13 +120,11 @@ impl Inner {
 
     fn push_bundles(&self, node: &str) -> Vec<PathBuf> { self.cfg.lock().unwrap().push.get(node).cloned().unwrap_or_default() }
 
-    /// Install `node`'s configured bundles (no-op when none).
+    /// Install `node`'s configured bundles. Runs with an empty list too, so
+    /// bundles this relay pushed earlier are removed when they leave `[push]`.
     fn sync_push(&self, node: &str) {
         let bundles = self.push_bundles(node);
         let Some(conn) = self.nodes.get(node) else { return };
-        if bundles.is_empty() {
-            return;
-        }
         let (push, node) = (self.push.clone(), node.to_owned());
         tokio::spawn(async move { push.sync(&node, &conn, &bundles).await });
     }
