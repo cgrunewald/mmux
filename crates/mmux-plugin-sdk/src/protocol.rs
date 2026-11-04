@@ -1,8 +1,18 @@
 //! Plugin protocol (design §10): method names, params/results, permissions.
 //!
-//! Host → plugin: `initialize`, `event` (notification), `command`, `view.render`, `shutdown`.
-//! Plugin → host: any daemon method its grants allow (same names as §6), plus the
-//! host-local `view.update`, `notify`, `pane.decorate`, `subscribe`, `fs.read`.
+//! Host → plugin: `initialize`, `event` (notification), `command`, `view.render`,
+//! `bus.request`, `shutdown`.
+//! Plugin → host: any daemon method its grants allow (same names as §6, incl.
+//! `bus.publish` with the `bus.publish` permission), plus the host-local
+//! `view.update`, `notify`, `pane.decorate`, `subscribe`, `fs.read`.
+//!
+//! Bus (docs/relay.html "Plugin bus"):
+//!
+//! ```text
+//!  bus signal  ─► event{topic:"bus.message", data: BusMsg}   (manifest `activation = ["signal:<pattern>"]`)
+//!  bus request ─► request bus.request{msg: BusMsg} → reply   (manifest `[bus] serve = ["<pattern>"]`)
+//!  plugin      ─► request bus.publish{topic, kind, to, data, durable, ttl_ms, timeout_ms} → PublishResult
+//! ```
 
 use std::fmt;
 use std::str::FromStr;
@@ -21,13 +31,20 @@ pub mod method {
     pub const COMMAND: &str = "command";
     pub const VIEW_RENDER: &str = "view.render";
     pub const SHUTDOWN: &str = "shutdown";
+    /// A bus request for a pattern in the manifest's `[bus] serve`; the result is the reply.
+    pub const BUS_REQUEST: &str = "bus.request";
     // plugin -> host (host-local)
     pub const VIEW_UPDATE: &str = "view.update";
     pub const NOTIFY: &str = "notify";
     pub const PANE_DECORATE: &str = "pane.decorate";
     pub const SUBSCRIBE: &str = "subscribe";
     pub const FS_READ: &str = "fs.read";
+    // plugin -> daemon (needs `bus.publish`)
+    pub const BUS_PUBLISH: &str = "bus.publish";
 }
+
+/// `event` topic carrying a bus signal (data = [`BusMsg`]).
+pub const BUS_MESSAGE_TOPIC: &str = "bus.message";
 
 /// A grantable permission (`plugin.toml` `permissions`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -48,10 +65,13 @@ pub enum Permission {
     /// Advisory in v1 (no sandbox): shown to the user, not enforced.
     #[serde(rename = "net")]
     Net,
+    /// Publish signals and requests on the bus (`bus.publish`).
+    #[serde(rename = "bus.publish")]
+    BusPublish,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 7] = [
+    pub const ALL: [Permission; 8] = [
         Permission::GitRead,
         Permission::GitWrite,
         Permission::PaneRead,
@@ -59,6 +79,7 @@ impl Permission {
         Permission::PaneSpawn,
         Permission::FsRead,
         Permission::Net,
+        Permission::BusPublish,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -69,6 +90,7 @@ impl Permission {
             Permission::PaneSpawn => "pane.spawn",
             Permission::FsRead => "fs.read",
             Permission::Net => "net",
+            Permission::BusPublish => "bus.publish",
         }
     }
 }
@@ -202,6 +224,70 @@ pub struct FsReadResult {
     pub truncated: bool,
 }
 
+pub use mmux_proto::relay::BusKind;
+
+/// A bus message as a plugin sees it: `mmux_proto::relay::BusMsg` with `data`
+/// as JSON.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BusMsg {
+    pub id: String,
+    pub topic: String,
+    pub kind: BusKind,
+    /// The node it came from (set by the relay).
+    pub from: String,
+    pub to: Option<String>,
+    pub data: Value,
+    pub durable: bool,
+    pub ttl_ms: u64,
+    pub sent_ms: u64,
+    pub hops: u8,
+}
+
+/// `bus.request{msg}` params.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BusRequestParams {
+    pub msg: BusMsg,
+}
+
+/// Options for `bus.publish` (everything but topic and data).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PublishOpts {
+    /// `Request` waits for one reply (needs `to`).
+    pub kind: BusKind,
+    /// Target node; `None` = broadcast (signals only).
+    pub to: Option<String>,
+    /// Signals only: keep in the daemon's queue until the relay acks it.
+    pub durable: bool,
+    /// 0 = default.
+    pub ttl_ms: u64,
+    /// Requests: 0 = default (30 s).
+    pub timeout_ms: u64,
+}
+
+/// `bus.publish` params (the daemon's `BusPublishParams` in JSON).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PublishParams {
+    pub topic: String,
+    pub data: Value,
+    #[serde(flatten)]
+    pub opts: PublishOpts,
+}
+
+/// `bus.publish` result.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PublishResult {
+    pub id: String,
+    /// Queued durably because no relay was attached.
+    pub queued: bool,
+    /// Requests: the reply.
+    pub reply: Option<Value>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +300,23 @@ mod tests {
             assert_eq!(serde_json::to_value(p).unwrap(), json!(p.as_str()));
         }
         assert!("git.admin".parse::<Permission>().is_err());
+        assert_eq!("bus.publish".parse::<Permission>().unwrap(), Permission::BusPublish);
+    }
+
+    #[test]
+    fn publish_params_are_the_daemon_shape() {
+        let p = PublishParams {
+            topic: "db.migrate".into(),
+            data: json!({"v": 3}),
+            opts: PublishOpts { kind: BusKind::Request, to: Some("forge".into()), timeout_ms: 500, ..Default::default() },
+        };
+        let j = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            j,
+            json!({"topic": "db.migrate", "data": {"v": 3}, "kind": "request", "to": "forge", "durable": false, "ttl_ms": 0, "timeout_ms": 500})
+        );
+        let m: BusMsg = serde_json::from_value(json!({"id": "1", "topic": "a.b", "kind": "signal", "data": [1]})).unwrap();
+        assert_eq!((m.kind, m.data), (BusKind::Signal, json!([1])));
     }
 
     #[test]

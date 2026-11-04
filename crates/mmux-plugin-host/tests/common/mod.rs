@@ -29,10 +29,12 @@ pub struct Spec<'a> {
     pub permissions: &'a [&'a str],
     pub activation: &'a [&'a str],
     pub limits: &'a str,
+    /// `[bus] serve` patterns.
+    pub serve: &'a [&'a str],
 }
 
 impl Default for Spec<'_> {
-    fn default() -> Self { Spec { name: "fx", mode: "normal", permissions: &[], activation: &[], limits: "" } }
+    fn default() -> Self { Spec { name: "fx", mode: "normal", permissions: &[], activation: &[], limits: "", serve: &[] } }
 }
 
 pub fn manifest(s: &Spec<'_>) -> String {
@@ -50,6 +52,9 @@ pub fn manifest(s: &Spec<'_>) -> String {
     }
     for (v, k) in [("good", "markdown"), ("bad", "tree"), ("wrongkind", "tree")] {
         t += &format!("\n[[contributes.views]]\nid = \"{n}.{v}\"\ntitle = \"{v}\"\nlocation = \"sidebar.worktree\"\nkind = \"{k}\"\n");
+    }
+    if !s.serve.is_empty() {
+        t += &format!("\n[bus]\nserve = [{}]\n", q(s.serve));
     }
     if !s.limits.is_empty() {
         t += &format!("\n[limits]\n{}\n", s.limits);

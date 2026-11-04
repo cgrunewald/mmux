@@ -131,3 +131,31 @@ async fn pr_status_without_git_read_is_denied() {
     assert!(err.message.contains("git.read"), "{}", err.message);
     assert!(e.log.lock().unwrap().is_empty());
 }
+
+/// bus-echo (plugins/examples/bus-echo): `[bus] serve = ["echo.**"]` answers
+/// with its input; started lazily by the first request.
+#[tokio::test]
+async fn bus_echo_example_with_node() {
+    if !have_node() {
+        eprintln!("SKIP bus_echo_example_with_node: node not installed");
+        return;
+    }
+    use mmux_proto::relay::{BusKind, BusMsg};
+    let tmp = tempfile::tempdir().unwrap();
+    let ex = repo_root().join("plugins/examples/bus-echo");
+    let src = tmp.path().join("echo-src");
+    for f in ["plugin.toml", "dist/main.mjs", "dist/mmux-sdk.mjs"] {
+        copy(&ex.join(f), &src.join(f));
+    }
+    let cfg = config(&tmp);
+    let e = env_with(tmp, cfg).await;
+    e.host.install(src.to_str().unwrap()).await.unwrap();
+    e.host.enable("bus-echo").await.unwrap();
+    assert!(!e.host.is_running("bus-echo"));
+    let bp = e.host.bus_plugins();
+    assert_eq!((bp[0].on.clone(), bp[0].serve.clone()), (vec!["deploy.**".to_string()], vec!["echo.**".to_string()]));
+    let m = BusMsg { id: "01J".into(), topic: "echo.hi".into(), kind: BusKind::Request, from: "atlas".into(), data: mp(json!({"x": [1, "two"]})), ..Default::default() };
+    let r = e.host.bus_request("bus-echo", &m).await.unwrap();
+    assert_eq!(json(&r), json!({"x": [1, "two"]}));
+    assert!(e.host.is_running("bus-echo"));
+}

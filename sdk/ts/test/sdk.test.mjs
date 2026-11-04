@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
-import { encode, Decoder, Plugin, RpcError, ErrorCodes, topicMatches } from "../dist/index.js";
+import { encode, Decoder, Plugin, RpcError, ErrorCodes, topicMatches, busTopicMatches, patternSpecificity } from "../dist/index.js";
 
 test("framing: encode uses byte length, decoder handles split + coalesced chunks", () => {
   const msg = { jsonrpc: "2.0", method: "notify", params: { text: "héllo 😀" } };
@@ -118,6 +118,48 @@ test("plugin: host error on a call rejects with RpcError", async () => {
   const call = await h.next((m) => m.method === "git.commit");
   h.toPlugin.write(encode({ jsonrpc: "2.0", id: call.id, error: { code: -32001, message: "denied" } }));
   assert.deepEqual((await r).result, { code: -32001, message: "denied", isRpc: true });
+  h.toPlugin.end();
+  await h.done;
+});
+
+test("busTopicMatches + patternSpecificity follow the daemon's bus grammar", () => {
+  const yes = [["deploy.*", "deploy.done"], ["deploy.**", "deploy.a.b"], ["deploy.**", "deploy.done"], ["*", "x"], ["a.*.c", "a.b.c"], ["**", "a.b"], ["a.b", "a.b"]];
+  const no = [["deploy.*", "deploy.a.b"], ["deploy.**", "deploy"], ["*", "a.b"], ["a.*.c", "a.b.d"], ["a.**.c", "a.b.c"], ["a.b", "a.bc"]];
+  for (const [p, t] of yes) assert.ok(busTopicMatches(p, t), `${p} ~ ${t}`);
+  for (const [p, t] of no) assert.ok(!busTopicMatches(p, t), `${p} !~ ${t}`);
+  assert.deepEqual(patternSpecificity("db.migrate"), [2, 2]);
+  assert.deepEqual(patternSpecificity("db.**"), [1, 2]);
+});
+
+test("plugin: bus signals, serve (most specific wins), publish", async () => {
+  const msg = (topic, data) => ({ id: "01J", topic, kind: "request", from: "atlas", to: null, data, durable: false, ttl_ms: 0, sent_ms: 0, hops: 1 });
+  const p = new Plugin()
+    .onSignal("deploy.*", (m, pl) => pl.notify("info", `${m.topic} from ${m.from} ${JSON.stringify(m.data)}`))
+    .serve("echo.**", (m) => ({ echo: m.data }))
+    .serve("echo.special", () => "special")
+    .serve("fail.*", () => {
+      throw new RpcError(ErrorCodes.Busy, "later");
+    })
+    .command("t.pub", async (_, pl) => (await pl.publish("db.migrate", { v: 3 }, { kind: "request", to: "forge" })).reply);
+  const h = harness(p);
+
+  h.toPlugin.write(encode({ jsonrpc: "2.0", method: "event", params: { topic: "bus.message", data: msg("other.x", 0) } }));
+  h.toPlugin.write(encode({ jsonrpc: "2.0", method: "event", params: { topic: "bus.message", data: msg("deploy.done", { sha: "abc" }) } }));
+  const n = await h.next((m) => m.method === "notify");
+  assert.deepEqual(n.params, { level: "info", text: 'deploy.done from atlas {"sha":"abc"}' });
+
+  assert.deepEqual((await h.request("bus.request", { msg: msg("echo.a.b", [1]) })).result, { echo: [1] });
+  assert.equal((await h.request("bus.request", { msg: msg("echo.special", 1) })).result, "special");
+  const none = await h.request("bus.request", { msg: msg("nobody.home", 1) });
+  assert.deepEqual([none.error.code, none.error.message], [ErrorCodes.NotFound, "no handler for nobody.home"]);
+  const failed = await h.request("bus.request", { msg: msg("fail.x", 1) });
+  assert.deepEqual([failed.error.code, failed.error.message], [ErrorCodes.Busy, "later"]);
+
+  const r = h.request("command", { id: "t.pub" });
+  const call = await h.next((m) => m.method === "bus.publish");
+  assert.deepEqual(call.params, { topic: "db.migrate", data: { v: 3 }, kind: "request", to: "forge" });
+  h.toPlugin.write(encode({ jsonrpc: "2.0", id: call.id, result: { id: "P1", queued: false, reply: { ok: 1 } } }));
+  assert.deepEqual((await r).result, { ok: 1 });
   h.toPlugin.end();
   await h.done;
 });

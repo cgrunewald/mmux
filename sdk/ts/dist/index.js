@@ -68,6 +68,34 @@ export class RpcError extends Error {
 }
 // ----------------------------------------------------------------- protocol
 export const API_VERSION = 1;
+// ---------------------------------------------------------------------- bus
+// docs/relay.html "Plugin bus". Signals arrive as `event{topic:"bus.message", data: BusMsg}`
+// (manifest `activation = ["signal:<pattern>"]`); requests as `bus.request{msg}`
+// (manifest `[bus] serve = ["<pattern>"]`); `publish` needs the `bus.publish` permission.
+/** `event` topic that carries a bus signal. */
+export const BUS_MESSAGE_TOPIC = "bus.message";
+/**
+ * Bus pattern match (same grammar as the daemon): segments are literal, `*`
+ * (exactly one segment) or a final `**` (one or more remaining segments).
+ */
+export function busTopicMatches(pattern, topic) {
+    const p = pattern.split(".");
+    const t = topic.split(".");
+    for (let i = 0; i < p.length; i++) {
+        if (p[i] === "**" && i === p.length - 1)
+            return t.length > i;
+        if (i >= t.length)
+            return false;
+        if (p[i] !== "*" && p[i] !== t[i])
+            return false;
+    }
+    return p.length === t.length;
+}
+/** [literal segments, total segments]: higher wins when several serve patterns match. */
+export function patternSpecificity(pattern) {
+    const segs = pattern.split(".");
+    return [segs.filter((s) => s !== "*" && s !== "**").length, segs.length];
+}
 /** Topic pattern: exact, `prefix.*`, or `*` (same rule as the host). */
 export function topicMatches(pattern, topic) {
     return pattern.endsWith("*") ? topic.startsWith(pattern.slice(0, -1)) : pattern === topic;
@@ -76,6 +104,8 @@ export class Plugin {
     commands = new Map();
     views = new Map();
     events = [];
+    signals = [];
+    serves = [];
     initHook;
     pending = new Map();
     nextId = 0;
@@ -93,6 +123,19 @@ export class Plugin {
     /** Subscribe to topics matching `pattern` and handle them. */
     onEvent(pattern, h) {
         this.events.push([pattern, h]);
+        return this;
+    }
+    /** Handle bus signals whose topic matches `pattern` (bus grammar). */
+    onSignal(pattern, h) {
+        this.signals.push([pattern, h]);
+        return this;
+    }
+    /**
+     * Answer bus requests whose topic matches `pattern` (bus grammar; the most
+     * specific match wins). The return value is the reply; a throw is the error.
+     */
+    serve(pattern, h) {
+        this.serves.push([pattern, h]);
         return this;
     }
     /** Runs during `initialize`; throwing fails the handshake. */
@@ -120,6 +163,10 @@ export class Plugin {
     }
     async subscribe(topics) {
         await this.call("subscribe", { topics });
+    }
+    /** Publish on the bus (needs `bus.publish`). `{kind: "request", to}` resolves with the reply in `reply`. */
+    publish(topic, data = null, opts = {}) {
+        return this.call("bus.publish", { topic, data, ...opts });
     }
     readFile(path) {
         return this.call("fs.read", { path });
@@ -153,6 +200,25 @@ export class Plugin {
                     throw new RpcError(ErrorCodes.NotFound, `unknown view \`${p.id}\``);
                 return await h(p, this);
             }
+            case "bus.request": {
+                const m = params?.msg;
+                let best;
+                for (const s of this.serves) {
+                    if (!busTopicMatches(s[0], m?.topic ?? ""))
+                        continue;
+                    if (!best)
+                        best = s;
+                    else {
+                        const [a, b] = [patternSpecificity(s[0]), patternSpecificity(best[0])];
+                        if (a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]))
+                            best = s;
+                    }
+                }
+                if (!best)
+                    throw new RpcError(ErrorCodes.NotFound, `no handler for ${m?.topic}`);
+                const r = await best[1](m, this);
+                return r === undefined ? null : r;
+            }
             case "shutdown":
                 return null;
             default:
@@ -171,6 +237,19 @@ export class Plugin {
         return method === "shutdown";
     }
     async onEventMsg(params) {
+        if (params?.topic === BUS_MESSAGE_TOPIC) {
+            const m = params.data;
+            for (const [pat, h] of this.signals) {
+                if (!busTopicMatches(pat, m?.topic ?? ""))
+                    continue;
+                try {
+                    await h(m, this);
+                }
+                catch (e) {
+                    process.stderr.write(`signal handler for ${m.topic} failed: ${e}\n`);
+                }
+            }
+        }
         for (const [pat, h] of this.events) {
             if (topicMatches(pat, params.topic)) {
                 try {

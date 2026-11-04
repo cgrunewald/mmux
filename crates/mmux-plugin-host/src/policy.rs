@@ -37,6 +37,9 @@ pub fn access_for(m: &str) -> Access {
         "pane.write" | "pane.rerun" | "pane.kill" | "pane.resize" | "pane.focus" | "layout.put" | "session.rename"
         | "nvim.open" | "nvim.exec" => Needs(PaneWrite),
         "pane.spawn" | "session.create" | "session.kill" | "session.respawn" => Needs(PaneSpawn),
+        // bus (docs/relay.html "Plugin bus"); bus.deliver/reply/ack/listen and
+        // relay.* are the relay's and the CLI's, never a plugin's.
+        "bus.publish" => Needs(BusPublish),
         _ => Denied,
     }
 }
@@ -95,6 +98,8 @@ pub enum Trigger<'a> {
     Event { topic: &'a str, data: &'a Value },
     Command(&'a str),
     View(&'a str),
+    /// A bus signal with this topic (`signal:<pattern>` entries).
+    Signal(&'a str),
 }
 
 /// Glob with `*` wildcards anywhere (`pr-status.*`, `*`, `a*b`).
@@ -133,6 +138,7 @@ pub fn activation_matches(patterns: &[String], t: Trigger<'_>) -> bool {
             }
             ("command", Trigger::Command(id)) => glob(pat, id),
             ("view", Trigger::View(id)) => glob(pat, id),
+            ("signal", Trigger::Signal(topic)) => mmux_proto::relay::topic_matches(pat, topic),
             _ => false,
         }
     })
@@ -173,6 +179,23 @@ mod tests {
         assert_eq!(access_for("plugin.install"), Access::Denied);
         assert_eq!(access_for("host.subscribe"), Access::Denied);
         assert_eq!(access_for("made.up"), Access::Denied);
+        assert_eq!(access_for("bus.publish"), Access::Needs(Permission::BusPublish));
+        for m in ["bus.deliver", "bus.reply", "bus.ack", "bus.listen", "relay.attach", "relay.listen", "hook.install"] {
+            assert_eq!(access_for(m), Access::Denied, "{m}");
+        }
+    }
+
+    #[test]
+    fn signal_activation() {
+        let p: Vec<String> = vec!["signal:deploy.*".into(), "event:deploy.done".into()];
+        assert!(activation_matches(&p, Trigger::Signal("deploy.done")));
+        assert!(!activation_matches(&p, Trigger::Signal("deploy.a.b")), "`*` is one segment");
+        assert!(!activation_matches(&p, Trigger::Signal("other")));
+        // a daemon event never matches a signal entry, a signal never matches an event entry
+        assert!(!activation_matches(&["signal:deploy.done".to_string()], Trigger::Event { topic: "deploy.done", data: &json!({}) }));
+        assert!(!activation_matches(&["event:x.y".to_string()], Trigger::Signal("x.y")));
+        assert!(activation_matches(&["signal:deploy.**".to_string()], Trigger::Signal("deploy.a.b")));
+        assert!(implied_subscriptions(&p) == vec!["deploy.done"], "signal entries imply no event subscription");
     }
 
     #[test]
