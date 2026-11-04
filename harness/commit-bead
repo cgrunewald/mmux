@@ -19,5 +19,5 @@ git add -A -- $paths
 git diff --cached --quiet && { echo "nothing to commit for $name"; exit 0; }
 title=$(bd show "$id" --json | python3 -c "import json,sys;d=json.load(sys.stdin);d=d[0] if isinstance(d,list) else d;print(d['title'])")
 reason=$(bd show "$id" --json | python3 -c "import json,sys;d=json.load(sys.stdin);d=d[0] if isinstance(d,list) else d;print(d.get('close_reason') or '')")
-git commit -q -m "$title" -m "Bead $id ($name)." -m "$reason"
+git commit -q -m "$title" -m "Bead $id ($name)." -m "$reason" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 git log --oneline -1

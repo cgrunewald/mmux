@@ -201,6 +201,18 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
                 PluginBody::Markdown { .. } | PluginBody::Invalid { .. } => {}
             }
         }
+        if let Some(crate::view::InspectorContentView::Relay(r)) = &vm.inspector.content {
+            for b in &r.bridges {
+                let kill: Vec<Element> = (!b.kill_id.is_empty())
+                    .then(|| Element::new(&b.kill_id, "button", format!("Kill bridge {}", b.bridge)).at(f(&b.kill_id, None)))
+                    .into_iter()
+                    .collect();
+                body.push(Element::new(&b.id, "row", b.title.clone()).at(f(&b.id, None)).st(b.up, "running").kids(kill));
+            }
+            for row in &r.feed {
+                body.push(Element::new(&row.id, "row", format!("{} {} {} {}", row.time, row.edge, row.topic, row.detail)).at(f(&row.id, None)));
+            }
+        }
         ik.push(Element::new("insp.content", "content", "inspector content").at(f("insp.content", None)).kids(body));
         kids.push(Element::new("insp", "inspector", "inspector").at(f("insp", w.inspector_rect)).kids(ik));
     }
