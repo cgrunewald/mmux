@@ -212,6 +212,36 @@ async fn listener_caps_live_channels() {
     assert!(r.wait_until(T, |c| c.events.iter().filter(|e| e.topic == "relay.accepted").count() > mmuxd::rport::MAX_CHANNELS).await, "slot freed");
 }
 
+/// Socket EOF on the node: the daemon CLOSEs the channel. A relay that answers
+/// with CLOSE frees the socket at once; one that never answers still gets the
+/// socket closed (and the slot freed) after `streams::EOF_GRACE`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn eof_close_frees_the_socket_with_or_without_the_relays_close() {
+    let env = start().await;
+    let mut r = relay_client(&env).await;
+    let port = listen(&mut r, "eof", 0).await.unwrap();
+    let mut seen = HashSet::new();
+    let grace = mmuxd::streams::EOF_GRACE;
+    for answer in [true, false] {
+        let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (_, ch, _) = accepted(&mut r, &mut seen).await;
+        tcp.shutdown().await.unwrap(); // half-close: the client still reads
+        assert!(r.wait_until(T, |c| c.chans.get(&ch).is_some_and(|b| b.closed.is_some())).await, "daemon CLOSE after EOF");
+        let t0 = std::time::Instant::now();
+        if answer {
+            r.send(Frame::close(ch, &Default::default()).unwrap()).await.unwrap();
+        }
+        let mut rest = Vec::new();
+        tokio::time::timeout(grace + Duration::from_secs(3), tcp.read_to_end(&mut rest)).await.expect("socket never closed after the daemon's EOF-CLOSE").ok();
+        let took = t0.elapsed();
+        if answer {
+            assert!(took < Duration::from_secs(1), "relay CLOSE frees the socket at once ({took:?})");
+        } else {
+            assert!(took >= grace - Duration::from_millis(500), "closed before the grace ({took:?})");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replaced_relay_loses_its_listeners() {
     let env = start().await;

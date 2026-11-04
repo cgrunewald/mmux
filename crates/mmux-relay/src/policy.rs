@@ -15,7 +15,7 @@
 //!     │  (any error rejects the whole file;          mac → local node
 //!     │   PolicyError carries the 1-based line)       allows_topic / allows_port
 //!     │
-//!   edit_allow / edit_bridge: toml_edit DocumentMut (comments kept)
+//!   edit_allow / edit_bridge / edit_push: toml_edit DocumentMut (comments kept)
 //!     ─► parse(result) must pass ─► tmp file 0600 ─► rename (atomic)
 //! ```
 //!
@@ -407,19 +407,7 @@ pub fn edit_allow(path: &Path, rule: &str, add: bool) -> Result<bool, PolicyErro
                 }
             }
             (Some(i), false) => {
-                // Comments in the removed element's prefix move to whatever follows it.
-                let keep = arr.get(i).and_then(|v| v.decor().prefix()).and_then(|p| p.as_str()).filter(|p| p.contains('#')).map(str::to_owned);
-                arr.remove(i);
-                if let Some(keep) = keep {
-                    if let Some(next) = arr.get_mut(i) {
-                        let rest = next.decor().prefix().and_then(|p| p.as_str()).unwrap_or("").to_owned();
-                        let rest = rest.trim_start_matches([' ', '\t']);
-                        next.decor_mut().set_prefix(format!("{}{}", keep.trim_end_matches([' ', '\t']), if rest.starts_with('\n') { rest.to_owned() } else { format!("\n{rest}") }));
-                    } else {
-                        let trail = arr.trailing().as_str().unwrap_or("").to_owned();
-                        arr.set_trailing(format!("{}{trail}", keep.trim_end_matches([' ', '\t'])));
-                    }
-                }
+                remove_keep_comments(arr, i);
                 if arr.is_empty() {
                     arr.set_trailing_comma(false);
                 }
@@ -427,6 +415,24 @@ pub fn edit_allow(path: &Path, rule: &str, add: bool) -> Result<bool, PolicyErro
         }
         Ok(())
     })
+}
+
+/// Remove `arr[i]`; comments in its prefix move to whatever follows it.
+fn remove_keep_comments(arr: &mut toml_edit::Array, i: usize) {
+    let keep = arr.get(i).and_then(|v| v.decor().prefix()).and_then(|p| p.as_str()).filter(|p| p.contains('#')).map(str::to_owned);
+    arr.remove(i);
+    let Some(keep) = keep else { return };
+    let keep = keep.trim_end_matches([' ', '\t']);
+    match arr.get_mut(i) {
+        Some(next) => {
+            let rest = next.decor().prefix().and_then(|p| p.as_str()).unwrap_or("").trim_start_matches([' ', '\t']).to_owned();
+            next.decor_mut().set_prefix(format!("{keep}{}", if rest.starts_with('\n') { rest } else { format!("\n{rest}") }));
+        }
+        None => {
+            let trail = arr.trailing().as_str().unwrap_or("").to_owned();
+            arr.set_trailing(format!("{keep}{trail}"));
+        }
+    }
 }
 
 /// Add `spec` and/or remove the bridge with id `remove_id`. `true` = the file changed.
@@ -486,4 +492,66 @@ pub fn edit_bridge(path: &Path, spec: Option<&BridgeSpec>, remove_id: Option<&st
         }
         Ok(())
     })
+}
+
+/// Same dir? Exact after `~` expansion, else both canonicalize to the same path.
+fn same_dir(entry: &str, dir: &Path) -> bool {
+    let e = expand_tilde(entry);
+    e == dir || matches!((e.canonicalize(), dir.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Add `add` to and/or remove `remove` from `[push] <node>`, keeping comments. `true` =
+/// the file changed. Removal runs first; adding a dir already listed is a no-op; removing
+/// the last dir drops the node key, and an emptied `[push]` table goes too. `add` is
+/// written as given (callers pass an absolute path); `remove` matches an entry after `~`
+/// expansion or when both canonicalize to the same dir. Works on `[push]`, dotted
+/// `push.node` and inline `push = {..}` forms; multi-line arrays keep their indent.
+pub fn edit_push(path: &Path, node: &str, add: Option<&Path>, remove: Option<&Path>) -> Result<bool, PolicyError> {
+    if !node_name_valid(node) {
+        return Err(PolicyError::new(0, format!("push: bad node {node:?}")));
+    }
+    let add = match add {
+        Some(p) => Some(p.to_str().filter(|s| !s.is_empty()).ok_or_else(|| PolicyError::new(0, format!("push: bad path {}", p.display())))?.to_owned()),
+        None => None,
+    };
+    edit(path, |doc| {
+        if let Some(rm) = remove {
+            let Some(t) = doc.get_mut("push").and_then(Item::as_table_like_mut) else { return push_add(doc, node, add.as_deref()) };
+            if let Some(arr) = t.get_mut(node).and_then(Item::as_array_mut) {
+                loop {
+                    let hit = arr.iter().position(|v| v.as_str().is_some_and(|s| same_dir(s, rm)));
+                    let Some(i) = hit else { break };
+                    remove_keep_comments(arr, i);
+                }
+                if arr.is_empty() {
+                    t.remove(node);
+                }
+            }
+            if t.is_empty() {
+                doc.remove("push");
+            }
+        }
+        push_add(doc, node, add.as_deref())
+    })
+}
+
+fn push_add(doc: &mut DocumentMut, node: &str, add: Option<&str>) -> Result<(), PolicyError> {
+    let Some(add) = add else { return Ok(()) };
+    if !doc.contains_key("push") {
+        doc.insert("push", Item::Table(Table::new()));
+    }
+    let t = doc["push"].as_table_like_mut().ok_or_else(|| PolicyError::new(0, "push must be a table of node = [dirs]"))?;
+    if t.get(node).is_none() {
+        t.insert(node, toml_edit::value(toml_edit::Array::new()));
+    }
+    let arr = t.get_mut(node).and_then(Item::as_array_mut).ok_or_else(|| PolicyError::new(0, format!("push.{node} must be an array of paths")))?;
+    if arr.iter().any(|v| v.as_str().is_some_and(|s| expand_tilde(s) == Path::new(add))) {
+        return Ok(());
+    }
+    let prefix = arr.iter().last().and_then(|v| v.decor().prefix()).and_then(|p| p.as_str()).filter(|p| p.contains('\n')).map(|p| format!("\n{}", p.rsplit('\n').next().unwrap_or("")));
+    arr.push(add);
+    if let (Some(p), Some(v)) = (prefix, arr.iter_mut().last()) {
+        v.decor_mut().set_prefix(p);
+    }
+    Ok(())
 }

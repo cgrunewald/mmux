@@ -7,6 +7,10 @@
 //! client→daemon is granted by the daemon: an initial CREDIT of
 //! [`PORTFWD_WINDOW`] after `resource.portfwd.open`, then a CREDIT for every
 //! batch written to the TCP socket. A client that overruns it is closed.
+//!
+//! PORTFWD has no half-close: socket EOF sends CLOSE and ends the channel both
+//! ways. The client answers with CLOSE (`ChanStream::close` does), which drops
+//! the [`Stream`]; [`EOF_GRACE`] frees the socket even if it never does.
 
 use std::{sync::Arc, time::Duration};
 
@@ -89,11 +93,35 @@ pub async fn portfwd(out: Arc<ConnOut>, ch: ChannelId, port: u16) -> std::io::Re
     let sock = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(("127.0.0.1", port)))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timed out"))??;
+    Ok(splice_socket(out, ch, sock, ()))
+}
+
+/// After our own EOF-CLOSE, how long the writer keeps waiting for the peer's
+/// last in-flight bytes before it ends on its own (the peer should CLOSE back
+/// at once; this frees the socket and `guard` even when it does not).
+pub const EOF_GRACE: Duration = Duration::from_secs(5);
+
+/// Splice a connected TCP socket with PORTFWD channel `ch` on `out`:
+///
+/// ```text
+///  socket ─► reader ══PORTFWD══► peer   (within the peer's CREDIT; queue backpressure)
+///            EOF ─► CLOSE(ch) "eof" ─► writer: EOF_GRACE idle ─► shutdown, end
+///  peer ══PORTFWD══► tx ─► writer ─► socket   (CREDIT back per batch written)
+///  peer CLOSE ─► Stream dropped ─► both tasks aborted, socket closed
+/// ```
+///
+/// `guard` (e.g. a listener slot) is dropped once both halves have ended, so
+/// a channel the daemon closed itself never holds it past [`EOF_GRACE`].
+pub fn splice_socket<G: Send + Sync + 'static>(out: Arc<ConnOut>, ch: ChannelId, sock: TcpStream, guard: G) -> Stream {
     let _ = sock.set_nodelay(true);
     let (mut r, mut w) = sock.into_split();
     out.open_stream(ch, true);
+    let guard = Arc::new(guard);
+    let (eof_tx, mut eof_rx) = tokio::sync::watch::channel(false);
     let o = out.clone();
+    let g = guard.clone();
     let reader = tokio::spawn(async move {
+        let _guard = g;
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             if !room(&o, ch).await {
@@ -102,18 +130,35 @@ pub async fn portfwd(out: Arc<ConnOut>, ch: ChannelId, port: u16) -> std::io::Re
             match r.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    o.push_data(ch, 0, Bytes::copy_from_slice(&buf[..n]));
+                    for c in buf[..n].chunks(CHUNK) {
+                        o.push_data(ch, 0, Bytes::copy_from_slice(c));
+                    }
                 }
             }
         }
         if let Some(f) = close_frame(ch, "eof") {
             o.close_channel(ch, f);
         }
+        let _ = eof_tx.send(true);
     });
     let (tx, mut rx) = mpsc::channel::<Bytes>(256);
-    let o = out.clone();
+    let o = out;
     let writer = tokio::spawn(async move {
-        while let Some(b) = rx.recv().await {
+        let _guard = guard;
+        let mut eof = false;
+        loop {
+            let next = if eof {
+                tokio::time::timeout(EOF_GRACE, rx.recv()).await.ok().flatten()
+            } else {
+                tokio::select! {
+                    b = rx.recv() => b,
+                    _ = eof_rx.wait_for(|e| *e) => {
+                        eof = true; // also when the reader ended without EOF
+                        continue;
+                    }
+                }
+            };
+            let Some(b) = next else { break };
             if w.write_all(&b).await.is_err() {
                 break;
             }
@@ -121,5 +166,5 @@ pub async fn portfwd(out: Arc<ConnOut>, ch: ChannelId, port: u16) -> std::io::Re
         }
         let _ = w.shutdown().await;
     });
-    Ok(Stream { resource: None, kind: StreamKind::PortFwd(tx), tasks: vec![reader.abort_handle(), writer.abort_handle()] })
+    Stream { resource: None, kind: StreamKind::PortFwd(tx), tasks: vec![reader.abort_handle(), writer.abort_handle()] }
 }

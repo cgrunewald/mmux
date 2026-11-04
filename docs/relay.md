@@ -1,0 +1,238 @@
+# mmux relay: user guide
+
+Machines that can't reach each other exchange **signals**, **requests** and
+**TCP streams** through your Mac. Design and wire details: `docs/relay.html`;
+seams: `harness/CONTRACTS.md`.
+
+## 1. The picture
+
+```text
+                       ┌──────────── Mac ─────────────┐
+                       │  relay (app, or `mmux relay`) │
+                       │  relay.toml: allow / bridge / │
+                       │              push             │
+                       └──┬──────────┬──────────┬──────┘
+             dials out ─► │ ssh/QUIC │          │ unix socket
+                          ▼          ▼          ▼
+                     atlas:mmuxd  forge:mmuxd  mac:mmuxd (the Mac's own node)
+                     hooks, plugins, `mmux signal`/`listen`, 127.0.0.1 listeners
+```
+
+1. **Outbound only.** The Mac dials every node; nothing on the Mac listens on
+   a network interface. Bridge listeners on nodes bind `127.0.0.1` only.
+2. **Hub and spoke.** Nodes never talk to each other. Every message and
+   every bridged byte goes node → Mac → node.
+3. **Deny by default.** No rule in `relay.toml`, no delivery. A node may always
+   signal itself.
+
+## 2. relay.toml
+
+Path: `$MMUX_RELAY_CONFIG`, else `$XDG_CONFIG_HOME/mmux/relay.toml`, else
+`~/.config/mmux/relay.toml`. A missing file = deny everything. The relay
+re-reads it every second.
+
+```toml
+allow = [
+  "forge -> atlas topic:deploy.**",   # forge may signal/request deploy.* on atlas
+  "atlas -> forge port:5432",         # bridges from atlas may reach forge:5432
+  "* -> mac topic:notify.*",          # any node may notify the Mac
+]
+
+[[bridge]]
+id = "pg"              # optional; default "<from>-<port>-<to>-<port>"
+from = "atlas:5432"    # listen on atlas 127.0.0.1:5432
+to = "forge:5432"      # connect to forge 127.0.0.1:5432
+
+[push]
+atlas = ["~/mmux-hooks/db"]   # bundle dirs (hook.toml or plugin.toml) installed on atlas
+```
+
+1. **Rule:** `<src> -> <dst> <cap>[, <cap>...]`
+   - node: a name (`[a-z0-9][a-z0-9._-]*`), `mac` (the Mac's own node) or `*`
+     (any node, the Mac included).
+   - cap: `topic:<pattern>` | `port:<n>` | `port:*`. Topic caps never grant
+     ports and vice versa. Edges are directed.
+2. **Topic patterns:** dotted segments of `[a-z0-9_-]`; `*` = exactly one
+   segment; a final `**` = one or more.
+   - `deploy.*` matches `deploy.done`, not `deploy.a.b`.
+   - `deploy.**` matches both, not `deploy`.
+3. **Bridge** needs `<from> -> <to> port:<to-port>`; without it the bridge is
+   down with `denied: mmux relay allow '…'`.
+4. **Any error rejects the whole file**: the previous config stays active and
+   the relay reports `relay.toml:<line>: <message>`.
+
+## 3. CLI
+
+### On any node (talks to `$MMUXD_SOCKET`)
+
+```text
+mmux signal <topic> [<json> | -] [--to NODE] [--durable] [--ttl 10m] [--wait [--timeout 30s]]
+mmux listen <pattern>... [--once] [--json]     # JSON lines: {"id","topic","from","kind","data"}
+```
+
+1. No `--to` = broadcast to every node the policy allows (signals only).
+2. `--wait` sends a **request**: one handler replies; the reply JSON is printed.
+3. Exit codes: `0` ok · `2` usage · `3` denied · `4` relay down · `5` timeout ·
+   `6` no handler.
+
+```sh
+mmux signal deploy.done '{"sha":"abc"}' --to atlas         # on forge
+mmux signal db.migrate '{}' --to atlas --wait              # → {"migrated":true}
+mmux listen 'notify.*' --json                              # on the Mac
+```
+
+### On the Mac
+
+```text
+mmux relay [run] [--hosts a,b] [--config PATH] [--json]   # headless relay, foreground
+mmux relay allow '<rule>' | deny '<rule>' | list | check <from> <to> <topic|port:N>
+mmux bridge add <from-node>:<port> <to-node>:<port> [--id ID] | rm <id> | list
+mmux push <dir> --hosts a,b | push rm <dir> --hosts a,b
+```
+
+1. `relay run`: connects to the `config.toml` hosts (`--hosts` limits them)
+   plus the local daemon (node `local`, alias `mac`); one line per event.
+2. `allow` / `deny` / `bridge` / `push` edit `relay.toml` in place: comments
+   kept, a broken file is never rewritten, writes are atomic, new files `0600`.
+3. `check` exits `0` allowed / `3` denied and prints the allow command.
+4. `push` validates the bundle and adds its absolute path under `[push]`;
+   `push rm` drops it (bundles already installed stay on the host).
+
+## 4. Hooks (`hook.toml`)
+
+A hook is a directory pushed to a node; it runs once per matching message.
+
+```toml
+name = "db"
+on = ["deploy.**"]         # signal patterns: run per message
+serve = ["db.migrate"]     # request patterns: stdout is the reply
+run = ["/bin/sh", "run.sh"]  # bundle-relative argv allowed
+timeout_ms = 10000         # ≤ 60000
+```
+
+```sh
+#!/bin/sh
+# run.sh: stdin = data as JSON; env MMUX_BUS_ID/TOPIC/FROM/KIND/HOPS, MMUX_NODE
+case "$MMUX_BUS_TOPIC" in
+  db.migrate)  echo '{"migrated": true}' ;;                 # the reply
+  deploy.done) mmux signal notify.migrated --to mac ;;      # mmux is on PATH
+esac
+```
+
+1. cwd = the bundle dir; stdout ≤ 256 KiB (JSON if it parses, else a string).
+2. Exit ≠ 0 → error reply with the last 2 KiB of stderr. Timeout kills the
+   process group.
+3. ≤ 4 concurrent runs per hook, ≤ 64 queued, then `Busy`.
+4. Install: list the dir under `[push] <node>` (`mmux push <dir> --hosts
+   <node>`); the relay installs it on every (re)connect.
+
+## 5. Plugins on the bus
+
+`plugin.toml`:
+
+```toml
+name = "bus-echo"
+exec = ["node", "dist/main.mjs"]
+activation = ["signal:deploy.**"]   # started by the first matching signal
+permissions = ["bus.publish"]       # needed to publish
+
+[bus]
+serve = ["echo.**"]                 # request patterns this plugin answers
+```
+
+TypeScript (`@mmux/plugin-sdk`, see `plugins/examples/bus-echo`):
+
+```ts
+import { Plugin, type BusMsg } from "@mmux/plugin-sdk";
+
+new Plugin()
+  .serve("echo.**", (m: BusMsg) => m.data)               // reply = request data
+  .onSignal("deploy.**", async (m: BusMsg, p: Plugin) => {
+    await p.publish("echo.seen", { id: m.id }, { to: m.from });
+  })
+  .run();
+```
+
+Rust (`mmux-plugin-sdk`):
+
+```rust
+use mmux_plugin_sdk::{Plugin, PublishOpts};
+
+fn main() {
+    Plugin::new()
+        .serve("echo.**", |_ctx, m| Ok(m.data))
+        .on_signal("deploy.**", |ctx, m| {
+            let opts = PublishOpts { to: Some(m.from.clone()), ..Default::default() };
+            let _ = ctx.publish("echo.seen", m.data, opts);
+        })
+        .run()
+        .unwrap();
+}
+```
+
+Several handlers may match a request: the most specific pattern (most literal
+segments, then most segments) answers.
+
+## 6. Durable delivery
+
+1. Opt-in per signal: `--durable` (SDK: `durable: true`), TTL `--ttl`
+   (default 1 h).
+2. The sending daemon keeps the message on disk until the relay acks it,
+   including while no relay is attached (`mmux signal` prints queued, exit 0).
+3. The relay acks only after every allowed target accepted it; an offline
+   target means no ack, and the origin redelivers every 30 s while attached.
+4. Receivers dedupe by message id (last 4096), so a redelivery runs a hook
+   once.
+5. Non-durable signals with no relay fail at once: exit `4` (relay down).
+
+## 7. Hops and loop protection
+
+1. Every delivery increments `hops`; hooks and plugins that publish while
+   handling a message carry its count forward (`MMUX_BUS_HOPS`, the SDKs do it).
+2. The relay drops a message past 4 hops (`Routed ok:false, dropped: more than
+   4 hops`), so two hooks that republish to each other stop on their own.
+
+## 8. Bridges
+
+```text
+ client ─► atlas 127.0.0.1:5432 ══ PORTFWD ══► Mac (splice) ══ PORTFWD ══► forge ─► 127.0.0.1:5432
+```
+
+1. Up = listening on `from` ∧ `to` connected ∧ allowed ∧ not killed. The
+   inspector / `relay run` show `BridgeUp` / `BridgeDown <reason>`.
+2. Flow control both ways: at most one 512 KiB window held on the Mac per
+   direction.
+3. No half-close: a client's EOF ends both directions (read the reply before
+   you shut down writing).
+4. ≤ 256 live connections per listener; more are accepted and closed.
+5. Kill from the inspector (`relay kill-bridge <id>`): live connections close;
+   the bridge stays down until `relay.toml` changes or the relay restarts.
+
+## 9. Security model
+
+1. **Deny by default**: every topic edge and every bridge port needs a rule.
+2. **`from` is the relay's**: a message's sender is the connection it arrived
+   on; whatever the node claimed is overwritten. A rule `forge -> atlas` can't
+   be used by atlas pretending to be forge.
+3. **Outbound only**: the Mac opens no ports; node listeners are loopback-only.
+4. **Pushed code is sha256-pinned**: the relay installs only bundles listed
+   under `[push]` for that host; the daemon verifies the sha256 of the files it
+   received, refuses `..`/absolute paths and bundles over 768 KiB. Same sha =
+   no-op.
+5. Only the attached relay connection may `relay.listen` or install bundles.
+6. Bus `data` is user data: never logged above `trace`.
+
+## 10. Troubleshooting
+
+| Symptom | Cause → fix |
+| --- | --- |
+| `mmux signal` exit 3 | No rule. The relay prints / toasts the exact `mmux relay allow '…'`; run it. |
+| exit 4 | No relay attached to this node (Mac app closed, `mmux relay` not running, or host not connected). Use `--durable` to queue. |
+| exit 5 | The request's handler took longer than `--timeout`. |
+| exit 6 | No hook/plugin on the target serves that topic (`hook.list`, check `serve`). |
+| Node keeps detaching | **Last relay wins**: the app and a headless `mmux relay` both attached the same daemon and take it from each other. Run one. |
+| `relay.toml:<n>: …` in the feed | The file didn't parse; the previous rules still apply. Fix line `n`. |
+| Bridge `denied: …` | Add the `port:` rule it prints (`topic:` rules don't grant ports). |
+| Bridge `listen on atlas:5432: …` | Port busy on atlas; free it or change `from`. |
+| Hook never runs | Not in `[push]` for that host, `on` doesn't match, or the topic edge is denied. `mmux relay check <from> <to> <topic>`. |
+| Hook loop stops after 4 runs | Hop limit (§7): working as intended. |

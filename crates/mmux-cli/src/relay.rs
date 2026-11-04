@@ -4,7 +4,7 @@
 //! mmux relay [run] [--hosts a,b] [--config PATH] [--json]   headless relay (foreground)
 //! mmux relay allow '<rule>' | deny '<rule>' | list | check <from> <to> <topic|port:N>
 //! mmux bridge add <from-node>:<port> <to-node>:<port> [--id ID] | rm <id> | list
-//! mmux push <dir> --hosts a,b
+//! mmux push <dir> --hosts a,b | push rm <dir> --hosts a,b
 //! ```
 //!
 //! ```text
@@ -14,7 +14,7 @@
 //!   SIGINT / SIGTERM ─► Relay::stop, close conns, exit 0       events ─► one line each (--json: JSON lines)
 //!
 //!   allow / deny ─► policy::edit_allow     bridge add / rm ─► policy::edit_bridge
-//!   push ─► read_bundle (validate) ─► [push] <host> += <abs dir> (text edit, re-parsed before the atomic write)
+//!   push ─► read_bundle (validate) ─► policy::edit_push: [push] <host> += <abs dir>   push rm ─► [push] <host> -= dir
 //! ```
 //!
 //! The local daemon is node `local` (policy alias `mac`); `--hosts` limits the
@@ -44,7 +44,7 @@ use mmux_relay::{
 
 pub const USAGE: &str = "usage: mmux relay [run] [--hosts a,b] [--config PATH] [--json] | relay allow|deny '<rule>' | relay list | relay check <from> <to> <topic|port:N>
        mmux bridge add <from-node>:<port> <to-node>:<port> [--id ID] | bridge rm <id> | bridge list
-       mmux push <dir> --hosts a,b
+       mmux push <dir> --hosts a,b | push rm <dir> --hosts a,b
        (every form takes --config PATH; default $MMUX_RELAY_CONFIG or ~/.config/mmux/relay.toml)";
 
 /// The local daemon's node name (what `mac` means in rules).
@@ -110,6 +110,10 @@ pub fn run(args: &[String]) -> i32 {
         ("bridge", ["add", from, to]) => bridge_add(&path, from, to, a.id.as_deref()),
         ("bridge", ["rm", id]) => bridge_rm(&path, id),
         ("bridge", ["list"]) => bridge_list(&path),
+        ("push", ["rm", dir]) => match &a.hosts {
+            Some(h) if !h.is_empty() => push_rm(&path, Path::new(dir), h),
+            _ => usage("push rm needs --hosts a,b"),
+        },
         ("push", [dir]) => match &a.hosts {
             Some(h) if !h.is_empty() => push(&path, Path::new(dir), h),
             _ => usage("push needs --hosts a,b"),
@@ -293,12 +297,8 @@ fn push(path: &Path, dir: &Path, hosts: &[String]) -> i32 {
             return 1;
         }
     };
-    let Some(abs_s) = abs.to_str() else {
-        eprintln!("mmux: {}: path is not UTF-8", abs.display());
-        return 1;
-    };
     for h in hosts {
-        match edit_push(path, h, abs_s) {
+        match policy::edit_push(path, h, Some(&abs), None) {
             Ok(true) => println!("push {kind:?} {name} ({} files) -> {h}: {}", files.len(), abs.display()),
             Ok(false) => println!("already pushing {name} -> {h}"),
             Err(e) => {
@@ -311,82 +311,28 @@ fn push(path: &Path, dir: &Path, hosts: &[String]) -> i32 {
     0
 }
 
-/// TOML key for a node name (`.` would make a dotted key).
-fn toml_key(node: &str) -> String { if node.contains('.') { format!("{node:?}") } else { node.to_owned() } }
-
-/// Add `dir` to `[push] <node>`. policy.rs has no `[push]` editor and this crate has no
-/// toml_edit, so this edits the text: a line-level insert, then the result must parse to
-/// exactly the old config plus `dir` before it is written (atomically). Anything the
-/// line edit can't do safely (multi-line arrays, inline `push = {..}`) is an error.
-pub fn edit_push(path: &Path, node: &str, dir: &str) -> Result<bool, String> {
-    let old = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.to_string()),
-    };
-    let cfg = policy::parse(&old).map_err(|e| e.to_string())?;
-    if cfg.push.get(node).is_some_and(|v| v.iter().any(|d| d == Path::new(dir))) {
-        return Ok(false);
-    }
-    let item = serde_json::to_string(dir).map_err(|e| e.to_string())?; // a valid TOML basic string
-    let lines: Vec<&str> = old.lines().collect();
-    let header = lines.iter().position(|l| l.trim() == "[push]");
-    let mut out: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
-    match header {
-        None => {
-            if out.last().is_some_and(|l| !l.trim().is_empty()) {
-                out.push(String::new());
+/// `push rm <dir> --hosts a,b`: drop `dir` from each host's `[push]` list. The dir need not
+/// exist any more; a relative path is taken from the cwd. Hosts keep what was installed.
+fn push_rm(path: &Path, dir: &Path, hosts: &[String]) -> i32 {
+    let abs = dir.canonicalize().unwrap_or_else(|_| std::env::current_dir().map(|c| c.join(dir)).unwrap_or_else(|_| dir.to_owned()));
+    let mut changed = false;
+    for h in hosts {
+        match policy::edit_push(path, h, None, Some(&abs)) {
+            Ok(true) => {
+                changed = true;
+                println!("no longer pushing {} -> {h}", abs.display());
             }
-            out.push("[push]".into());
-            out.push(format!("{} = [{item}]", toml_key(node)));
-        }
-        Some(h) => {
-            let end = lines.iter().enumerate().skip(h + 1).find(|(_, l)| l.trim_start().starts_with('[')).map(|(i, _)| i).unwrap_or(lines.len());
-            let keys = [node.to_owned(), format!("\"{node}\""), format!("'{node}'")];
-            let at = (h + 1..end).find(|&i| lines[i].split_once('=').is_some_and(|(k, _)| keys.iter().any(|w| w == k.trim())));
-            match at {
-                None => out.insert(h + 1, format!("{} = [{item}]", toml_key(node))),
-                Some(i) => {
-                    let l = lines[i];
-                    let close = l.rfind(']').ok_or("multi-line [push] array: add the dir by hand")?;
-                    let open = l.find('[').ok_or("multi-line [push] array: add the dir by hand")?;
-                    let empty = l[open + 1..close].trim().trim_end_matches(',').trim().is_empty();
-                    let body = l[..close].trim_end().trim_end_matches(',');
-                    out[i] = format!("{body}{}{item}{}", if empty { "" } else { ", " }, &l[close..]);
-                }
+            Ok(false) => println!("not pushing {} -> {h}", abs.display()),
+            Err(e) => {
+                eprintln!("mmux: {}: {e}", path.display());
+                return 1;
             }
         }
     }
-    let mut new = out.join("\n");
-    new.push('\n');
-    let got = policy::parse(&new).map_err(|e| format!("could not edit [push] safely ({e}); add {dir:?} under [push] {node} by hand"))?;
-    let mut want = cfg.clone();
-    want.push.entry(node.to_owned()).or_default().push(PathBuf::from(dir));
-    if (got.allow != want.allow) || (got.bridges != want.bridges) || (got.push != want.push) {
-        return Err(format!("could not edit [push] safely; add {dir:?} under [push] {node} by hand"));
+    if changed {
+        println!("bundles already installed stay on the hosts");
     }
-    write_atomic(path, &new).map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
-/// tmp (0600, or the old file's mode) + fsync + rename; parent dir created.
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let mode = std::fs::metadata(path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o600);
-    let tmp = dir.join(format!(".relay.toml.{}.push.tmp", std::process::id()));
-    let res = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res
+    0
 }
 
 // ------------------------------------------------------------------ run
@@ -546,37 +492,4 @@ fn run_relay(a: &Args, path: &Path) -> i32 {
         eprintln!("mmux relay: stopped");
         0
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn push_edits_keep_the_rest_of_the_file() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("relay.toml");
-        std::fs::write(&p, "# rules\nallow = [\"a -> b topic:x.*\"]\n\n[push]\natlas = [] # keep\n\n[[bridge]]\nfrom = \"a:1\"\nto = \"b:2\"\n").unwrap();
-        assert!(edit_push(&p, "atlas", "/h/one").unwrap());
-        assert!(edit_push(&p, "atlas", "/h/two").unwrap());
-        assert!(!edit_push(&p, "atlas", "/h/two").unwrap());
-        assert!(edit_push(&p, "db.lan", "/h/x").unwrap());
-        let t = std::fs::read_to_string(&p).unwrap();
-        assert!(t.contains("# rules") && t.contains("# keep"), "{t}");
-        let c = policy::parse(&t).unwrap();
-        assert_eq!(c.push["atlas"], vec![PathBuf::from("/h/one"), PathBuf::from("/h/two")]);
-        assert_eq!(c.push["db.lan"], vec![PathBuf::from("/h/x")]);
-        assert_eq!((c.allow.len(), c.bridges.len()), (1, 1));
-
-        let q = d.path().join("new.toml");
-        assert!(edit_push(&q, "forge", "/h/y").unwrap());
-        assert_eq!(policy::load(&q).unwrap().push["forge"], vec![PathBuf::from("/h/y")]);
-
-        // multi-line arrays are refused, the file is untouched
-        let m = d.path().join("multi.toml");
-        let text = "[push]\natlas = [\n  \"/h/a\",\n]\n";
-        std::fs::write(&m, text).unwrap();
-        assert!(edit_push(&m, "atlas", "/h/b").is_err());
-        assert_eq!(std::fs::read_to_string(&m).unwrap(), text);
-    }
 }

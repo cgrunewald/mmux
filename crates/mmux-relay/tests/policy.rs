@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mmux_relay::policy::{self, default_path, edit_allow, edit_bridge, load, parse};
+use mmux_relay::policy::{self, default_path, edit_allow, edit_bridge, edit_push, load, parse};
 use mmux_relay::{BridgeSpec, Cap, NodePat, Policy};
 
 /// Every test holds this: `default_path_precedence` sets env vars, and the others
@@ -324,6 +324,104 @@ fn edit_bridge_add_remove_replace() {
     assert!(edit_bridge(&q, Some(&spec("r", 7)), None).unwrap());
     assert_eq!(mode(&q), 0o600);
     assert_eq!(load(&q).unwrap().bridges, vec![spec("r", 7)]);
+}
+
+#[test]
+fn edit_push_add_remove_keeps_comments() {
+    let _g = env_lock();
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("relay.toml");
+    let orig = "# top\nallow = [\"a -> b topic:x\"]\n\n[push]\n# atlas hooks\natlas = [\n  # db first\n  \"/h/db\",\n  \"/h/web\", # web\n]\n\n[[bridge]]\nfrom = \"a:1\"\nto = \"b:2\"\n";
+    std::fs::write(&p, orig).unwrap();
+    let dirs = |p: &Path, n: &str| load(p).unwrap().push.get(n).cloned().unwrap_or_default();
+
+    // add: multi-line array keeps its indent; twice is a no-op; the rest is untouched
+    assert!(edit_push(&p, "atlas", Some(Path::new("/h/new")), None).unwrap());
+    let once = std::fs::read_to_string(&p).unwrap();
+    assert!(!edit_push(&p, "atlas", Some(Path::new("/h/new")), None).unwrap());
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), once);
+    assert!(once.contains("\n  \"/h/new\""), "indented like the others:\n{once}");
+    for c in ["# top", "# atlas hooks", "# db first", "# web"] {
+        assert!(once.contains(c), "lost {c:?}:\n{once}");
+    }
+    assert_eq!(dirs(&p, "atlas"), [PathBuf::from("/h/db"), "/h/web".into(), "/h/new".into()]);
+    let c = load(&p).unwrap();
+    assert_eq!((c.allow.len(), c.bridges.len()), (1, 1));
+
+    // a new node, dotted name quoted
+    assert!(edit_push(&p, "db.lan", Some(Path::new("/h/x")), None).unwrap());
+    assert_eq!(dirs(&p, "db.lan"), [PathBuf::from("/h/x")]);
+    assert!(edit_push(&p, "db.lan", None, Some(Path::new("/h/x"))).unwrap());
+    assert!(edit_push(&p, "atlas", None, Some(Path::new("/h/new"))).unwrap());
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), orig, "add then remove round-trips to the same bytes");
+
+    // remove keeps the comment that sat above the removed dir; unknown dir/node is a no-op
+    assert!(edit_push(&p, "atlas", None, Some(Path::new("/h/db"))).unwrap());
+    assert!(!edit_push(&p, "atlas", None, Some(Path::new("/h/db"))).unwrap());
+    assert!(!edit_push(&p, "zed", None, Some(Path::new("/h/db"))).unwrap());
+    let t = std::fs::read_to_string(&p).unwrap();
+    assert!(t.contains("# db first") && t.contains("# web"), "{t}");
+    assert_eq!(dirs(&p, "atlas"), [PathBuf::from("/h/web")]);
+    // removing the last dir drops the key and the emptied [push] table
+    assert!(edit_push(&p, "atlas", None, Some(Path::new("/h/web"))).unwrap());
+    let c = load(&p).unwrap();
+    assert!(c.push.is_empty());
+    assert_eq!((c.allow.len(), c.bridges.len()), (1, 1));
+    assert!(!std::fs::read_to_string(&p).unwrap().contains("atlas ="));
+
+    // replace in one edit: remove runs first
+    assert!(edit_push(&p, "forge", Some(Path::new("/h/a")), None).unwrap());
+    assert!(edit_push(&p, "forge", Some(Path::new("/h/b")), Some(Path::new("/h/a"))).unwrap());
+    assert_eq!(dirs(&p, "forge"), [PathBuf::from("/h/b")]);
+}
+
+#[test]
+fn edit_push_new_file_inline_tables_and_matching() {
+    let _g = env_lock();
+    let d = tempfile::tempdir().unwrap();
+    // new file: 0600, parent created, no tmp files left
+    let p = d.path().join("cfg/relay.toml");
+    assert!(edit_push(&p, "atlas", Some(Path::new("/h/db")), None).unwrap());
+    assert_eq!(mode(&p), 0o600);
+    assert_eq!(load(&p).unwrap().push["atlas"], [PathBuf::from("/h/db")]);
+    assert_eq!(std::fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
+    // removing from a missing file: no change, no file created
+    let q = d.path().join("none/relay.toml");
+    assert!(!edit_push(&q, "atlas", None, Some(Path::new("/h/db"))).unwrap());
+    assert!(!q.exists());
+
+    // inline `push = {..}` (13's line editor refused these)
+    let i = d.path().join("inline.toml");
+    std::fs::write(&i, "push = { atlas = [\"/h/a\"] } # inline\n").unwrap();
+    assert!(edit_push(&i, "atlas", Some(Path::new("/h/b")), None).unwrap());
+    assert!(edit_push(&i, "forge", Some(Path::new("/h/c")), None).unwrap());
+    let c = load(&i).unwrap();
+    assert_eq!(c.push["atlas"], [PathBuf::from("/h/a"), "/h/b".into()]);
+    assert_eq!(c.push["forge"], [PathBuf::from("/h/c")]);
+    assert!(std::fs::read_to_string(&i).unwrap().contains("# inline"));
+
+    // remove matches `~` entries and entries that name the same dir through a symlink
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let h = d.path().join("home.toml");
+    std::fs::write(&h, "[push]\natlas = [\"~/mmux-hooks/db\"]\n").unwrap();
+    assert!(!edit_push(&h, "atlas", None, Some(Path::new("/elsewhere/db"))).unwrap());
+    assert!(edit_push(&h, "atlas", None, Some(&home.join("mmux-hooks/db"))).unwrap());
+    assert!(load(&h).unwrap().push.is_empty());
+    let real = d.path().join("bundle");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, d.path().join("link")).unwrap();
+    let s = d.path().join("sym.toml");
+    std::fs::write(&s, format!("[push]\natlas = [{:?}]\n", d.path().join("link").to_str().unwrap())).unwrap();
+    assert!(edit_push(&s, "atlas", None, Some(&real)).unwrap());
+    assert!(load(&s).unwrap().push.is_empty());
+
+    // refused, file byte-identical: broken file, bad node, push of the wrong type
+    for (text, node) in [("allow = [\"a -> b\"]\n", "atlas"), ("allow = []\n", "Bad Node"), ("push = 3\n", "atlas"), ("push = 3\nallow = []\n", "atlas")] {
+        let b = d.path().join("bad.toml");
+        std::fs::write(&b, text).unwrap();
+        assert!(edit_push(&b, node, Some(Path::new("/h/x")), None).is_err(), "{text:?} {node}");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), text);
+    }
 }
 
 /// Env is process-global: the only env writes in this binary, under [`env_lock`].

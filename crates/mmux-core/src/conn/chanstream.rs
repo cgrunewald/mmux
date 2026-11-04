@@ -23,6 +23,11 @@
 //! to B, so at most one window per direction is buffered on the Mac
 //! ([`SpliceCounters::max_pending`] records the high-water mark).
 //!
+//! Close: either side's CLOSE ends the channel both ways (no half-close).
+//! [`ChanStream::close`] (and `Drop`) always leaves the daemon a CLOSE, also
+//! in answer to the daemon's own EOF-CLOSE: the daemon frees the channel's
+//! socket and listener slot on it (mmuxd `streams::EOF_GRACE` is its backstop).
+//!
 //! Frames that reach the connection before the channel is registered (the
 //! daemon's initial CREDIT, early PORTFWD bytes of a `relay.accepted`
 //! channel) are held by the client's orphan buffer and replayed by
@@ -40,6 +45,7 @@ use bytes::Bytes;
 use mmux_proto::{
     frame::{Frame, FrameKind, MAX_PAYLOAD_LEN},
     methods::{m, PortFwdOpenParams},
+    stream::CloseReason,
     ChannelId,
 };
 
@@ -81,6 +87,8 @@ pub struct ChanStream {
     inbox: VecDeque<Bytes>,
     /// How the channel ended, once it did.
     ended: Option<Result<(), String>>,
+    /// Our CLOSE went out (or is not owed: the connection is gone).
+    closed: bool,
 }
 
 impl std::fmt::Debug for ChanStream {
@@ -99,7 +107,7 @@ impl ChanStream {
     /// Take over a channel the daemon already opened (`relay.accepted`).
     pub async fn adopt(client: &Client, ch: ChannelId) -> Result<ChanStream, ConnError> {
         let pc = client.open_channel(ch).await?;
-        Ok(ChanStream { client: client.clone(), channel: ch, ch: Some(pc), credit: 0, inflight: 0, unacked: 0, inbox: VecDeque::new(), ended: None })
+        Ok(ChanStream { client: client.clone(), channel: ch, ch: Some(pc), credit: 0, inflight: 0, unacked: 0, inbox: VecDeque::new(), ended: None, closed: false })
     }
 
     pub fn channel(&self) -> ChannelId { self.channel }
@@ -141,12 +149,27 @@ impl ChanStream {
         Ok(())
     }
 
-    /// CLOSE the channel (idempotent). No CLOSE goes out if the daemon closed first.
+    /// CLOSE the channel (idempotent). A daemon CLOSE is answered with CLOSE
+    /// too: the daemon frees the channel's stream, socket and listener slot
+    /// only on the client's CLOSE. Nothing goes out once the connection is lost.
     pub async fn close(&mut self) {
-        self.ch = None; // PaneChannel's Drop sends CLOSE while the channel is still open
+        if let Some(f) = self.owed_close() {
+            let _ = self.client.send_frame(f).await;
+        }
+    }
+
+    /// Mark closed; the CLOSE frame still owed to the daemon, if any.
+    fn owed_close(&mut self) -> Option<Frame> {
+        if std::mem::replace(&mut self.closed, true) {
+            return None;
+        }
+        // Still open: PaneChannel's Drop sends the CLOSE.
+        let was_open = self.ch.take().is_some();
+        let daemon_closed = !was_open && matches!(self.ended, Some(Ok(())));
         if self.ended.is_none() {
             self.ended = Some(Ok(()));
         }
+        daemon_closed.then(|| Frame::close(self.channel, &CloseReason { code: None, message: "closed".into() }).ok()).flatten()
     }
 
     /// Next channel event (CREDIT is added to `credit`, then reported). Cancel-safe.
@@ -193,6 +216,16 @@ impl ChanStream {
         self.credit -= b.len() as u64;
         self.inflight += b.len() as u64;
         self.client.send_frame(Frame::portfwd(self.channel, b)).await
+    }
+}
+
+impl Drop for ChanStream {
+    /// A stream dropped without [`ChanStream::close`] still answers a daemon CLOSE.
+    fn drop(&mut self) {
+        if let (Some(f), Ok(rt)) = (self.owed_close(), tokio::runtime::Handle::try_current()) {
+            let c = self.client.clone();
+            rt.spawn(async move { c.send_frame(f).await });
+        }
     }
 }
 
