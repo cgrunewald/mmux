@@ -1,0 +1,19 @@
+{
+  "01-interfaces": "mr-a4s",
+  "02-skeleton": "mr-f3c",
+  "03-bus-daemon": "mr-bhg",
+  "04-durable": "mr-1e4",
+  "05-hooks": "mr-i19",
+  "06-rport": "mr-3rb",
+  "07-plugin-bus": "mr-gpo",
+  "08-policy": "mr-ckv",
+  "09-router": "mr-1vc",
+  "10-chanstream": "mr-ewi",
+  "11-bridges": "mr-wac",
+  "12-push": "mr-wo1",
+  "13-headless": "mr-7sd",
+  "14-app-model": "mr-hqo",
+  "15-ffi": "mr-y1v",
+  "16-swift-ui": "mr-1oe",
+  "17-integration": "mr-ov2"
+}

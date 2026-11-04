@@ -1,0 +1,7 @@
+# chanstream: PORTFWD channels as streams on the Mac, and channel-to-channel splice
+Owns: `crates/mmux-core/src/conn/chanstream.rs`, `crates/mmuxd/tests/chanstream.rs`
+Deps: 01-interfaces
+
+Implement `ChanStream` and `splice` from CONTRACTS (signatures in the 01 stub). Port the flow-control logic of `conn/portfwd.rs::splice` (daemon window `DAEMON_WINDOW` granted at open, CREDIT per batch written by the daemon; our CREDIT to the daemon every window/4 as we consume) into a reusable stream: `open_portfwd` = `resource.portfwd.open{port}` + `Client::open_channel`; `adopt` = `Client::open_channel(ch)` for a daemon-allocated `relay.accepted` channel (orphaned frames that arrived before adopt must not be lost: check `Client::open_channel`'s orphan buffer covers PORTFWD frames). `splice(a, b)` pumps both directions with backpressure (never buffers more than one window per direction), ends both on either CLOSE/EOF/`Lost`, counts bytes. Do not change `portfwd.rs` behavior (you may not edit it; a later cleanup can make it use ChanStream).
+
+Prove: `cargo test -p mmuxd --test chanstream` against real in-process mmuxd(s) (copy the setup of `crates/mmuxd/tests/remote_view.rs`, which already tests mmux-core against a daemon): a stream to an echo server moves 3 MiB each way intact; splice of two streams (daemon A echo port ↔ daemon B sink) moves 3 MiB with bounded memory; close on one side closes the other; host drop ends the splice with an error, not a hang. Break the credit grant once and show the 3 MiB test times out.

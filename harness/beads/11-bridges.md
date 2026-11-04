@@ -1,0 +1,7 @@
+# bridges: listen on node A, splice each connection to node B through the Mac
+Owns: `crates/mmux-relay/src/bridge.rs`, `crates/mmux-relay/tests/bridges.rs`
+Deps: 06-rport, 08-policy, 09-router, 10-chanstream
+
+`Bridges` per CONTRACTS: `configure(&[BridgeSpec])` diff-applies (new → `relay.listen{id, port: from_port}` on the from-node if `Policy::allows_port(from, to, to_port)`, else `Denied` + down with reason; removed → `relay.unlisten`); `on_node_attached` re-listens bridges of that node; `on_node_detached` marks them down; `on_accepted` → `ChanStream::adopt` on the from-node + `ChanStream::open_portfwd(to_port)` on the to-node (waiting up to 30 s for the to-node to be connected) → `splice`; failure to reach the target closes the accepted channel; per-bridge stats (`active`, `total`, `bytes_up/down`) and `BridgeUp`/`BridgeDown` events; `kill(id)` closes active splices and unlistens; `state()`.
+
+Prove: `cargo test -p mmux-relay --test bridges` with daemons alpha, beta and the relay: TCP client on alpha:`<listen port>` talks to an echo server on beta:`<port>` (3 MiB each way, 16 concurrent connections, no cross-talk); policy without the port rule → `Denied`, nothing listens on alpha; adding the rule via `set_config` brings the bridge up; beta disconnected → new connections close promptly, bridge reported down, back up after reconnect; `kill` closes live connections; listener binds 127.0.0.1 only. Break the policy check once and show the denial test fails.

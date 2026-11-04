@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Commits one verified bead: only the paths it owns, with its close reason as
+# the message body. Usage: harness/commit-bead <bead name>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+name="$1"
+id=$(python3 -c "import json,sys;print(json.load(open('harness/ids.json'))[sys.argv[1]])" "$name")
+spec="harness/beads/$name.md"
+paths=$(python3 - "$spec" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+m = re.search(r"^Owns:[ \t]*(.*)$", t, re.M)
+print(" ".join(x.split(" except")[0].strip(" `") for x in (m.group(1).split(",") if m else []) if x.strip()))
+PY
+)
+[ -n "$paths" ] || { echo "$spec has no Owns: line" >&2; exit 1; }
+# shellcheck disable=SC2086
+git add -A -- $paths
+git diff --cached --quiet && { echo "nothing to commit for $name"; exit 0; }
+title=$(bd show "$id" --json | python3 -c "import json,sys;d=json.load(sys.stdin);d=d[0] if isinstance(d,list) else d;print(d['title'])")
+reason=$(bd show "$id" --json | python3 -c "import json,sys;d=json.load(sys.stdin);d=d[0] if isinstance(d,list) else d;print(d.get('close_reason') or '')")
+git commit -q -m "$title" -m "Bead $id ($name)." -m "$reason"
+git log --oneline -1

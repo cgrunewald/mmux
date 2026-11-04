@@ -1,0 +1,7 @@
+# rport: daemon listeners that open PORTFWD channels up to the relay
+Owns: `crates/mmuxd/src/rport.rs`, `crates/mmuxd/tests/rport.rs`
+Deps: 01-interfaces
+
+`RPorts` per CONTRACTS "Bridge channels": `relay.listen` only from the relay connection (`bus.relay_conn()`), binds `127.0.0.1:port` (never another interface), idempotent per id; each accepted TCP connection → allocate a channel on the relay connection, `open_stream(ch, portfwd=true)`, register in `conn.streams` as `StreamKind::PortFwd` (reuse/extend `streams::portfwd`'s splice: factor a `splice_tcp(out, ch, TcpStream)` if needed, but `streams.rs` is not yours: put the shared helper in rport.rs), emit `relay.accepted {listener, channel, port}` to the relay conn. Listener and its pending accepts die with the relay connection or `relay.unlisten`; open channels keep running until either side closes. Max 256 concurrent channels per listener (accept then immediately close beyond that).
+
+Prove: `cargo test -p mmuxd --test rport` with a raw framed client as the relay: listen → TCP connect to the port → `relay.accepted` → bytes both ways > 512 KiB (CREDIT exercised) → close from each side; non-relay connection gets PermissionDenied; same id twice → same port; relay disconnect closes the listener (connect refused); bind is 127.0.0.1 only (assert local_addr). Break the credit accounting once and show the >512 KiB test fails or hangs (bounded by a timeout).

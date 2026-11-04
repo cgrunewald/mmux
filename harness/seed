@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Creates the bead graph from harness/beads/*.md. Safe to run again: beads
+already in harness/ids.json are kept, new spec files are added.
+
+A spec file starts with:
+
+    # <title>
+    Owns: `path/a/`, `path/b.go`
+    Deps: 01-interfaces, 02-skeleton
+
+The rest of the file is the bead's description. Files whose name starts with
+"_" (templates) are skipped.
+"""
+import json, pathlib, re, subprocess, sys
+
+root = pathlib.Path(__file__).resolve().parent.parent
+specs = sorted(p for p in (root / "harness" / "beads").glob("*.md") if not p.name.startswith("_"))
+ids_file = root / "harness" / "ids.json"
+ids = json.loads(ids_file.read_text()) if ids_file.exists() else {}
+
+def header(text, key):
+    m = re.search(rf"^{key}:[ \t]*(.*)$", text, re.M)
+    return [x.strip(" `") for x in m.group(1).split(",") if x.strip(" `")] if m else []
+
+for spec in specs:
+    name = spec.stem
+    if name in ids:
+        continue
+    text = spec.read_text()
+    title = text.splitlines()[0].lstrip("# ").strip()
+    body = "\n".join(text.splitlines()[1:]).strip()
+    deps = []
+    for d in header(text, "Deps"):
+        if d not in ids:
+            sys.exit(f"{name}: dependency {d} is not seeded yet (name files so dependencies sort first)")
+        deps.append(ids[d])
+    args = ["bd", "create", title, "--silent", "--type", "task", "--labels", f"harness,{name}", "--description", body]
+    if deps:
+        args += ["--deps", ",".join(deps)]
+    ids[name] = subprocess.run(args, check=True, capture_output=True, text=True).stdout.strip()
+    ids_file.write_text(json.dumps(ids, indent=2) + "\n")
+    print(f"{name} {ids[name]}")

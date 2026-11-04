@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Ready, in-progress, and blocked beads of this harness.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+echo "== ready";       bd ready --label harness
+echo "== in progress"; bd list --status in_progress --label harness
+echo "== blocked";     bd blocked
