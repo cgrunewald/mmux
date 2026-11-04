@@ -249,23 +249,68 @@ async fn kill_closes_live_connections_and_unlistens() {
 }
 
 /// A client that half-closes (or a node that sends CLOSE at EOF) still gets
-/// its socket closed: the relay answers the daemon's CLOSE with its own, so
-/// alpha's channel and listener slot are freed.
+/// its socket closed: the relay's `ChanStream::close` answers the daemon's
+/// CLOSE, so alpha's channel and listener slot are freed. 300 sequential
+/// connections (> `rport::MAX_CHANNELS` = 256) prove no slot leaks, and each
+/// socket closes well inside the daemon's own `EOF_GRACE` backstop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_eof_closes_the_connection_on_both_sides() {
     let mut s = start(&["alpha -> beta port:{Q}"]).await;
     bridge_up(&mut s.ev).await;
-    for i in 0..3 {
+    let n = 300;
+    assert!(n > mmuxd::rport::MAX_CHANNELS);
+    let prompt = Duration::from_secs(2);
+    assert!(prompt < mmuxd::streams::EOF_GRACE);
+    for i in 0..n {
         let mut c = TcpStream::connect(("127.0.0.1", s.p)).await.unwrap();
         c.write_all(b"ping").await.unwrap();
         let mut buf = [0u8; 4];
-        tokio::time::timeout(T, c.read_exact(&mut buf)).await.unwrap().unwrap();
+        tokio::time::timeout(T, c.read_exact(&mut buf)).await.unwrap_or_else(|_| panic!("conn {i}: no echo (listener slots leaked?)")).unwrap();
         c.shutdown().await.unwrap(); // EOF from the client: alpha CLOSEs its channel
         let mut rest = Vec::new();
-        let r = tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut rest)).await;
-        assert!(r.is_ok(), "conn {i}: alpha never closed the socket after the client's EOF");
+        let r = tokio::time::timeout(prompt, c.read_to_end(&mut rest)).await;
+        assert!(r.is_ok(), "conn {i}: alpha did not close the socket within {prompt:?} of the client's EOF");
     }
     assert!(wait_for(T, || bridge(&s.relay).active == 0).await, "{:?}", bridge(&s.relay));
-    assert_eq!(bridge(&s.relay).total, 3);
+    assert_eq!(bridge(&s.relay).total, n as u64);
     s.relay.stop().await;
+}
+
+/// `mac` rules follow the local node. Rule `mac -> beta port:Q`, bridge
+/// alpha → beta: up while alpha is local. When gamma becomes the local node
+/// (it re-attaches), the router rebuilds the policy and every bridge is
+/// re-checked: pg is denied although it does not touch gamma. Making alpha
+/// local again (gamma detaches) brings it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_node_change_rechecks_bridges_that_do_not_touch_it() {
+    let q = echo_server().await;
+    let p = free_port();
+    let net = Net::start(&["alpha", "beta", "gamma"]).await;
+    net.set.set_local("alpha");
+    let nodes: Arc<dyn Nodes> = Arc::new(net.set.clone());
+    let relay = Relay::start(nodes, cfg(&[&format!("mac -> beta port:{q}")], p, q), "mac");
+    let mut ev = relay.events();
+    net.wait_attached().await;
+    bridge_up(&mut ev).await;
+    round_trip(p, 1, 1024).await;
+
+    let gamma = net.node("gamma").conn.clone();
+    net.set.remove("gamma");
+    next_event(&mut ev, |e| matches!(e, RelayEvent::NodeDetached { node } if node == "gamma").then_some(())).await;
+    net.set.set_local("gamma");
+    net.set.insert("gamma", gamma.clone());
+    let what = next_event(&mut ev, |e| match e {
+        RelayEvent::Denied { id, what, .. } if id == "pg" => Some(what.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(what, format!("port:{q}"));
+    assert!(bridge(&relay).error.as_deref().is_some_and(|e| e.contains("denied")), "{:?}", bridge(&relay));
+    assert!(wait_for(T, || std::net::TcpStream::connect(("127.0.0.1", p)).is_err()).await, "alpha still listens for a denied bridge");
+
+    net.set.set_local("alpha");
+    net.set.remove("gamma");
+    bridge_up(&mut ev).await;
+    round_trip(p, 2, 1024).await;
+    relay.stop().await;
 }

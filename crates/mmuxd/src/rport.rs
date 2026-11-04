@@ -28,7 +28,6 @@ use std::{
     time::Duration,
 };
 
-use bytes::Bytes;
 use mmux_proto::{
     envelope::Envelope,
     error::{ErrorCode, RpcError},
@@ -37,9 +36,7 @@ use mmux_proto::{
     ChannelId, Event, EventData,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::mpsc,
     task::AbortHandle,
 };
 
@@ -47,7 +44,7 @@ use crate::{
     daemon::Daemon,
     outq::ConnOut,
     server::ConnCtx,
-    streams::{close_frame, Stream, StreamKind, CHUNK, HIGH_WATER, PORTFWD_WINDOW},
+    streams::{splice_socket, Stream, PORTFWD_WINDOW},
 };
 
 /// Max concurrent channels per listener.
@@ -187,60 +184,9 @@ impl RPorts {
     }
 }
 
-/// Wait until `ch` has room; `false` if the channel is gone.
-async fn room(out: &ConnOut, ch: ChannelId) -> bool {
-    loop {
-        match out.queued(ch) {
-            None => return false,
-            Some(n) if n < HIGH_WATER => return true,
-            Some(_) => tokio::time::sleep(Duration::from_millis(5)).await,
-        }
-    }
-}
-
 /// Splice an already-connected TCP socket with PORTFWD channel `ch` on
-/// `out` (the shape of [`crate::streams::portfwd`] after its connect):
-/// TCP→channel within the peer's CREDIT (backpressure on the queue), then a
-/// CLOSE at EOF; channel→TCP through the returned stream's sender, with a
-/// CREDIT per batch written. `slot` is dropped once both halves end.
-pub fn splice_tcp(out: Arc<ConnOut>, ch: ChannelId, sock: TcpStream, slot: Option<Slot>) -> Stream {
-    let _ = sock.set_nodelay(true);
-    let (mut r, mut w) = sock.into_split();
-    out.open_stream(ch, true);
-    let slot = Arc::new(slot);
-    let o = out.clone();
-    let s1 = slot.clone();
-    let reader = tokio::spawn(async move {
-        let _slot = s1;
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            if !room(&o, ch).await {
-                return;
-            }
-            match r.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    for c in buf[..n].chunks(CHUNK) {
-                        o.push_data(ch, 0, Bytes::copy_from_slice(c));
-                    }
-                }
-            }
-        }
-        if let Some(f) = close_frame(ch, "eof") {
-            o.close_channel(ch, f);
-        }
-    });
-    let (tx, mut rx) = mpsc::channel::<Bytes>(256);
-    let o = out;
-    let writer = tokio::spawn(async move {
-        let _slot = slot;
-        while let Some(b) = rx.recv().await {
-            if w.write_all(&b).await.is_err() {
-                break;
-            }
-            o.push_ctrl(Frame::credit(ch, b.len() as u32));
-        }
-        let _ = w.shutdown().await;
-    });
-    Stream { resource: None, kind: StreamKind::PortFwd(tx), tasks: vec![reader.abort_handle(), writer.abort_handle()] }
-}
+/// `out`: [`crate::streams::splice_socket`] (the shape of
+/// [`crate::streams::portfwd`] after its connect). `slot` is dropped once
+/// both halves end: at the relay's CLOSE, or [`crate::streams::EOF_GRACE`]
+/// after this side's own EOF-CLOSE if the relay never answers it.
+pub fn splice_tcp(out: Arc<ConnOut>, ch: ChannelId, sock: TcpStream, slot: Option<Slot>) -> Stream { splice_socket(out, ch, sock, slot) }

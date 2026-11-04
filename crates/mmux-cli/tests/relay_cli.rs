@@ -3,7 +3,7 @@
 //! `MMUX_RELAY_CONFIG`; nothing touches the real `~/.config/mmux`.
 //!
 //! ```text
-//!   edits:  mmux relay allow/deny/list/check · bridge add/rm/list · push  ──► temp relay.toml
+//!   edits:  mmux relay allow/deny/list/check · bridge add/rm/list · push [rm]  ──► temp relay.toml
 //!
 //!   run:    mmux daemon serve ×3 (alpha, beta, local) on /tmp sockets
 //!           config.toml: [hosts.alpha|beta] command connector = `mmux daemon bridge --socket …`
@@ -159,6 +159,34 @@ fn rules_bridges_and_push_edit_relay_toml() {
     let (c, out, _) = h.run(&["relay", "list"]);
     assert_eq!(c, 0, "{out}");
     assert!(out.contains("* -> mac topic:notify.*") && out.contains("bridges:") && out.contains("push:"), "{out}");
+
+    // push rm: per host, idempotent, works after the dir is gone; other hosts keep it
+    let (c, out, err) = h.run(&["push", "rm", b.to_str().unwrap(), "--hosts", "alpha"]);
+    assert_eq!(c, 0, "{out}{err}");
+    assert!(out.contains(&format!("no longer pushing {} -> alpha", abs.display())), "{out}");
+    let (c, out, _) = h.run(&["push", "rm", b.to_str().unwrap(), "--hosts", "alpha"]);
+    assert_eq!(c, 0);
+    assert!(out.contains("not pushing"), "{out}");
+    assert_eq!(h.text().matches(abs.to_str().unwrap()).count(), 1, "{}", h.text());
+    assert_eq!(h.run(&["push", "rm", b.to_str().unwrap()]).0, 2, "push rm needs --hosts");
+    std::fs::remove_dir_all(&b).unwrap();
+    let (c, out, err) = h.run(&["push", "rm", abs.to_str().unwrap(), "--hosts", "beta"]);
+    assert_eq!(c, 0, "{out}{err}");
+    let (_, out, _) = h.run(&["relay", "list"]);
+    assert!(!out.contains("push:") && out.contains("* -> mac topic:notify.*") && out.contains("bridges:"), "{out}");
+
+    // hand-written multi-line [push] arrays (13's line editor refused these) keep their comments
+    let n = h.p().join("bundles/n2");
+    std::fs::create_dir_all(&n).unwrap();
+    std::fs::write(n.join("hook.toml"), "name = \"n2\"\non = [\"x.*\"]\nrun = [\"/bin/sh\", \"run.sh\"]\n").unwrap();
+    std::fs::write(n.join("run.sh"), "cat > /dev/null\n").unwrap();
+    let kept = format!("{}\n[push]\natlas = [\n  # first\n  \"/h/one\",\n]\n", h.text());
+    std::fs::write(h.relay_toml(), &kept).unwrap();
+    let (c, out, err) = h.run(&["push", n.to_str().unwrap(), "--hosts", "atlas"]);
+    assert_eq!(c, 0, "{out}{err}");
+    let t = h.text();
+    assert!(t.contains("# first") && t.contains(&format!("\n  \"{}\"", n.canonicalize().unwrap().display())), "{t}");
+    assert!(h.run(&["push", "rm", n.to_str().unwrap(), "--hosts", "atlas"]).0 == 0 && h.text() == kept, "{}", h.text());
 
     // a broken relay.toml is never rewritten
     std::fs::write(h.relay_toml(), "allow = [\"nope\"]\n").unwrap();

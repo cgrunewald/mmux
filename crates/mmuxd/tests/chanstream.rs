@@ -267,3 +267,48 @@ async fn host_drop_ends_the_splice_with_an_error() {
     assert!(n > 0);
     assert!(cb.is_closed());
 }
+
+/// The client plays the relay: `relay.attach` + `relay.listen` on the node.
+/// 300 sequential connections (more than `rport::MAX_CHANNELS`) each
+/// half-close; the node CLOSEs at EOF, the adopted `ChanStream` reads to
+/// `None` and `close()` answers. Each socket must close at once (well inside
+/// `streams::EOF_GRACE`, the daemon's backstop) and no listener slot may leak.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn half_closed_bridge_connections_free_their_slots() {
+    use mmux_proto::{
+        events::t,
+        relay::{RelayAttachParams, RelayListenParams},
+    };
+    let env = start().await;
+    let (c, _p) = client(&env.sock).await;
+    let mut events = c.events();
+    c.call::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "atlas".into() }).await.unwrap();
+    let port = c.call::<m::RelayListen>(&RelayListenParams { id: "leak".into(), port: 0 }).await.unwrap().port;
+    let n = mmuxd::rport::MAX_CHANNELS + 44;
+    let prompt = Duration::from_secs(2);
+    assert!(prompt < mmuxd::streams::EOF_GRACE, "the backstop must not be what closes the sockets");
+    for i in 0..n {
+        let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tcp.write_all(b"hi").await.unwrap();
+        tcp.shutdown().await.unwrap(); // half-close; the client keeps reading
+        let acc = tokio::time::timeout(T, async {
+            loop {
+                let e = events.recv().await.expect("event stream");
+                if let Ok(a) = e.decode::<t::RelayAccepted>() {
+                    return a;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("conn {i}: no relay.accepted (listener slots leaked?)"));
+        let mut s = ChanStream::adopt(&c, acc.channel).await.unwrap();
+        let mut got = Vec::new();
+        while let Some(b) = tokio::time::timeout(T, s.read()).await.unwrap_or_else(|_| panic!("conn {i}: no CLOSE after EOF")).unwrap() {
+            got.extend_from_slice(&b);
+        }
+        assert_eq!(got, b"hi", "conn {i}");
+        s.close().await;
+        let mut rest = Vec::new();
+        tokio::time::timeout(prompt, tcp.read_to_end(&mut rest)).await.unwrap_or_else(|_| panic!("conn {i}: socket still open {prompt:?} after our CLOSE")).ok();
+    }
+}

@@ -21,6 +21,8 @@
 //!                once when B is not a known node)
 //!  kill ─► abort splices (CLOSE both channels) + relay.unlisten; down until configure
 //!  removed from config ─► abort splices + relay.unlisten
+//!  local node attached / detached (or `Nodes::local()` changed) ─► re-check every
+//!                bridge (the router rebuilt the policy; `mac` rules re-resolve)
 //! ```
 //!
 //! Every async step (listen, accept) carries the bridge's `epoch`; a result
@@ -35,9 +37,7 @@ use std::{
 
 use mmux_core::conn::{splice, ChanStream, Client, SpliceCounters};
 use mmux_proto::{
-    frame::Frame,
     methods::m,
-    stream::CloseReason,
     relay::{RelayAccepted, RelayListenParams, RelayUnlistenParams},
 };
 use tokio::{
@@ -76,6 +76,8 @@ struct St {
     attached: HashSet<String>,
     next_conn: u64,
     next_epoch: u64,
+    /// `Nodes::local()` at the last attach/detach (what `mac` meant then).
+    last_local: Option<String>,
 }
 
 struct Bridge {
@@ -212,11 +214,14 @@ impl Bridges {
 
     /// Re-listen the bridges whose `from` is `node` (a reattached daemon has
     /// no listeners: they died with the old relay connection); bridges whose
-    /// `to` is `node` come up.
+    /// `to` is `node` come up. The local node (or a changed one) re-checks
+    /// every bridge: the router rebuilt the policy, and `mac` rules may now
+    /// allow or deny bridges that do not touch `node`.
     pub(crate) fn on_node_attached(&self, node: &str) {
         let ids: Vec<String> = {
             let mut st = self.inner.st.lock().unwrap();
             st.attached.insert(node.to_owned());
+            let all = self.inner.local_moved(&mut st, node);
             st.next_epoch += 1;
             let e = st.next_epoch;
             let mut ids = Vec::new();
@@ -226,7 +231,7 @@ impl Bridges {
                     b.listen_error = None;
                     b.epoch = e; // drop in-flight listens from before
                 }
-                if b.spec.from_node == node || b.spec.to_node == node {
+                if all || b.spec.from_node == node || b.spec.to_node == node {
                     ids.push(id.clone());
                 }
             }
@@ -240,9 +245,11 @@ impl Bridges {
 
     /// Mark bridges touching `node` down. A detached `from` node lost its
     /// listeners; accepted connections fail with the connection on their own.
+    /// The local node (or a changed one) re-checks every bridge, as on attach.
     pub(crate) fn on_node_detached(&self, node: &str) {
         let mut st = self.inner.st.lock().unwrap();
         st.attached.remove(node);
+        let recheck: Vec<String> = if self.inner.local_moved(&mut st, node) { st.bridges.keys().cloned().collect() } else { Vec::new() };
         st.next_epoch += 1;
         let e = st.next_epoch;
         let St { bridges, attached, .. } = &mut *st;
@@ -254,6 +261,10 @@ impl Bridges {
             if b.spec.from_node == node || b.spec.to_node == node {
                 self.inner.update(b, attached);
             }
+        }
+        drop(st);
+        for id in recheck {
+            self.inner.check(&id);
         }
     }
 
@@ -308,6 +319,16 @@ impl Bridges {
 
 impl Inner {
     fn emit(&self, ev: RelayEvent) { let _ = self.events_tx.send(ev); }
+
+    /// `node` is the local node, or the local node changed since the last
+    /// attach/detach: the router rebuilt the policy (`mac` resolves anew)
+    /// before telling us, so every bridge needs its allow check again.
+    fn local_moved(&self, st: &mut St, node: &str) -> bool {
+        let local = self.nodes.local();
+        let moved = local.as_deref() == Some(node) || local != st.last_local;
+        st.last_local = local;
+        moved
+    }
 
     /// Recompute `up` and emit `BridgeUp` / `BridgeDown` on a change.
     fn update(&self, b: &mut Bridge, attached: &HashSet<String>) {
@@ -452,11 +473,11 @@ async fn accept(inner: Arc<Inner>, client_a: Client, ev: RelayAccepted, spec: Br
         Err("denied".to_owned())
     } else {
         match inner.wait_attached(&spec.to_node).await {
-            Ok(cb) => ChanStream::open_portfwd(&cb, spec.to_port).await.map(|s| (s, cb)).map_err(|e| format!("{}:{}: {e}", spec.to_node, spec.to_port)),
+            Ok(cb) => ChanStream::open_portfwd(&cb, spec.to_port).await.map_err(|e| format!("{}:{}: {e}", spec.to_node, spec.to_port)),
             Err(e) => Err(e),
         }
     };
-    let (b, b_client) = match b {
+    let b = match b {
         Ok(b) => b,
         Err(e) => {
             tracing::debug!(bridge = %spec.id, "target unreachable: {e}");
@@ -481,19 +502,10 @@ async fn accept(inner: Arc<Inner>, client_a: Client, ev: RelayAccepted, spec: Br
         a.close().await;
         return finish(&inner, None);
     }
-    let ends = [(client_a.clone(), a.channel()), (b_client, b.channel())];
+    // splice CLOSEs both channels, also answering a daemon's EOF-CLOSE (that
+    // CLOSE is what frees the daemon's socket and listener slot).
     if let Err(e) = splice(a, b, counters.clone()).await {
         tracing::debug!(bridge = %spec.id, "splice ended: {e}");
-    }
-    // A daemon that CLOSEd its side (EOF on its socket) keeps the stream,
-    // its socket's write half and the listener slot until the client CLOSEs
-    // too; `ChanStream::close` sends nothing after a daemon CLOSE. Answer it.
-    // Channel ids are never reused on a connection, so a second CLOSE for an
-    // already-detached channel is a no-op on the daemon.
-    for (c, ch) in ends {
-        if let Ok(f) = Frame::close(ch, &CloseReason { code: None, message: "bridge closed".into() }) {
-            let _ = c.send_frame(f).await;
-        }
     }
     finish(&inner, Some(&counters));
 }
