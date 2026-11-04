@@ -11,7 +11,7 @@
 //! ```text
 //!  bus signal  ─► event{topic:"bus.message", data: BusMsg}   (manifest `activation = ["signal:<pattern>"]`)
 //!  bus request ─► request bus.request{msg: BusMsg} → reply   (manifest `[bus] serve = ["<pattern>"]`)
-//!  plugin      ─► request bus.publish{topic, kind, to, data, durable, ttl_ms, timeout_ms} → PublishResult
+//!  plugin      ─► request bus.publish{topic, kind, to, data, durable, ttl_ms, timeout_ms, hops} → PublishResult
 //! ```
 
 use std::fmt;
@@ -265,6 +265,9 @@ pub struct PublishOpts {
     pub ttl_ms: u64,
     /// Requests: 0 = default (30 s).
     pub timeout_ms: u64,
+    /// Causality hop count (see `mmux_proto::relay::BusPublishParams::hops`).
+    /// [`crate::Ctx::publish`] fills it from the message being handled.
+    pub hops: u8,
 }
 
 /// `bus.publish` params (the daemon's `BusPublishParams` in JSON).
@@ -313,7 +316,7 @@ mod tests {
         let j = serde_json::to_value(&p).unwrap();
         assert_eq!(
             j,
-            json!({"topic": "db.migrate", "data": {"v": 3}, "kind": "request", "to": "forge", "durable": false, "ttl_ms": 0, "timeout_ms": 500})
+            json!({"topic": "db.migrate", "data": {"v": 3}, "kind": "request", "to": "forge", "durable": false, "ttl_ms": 0, "timeout_ms": 500, "hops": 0})
         );
         let m: BusMsg = serde_json::from_value(json!({"id": "1", "topic": "a.b", "kind": "signal", "data": [1]})).unwrap();
         assert_eq!((m.kind, m.data), (BusKind::Signal, json!([1])));

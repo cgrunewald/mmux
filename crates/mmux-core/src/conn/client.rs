@@ -36,6 +36,38 @@ use tokio::{
 };
 use tokio_util::codec::{FramedRead, FramedWrite};
 
+/// Extra time a bus request's call gets beyond the request's own timeout, so
+/// the daemon's `Timeout` (or the late reply) arrives before ours.
+pub const BUS_REQUEST_GRACE: Duration = Duration::from_secs(5);
+
+/// How long [`Client::call_raw`] waits for `method`'s response: `base`
+/// (`ClientOpts::call_timeout`), or for a bus request (`bus.publish` /
+/// `bus.deliver` of kind `request`) its own timeout + [`BUS_REQUEST_GRACE`]
+/// when that is longer, so requests over 30 s are not cut off by the client.
+pub fn call_deadline(method: &str, params: &Value, base: Duration) -> Duration {
+    fn field<'a>(v: &'a Value, k: &str) -> Option<&'a Value> { v.as_map()?.iter().find(|(f, _)| f.as_str() == Some(k)).map(|(_, v)| v) }
+    let ms = |v: &Value, k: &str| field(v, k).and_then(Value::as_u64).unwrap_or(0);
+    let is_request = |v: &Value| field(v, "kind").and_then(Value::as_str) == Some("request");
+    let req_ms = match method {
+        "bus.publish" if is_request(params) => Some(match ms(params, "timeout_ms") {
+            0 => ms(params, "ttl_ms"),
+            t => t,
+        }),
+        "bus.deliver" => match field(params, "msg") {
+            Some(msg) if is_request(msg) => Some(ms(msg, "ttl_ms")),
+            _ => None,
+        },
+        _ => None,
+    };
+    match req_ms {
+        None => base,
+        Some(t) => {
+            let t = if t > 0 { t } else { mmux_proto::relay::DEFAULT_REQUEST_TIMEOUT_MS };
+            base.max(Duration::from_millis(t) + BUS_REQUEST_GRACE)
+        }
+    }
+}
+
 /// Default per-channel credit window (§6: 512 KiB).
 pub const DEFAULT_WINDOW: u32 = 512 * 1024;
 /// Max bytes held for channels not registered yet.
@@ -357,9 +389,10 @@ impl Client {
             self.inner.pending.lock().unwrap().remove(&id);
             return Err(ConnError::Closed(self.close_reason()));
         }
+        let wait = call_deadline(method, &params, self.inner.opts.call_timeout);
         let req = Request { id, method: method.to_owned(), params };
         self.send_frame(Frame::ctrl(&Envelope::Request(req))?).await?;
-        let resp = match tokio::time::timeout(self.inner.opts.call_timeout, rx).await {
+        let resp = match tokio::time::timeout(wait, rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => return Err(ConnError::Closed(self.close_reason())),
             Err(_) => {
@@ -546,5 +579,26 @@ impl PaneInput {
                 .map_err(|_| ConnError::Closed("input".into()))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use mmux_proto::relay::{BusDeliverParams, BusKind, BusMsg, BusPublishParams};
+
+    #[test]
+    fn bus_requests_wait_their_own_timeout_plus_grace() {
+        let base = Duration::from_secs(30);
+        let publish = |kind, timeout_ms, ttl_ms| to_value(&BusPublishParams { kind, timeout_ms, ttl_ms, ..Default::default() }).unwrap();
+        let deliver = |kind, ttl_ms| to_value(&BusDeliverParams { msg: BusMsg { kind, ttl_ms, ..Default::default() } }).unwrap();
+        assert_eq!(call_deadline("bus.publish", &publish(BusKind::Request, 45_000, 0), base), Duration::from_secs(50));
+        assert_eq!(call_deadline("bus.publish", &publish(BusKind::Request, 0, 60_000), base), Duration::from_secs(65));
+        assert_eq!(call_deadline("bus.publish", &publish(BusKind::Request, 1_000, 0), base), base, "never shorter than call_timeout");
+        assert_eq!(call_deadline("bus.publish", &publish(BusKind::Request, 0, 0), base), Duration::from_secs(35));
+        assert_eq!(call_deadline("bus.publish", &publish(BusKind::Signal, 90_000, 90_000), base), base);
+        assert_eq!(call_deadline("bus.deliver", &deliver(BusKind::Request, 45_000), base), Duration::from_secs(50));
+        assert_eq!(call_deadline("bus.deliver", &deliver(BusKind::Signal, 3_600_000), base), base);
+        assert_eq!(call_deadline("pane.resize", &publish(BusKind::Request, 45_000, 0), base), base);
     }
 }

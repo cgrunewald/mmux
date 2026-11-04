@@ -7,7 +7,8 @@
 //! mmux listen <pattern>... [--once] [--json]     # JSON lines: {"id","topic","from","kind","data"}
 //! ```
 //!
-//! `signal` = one `bus.publish` (`--wait` makes it a request); `listen` =
+//! `signal` = one `bus.publish` (`--wait` makes it a request; `hops` from
+//! `$MMUX_BUS_HOPS`, which hooks get); `listen` =
 //! `bus.listen` then print each `bus.inbound` event. Data is JSON on the
 //! command line and msgpack on the wire ([`mmux_plugin_host::convert`]).
 
@@ -109,6 +110,11 @@ fn parse_signal(args: &[String]) -> Result<SignalArgs, String> {
     Ok(a)
 }
 
+/// `$MMUX_BUS_HOPS` (set for hooks): the hops of the message being handled,
+/// so a hook's `mmux signal` carries them on and a republish loop dies at
+/// `MAX_HOPS`. Unset or unparsable → 0 (a fresh message).
+pub fn env_hops() -> u8 { std::env::var("MMUX_BUS_HOPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0) }
+
 /// `mmux signal …` (args after `signal`): exit code.
 pub fn signal(args: &[String]) -> i32 {
     let a = match parse_signal(args) {
@@ -150,6 +156,7 @@ pub fn signal(args: &[String]) -> i32 {
         durable: a.durable,
         ttl_ms: ms(a.ttl),
         timeout_ms: ms(a.timeout),
+        hops: env_hops(),
     };
     let rt = match runtime() {
         Ok(r) => r,

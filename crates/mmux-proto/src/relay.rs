@@ -192,11 +192,16 @@ pub struct BusPublishParams {
     pub ttl_ms: u64,
     /// Requests: how long to wait for the reply; 0 → [`DEFAULT_REQUEST_TIMEOUT_MS`].
     pub timeout_ms: u64,
+    /// Causality: the `hops` of the message being handled when this one is
+    /// published (hooks: `$MMUX_BUS_HOPS`; SDKs pass it inside a handler), so
+    /// a hook or plugin that republishes cannot loop forever. 0 = a fresh
+    /// message (old clients omit it). `> MAX_HOPS` → `InvalidParams`.
+    pub hops: u8,
 }
 
 impl Default for BusPublishParams {
     fn default() -> Self {
-        Self { topic: String::new(), kind: BusKind::Signal, to: None, data: Value::Nil, durable: false, ttl_ms: 0, timeout_ms: 0 }
+        Self { topic: String::new(), kind: BusKind::Signal, to: None, data: Value::Nil, durable: false, ttl_ms: 0, timeout_ms: 0, hops: 0 }
     }
 }
 

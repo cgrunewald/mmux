@@ -163,3 +163,34 @@ test("plugin: bus signals, serve (most specific wins), publish", async () => {
   h.toPlugin.end();
   await h.done;
 });
+
+test("plugin: publish inside a bus handler carries the incoming hops", async () => {
+  const msg = (topic, kind, hops) => ({ id: "01J", topic, kind, from: "atlas", to: null, data: 0, durable: false, ttl_ms: 0, sent_ms: 0, hops });
+  const p = new Plugin()
+    .onSignal("loop.*", async (m, pl) => {
+      await new Promise((r) => setTimeout(r, 5)); // survives an await
+      await pl.publish(m.topic, 1);
+    })
+    .serve("loop.b", async (m, pl) => (await pl.publish(m.topic, 1)).id)
+    .serve("loop.c", async (m, pl) => (await pl.publish(m.topic, 1, { hops: 4 })).id)
+    .command("t.pub", async (_, pl) => (await pl.publish("fresh.x", 1)).id);
+  const h = harness(p);
+  const answer = async (want) => {
+    const call = await h.next((m) => m.method === "bus.publish");
+    assert.equal(call.params.hops, want, `${call.params.topic}`);
+    h.toPlugin.write(encode({ jsonrpc: "2.0", id: call.id, result: { id: call.params.topic, queued: false } }));
+  };
+  h.toPlugin.write(encode({ jsonrpc: "2.0", method: "event", params: { topic: "bus.message", data: msg("loop.a", "signal", 3) } }));
+  await answer(3);
+  const b = h.request("bus.request", { msg: msg("loop.b", "request", 2) });
+  await answer(2);
+  assert.equal((await b).result, "loop.b");
+  const c = h.request("bus.request", { msg: msg("loop.c", "request", 1) });
+  await answer(4);
+  await c;
+  const f = h.request("command", { id: "t.pub" });
+  await answer(undefined); // outside a bus handler: a fresh message
+  await f;
+  h.toPlugin.end();
+  await h.done;
+});

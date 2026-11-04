@@ -67,6 +67,9 @@ impl Io {
 pub struct Ctx<'a> {
     io: &'a mut Io,
     pub init: &'a InitializeParams,
+    /// `hops` of the bus message being handled (0 outside bus handlers);
+    /// [`Ctx::publish`] carries it on so a republish loop dies at `MAX_HOPS`.
+    hops: u8,
 }
 
 impl Ctx<'_> {
@@ -120,7 +123,10 @@ impl Ctx<'_> {
 
     /// Publish on the bus (needs `bus.publish`). Signals return once the daemon
     /// took them; `opts.kind = Request` waits for the reply (`PublishResult::reply`).
-    pub fn publish(&mut self, topic: &str, data: Value, opts: PublishOpts) -> HandlerResult<PublishResult> {
+    /// Inside an `on_signal` / `serve` handler the incoming message's `hops`
+    /// are passed on (the larger of that and `opts.hops`).
+    pub fn publish(&mut self, topic: &str, data: Value, mut opts: PublishOpts) -> HandlerResult<PublishResult> {
+        opts.hops = opts.hops.max(self.hops);
         self.call_typed(method::BUS_PUBLISH, &PublishParams { topic: topic.into(), data, opts })
     }
 
@@ -222,9 +228,9 @@ impl Plugin {
                 Message::Notification { method, params } => {
                     if method == method::EVENT {
                         if let Ok(ev) = serde_json::from_value::<EventParams>(params) {
-                            let mut ctx = Ctx { io: &mut io, init: &init };
                             if ev.topic == BUS_MESSAGE_TOPIC {
                                 if let Ok(msg) = serde_json::from_value::<BusMsg>(ev.data.clone()) {
+                                    let mut ctx = Ctx { io: &mut io, init: &init, hops: msg.hops };
                                     for (pat, f) in self.signals.iter_mut() {
                                         if mmux_proto::relay::topic_matches(pat, &msg.topic) {
                                             f(&mut ctx, msg.clone());
@@ -232,6 +238,7 @@ impl Plugin {
                                     }
                                 }
                             }
+                            let mut ctx = Ctx { io: &mut io, init: &init, hops: 0 };
                             for (pat, f) in self.events.iter_mut() {
                                 if topic_matches(pat, &ev.topic) {
                                     f(&mut ctx, ev.clone());
@@ -258,7 +265,7 @@ impl Plugin {
             method::INITIALIZE => {
                 *init = parse(params)?;
                 if let Some(f) = self.on_init.as_mut() {
-                    f(&mut Ctx { io, init })?;
+                    f(&mut Ctx { io, init, hops: 0 })?;
                 }
                 Ok(serde_json::to_value(InitializeResult { subscriptions: self.subscriptions.clone() }).unwrap())
             }
@@ -268,7 +275,7 @@ impl Plugin {
                     .commands
                     .get_mut(&p.id)
                     .ok_or_else(|| JsonRpcError::new(crate::jsonrpc::NOT_FOUND, format!("unknown command `{}`", p.id)))?;
-                f(&mut Ctx { io, init }, p)
+                f(&mut Ctx { io, init, hops: 0 }, p)
             }
             method::VIEW_RENDER => {
                 let p: ViewRenderParams = parse(params)?;
@@ -276,7 +283,7 @@ impl Plugin {
                     .views
                     .get_mut(&p.id)
                     .ok_or_else(|| JsonRpcError::new(crate::jsonrpc::NOT_FOUND, format!("unknown view `{}`", p.id)))?;
-                let v = f(&mut Ctx { io, init }, p)?;
+                let v = f(&mut Ctx { io, init, hops: 0 }, p)?;
                 serde_json::to_value(v).map_err(|e| JsonRpcError::internal(e.to_string()))
             }
             method::BUS_REQUEST => {
@@ -289,7 +296,8 @@ impl Plugin {
                     .max_by_key(|(pat, _)| mmux_proto::relay::pattern_specificity(pat))
                     .map(|(_, f)| f)
                     .ok_or_else(|| JsonRpcError::new(crate::jsonrpc::NOT_FOUND, format!("no handler for {topic}")))?;
-                f(&mut Ctx { io, init }, p.msg)
+                let hops = p.msg.hops;
+                f(&mut Ctx { io, init, hops }, p.msg)
             }
             method::SHUTDOWN => Ok(Value::Null),
             other => Err(JsonRpcError::method_not_found(other)),
@@ -420,7 +428,41 @@ mod tests {
         assert_eq!(method, "bus.publish");
         assert_eq!(params["to"], json!("forge"));
         assert_eq!(params["kind"], json!("request"));
+        assert_eq!(params["hops"], json!(0), "a command handler publishes a fresh message");
         assert_eq!(msgs[5], Message::ok(json!(4), json!({"r": 1})));
         assert_eq!(msgs.len(), 6);
+    }
+
+    #[test]
+    fn publish_inside_a_bus_handler_carries_the_hops() {
+        let msg = |topic: &str, kind: &str, hops: u8| json!({"id": "01J", "topic": topic, "kind": kind, "from": "atlas", "data": 0, "hops": hops});
+        let input = frames(&[
+            Message::notification("event", json!({"topic": "bus.message", "data": msg("loop.a", "signal", 3)})),
+            Message::ok(json!(1), json!({"id": "A"})),
+            Message::request(7, "bus.request", json!({"msg": msg("loop.b", "request", 2)})),
+            Message::ok(json!(2), json!({"id": "B"})),
+            Message::request(8, "bus.request", json!({"msg": msg("loop.c", "request", 1)})),
+            Message::ok(json!(3), json!({"id": "C"})),
+        ]);
+        let out = Shared::default();
+        Plugin::new()
+            .on_signal("loop.*", |ctx, m| {
+                ctx.publish(&m.topic, json!(1), PublishOpts::default()).unwrap();
+            })
+            .serve("loop.b", |ctx, m| ctx.publish(&m.topic, json!(1), PublishOpts::default()).map(|r| json!(r.id)))
+            // an explicit larger hop count is kept
+            .serve("loop.c", |ctx, m| ctx.publish(&m.topic, json!(1), PublishOpts { hops: 4, ..Default::default() }).map(|r| json!(r.id)))
+            .run_with(Cursor::new(input), out.clone())
+            .unwrap();
+        let msgs = decode_all(&out.0.lock().unwrap());
+        let hops: Vec<Value> = msgs
+            .iter()
+            .filter_map(|m| match m {
+                Message::Request { method, params, .. } if method == "bus.publish" => Some(params["hops"].clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hops, vec![json!(3), json!(2), json!(4)]);
+        assert!(msgs.contains(&Message::ok(json!(7), json!("B"))));
     }
 }

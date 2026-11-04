@@ -6,7 +6,7 @@
 //! ```text
 //!  bus.deliver ─► HookSink (on / serve) ─► admit (≤ 4 running + ≤ 64 queued, else Busy)
 //!                   │                         └─► spawn run[] in its own process group
-//!                   │                              cwd = bundle · env MMUX_BUS_* · PATH = daemon dir first
+//!                   │                              cwd = bundle · env MMUX_BUS_* (incl. HOPS) · PATH = daemon dir first
 //!                   │                              stdin = data JSON · stdout ≤ 256 KiB = reply
 //!                   │                              exit ≠ 0 → error + stderr tail (2 KiB)
 //!                   │                              timeout → killpg(SIGKILL) → Timeout
@@ -660,6 +660,8 @@ async fn run_hook(m: &HookManifest, dir: &Path, ctx: &Ctx, msg: &BusMsg) -> Resu
         ("MMUX_BUS_TOPIC", msg.topic.clone()),
         ("MMUX_BUS_FROM", msg.from.clone()),
         ("MMUX_BUS_KIND", kind.to_owned()),
+        // `mmux signal` in the hook carries it on, so republish loops die at MAX_HOPS.
+        ("MMUX_BUS_HOPS", msg.hops.to_string()),
         ("MMUX_NODE", node),
         ("MMUXD_SOCKET", socket),
         ("PATH", path_env()),

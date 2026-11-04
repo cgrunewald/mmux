@@ -1,6 +1,7 @@
 // mmux plugin SDK (TypeScript). A thin typed wrapper over JSON-RPC 2.0 on stdio
 // with LSP `Content-Length` framing (design §10). Mirrors crates/mmux-plugin-sdk.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Readable, Writable } from "node:stream";
 
 // ------------------------------------------------------------------ framing
@@ -161,7 +162,16 @@ export interface PublishOpts {
   ttl_ms?: number;
   /** Requests: 0 / omitted = default (30 s). */
   timeout_ms?: number;
+  /**
+   * Causality hop count. Inside an `onSignal` / `serve` handler `publish`
+   * passes on the incoming message's `hops` (the larger of the two), so a
+   * republish loop dies at the relay's MAX_HOPS (4).
+   */
+  hops?: number;
 }
+
+/** `hops` of the bus message whose handler is running (follows its awaits). */
+const busHops = new AsyncLocalStorage<number>();
 
 export interface PublishResult<R = unknown> {
   id: string;
@@ -338,7 +348,8 @@ export class Plugin {
   }
   /** Publish on the bus (needs `bus.publish`). `{kind: "request", to}` resolves with the reply in `reply`. */
   publish<R = unknown>(topic: string, data: unknown = null, opts: PublishOpts = {}): Promise<PublishResult<R>> {
-    return this.call<PublishResult<R>>("bus.publish", { topic, data, ...opts });
+    const hops = Math.max(opts.hops ?? 0, busHops.getStore() ?? 0);
+    return this.call<PublishResult<R>>("bus.publish", hops > 0 ? { topic, data, ...opts, hops } : { topic, data, ...opts });
   }
   readFile(path: string): Promise<FsReadResult> {
     return this.call<FsReadResult>("fs.read", { path });
@@ -383,7 +394,8 @@ export class Plugin {
           }
         }
         if (!best) throw new RpcError(ErrorCodes.NotFound, `no handler for ${m?.topic}`);
-        const r = await best[1](m, this);
+        const serve = best[1];
+        const r = await busHops.run(m?.hops ?? 0, () => serve(m, this));
         return r === undefined ? null : r;
       }
       case "shutdown":
@@ -410,7 +422,7 @@ export class Plugin {
       for (const [pat, h] of this.signals) {
         if (!busTopicMatches(pat, m?.topic ?? "")) continue;
         try {
-          await h(m, this);
+          await busHops.run(m?.hops ?? 0, () => h(m, this));
         } catch (e) {
           process.stderr.write(`signal handler for ${m.topic} failed: ${e}\n`);
         }
