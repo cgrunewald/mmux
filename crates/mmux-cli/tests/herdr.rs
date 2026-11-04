@@ -109,7 +109,7 @@ fn seeded_path(rel: &Path) -> PathBuf {
 fn seed_writes_every_default_byte_exact() {
     let t = T::new();
     let out = t.ok(&["seed"], 0);
-    assert!(out.contains("seeded 34 default file(s)"), "{out}");
+    assert!(out.contains("seeded 159 default file(s)"), "{out}");
     let defaults = herdr_crate().join("defaults");
     let mut expected: Vec<PathBuf> = tree(&defaults)
         .into_iter()
@@ -177,7 +177,7 @@ fn seed_never_overwrites_and_never_resurrects() {
 fn list_use_and_theme() {
     let t = T::new();
     let out = t.ok(&["list"], 0);
-    assert!(out.contains("seeded 34"), "first command seeds: {out}");
+    assert!(out.contains("seeded 159"), "first command seeds: {out}");
     assert!(out.contains("    mmux\n"), "{out}");
     assert!(out.contains("(none in use"), "{out}");
     assert!(out.contains("graphite (built-in)"), "{out}");

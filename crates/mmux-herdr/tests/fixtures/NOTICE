@@ -1,8 +1,9 @@
 mmux-herdr test fixtures
 
 ref/        a copy of the reference corpus the tests read (CI has no harness/ref):
-  app/defaults/  herdr-app's shipped JSON files only (layouts, themes, mod.json,
-                 keys, programs). herdr-app, Apache-2.0: ref/app/defaults/LICENSE.
+  app/defaults/  herdr-app's shipped JSON files (layouts, themes, mod.json, keys,
+                 programs) and every shipped mod (mods/**: JS, mod.json, assets),
+                 unmodified. herdr-app, Apache-2.0: ref/app/defaults/LICENSE.
   px/            Pixel HQ (https://github.com/bnhan2710/pixel-hq), unmodified,
                  MIT: ref/px/LICENSE. Built on Pond Agents (MIT) and herdr's
                  shipped mods (Apache-2.0), per its README.

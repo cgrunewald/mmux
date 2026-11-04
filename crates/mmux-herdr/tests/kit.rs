@@ -805,11 +805,9 @@ export default class M extends View {
 
 #[test]
 fn methods_tsv_names_are_all_known() {
-    let tsv = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harness/ref/methods.tsv");
-    let Ok(src) = std::fs::read_to_string(&tsv) else {
-        eprintln!("skipped: {} not present", tsv.display());
-        return;
-    };
+    // our method-usage table, generated from the reference corpus; committed under fixtures/
+    let tsv = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ref/methods.tsv");
+    let src = std::fs::read_to_string(&tsv).unwrap_or_else(|e| panic!("{}: {e}", tsv.display()));
     let known: BTreeSet<&str> = METHODS.iter().copied().collect();
     let mut missing = Vec::new();
     for line in src.lines() {
