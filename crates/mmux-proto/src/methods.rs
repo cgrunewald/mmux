@@ -15,6 +15,10 @@ use crate::{
     handshake::{Hello, Welcome},
     ids::{PaneId, RepoId, ResourceId, SessionId, WorktreeId},
     model::*,
+    relay::{
+        BusAckParams, BusDeliverParams, BusDeliverResult, BusListenParams, BusPublishParams, BusPublishResult, BusReplyParams, HookInfo, HookInstallParams,
+        HookListResult, HookRemoveParams, RelayAttachParams, RelayAttachResult, RelayListenParams, RelayListenResult, RelayUnlistenParams,
+    },
     value::{from_params, to_value, Value},
 };
 
@@ -746,6 +750,19 @@ methods! {
     ResourceClose = "resource.close": ResourceRef => Empty;
     /// Open one PORTFWD channel (one per forwarded TCP connection).
     ResourcePortfwdOpen = "resource.portfwd.open": PortFwdOpenParams => PortFwdOpenResult;
+
+    // bus + relay (docs/relay.html; types in [`crate::relay`])
+    BusPublish = "bus.publish": BusPublishParams => BusPublishResult;
+    BusDeliver = "bus.deliver": BusDeliverParams => BusDeliverResult;
+    BusReply = "bus.reply": BusReplyParams => Empty;
+    BusAck = "bus.ack": BusAckParams => Empty;
+    BusListen = "bus.listen": BusListenParams => Empty;
+    RelayAttach = "relay.attach": RelayAttachParams => RelayAttachResult;
+    RelayListen = "relay.listen": RelayListenParams => RelayListenResult;
+    RelayUnlisten = "relay.unlisten": RelayUnlistenParams => Empty;
+    HookList = "hook.list": Empty => HookListResult;
+    HookInstall = "hook.install": HookInstallParams => HookInfo;
+    HookRemove = "hook.remove": HookRemoveParams => Empty;
 }
 
 /// Typed methods that still decode as [`Call::Unknown`], so peers that match

@@ -18,6 +18,10 @@ pub enum ErrorCode {
     Busy,
     /// Method name not known to this peer.
     UnknownMethod,
+    /// Bus: no relay attached and the message is not durable.
+    RelayDown,
+    /// Bus: a request's reply did not arrive in time.
+    Timeout,
     /// Any code this build does not know (forward compatibility).
     #[serde(other)]
     Unknown,

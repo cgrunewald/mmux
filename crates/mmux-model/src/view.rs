@@ -319,6 +319,10 @@ pub struct StatusView {
     /// m8: the focused tab is zoomed (a `⌃S z unzoom` hint is in `hints`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub zoomed: bool,
+    /// Relay item (`⇄ 2 bridges · 14 msgs`); None when the relay has no rules, bridges or
+    /// traffic (docs/relay.html).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -452,6 +456,8 @@ pub enum InspectorContentView {
     },
     Loading { header: String },
     Error { header: String, message: String },
+    /// Relay tab (kind `relay`, uri `relay:`; docs/relay.html), built by [`crate::relay`].
+    Relay(crate::relay::RelayView),
 }
 
 /// Inspector "Changes" body (mock: `atlas · feat/fanout   2 files · +14 −3  [Stage all]`).

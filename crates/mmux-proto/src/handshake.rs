@@ -21,6 +21,8 @@ pub mod caps {
     pub const RESOURCES: &str = "resources";
     pub const FETCH: &str = "fetch";
     pub const PORTFWD: &str = "portfwd";
+    /// Bus + relay methods (`bus.*`, `relay.*`, `hook.*`; docs/relay.html).
+    pub const RELAY: &str = "relay";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

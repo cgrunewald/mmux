@@ -12,7 +12,7 @@ use mmux_proto::ids::{HostId, PaneId, SessionId};
 use mmux_proto::model::PaneKind;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{self, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, ResizeTarget, SessionCmd, TabCmd};
+use crate::command::{self, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
 use crate::config::{self, Config, Diagnostic, ToastDelivery};
 use crate::expr::{self, Context, Value};
 use crate::keymap::{self, Engine, KeyResult, Keymap, TickResult};
@@ -528,6 +528,10 @@ pub enum Effect {
     StopAgent,
     /// Call `Intent::Tick` at this time (ms).
     ScheduleTick { at_ms: u64 },
+    /// `relay kill-bridge <id>`: close the bridge's live connections (docs/relay.html).
+    RelayKillBridge { id: String },
+    /// `relay config`: open relay.toml in the inspector.
+    RelayOpenConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -630,6 +634,10 @@ pub enum Intent {
     GhosttyConfig { path: Option<String>, text: Option<String> },
     /// Y4: a session layout from `layout.get` (or a remote put) won LWW: show it.
     SessionLayoutLoaded { host_id: HostId, session: SessionId, layout: crate::layoutsync::SessionLayout },
+    /// The app's relay state (`mmux_relay::RelayState` as JSON; docs/relay.html).
+    Relay { snapshot: crate::relay::RelaySnapshot },
+    /// One `mmux_relay::RelayEvent` as JSON; the model decides toasts.
+    RelayEvent { event: serde_json::Value },
 }
 
 /// Persisted part of the state (workspaces + windows).
@@ -724,6 +732,9 @@ pub struct AppState {
     /// Y4: tab id → (host, session) of session-scoped tabs restored/synced from the daemon.
     #[serde(default)]
     pub synced_tabs: BTreeMap<u64, (HostId, SessionId)>,
+    /// The relay tab / status item / toasts (docs/relay.html).
+    #[serde(default, skip_serializing_if = "crate::relay::RelayModel::is_empty")]
+    pub relay: crate::relay::RelayModel,
     #[serde(skip)]
     pub active: ActiveConfig,
     #[serde(skip)]
@@ -800,6 +811,7 @@ impl AppState {
             selection: None,
             ghostty: None,
             synced_tabs: BTreeMap::new(),
+            relay: Default::default(),
             active: ActiveConfig::default(),
             engine: Engine::new(),
             in_hook: false,
@@ -1201,6 +1213,12 @@ impl AppState {
     }
 
     fn inspector_content(&self, t: &InspectorTab, color: Color) -> InspectorContentView {
+        if t.resource.kind == crate::relay::RELAY_KIND {
+            let fg = self.active.theme.foreground;
+            let colors = self.host_colors();
+            let by_name = |n: &str| self.host_by_name(n).and_then(|h| colors.get(&h).copied()).unwrap_or(fg);
+            return InspectorContentView::Relay(self.relay.view(&by_name, self.now_ms));
+        }
         let host = self.host_name(t.resource.host_id);
         let header = format!("{host} · {}", display_uri(&t.resource.kind, &t.resource.uri));
         match self.contents.get(&resource_key(t.resource.host_id, &t.resource.kind, &t.resource.uri)) {
@@ -2352,6 +2370,14 @@ impl AppState {
                 fx.push(Effect::PluginCall { host_id, command: format!("{id}.{cmd}"), plugin: id, args: serde_json::json!(args), context });
             }
             Command::Inspector(i) => self.inspector_cmd(i, &mut fx),
+            Command::Relay(r) => match r {
+                RelayCmd::Open => match self.hosts.values().find(|h| h.local).or_else(|| self.hosts.values().next()).map(|h| h.id) {
+                    Some(h) => self.inspector_open(h, crate::relay::RELAY_KIND.into(), crate::relay::RELAY_URI.into(), Some("Relay".into()), &mut fx),
+                    None => self.toast("relay: no machine yet", "error"),
+                },
+                RelayCmd::KillBridge(id) => fx.push(Effect::RelayKillBridge { id }),
+                RelayCmd::Config => fx.push(Effect::RelayOpenConfig),
+            },
             Command::Repeat => {
                 if let Some(l) = self.engine.last_commands().map(|v| v.to_vec()) {
                     for c in l {
@@ -2509,7 +2535,7 @@ impl AppState {
         match i {
             // nothing to show: "show the inspector" means choose something to put in it
             InspectorCmd::Toggle if self.workspace().is_none_or(|w| w.inspector.tabs.is_empty()) => {
-                return self.inspector_cmd(InspectorCmd::Picker, fx);
+                self.inspector_cmd(InspectorCmd::Picker, fx);
             }
             InspectorCmd::Toggle => self.inspector_visible = !self.inspector_visible,
             InspectorCmd::Picker => {
@@ -2593,7 +2619,10 @@ impl AppState {
         }
         ws.inspector.tabs.push(InspectorTab { resource: res, title, pinned: false, follow: false, cursor: None });
         ws.inspector.active = ws.inspector.tabs.len() - 1;
-        fx.push(Effect::OpenResource { host_id: host, kind, uri });
+        // the relay tab is built from the model (Intent::Relay), nothing to load
+        if kind != crate::relay::RELAY_KIND {
+            fx.push(Effect::OpenResource { host_id: host, kind, uri });
+        }
     }
 
     fn inspector_close(&mut self, idx: usize, fx: &mut Vec<Effect>) {
@@ -2609,7 +2638,9 @@ impl AppState {
         } else if ws.inspector.active > idx {
             ws.inspector.active -= 1;
         }
-        fx.push(Effect::CloseResource { host_id: t.resource.host_id, kind: t.resource.kind, uri: t.resource.uri });
+        if t.resource.kind != crate::relay::RELAY_KIND {
+            fx.push(Effect::CloseResource { host_id: t.resource.host_id, kind: t.resource.kind, uri: t.resource.uri });
+        }
         self.picker_recent.retain(|e| !(e.host_id == back.host_id && e.uri == back.uri));
         self.picker_recent.insert(0, back);
         self.picker_recent.truncate(10);
@@ -3440,6 +3471,7 @@ impl AppState {
         }
         let status = StatusView {
             zoomed,
+            relay: self.relay.status(self.now_ms),
             mode: (self.engine.mode != "main").then(|| self.engine.mode.clone()),
             mode_label: self.engine.mode.clone(),
             pending: pending.clone(),
@@ -3925,6 +3957,13 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
         Intent::Selection { pane, text } => s.selection = text.filter(|t| !t.is_empty()).map(|t| (pane, t)),
         Intent::GhosttyConfig { path, text } => s.ghostty = path.zip(text),
         Intent::SessionLayoutLoaded { host_id, session, layout } => s.session_layout_loaded(host_id, session, &layout, &mut fx),
+        Intent::Relay { snapshot } => s.relay.apply_snapshot(snapshot),
+        Intent::RelayEvent { event } => {
+            let now = s.now_ms;
+            for (text, level) in s.relay.apply_event(&event, now) {
+                s.toast(text, &level);
+            }
+        }
         Intent::PaneSpawnFailed { request, error } => {
             s.pending_spawns.remove(&request);
             s.toast(format!("couldn't start pane: {error}"), "error");
@@ -4136,7 +4175,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 for w in s.workspaces.values() {
                     for t in &w.inspector.tabs {
                         let r = &t.resource;
-                        if seen.insert(resource_key(r.host_id, &r.kind, &r.uri)) {
+                        if r.kind != crate::relay::RELAY_KIND && seen.insert(resource_key(r.host_id, &r.kind, &r.uri)) {
                             fx.push(Effect::OpenResource { host_id: r.host_id, kind: r.kind.clone(), uri: r.uri.clone() });
                         }
                     }

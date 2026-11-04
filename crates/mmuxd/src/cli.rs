@@ -1,5 +1,5 @@
 //! Daemon CLI (was `src/main.rs`; R-SINGLE: also `mmux daemon …`).
-//! `mmuxd serve [--daemonize] [--socket P] [--quic ADDR] | bridge [--socket P] | upgrade | open <path|url> | forget <session> | quic-pair | --version | --selftest`
+//! `mmuxd serve [--daemonize] [--socket P] [--quic ADDR] | bridge [--socket P] | upgrade | open <path|url> | signal … | listen … | forget <session> | quic-pair | --version | --selftest`
 //!
 //! `serve` stays in the foreground (launchd `dev.mmux.mmuxd` / systemd
 //! `mmuxd.service` run `~/.local/bin/mmuxd serve`); SIGTERM/SIGINT save every
@@ -84,6 +84,16 @@ enum Cmd {
         #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true)]
         target: Vec<String>,
     },
+    /// Publish a bus signal or request (docs/relay.html). Also `mmux signal …`.
+    Signal {
+        #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Print bus messages matching patterns (docs/relay.html). Also `mmux listen …`.
+    Listen {
+        #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Delete everything saved for a session (journal records, screen files,
     /// nvim session). Kills the session if the daemon is running.
     Forget {
@@ -163,6 +173,8 @@ pub fn run(args: Vec<String>) -> i32 {
                 crate::lifecycle::upgrade(&socket.unwrap_or_else(paths::default_socket), !no_wait, !restart)
             }
             Some(Cmd::Open { target }) => crate::open::cli(&target),
+            Some(Cmd::Signal { args }) => crate::buscli::signal(&args),
+            Some(Cmd::Listen { args }) => crate::buscli::listen(&args),
             Some(Cmd::Forget { session, socket }) => crate::lifecycle::forget(&socket.unwrap_or_else(paths::default_socket), &session),
             None => {
                 eprintln!("usage: mmuxd serve [--daemonize] [--socket P] [--quic ADDR] | quic-pair | bridge | upgrade | forget <session> | --version | --selftest");

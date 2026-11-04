@@ -194,6 +194,8 @@ public struct StatusModel: Codable, Equatable, Sendable {
     public var context: String?
     /// Left side mode name, always set by core (`main`, `resize`).
     public var mode_label: String?
+    /// Relay status item (`⇄ 2 bridges · 14 msgs`); nil when the relay is idle (docs/relay.html).
+    public var relay: String? = nil
 }
 
 public struct WhichKeyGroupModel: Codable, Equatable, Sendable {
@@ -275,7 +277,7 @@ public struct InspectorModel: Codable, Equatable, Sendable {
 
 /// (ext) Active inspector tab content (I4, G6, X4). Rows are computed by core.
 public struct InspectorContent: Codable, Equatable, Sendable {
-    /// diff | page | file | log | pr | url | plugin
+    /// diff | page | file | log | pr | url | plugin | relay
     public var kind: String
     /// Sub-header: dot colour + text, right-side summary and an action button.
     public var sub: SubHeader?
@@ -296,6 +298,8 @@ public struct InspectorContent: Codable, Equatable, Sendable {
     public var plugin: PluginNode?
     /// X4 normalized plugin view model (core `model`); preferred over `plugin`.
     public var pmodel: PluginVM?
+    /// Relay tab (docs/relay.html): core `RelayView`, drawn by RelayView.swift.
+    public var relay: RelayModel? = nil
     /// diff (G8): "unified" | "split", cursor "hunk:<id>" | "file:<path>", staged
     public var layout: String?
     public var cursor: String?

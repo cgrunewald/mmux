@@ -101,6 +101,7 @@ pub struct Inner {
     pub next_req: AtomicU64,
     pub tick: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Open connect-sheet prompts: answer + "Remember password".
+    #[allow(clippy::type_complexity)]
     pub prompts: Mutex<HashMap<HostId, oneshot::Sender<Option<(String, bool)>>>>,
     pub messages: Mutex<Vec<oneshot::Sender<Value>>>,
     pub drive_epoch: AtomicU64,
@@ -702,6 +703,8 @@ impl Inner {
                     crate::autoconnect::capture_then(self, crate::hosts::start_live);
                 }
                 crate::config_watch::start(self);
+                // docs/relay.html: the app's relay (live mode only)
+                crate::relay::start(self);
             }
         }
         self.start_frame_pump();
@@ -1141,6 +1144,8 @@ impl Inner {
                 }
             }
             Effect::Talk { pane } => self.deliver_message(pane, None),
+            Effect::RelayKillBridge { id } => crate::relay::kill_bridge(self, &id),
+            Effect::RelayOpenConfig => crate::relay::open_config(self),
             Effect::StopAgent => {
                 self.drive_epoch.fetch_add(1, Ordering::SeqCst);
                 self.emit_event(json!({"type": "agent_stopped"}));

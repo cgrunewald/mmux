@@ -68,6 +68,7 @@ impl Assembler {
     }
 
     /// The rest of `chunk_id`: now if complete, else a receiver.
+    #[allow(clippy::type_complexity)]
     pub fn claim(&mut self, chunk_id: u64) -> Result<(u64, Vec<u8>), oneshot::Receiver<(u64, Vec<u8>)>> {
         if let Some(v) = self.done.remove(&chunk_id) {
             self.done_bytes -= v.1.len();

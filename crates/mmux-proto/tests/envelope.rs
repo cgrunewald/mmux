@@ -401,6 +401,27 @@ fn every_method_roundtrips() {
         methods::PaneOpenResult { pane: PaneId::new(), kind: ResourceKind::Page, uri: "/home/dev/w/out/report.html".into(), source: "cli".into() },
     );
 
+    // bus + relay (docs/relay.html): full per-type coverage lives in tests/relay.rs
+    {
+        use mmux_proto::relay::*;
+        let msg = BusMsg { id: "01J".into(), topic: "deploy.done".into(), from: "atlas".into(), to: Some("forge".into()), data: Value::from(1), ..Default::default() };
+        rt::<m::BusPublish>(s, BusPublishParams { topic: "deploy.done".into(), data: Value::from("x"), ..Default::default() }, BusPublishResult { id: "01J".into(), queued: true, reply: None });
+        rt::<m::BusDeliver>(s, BusDeliverParams { msg }, BusDeliverResult { handlers: 2, duplicate: false, reply: Some(Value::from(true)) });
+        rt::<m::BusReply>(s, BusReplyParams { id: "01J".into(), ok: None, err: Some(RpcError::new(ErrorCode::Timeout, "slow")) }, Empty {});
+        rt::<m::BusAck>(s, BusAckParams { ids: vec!["01J".into()] }, Empty {});
+        rt::<m::BusListen>(s, BusListenParams { patterns: vec!["deploy.**".into()] }, Empty {});
+        rt::<m::RelayAttach>(s, RelayAttachParams { relay: "mac".into(), node: "atlas".into() }, RelayAttachResult { queued: 3 });
+        rt::<m::RelayListen>(s, RelayListenParams { id: "pg".into(), port: 5432 }, RelayListenResult { port: 5432 });
+        rt::<m::RelayUnlisten>(s, RelayUnlistenParams { id: "pg".into() }, Empty {});
+        rt::<m::HookList>(s, Empty {}, HookListResult { hooks: vec![HookInfo { name: "notify".into(), on: vec!["deploy.**".into()], ..Default::default() }] });
+        rt::<m::HookInstall>(
+            s,
+            HookInstallParams { name: "notify".into(), kind: BundleKind::Hook, sha256: "ab".into(), files: vec![BundleFile { path: "hook.toml".into(), mode: 0o644, bytes: b"x".to_vec() }] },
+            HookInfo { name: "notify".into(), sha256: "ab".into(), ..Default::default() },
+        );
+        rt::<m::HookRemove>(s, HookRemoveParams { name: "notify".into() }, Empty {});
+    }
+
     let expected: BTreeSet<&str> = METHODS.iter().copied().collect();
     assert_eq!(*s, expected, "every method in METHODS needs a round-trip case");
 }
@@ -453,6 +474,14 @@ fn every_event_roundtrips() {
         },
     );
     ev::<t::PaneOpen>(s, methods::PaneOpenResult { pane: pid, kind: ResourceKind::Url, uri: "http://localhost:5173/".into(), source: "osc".into() });
+    {
+        use mmux_proto::relay::*;
+        let msg = BusMsg { id: "01J".into(), topic: "deploy.done".into(), from: "atlas".into(), data: Value::from("d"), durable: true, ..Default::default() };
+        ev::<t::BusOutbound>(s, msg.clone());
+        ev::<t::BusInbound>(s, msg);
+        ev::<t::RelayAccepted>(s, RelayAccepted { listener: "pg".into(), channel: mmux_proto::ChannelId(5), port: 5432 });
+        ev::<t::RelayDetached>(s, RelayDetached { by: "mac".into() });
+    }
     let expected: BTreeSet<&str> = TOPICS.iter().copied().collect();
     assert_eq!(*s, expected, "every topic in TOPICS needs a round-trip case");
 }
@@ -483,6 +512,8 @@ fn error_response_roundtrip_and_codes() {
         ErrorCode::Internal,
         ErrorCode::Busy,
         ErrorCode::UnknownMethod,
+        ErrorCode::RelayDown,
+        ErrorCode::Timeout,
     ] {
         let err = RpcError { code, message: "nope".into(), data: Some(map(&[("path", Value::from("/x"))])) };
         let resp = Response::err(3, err.clone());
