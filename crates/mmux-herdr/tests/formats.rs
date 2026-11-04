@@ -1,7 +1,7 @@
 //! h02: every herdr-app file format + the home dir (listing, import, add).
 //!
-//! The corpus test reads `harness/ref/` (herdr-app defaults, Pixel HQ, layout examples); every JSON there must
-//! parse with zero errors and zero warnings.
+//! The corpus test reads `tests/fixtures/ref/` (committed copies of harness/ref: herdr-app's shipped JSON, Pixel HQ,
+//! layout examples; see tests/fixtures/NOTICE); every JSON there must parse with zero errors and zero warnings.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,10 +14,10 @@ use mmux_herdr::home::{HomeError, HOME_ENV};
 use mmux_herdr::{Diag, Home, Rgba};
 
 fn reference() -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harness/ref");
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ref");
     assert!(
         p.join("px/layouts/pixel-hq.json").is_file(),
-        "harness/ref is missing ({}): the reference copies are needed for the corpus tests",
+        "tests/fixtures/ref is missing ({}): the reference copies are needed for the corpus tests",
         p.display()
     );
     p
