@@ -22,7 +22,11 @@ public final class StatusBarView: ChromeView {
         if let b = s.branch { ctxParts.append(b) }
         if let a = s.ahead { ctxParts.append(a) }
         let ctxText = s.context ?? ctxParts.joined(separator: " · ")
-        let leftLimit = bounds.width - 12 - (ctxText.isEmpty ? 0 : Draw.width(ctxText, UITheme.mono(11)) + 13) - 24
+        // relay item (docs/relay.html): left of the context, same mono/faint styling; a config error ends in `!` (err)
+        let relayText = s.relay.flatMap { $0.isEmpty ? nil : $0 }
+        let ctxW = ctxText.isEmpty ? 0 : Draw.width(ctxText, UITheme.mono(11)) + 13
+        let relayW = relayText.map { Draw.width($0, UITheme.mono(11)) + 18 } ?? 0
+        let leftLimit = bounds.width - 12 - ctxW - relayW - 24
         if let d = s.driving {
             let fnc = t.agent
             Draw.dot(fnc, center: CGPoint(x: x + 3.5, y: mid))
@@ -69,10 +73,22 @@ public final class StatusBarView: ChromeView {
         }
         if let say = s.say { Draw.text(say, x: x, midY: mid, font: small, color: t["muted"], maxWidth: bounds.width / 2 - x) }
         // right: machine · branch · ahead
+        var ctxStart = bounds.width - 12
         if !ctxText.isEmpty {
             let start = Draw.textRight(ctxText, right: bounds.width - 12, midY: mid,
                                        font: UITheme.mono(11), color: t["faint"])
             if let m = s.machine { Draw.dot(CSSColor.parse(m.color), center: CGPoint(x: start - 6 - 3.5, y: mid)) }
+            ctxStart = start - (s.machine != nil ? 13 : 0)
+        }
+        if let rt = relayText {
+            let f = UITheme.mono(11)
+            let bang = rt.hasSuffix(" !")
+            let body = bang ? String(rt.dropLast(2)) : rt
+            let end = ctxStart - (ctxText.isEmpty ? 0 : 18)
+            var r = end
+            if bang { r = Draw.textRight(" !", right: r, midY: mid, font: f, color: t["err"]) }
+            let start = Draw.textRight(body, right: r, midY: mid, font: f, color: t["muted"])
+            hintEls.append(("status.relay", CGRect(x: start - 4, y: 0, width: end - start + 8, height: bounds.height)))
         }
         elements = [("status", bounds)] + hintEls
     }
