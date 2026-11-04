@@ -101,6 +101,7 @@ pub struct Inner {
     pub next_req: AtomicU64,
     pub tick: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Open connect-sheet prompts: answer + "Remember password".
+    #[allow(clippy::type_complexity)]
     pub prompts: Mutex<HashMap<HostId, oneshot::Sender<Option<(String, bool)>>>>,
     pub messages: Mutex<Vec<oneshot::Sender<Value>>>,
     pub drive_epoch: AtomicU64,
