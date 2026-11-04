@@ -19,7 +19,7 @@ use mmux_proto::{
     relay::{BusKind, BusListenParams, BusMsg, BusPublishParams},
     Value,
 };
-use mmux_relay::{Nodes, Relay, RelayConfig, RelayEvent};
+use mmux_relay::{Nodes, Relay, RelayEvent};
 use mmuxd::testclient::TestClient;
 
 fn ping(to: Option<&str>) -> BusPublishParams {
@@ -41,7 +41,7 @@ fn inbound(c: &TestClient) -> Vec<BusMsg> { c.events.iter().filter_map(|e| e.dec
 async fn net_with_relay() -> (Net, Relay) {
     let net = Net::start(&["alpha", "beta"]).await;
     let nodes: Arc<dyn Nodes> = Arc::new(net.set.clone());
-    let relay = Relay::start(nodes, RelayConfig::default(), "mac");
+    let relay = Relay::start(nodes, mmux_relay::policy::parse("allow = [\"* -> * topic:demo.**\"]").expect("allow-all demo config"), "mac");
     net.wait_attached().await;
     (net, relay)
 }
