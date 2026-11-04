@@ -44,3 +44,8 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 debug = false
+
+# Vendored boa_ast 0.22.0 with a fix for `this` in an arrow nested in an arrow (third_party/boa/PATCHES.md).
+# Drop when a Boa release includes boa-dev/boa#5691.
+[patch.crates-io]
+boa_ast = { path = "third_party/boa/boa_ast" }
