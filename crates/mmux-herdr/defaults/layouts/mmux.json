@@ -1,0 +1,61 @@
+{
+  "id": "root",
+  "type": "row",
+  "titlebar": "none",
+  "traffic_lights": [12, 16],
+  "background": "chrome",
+  "children": [
+    {
+      "id": "sidebar",
+      "type": "block",
+      "size": { "px": 232 },
+      "min": 160,
+      "max": 480,
+      "window_drag": true,
+      "content": { "mod": "mmux.sidebar" }
+    },
+    {
+      "id": "work",
+      "type": "column",
+      "resizable": false,
+      "children": [
+        {
+          "id": "work-body",
+          "type": "row",
+          "divider": { "width": 1, "color": "border", "hover": "accent", "active": "accent" },
+          "children": [
+            {
+              "id": "main",
+              "type": "block",
+              "background": "background",
+              "content": {
+                "tab": "active",
+                "pane": {
+                  "gap": 1,
+                  "background": "background",
+                  "border": { "width": 1, "color": "border" },
+                  "focus": { "width": 1, "color": "accent" },
+                  "focus_lone": false
+                }
+              }
+            },
+            {
+              "id": "inspector",
+              "type": "block",
+              "size": { "px": 420 },
+              "min": 280,
+              "max": 900,
+              "content": { "mod": "mmux.inspector" }
+            }
+          ]
+        },
+        {
+          "id": "status",
+          "type": "block",
+          "size": { "px": 26 },
+          "content": { "mod": "mmux.status" }
+        }
+      ]
+    }
+  ]
+}
