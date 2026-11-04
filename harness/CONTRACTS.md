@@ -430,3 +430,18 @@ existing plugins dir.
   zigbuild --target aarch64-unknown-linux-musl`.
 - Do not touch `~/.config/mmux/` on the host in tests; use temp dirs and
   `MMUX_RELAY_CONFIG` / `XDG_CONFIG_HOME`.
+
+## Changes since the plan (read these)
+
+From 01-interfaces (mr-a4s):
+- The old daemon broadcast field `Daemon.bus` is now `Daemon.events`; `Daemon.bus` is `Arc<bus::Bus>`.
+- `bundle_sha256` uses a self-contained SHA-256 in `mmux-proto/src/relay.rs` (mmux-proto has no sha2).
+- `Hooks::call(&self, daemon, call)` also takes the daemon (to refresh bus sinks after install).
+- `BusQueue::{push, ack, pending}` take `&mut self`.
+- `StaticNodes::set_local(&str)` (`""` = none). `mmux_cli relay::run(&args[1..])`: first arg is the verb (`relay|bridge|push`).
+- Extras: `pattern_valid`, `BusMsg::effective_ttl_ms`, `PUBLISH_BURST`, `Bus::sinks()`, `RelayModel::is_empty`.
+- `relay.unlisten` from a non-relay connection → PermissionDenied.
+- Model hooks: `Intent::Relay`/`RelayEvent` handled in `reduce`; relay tab body from `inspector_content` when kind = `relay`; `Command::Relay` in command.rs; palette "Relay: open", "Relay: edit relay.toml". ffi: `relay::start` in core.rs live startup; effects routed to `relay::kill_bridge`/`relay::open_config`. Swift: `"relay"` case in CoreAdapter.swift and InspectorView.swift; `layoutRelay` in InspectorBodies.swift; `RelayView.swift` is an AppKit drawer; `status.relay` is read in `Model.swift` (the generated MmuxCore framework has no relay field).
+- `insp.relay.*` element ids are NOT registered in element.rs yet (14 asks the orchestrator).
+- `cargo clippy --workspace --all-targets -- -D warnings` is clean as of f75b4c1: keep it clean.
+- Known flake: mmuxd `review2::plugin_pane_write_and_attach_stream` can time out under heavy parallel builds; rerun alone before blaming your change.
