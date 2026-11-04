@@ -1,0 +1,6 @@
+# Sourced first in every shell. Put toolchains first on PATH and turn off
+# interactive prompts so agent shells never hang.
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+export GIT_TERMINAL_PROMPT=0
+export CARGO_TERM_COLOR=never
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]:-$0}")" rev-parse --show-toplevel)" 2>/dev/null || true
