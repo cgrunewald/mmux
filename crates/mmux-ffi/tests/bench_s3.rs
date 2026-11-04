@@ -458,8 +458,7 @@ fn key(ch: char, code: u16) -> KeyInput {
 fn last_line(t: &str) -> String {
     t.lines()
         .map(str::trim_end)
-        .filter(|l| !l.is_empty())
-        .last()
+        .rfind(|l| !l.is_empty())
         .unwrap_or("")
         .to_string()
 }

@@ -473,6 +473,7 @@ proptest! {
     }
 }
 
+#[allow(dead_code)]
 fn hue(c: Color) -> f64 {
     let (r, g, b) = (c.r as f64 / 255.0, c.g as f64 / 255.0, c.b as f64 / 255.0);
     let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
@@ -508,6 +509,7 @@ fn lch_hue(c: Color) -> f64 {
     b.atan2(a).to_degrees().rem_euclid(360.0)
 }
 
+#[allow(dead_code)]
 fn hue_gap(a: f64, b: f64) -> f64 {
     let d = (a - b).abs() % 360.0;
     d.min(360.0 - d)

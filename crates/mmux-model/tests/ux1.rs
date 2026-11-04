@@ -34,7 +34,9 @@ fn sess(s: &mut AppState, host: HostId, name: &str, branch: Option<&str>, status
 
 fn add_workspaces(s: &mut AppState) {
     let mut p = s.persisted();
-    p.workspaces.get_mut("1").map(|w| w.name = "mmux".into());
+    if let Some(w) = p.workspaces.get_mut("1") {
+        w.name = "mmux".into();
+    }
     if !p.workspaces.contains_key("1") {
         p.workspaces.insert("1".into(), Workspace { index: "1".into(), name: "mmux".into(), tabs: vec![], active_tab: 0, last_focused: 0, inspector: Default::default() });
     }
@@ -56,7 +58,7 @@ fn hosts_follow_spec_order_not_id_order_with_mock_colors_and_labels() {
     assert_eq!(labels, ["local", "18 ms", "41 ms", "corp · signed out"]);
     assert!(vm.sidebar.hosts[3].off);
     // graphite: mbp blue, atlas orange, forge cyan, prod-box violet (V8: none shares a hue with ok/err/warn)
-    let cols: Vec<String> = vm.sidebar.hosts.iter().map(|h| format!("{}", serde_json::to_value(h.color).unwrap().as_str().unwrap())).collect();
+    let cols: Vec<String> = vm.sidebar.hosts.iter().map(|h| serde_json::to_value(h.color).unwrap().as_str().unwrap().to_string()).collect();
     assert_eq!(cols, ["#14abeb", "#b87750", "#73a440", "#cd5ea9"]);
     assert_eq!(serde_json::to_value(vm.host_colors["atlas"]).unwrap(), "#b87750");
 }

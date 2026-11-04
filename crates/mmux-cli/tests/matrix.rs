@@ -1090,6 +1090,7 @@ fn ssh_baseline(cmd: &str, tty: bool) -> f64 {
 ///    remote pty (busybox head writes small chunks; the line discipline caps it at ~4 MiB/s even for `ssh -tt`).
 /// 2. bulk: 200 MiB of 100-column lines written in 64 KiB blocks (`dd bs=65536`), the shape where the pty is
 ///    not the limit: measures mmux itself.
+///
 /// Each is compared with the same command over plain `ssh -tt atlas` (W10 target: bulk ≥ 50 % of it).
 #[test]
 #[ignore = "matrix: e2e/matrix/run.sh"]
