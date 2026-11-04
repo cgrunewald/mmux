@@ -2549,6 +2549,7 @@ dependencies = [
  "mmux-plugin-host",
  "mmux-proto",
  "mmux-quic",
+ "mmux-relay",
  "mmux-vt",
  "rmpv",
  "serde",

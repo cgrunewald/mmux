@@ -49,6 +49,7 @@ serde_json = { workspace = true }
 rmpv = { workspace = true }
 
 [dev-dependencies]
+mmux-relay = { path = "../mmux-relay" }
 tempfile = { workspace = true }
 # R-PORTFWD tests: the client-side forwarder against an in-process daemon
 mmux-core = { path = "../mmux-core" }
