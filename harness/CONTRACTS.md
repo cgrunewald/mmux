@@ -176,3 +176,12 @@ A layout block whose `content.mod` names one of these renders a `Slot::Native` (
 - Pixel HQ fixture: `crates/mmux-herdr/tests/fixtures/` gets a copy of `harness/ref/px` and the vendored defaults (h15 owns it).
 - GUI only via `scripts/vm-run.sh`. Never launch the app on the host. Never touch the real `~/.config/mmux` or `~/.config/herdr-app`.
 - Clippy clean: `cargo clippy -p mmux-herdr --all-targets -- -D warnings` (plus any crate you touch).
+
+## Changes since the plan (from closed beads)
+
+- h01: core types live in `src/types.rs` (re-exported from lib.rs); changes to them go through the orchestrator.
+  JSON: `Paint::Solid` = `{"solid":[r,g,b,a]}`; `DisplayItem` tagged `t`, `Slot` tagged `kind` (snake_case); `Input`/`Effect` = `{t, v}`.
+  Added `Mods{shift,ctrl,alt,cmd,function}`, `ExecReq{command,args,cwd,on,timeout_ms}`, `ExecResult{code,stdout,stderr}`,
+  `Shadow{dx,dy,blur,spread,color}`, `CursorKind`, `TextAlign`, `ImageFit`, `Level`. `EngineHandle::frame()` → `Option<Frame>`.
+- Boa: `Context` is !Send (engine thread "herdr"); loader hook is async with `&RefCell<&mut Context>`; promises settle only
+  on `ctx.run_jobs()`, the default executor has no timers (h05 installs its own). `js/loader.rs` has `MemLoader`. Crate `rust-version = "1.91"`.
