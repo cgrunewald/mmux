@@ -1,0 +1,204 @@
+<title>mmux relay spec</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: engineering spec read by the builder and reviewers
+   IDEA an engineering datasheet: title strip, exact panels, one wiring diagram
+   PICTURE hub-and-spoke diagram: Mac relay in the middle, nodes dialed outward, a bridge spliced through
+   COLOUR cobalt strip, white ground, black ink, pale cobalt zones; night navy
+   TYPE Space Grotesk 600 + Inter, JetBrains Mono for wire names
+   LAYOUT strip, then diagram full width with the decision panel beside it; task board in wave columns */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#0b0f1c,#e7eaf6);--mute:light-dark(#4a5268,#9aa3bf);--rule:light-dark(#d9def0,#232a44);--zone:light-dark(#eef2ff,#121831);--co:#1240e0;--co2:light-dark(#1240e0,#7d97ff);--ok:light-dark(#11804a,#4fd18b);--run:light-dark(#b36b00,#ffb547);--bad:light-dark(#c2261b,#ff7a6e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(22px,3vw,44px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.strip{background:var(--co);color:#fff;margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + 28px)}
+.strip h1{font:700 clamp(32px,4.4vw,48px)/1.05 "Space Grotesk",sans-serif;letter-spacing:-.02em;margin:0 0 10px}
+.strip p{margin:0;max-width:70ch;font-size:17px;color:#dfe6ff}
+.strip .meta{margin-top:14px;font-size:14px;color:#b9c7ff}
+h2{font:600 26px/1.15 "Space Grotesk",sans-serif;letter-spacing:-.01em;margin:0 0 12px}
+h3{font:600 17px/1.3 "Space Grotesk",sans-serif;margin:0 0 6px}
+code,.mono{font:13.5px/1.5 "JetBrains Mono",ui-monospace,monospace}
+p code,li code,td code{background:var(--zone);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.top{display:grid;gap:24px;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);align-items:stretch}
+.fig{position:relative;min-height:420px;border:1px solid var(--rule);background:var(--zone)}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.panel{border:1px solid var(--rule);padding:18px 20px}
+.panel ol{margin:6px 0 0;padding-left:20px}.panel li{margin:4px 0}
+.inv{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));margin-top:8px}
+.inv div{border-top:3px solid var(--co2);padding-top:8px}
+.grid2{display:grid;gap:28px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--mute)}
+pre{overflow-x:auto;background:var(--zone);border:1px solid var(--rule);padding:12px 14px;margin:8px 0 0}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 16px}
+.bar button{font:500 14px Inter,sans-serif;min-height:36px;padding:0 14px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);border-radius:18px;cursor:pointer}
+.bar button[aria-pressed=true]{background:var(--co);border-color:var(--co);color:#fff}
+.bar .tally{margin-left:auto;color:var(--mute);font-size:14px}
+.prog{height:8px;background:var(--zone);border:1px solid var(--rule);margin-bottom:18px;display:flex}
+.prog i{display:block;height:100%}
+.waves{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+.wave h3{font-size:15px;color:var(--mute);border-bottom:1px solid var(--rule);padding-bottom:6px}
+.card{border:1px solid var(--rule);border-left:4px solid var(--rule);padding:10px 12px;margin-top:10px;background:var(--bg)}
+.card[data-s=closed]{border-left-color:var(--ok)}.card[data-s=in_progress]{border-left-color:var(--run)}.card[data-s=open]{border-left-color:var(--co2)}
+.card .t{font-weight:600;font-size:15px}
+.card .d{font-size:14px;color:var(--mute);margin-top:3px}
+.card .f{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:6px;font-size:13px;color:var(--mute)}
+.pill{font-size:13px;font-weight:600;white-space:nowrap}
+.pill.closed{color:var(--ok)}.pill.in_progress{color:var(--run)}.pill.open{color:var(--co2)}.pill.blocked{color:var(--mute)}
+details{border-top:1px solid var(--rule);padding:10px 0}summary{cursor:pointer;font-weight:600}
+@media(max-width:860px){.top,.grid2{grid-template-columns:minmax(0,1fr)}.fig{min-height:360px}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+
+<header class="band strip"><div class="wrap">
+  <h1>mmux relay: the Mac as a hub between machines</h1>
+  <p>Machines that can't see each other exchange signals, requests and TCP streams through the Mac. The Mac only dials out, denies by default, and installs small hooks on the hosts it's allowed to.</p>
+  <div class="meta">Branch <code style="background:#0d33b8;color:#fff">relay-bus</code> · built with the beads harness · contracts in <code style="background:#0d33b8;color:#fff">harness/CONTRACTS.md</code> (wins on conflicts)</div>
+</div></header>
+
+<section class="band"><div class="wrap top">
+  <div class="fig" id="fig" role="img" aria-label="Diagram: forge, atlas and the Mac's local daemon each connected outward from the Mac relay; a bus message from forge is checked against policy and delivered to atlas; a bridge from atlas port 5432 is spliced to forge port 5432 inside the Mac."></div>
+  <div class="panel">
+    <h3>Decisions settled</h3>
+    <ol>
+      <li><b>Scope:</b> the whole system, including the Swift inspector tab and status item.</li>
+      <li><b>Approvals:</b> <code>relay.toml</code> allowlist plus the <code>mmux relay allow</code> CLI. A denied message shows a toast with the exact command that would allow it.</li>
+      <li><b>Durable:</b> opt-in per message. The sending daemon keeps it until the relay acks, with a 1 h TTL.</li>
+      <li><b>Pushed code:</b> process hooks and plugins, only to hosts listed under <code>[push]</code>, pinned by sha256.</li>
+      <li><b>Topology:</b> hub and spoke. The Mac's own <code>mmuxd</code> is a node named <code>mac</code>.</li>
+    </ol>
+    <div class="inv">
+      <div><h3>Outbound only</h3>Nothing on the Mac listens on a network interface. Remote listeners bind 127.0.0.1.</div>
+      <div><h3>Relay sets <code>from</code></h3>The sender is the connection a message arrived on, never what it claims.</div>
+      <div><h3>Deny by default</h3>No rule, no delivery. A node can always signal itself.</div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" style="background:var(--zone)"><div class="wrap">
+  <h2>Every bead, by wave</h2>
+  <div class="bar" id="bar"></div>
+  <div class="prog" id="prog"></div>
+  <div class="waves" id="waves"></div>
+</div></section>
+
+<section class="band"><div class="wrap grid2">
+  <div>
+    <h2>How a message moves</h2>
+    <ol>
+      <li><code>mmux signal deploy.done '{"sha":"abc"}' --to atlas</code> on forge calls <code>bus.publish</code> on forge's daemon.</li>
+      <li>The daemon mints a ULID and sends <code>bus.outbound</code> to the attached relay. With no relay: a durable message is queued; anything else fails with <code>RelayDown</code>.</li>
+      <li>The relay overwrites <code>from = forge</code>, checks <code>forge -&gt; atlas topic:deploy.**</code>, then calls <code>bus.deliver</code> on atlas.</li>
+      <li>atlas dedupes by id, then fans out to hooks, plugins and <code>mmux listen</code>. For a request, the most specific serving handler replies.</li>
+      <li>Requests: the relay forwards the reply with <code>bus.reply</code>. Durable: once every target has accepted, it sends <code>bus.ack</code>.</li>
+    </ol>
+    <h2 style="margin-top:24px">How a bridge moves bytes</h2>
+    <ol>
+      <li>The relay calls <code>relay.listen{id, port}</code> on atlas, and atlas binds <code>127.0.0.1:5432</code>.</li>
+      <li>A client connects. atlas opens a PORTFWD channel on the relay's connection and sends <code>relay.accepted</code>.</li>
+      <li>The Mac adopts that channel, opens <code>resource.portfwd.open{5432}</code> to forge, and splices the two with CREDIT flow control in each direction.</li>
+    </ol>
+  </div>
+  <div>
+    <h2>relay.toml</h2>
+<pre class="mono">allow = [
+  "forge -> atlas topic:deploy.**",
+  "atlas -> forge port:5432",
+  "* -> mac topic:notify.*",
+]
+
+[[bridge]]
+from = "atlas:5432"   # listen on atlas loopback
+to   = "forge:5432"   # connect on forge loopback
+
+[push]
+atlas = ["~/mmux-hooks/db"]</pre>
+    <h2 style="margin-top:24px">hook.toml</h2>
+<pre class="mono">name = "db"
+on = ["deploy.**"]         # signals: run per message
+serve = ["db.migrate"]     # requests: stdout is the reply
+run = ["./hook.sh"]        # stdin = data JSON; env MMUX_BUS_*
+timeout_ms = 10000</pre>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Wire additions</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Method / event</th><th>Caller</th><th>Does</th></tr></thead>
+    <tbody id="wire"></tbody>
+  </table></div>
+  <details><summary>CLI</summary>
+<pre class="mono">mmux signal &lt;topic&gt; [json|-] [--to NODE] [--durable] [--ttl 10m] [--wait [--timeout 30s]]
+    exit: 0 ok · 3 denied · 4 relay down · 5 timeout · 6 no handler · 2 usage
+mmux listen &lt;pattern&gt;... [--once]
+mmux relay [run] [--hosts a,b] | allow '&lt;rule&gt;' | deny '&lt;rule&gt;' | list | check &lt;from&gt; &lt;to&gt; &lt;topic|port:N&gt;
+mmux bridge add atlas:5432 forge:5432 [--id pg] | rm &lt;id&gt; | list
+mmux push &lt;dir&gt; --hosts atlas</pre></details>
+  <details><summary>Limits</summary><p>Data up to 256 KiB. Topics are up to 8 segments of <code>[a-z0-9_-]</code>, 128 chars total. At most 4 hops. Publishing is limited to 50/s with a burst of 200 per connection. Bundles up to 768 KiB. The dedupe window is 4096 ids. A hook runs at most 4 at a time with up to 64 queued, and times out after 60 s at most.</p></details>
+</div></section>
+
+<script>{
+const beads=[
+ [1,"01-interfaces","mr-a4s","Compiling seams: proto types and methods, crate stubs, model/ffi/Swift hooks","in_progress",[]],
+ [2,"02-skeleton","mr-f3c","One signal from a process on A to a listener on B through the relay","open",["01"]],
+ [2,"04-durable","mr-1e4","Daemon on-disk queue: TTL, compaction, caps","open",["01"]],
+ [2,"05-hooks","mr-i19","Hook bundles, runner, install/list/remove","open",["01"]],
+ [2,"06-rport","mr-3rb","Daemon listeners → PORTFWD channels up to the relay","open",["01"]],
+ [2,"07-plugin-bus","mr-gpo","Plugins subscribe, serve and publish; SDK helpers","open",["01"]],
+ [2,"08-policy","mr-ckv","relay.toml parse, rule matching, safe edits","open",["01"]],
+ [2,"10-chanstream","mr-ewi","PORTFWD channels as streams; channel-to-channel splice","open",["01"]],
+ [2,"14-app-model","mr-hqo","Relay tab view, status item, denial toasts","open",["01"]],
+ [3,"03-bus-daemon","mr-bhg","Full bus: requests, dedupe, rate limit, durable, CLI","open",["02"]],
+ [4,"09-router","mr-1vc","ACL routing, requests, acks, events, state","open",["02","03","08"]],
+ [5,"11-bridges","mr-wac","Listen on A, splice to B through the Mac","open",["06","08","09","10"]],
+ [5,"12-push","mr-wo1","Install bundles on hosts listed in [push]","open",["05","08","09"]],
+ [6,"13-headless","mr-7sd","mmux relay / bridge / push on the Mac","open",["09","11","12"]],
+ [6,"15-ffi","mr-y1v","Relay inside the app; fixture for UI tests","open",["09","11","12","14"]],
+ [7,"16-swift-ui","mr-1oe","Draw the Relay tab and status item; VM shots","open",["15"]],
+ [7,"17-integration","mr-ov2","End-to-end demo with a negative control; harness/check","open",["03","04","05","06","07","09","11","12","13"]]
+];
+const wire=[["bus.publish","process, hook, plugin","Send a signal or request; queue if durable and the relay is down"],["bus.deliver","relay","Dedupe, fan out to hooks, plugins and listeners; one handler replies to a request"],["bus.reply · bus.ack","relay","Finish a waiting request; drop durable ids from the queue"],["bus.listen","mmux listen","Get bus.inbound events for matching topics"],["relay.attach","relay","This connection becomes the daemon's relay; queued messages flush"],["relay.listen · relay.unlisten","relay","Bind 127.0.0.1:port on the node for a bridge"],["hook.list · hook.install · hook.remove","relay (push)","Install bundles idempotently by sha256"],["bus.outbound · bus.inbound","daemon → client","Event: to the relay only / to matching listeners"],["relay.accepted · relay.detached","daemon → relay","Event: a bridge connection opened / this relay was replaced"]];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const closed=new Set(beads.filter(b=>b[4]==="closed").map(b=>b[1].slice(0,2)));
+const stateOf=b=>b[4]==="open"&&b[5].some(d=>!closed.has(d))?"blocked":b[4];
+const label={closed:"done",in_progress:"running",open:"ready",blocked:"waiting"};
+let filter="all";
+const bar=document.getElementById("bar"),waves=document.getElementById("waves"),prog=document.getElementById("prog");
+function render(){
+  const counts={all:beads.length};beads.forEach(b=>{const s=stateOf(b);counts[s]=(counts[s]||0)+1});
+  bar.innerHTML=["all","closed","in_progress","open","blocked"].map(k=>`<button aria-pressed="${filter===k}" data-k="${k}">${k==="all"?"All":label[k]} ${counts[k]||0}</button>`).join("")+`<span class="tally">${counts.closed||0} of ${beads.length} done</span>`;
+  const col={closed:"var(--ok)",in_progress:"var(--run)",open:"var(--co2)",blocked:"var(--rule)"};
+  prog.innerHTML=["closed","in_progress","open","blocked"].map(k=>`<i style="width:${100*(counts[k]||0)/beads.length}%;background:${col[k]}"></i>`).join("");
+  const ws=[...new Set(beads.map(b=>b[0]))];
+  waves.innerHTML=ws.map(w=>{const cs=beads.filter(b=>b[0]===w&&(filter==="all"||stateOf(b)===filter));if(!cs.length)return"";return`<div class="wave"><h3>Wave ${w}</h3>${cs.map(b=>{const s=stateOf(b);return`<div class="card" data-s="${s}"><div class="t">${esc(b[1])}</div><div class="d">${esc(b[3])}</div><div class="f"><span class="pill ${s}">${label[s]}</span><span class="mono">${esc(b[2])}</span>${b[5].length?`<span>needs ${esc(b[5].join(", "))}</span>`:""}</div></div>`}).join("")}</div>`}).join("");
+}
+bar.addEventListener("click",e=>{const k=e.target.closest("button")?.dataset.k;if(k){filter=k;render()}});
+render();
+document.getElementById("wire").innerHTML=wire.map(r=>`<tr><td><code>${esc(r[0])}</code></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join("");
+const s=document.getElementById("fig");
+const draw=()=>{const W=s.clientWidth,H=s.clientHeight,narrow=W<560;
+  const cx=W/2,cy=H*0.5,rw=Math.min(190,W*0.36),rh=78;
+  const nodes=narrow?[["forge",W*0.2,H*0.13],["atlas",W*0.8,H*0.13],["mac · local mmuxd",cx,H*0.88]]:[["forge",W*0.13,H*0.2],["atlas",W*0.87,H*0.2],["mac · local mmuxd",cx,H*0.87]];
+  const nw=narrow?118:150,nh=46;
+  let o=`<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--co2)"/></marker></defs>`;
+  nodes.forEach(([n,x,y])=>{o+=`<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="var(--co2)" stroke-width="2.5" marker-end="url(#ah)" opacity=".85"/>`});
+  o+=`<rect x="${cx-rw/2}" y="${cy-rh/2}" width="${rw}" height="${rh}" rx="6" fill="var(--co)"/>`;
+  o+=`<text x="${cx}" y="${cy-8}" text-anchor="middle" fill="#fff" font-family="Space Grotesk" font-weight="700" font-size="17">Mac relay</text><text x="${cx}" y="${cy+14}" text-anchor="middle" fill="#dfe6ff" font-size="13">policy · route · splice</text>`;
+  nodes.forEach(([n,x,y])=>{o+=`<rect x="${x-nw/2}" y="${y-nh/2}" width="${nw}" height="${nh}" rx="5" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.5"/><text x="${x}" y="${y+5}" text-anchor="middle" fill="var(--ink)" font-weight="600" font-size="14">${n}</text>`});
+  const [f,a]=[nodes[0],nodes[1]];
+  const lab=(x,y,t,anchor)=>`<text x="${x}" y="${y}" text-anchor="${anchor}" fill="var(--ink)" font-size="13" style="paint-order:stroke;stroke:var(--zone);stroke-width:4px">${t}</text>`;
+  o+=lab((f[1]+cx)/2,(f[2]+cy)/2-12,"deploy.done →","middle");
+  o+=lab((a[1]+cx)/2,(a[2]+cy)/2-12,"bus.deliver ✓","middle");
+  o+=`<path d="M${a[1]} ${a[2]+nh/2} C ${a[1]} ${cy+70}, ${f[1]} ${cy+70}, ${f[1]} ${f[2]+nh/2}" fill="none" stroke="var(--run)" stroke-width="3" stroke-dasharray="7 5"/>`;
+  o+=lab(cx,cy+rh/2+(narrow?30:44),"bridge atlas:5432 ⇄ forge:5432","middle");
+  o+=lab(12,H-12,"arrows: who dials whom (always the Mac)","start");
+  s.innerHTML=`<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${o}</svg>`;};
+const ro=new ResizeObserver(draw);ro.observe(s);
+}</script>
