@@ -13,6 +13,7 @@
 //! - [`quic`]: QUIC listener (H2): mTLS-pinned connections served like socket ones.
 //! - [`bridge`]: `mmuxd bridge` stdio ⇄ socket splice with start-on-demand (R1).
 //! - [`journal`], [`vtstore`], [`config`]: persistence + restore (§15, Y1/Y5–Y7).
+//! - [`labels`]: pane labels, OSC 7501 agent status, `t<n>` addresses (herdr `hc`).
 //! - [`nvim`]: msgpack-rpc nvim broker (§9, N1/N2).
 //! - [`paths`]: socket/state/data directory resolution.
 //! - [`open`]: `pane.open` / `mmux open` / OSC 1337;MmuxOpen (R-OPEN).
@@ -23,6 +24,7 @@ pub mod config;
 pub mod daemon;
 pub mod handoff;
 pub mod journal;
+pub mod labels;
 pub mod lifecycle;
 pub mod nvim;
 pub mod open;
