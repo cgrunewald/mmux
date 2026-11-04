@@ -1,0 +1,80 @@
+[
+  {
+    "t": "rect",
+    "rect": {
+      "x": 10.0,
+      "y": 20.0,
+      "w": 5.0,
+      "h": 5.0
+    },
+    "fill": {
+      "solid": [
+        255,
+        0,
+        0,
+        255
+      ]
+    },
+    "radius": {
+      "tl": 0.0,
+      "tr": 0.0,
+      "br": 0.0,
+      "bl": 0.0
+    },
+    "border": null,
+    "shadow": null,
+    "opacity": 1.0
+  },
+  {
+    "t": "rect",
+    "rect": {
+      "x": 150.0,
+      "y": 90.0,
+      "w": 50.0,
+      "h": 10.0
+    },
+    "fill": {
+      "solid": [
+        0,
+        255,
+        0,
+        255
+      ]
+    },
+    "radius": {
+      "tl": 0.0,
+      "tr": 0.0,
+      "br": 0.0,
+      "bl": 0.0
+    },
+    "border": null,
+    "shadow": null,
+    "opacity": 1.0
+  },
+  {
+    "t": "rect",
+    "rect": {
+      "x": 100.0,
+      "y": 0.0,
+      "w": 20.0,
+      "h": 4.0
+    },
+    "fill": {
+      "solid": [
+        0,
+        0,
+        255,
+        255
+      ]
+    },
+    "radius": {
+      "tl": 0.0,
+      "tr": 0.0,
+      "br": 0.0,
+      "bl": 0.0
+    },
+    "border": null,
+    "shadow": null,
+    "opacity": 1.0
+  }
+]
