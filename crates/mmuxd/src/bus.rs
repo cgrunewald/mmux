@@ -2,8 +2,8 @@
 //! harness/CONTRACTS.md "Methods", "Daemon-side seams").
 //!
 //! ```text
-//!  bus.publish (process / hook / plugin) ─► rate limit (per conn) ─► validate ─► mint id
-//!     ├─ to == node ─────────────► dispatch locally (signal: fan out · request: serve → reply)
+//!  bus.publish (process / hook / plugin) ─► rate limit (per conn) ─► validate ─► mint id, hops = params.hops
+//!     ├─ to == node ─────────────► hops + 1 (> MAX_HOPS → InvalidParams) ─► dispatch locally (signal: fan out · request: serve → reply)
 //!     ├─ durable ────────────────► BusQueue (kept until bus.ack; re-emitted on attach + every 30 s)
 //!     ├─ relay attached ─────────► bus.outbound ══► relay   (requests park a waiter until bus.reply / Timeout)
 //!     └─ no relay: durable → queued:true · else RelayDown
@@ -32,7 +32,7 @@ use mmux_proto::{
     methods::{Call, Empty},
     relay::{
         pattern_specificity, pattern_valid, topic_matches, topic_valid, BusAckParams, BusDeliverParams, BusDeliverResult, BusKind, BusListenParams, BusMsg,
-        BusPublishParams, BusPublishResult, BusReplyParams, RelayAttachParams, RelayAttachResult, RelayDetached, DEFAULT_REQUEST_TIMEOUT_MS, MAX_BUS_DATA,
+        BusPublishParams, BusPublishResult, BusReplyParams, RelayAttachParams, RelayAttachResult, RelayDetached, DEFAULT_REQUEST_TIMEOUT_MS, MAX_BUS_DATA, MAX_HOPS,
         PUBLISH_BURST, PUBLISH_RATE, SEEN_IDS,
     },
     value::Value,
@@ -224,6 +224,10 @@ impl Bus {
         if request && p.durable {
             return Err(rpc(ErrorCode::InvalidParams, "only signals can be durable"));
         }
+        // Causality: a republish carries the hops of the message it handles.
+        if p.hops > MAX_HOPS {
+            return Err(rpc(ErrorCode::InvalidParams, format!("hops {} is more than {MAX_HOPS}", p.hops)));
+        }
         // A request's ttl is its timeout, so the serving node bounds it too.
         let timeout_ms = match (p.timeout_ms, p.ttl_ms) {
             (t, _) if t > 0 => t,
@@ -241,12 +245,19 @@ impl Bus {
             durable: p.durable,
             ttl_ms: if request { timeout_ms } else { p.ttl_ms },
             sent_ms: now_ms(),
-            hops: 0,
+            hops: p.hops,
         };
         let id = msg.id.clone();
 
         // Local short-circuit: to == own node never leaves the daemon.
+        // It counts as a delivery (the relay would add one too), so a hook that
+        // republishes to its own node also stops after MAX_HOPS.
         if !node.is_empty() && msg.to.as_deref() == Some(node.as_str()) {
+            if msg.hops >= MAX_HOPS {
+                return Err(rpc(ErrorCode::InvalidParams, format!("dropped: more than {MAX_HOPS} hops")));
+            }
+            let mut msg = msg;
+            msg.hops += 1;
             self.seen.lock().unwrap().insert(&msg.id);
             let r = self.dispatch(msg).await?;
             return Ok(BusPublishResult { id, queued: false, reply: r.reply });

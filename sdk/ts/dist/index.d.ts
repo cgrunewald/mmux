@@ -83,6 +83,12 @@ export interface PublishOpts {
     ttl_ms?: number;
     /** Requests: 0 / omitted = default (30 s). */
     timeout_ms?: number;
+    /**
+     * Causality hop count. Inside an `onSignal` / `serve` handler `publish`
+     * passes on the incoming message's `hops` (the larger of the two), so a
+     * republish loop dies at the relay's MAX_HOPS (4).
+     */
+    hops?: number;
 }
 export interface PublishResult<R = unknown> {
     id: string;
