@@ -15,8 +15,8 @@ Written for mmux (not herdr-app files), under mmux's own license:
 
   layouts/mmux.json  today's mmux window (sidebar, panes, inspector, status
                      bar) built from mmux's built-in blocks
-  icons/shell.svg, icons/program.svg, icons/agent.svg
-                     simple stand-ins for the herdr-app program icons
-                     referenced by programs.json; the other icons/ names in
-                     programs.json are not shipped (a missing icon draws
-                     nothing)
+
+Vendored from herdr-app defaults/icons/, unmodified (program icons used by
+programs.json and the mods): icons/*.svg. Their licenses are in
+icons/LICENSES.md and icons/LICENSE-*.txt: Simple Icons (CC0 1.0), Lucide
+(ISC, with MIT Feather-derived icons), LobeHub icons (MIT), oh-my-pi (MIT).
