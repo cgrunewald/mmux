@@ -16,6 +16,7 @@ pub mod frame;
 pub mod handshake;
 pub mod harness;
 pub mod ids;
+pub mod labels;
 pub mod methods;
 pub mod model;
 pub mod stream;
