@@ -13,5 +13,8 @@ and public specs, then implemented without reading the copyleft source.
 
 | wasmtime / wasmtime-wasi 48 + cranelift (H4, `mmux-plugin-host` feature `wasm`, off by default) | Apache-2.0 WITH LLVM-exception | WASM plugin host; already on the deny.toml allow list. All 221 normal deps of `mmux-plugin-host --features wasm` are on the allow list (cargo metadata scan, 2026-11-30) |
 | wit-bindgen 0.63 (test guest only, `crates/mmux-plugin-wit/guest-example`) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | not linked into mmux binaries |
+| boa_engine / boa_gc 0.22 (`mmux-herdr`) | MIT OR Unlicense | JS engine for herdr mods (one realm). Default features (float16, xsum, temporal); pulls icu_* (Unicode-3.0), temporal_rs, regress |
+| taffy 0.16 (`mmux-herdr`) | MIT | flexbox layout for herdr layouts and gpui-kit element trees |
+| serde, serde_json, thiserror, tokio (sync), tracing (`mmux-herdr`) | MIT OR Apache-2.0 / MIT | already workspace deps. All 156 normal deps of `mmux-herdr` are on the allow list (cargo metadata scan + `cargo deny check licenses`, 2026-12-04): MIT/Apache-2.0 (dual), MIT, Unicode-3.0, Unlicense OR MIT, Zlib, BSD-3-Clause OR MIT, Apache-2.0 OR BSL-1.0 |
 
 Rust crate licenses are checked with `cargo deny check licenses` (deny.toml).

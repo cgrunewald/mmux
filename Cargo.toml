@@ -30,6 +30,10 @@ proptest = "1"
 tempfile = "3"
 rmpv = { version = "1", features = ["with-serde"] }
 serde_bytes = "0.11"
+# herdr compatibility (crates/mmux-herdr): JS engine + flexbox layout
+boa_engine = "0.22"
+boa_gc = "0.22"
+taffy = "0.16"
 
 # Shipped mmuxd binaries (scripts/dist.sh): size-optimised release. panic stays unwind (the default) —
 # tokio relies on it to isolate a panicking task. MMUX_DIST_OPT=<level> in dist.sh overrides opt-level.

@@ -1,0 +1,21 @@
+[package]
+name = "mmux-herdr"
+description = "herdr-app compatibility: themes, layouts and JS mods (Boa + taffy) rendered to a display list"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version = "1.91"   # boa_engine 0.22 MSRV
+
+[dependencies]
+boa_engine = { workspace = true }
+boa_gc = { workspace = true }
+taffy = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["sync"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
