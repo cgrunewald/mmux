@@ -2743,6 +2743,7 @@ dependencies = [
  "libc",
  "mmux-core",
  "mmux-ffi",
+ "mmux-herdr",
  "mmux-model",
  "mmux-proto",
  "mmux-vt",
