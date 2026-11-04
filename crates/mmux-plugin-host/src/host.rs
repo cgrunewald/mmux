@@ -1,4 +1,14 @@
 //! The plugin host: registry state, lazy process activation, request routing.
+//!
+//! Bus (docs/relay.html "Plugin bus", used by `mmuxd::busplugins`):
+//!
+//! ```text
+//!  Bus sink ─ bus_signal(plugin, msg) ─► activate (lazy) ─► event{topic:"bus.message", data: BusMsg}  (bounded queue)
+//!           ─ bus_request(plugin, msg) ► activate (lazy) ─► request bus.request{msg} ─► reply | RpcError
+//!                                                           (rpc_timeout, or the msg ttl if shorter)
+//!  plugin ─ bus.publish ─► access_for → `bus.publish` permission ─► PluginRequest → daemon (Bus::call)
+//!  install / enable / disable / crash-disable / load_dir ─► changed() bumps → sinks rebuilt
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -14,6 +24,7 @@ use mmux_plugin_sdk::{NotifyLevel, Permission};
 use mmux_proto::events::{PluginNotify, PluginViewUpdated};
 use mmux_proto::methods::{Empty, PluginCommandResult, PluginListResult};
 use mmux_proto::model::{PluginInfo, PluginViewContent};
+use mmux_proto::relay::BusMsg;
 use mmux_proto::value::to_value;
 use mmux_proto::{Call, ErrorCode, EventData, RpcError, Value};
 use serde_json::{json, Value as Json};
@@ -102,6 +113,33 @@ impl PluginRequest {
     pub fn call(&self) -> Result<Call, mmux_proto::ProtoError> { Call::decode(&self.method, &self.params) }
 }
 
+/// An enabled plugin on the bus: its signal and request patterns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusPlugin {
+    pub name: String,
+    /// `signal:<pattern>` activation entries.
+    pub on: Vec<String>,
+    /// `[bus] serve`.
+    pub serve: Vec<String>,
+}
+
+/// A bus message as the plugin sees it (`data` as JSON).
+fn bus_msg_json(m: &BusMsg) -> Json {
+    let sdk = proto::BusMsg {
+        id: m.id.clone(),
+        topic: m.topic.clone(),
+        kind: m.kind,
+        from: m.from.clone(),
+        to: m.to.clone(),
+        data: mp_to_json(&m.data),
+        durable: m.durable,
+        ttl_ms: m.ttl_ms,
+        sent_ms: m.sent_ms,
+        hops: m.hops,
+    };
+    serde_json::to_value(sdk).expect("bus msg serializes")
+}
+
 /// Receivers the daemon drains.
 pub struct HostChannels {
     pub requests: mpsc::Receiver<PluginRequest>,
@@ -121,6 +159,9 @@ struct Inner {
     requests: mpsc::Sender<PluginRequest>,
     events: mpsc::UnboundedSender<EventData>,
     roots: RwLock<Vec<PathBuf>>,
+    /// Bumped whenever the set of enabled plugins or their manifests may have
+    /// changed (bus sinks are rebuilt on it).
+    changed: tokio::sync::watch::Sender<u64>,
 }
 
 struct Slot {
@@ -329,11 +370,18 @@ impl PluginHost {
             requests: rtx,
             events: etx,
             roots: RwLock::new(vec![]),
+            changed: tokio::sync::watch::channel(0).0,
         };
         (PluginHost { inner: Arc::new(inner) }, HostChannels { requests: rrx, events: erx })
     }
 
     pub fn config(&self) -> &HostConfig { &self.inner.cfg }
+
+    /// Bumps after `load_dir`, `install`, `enable*`, `disable` and a crash-loop
+    /// disable: anything that can change [`PluginHost::bus_plugins`].
+    pub fn changed(&self) -> tokio::sync::watch::Receiver<u64> { self.inner.changed.subscribe() }
+
+    fn bump(&self) { self.inner.changed.send_modify(|n| *n += 1); }
 
     // ------------------------------------------------------------ registry
 
@@ -359,6 +407,7 @@ impl PluginHost {
             self.stop_slot(&s).await;
         }
         self.start_startup_plugins().await;
+        self.bump();
         self.list()
     }
 
@@ -492,6 +541,7 @@ impl PluginHost {
         if self.plugin_state(&name).enabled {
             s.meta.lock().unwrap().crashes.clear();
         }
+        self.bump();
         Ok(self.info(&s))
     }
 
@@ -518,6 +568,7 @@ impl PluginHost {
             st.disabled_reason = None;
         })?;
         s.meta.lock().unwrap().crashes.clear();
+        self.bump();
         let eager = activation_matches(&s.meta.lock().unwrap().manifest.activation, Trigger::Startup);
         if eager {
             self.activate(&s).await?;
@@ -529,6 +580,7 @@ impl PluginHost {
     pub async fn disable(&self, name: &str) -> Result<(), RpcError> {
         let s = self.slot(name)?;
         self.update_state(name, |st| st.enabled = false)?;
+        self.bump();
         self.stop_slot(&s).await;
         Ok(())
     }
@@ -628,6 +680,60 @@ impl PluginHost {
             lagging: r.lagging.load(Ordering::Relaxed),
             queued: r.queued_events.load(Ordering::SeqCst),
         })
+    }
+
+    // --------------------------------------------------------------- bus
+
+    /// Enabled plugins with `signal:` activations or `[bus] serve` patterns.
+    pub fn bus_plugins(&self) -> Vec<BusPlugin> {
+        self.slots()
+            .iter()
+            .filter(|s| self.plugin_state(&s.name).enabled)
+            .filter_map(|s| {
+                let meta = s.meta.lock().unwrap();
+                let (on, serve) = (meta.manifest.signal_patterns(), meta.manifest.serve_patterns());
+                (!on.is_empty() || !serve.is_empty()).then(|| BusPlugin { name: s.name.clone(), on, serve })
+            })
+            .collect()
+    }
+
+    /// Deliver a bus signal to `plugin` as `event{topic:"bus.message", data: msg}`,
+    /// starting it first if it is not running. Needs a matching `signal:`
+    /// activation (else `NotFound`); a disabled plugin is `PermissionDenied`;
+    /// a full event queue drops the signal (`Busy`).
+    pub async fn bus_signal(&self, plugin: &str, msg: &BusMsg) -> Result<(), RpcError> {
+        let s = self.slot(plugin)?;
+        if !activation_matches(&s.meta.lock().unwrap().manifest.activation, Trigger::Signal(&msg.topic)) {
+            return Err(rpc(ErrorCode::NotFound, format!("plugin `{plugin}` does not subscribe to {}", msg.topic)));
+        }
+        let r = self.activate(&s).await?;
+        if self.push(&r, proto::BUS_MESSAGE_TOPIC, &bus_msg_json(msg)) {
+            Ok(())
+        } else {
+            Err(rpc(ErrorCode::Busy, format!("plugin `{plugin}` dropped {} (event queue full)", msg.topic)))
+        }
+    }
+
+    /// Ask `plugin` to answer a bus request (`bus.request{msg}`), starting it
+    /// first if needed. The plugin's result is the reply; its error, a crash
+    /// (`Internal`, "plugin exited") or no answer within `rpc_timeout` (or the
+    /// message's `ttl_ms` if shorter; `Timeout`) is the error.
+    pub async fn bus_request(&self, plugin: &str, msg: &BusMsg) -> Result<Value, RpcError> {
+        let s = self.slot(plugin)?;
+        let serves = s.meta.lock().unwrap().manifest.serve_patterns();
+        if !serves.iter().any(|p| mmux_proto::relay::topic_matches(p, &msg.topic)) {
+            return Err(rpc(ErrorCode::NotFound, format!("no handler for {}", msg.topic)));
+        }
+        let r = self.activate(&s).await?;
+        let mut timeout = self.inner.cfg.rpc_timeout;
+        if msg.ttl_ms > 0 {
+            timeout = timeout.min(Duration::from_millis(msg.ttl_ms));
+        }
+        match r.request(method::BUS_REQUEST, json!({ "msg": bus_msg_json(msg) }), timeout).await {
+            Ok(v) => Ok(json_to_mp(&v)),
+            Err(e) if e.code == jsonrpc::TIMEOUT => Err(rpc(ErrorCode::Timeout, e.message)),
+            Err(e) => Err(from_jrpc(e)),
+        }
     }
 
     /// `plugin.command`: run a declared command (activating the plugin if needed).
@@ -949,6 +1055,7 @@ impl PluginHost {
                 st.enabled = false;
                 st.disabled_reason = Some(why.clone());
             });
+            self.bump();
             self.emit_notify(&s.name, NotifyLevel::Error, format!("Plugin `{}` disabled: {why}", s.name));
         } else {
             self.emit_notify(&s.name, NotifyLevel::Warn, format!("Plugin `{}` crashed: {reason}", s.name));

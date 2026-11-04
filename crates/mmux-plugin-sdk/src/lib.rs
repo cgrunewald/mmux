@@ -16,7 +16,7 @@ pub mod view;
 pub use jsonrpc::{JsonRpcError, Message};
 pub use plugin::{Ctx, HandlerResult, Plugin};
 pub use protocol::{
-    CommandParams, Context, EventParams, InitializeParams, InitializeResult, NotifyLevel, Permission, ViewKind,
-    ViewRenderParams, API_VERSION,
+    BusKind, BusMsg, CommandParams, Context, EventParams, InitializeParams, InitializeResult, NotifyLevel, Permission,
+    PublishOpts, PublishResult, ViewKind, ViewRenderParams, API_VERSION,
 };
 pub use view::{Action, View, ViewBody};

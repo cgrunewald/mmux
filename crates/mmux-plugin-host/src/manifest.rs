@@ -18,6 +18,12 @@
 //! kind = "tree"
 //! ```
 //!
+//! Bus (docs/relay.html "Plugin bus"): `activation = ["signal:deploy.**"]`
+//! subscribes to bus signals (and starts the plugin lazily on the first one);
+//! `[bus] serve = ["db.migrate"]` answers bus requests. Patterns use the bus
+//! grammar ([`mmux_proto::relay::pattern_valid`]). Publishing needs the
+//! `bus.publish` permission.
+//!
 //! WASM plugins (task H4) set `runtime = "wasm"` and name a component in the
 //! plugin dir: `exec = ["plugin.wasm"]` (one plugin-relative `.wasm` path).
 //! See `wasm` in the host and `crates/mmux-plugin-wit/wit/plugin.wit`.
@@ -38,6 +44,14 @@ pub struct Contributes {
     pub commands: Vec<PluginCommandDecl>,
     #[serde(default)]
     pub views: Vec<PluginViewDecl>,
+}
+
+/// `[bus]`: bus request patterns this plugin answers.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BusDecl {
+    #[serde(default)]
+    pub serve: Vec<String>,
 }
 
 /// How a plugin runs.
@@ -78,6 +92,8 @@ pub struct Manifest {
     pub contributes: Contributes,
     #[serde(default)]
     pub limits: Limits,
+    #[serde(default)]
+    pub bus: BusDecl,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -100,8 +116,8 @@ pub fn valid_name(n: &str) -> bool {
 }
 
 /// Activation entries: `*` / `startup`, `event:<topic-glob>`, `worktree:<glob>`,
-/// `command:<id-glob>`, `view:<id-glob>`.
-pub const ACTIVATION_KINDS: &[&str] = &["event", "worktree", "command", "view"];
+/// `command:<id-glob>`, `view:<id-glob>`, `signal:<bus pattern>`.
+pub const ACTIVATION_KINDS: &[&str] = &["event", "worktree", "command", "view", "signal"];
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Manifest, String> {
@@ -160,8 +176,24 @@ impl Manifest {
                 continue;
             }
             match a.split_once(':') {
+                Some(("signal", pat)) if !mmux_proto::relay::pattern_valid(pat) => {
+                    return Err(format!("bad signal pattern `{pat}` (want dotted [a-z0-9_-] segments, `*`, final `**`)"))
+                }
                 Some((k, pat)) if ACTIVATION_KINDS.contains(&k) && !pat.is_empty() => {}
-                _ => return Err(format!("bad activation `{a}` (want *, event:<topic>, worktree:<glob>, command:<id>, view:<id>)")),
+                _ => {
+                    return Err(format!(
+                        "bad activation `{a}` (want *, event:<topic>, worktree:<glob>, command:<id>, view:<id>, signal:<pattern>)"
+                    ))
+                }
+            }
+        }
+        let mut serves = HashSet::new();
+        for p in &self.bus.serve {
+            if !mmux_proto::relay::pattern_valid(p) {
+                return Err(format!("bad [bus] serve pattern `{p}` (want dotted [a-z0-9_-] segments, `*`, final `**`)"));
+            }
+            if !serves.insert(p) {
+                return Err(format!("duplicate [bus] serve pattern `{p}`"));
             }
         }
         let mut seen = HashSet::new();
@@ -172,6 +204,14 @@ impl Manifest {
         }
         Ok(())
     }
+
+    /// Bus signal patterns (`signal:<pattern>` activation entries).
+    pub fn signal_patterns(&self) -> Vec<String> {
+        self.activation.iter().filter_map(|a| a.strip_prefix("signal:")).map(str::to_owned).collect()
+    }
+
+    /// Bus request patterns (`[bus] serve`).
+    pub fn serve_patterns(&self) -> Vec<String> { self.bus.serve.clone() }
 
     pub fn command_ids(&self) -> Vec<String> { self.contributes.commands.iter().map(|c| c.id.clone()).collect() }
 
@@ -265,6 +305,28 @@ kind = "tree"
         }
         let e = Manifest::parse(&SPEC.replace("activation", "runtime = \"jvm\"\nactivation")).unwrap_err();
         assert!(e.contains("unknown variant"), "{e}");
+    }
+
+    #[test]
+    fn bus_declarations() {
+        let t = SPEC.replace(r#""command:pr-status.*"]"#, r#""command:pr-status.*", "signal:deploy.**", "signal:*"]"#)
+            + "\n[bus]\nserve = [\"db.migrate\", \"echo.**\"]\n";
+        let m = Manifest::parse(&t).unwrap();
+        assert_eq!(m.signal_patterns(), vec!["deploy.**", "*"]);
+        assert_eq!(m.serve_patterns(), vec!["db.migrate", "echo.**"]);
+        assert!(Manifest::parse(SPEC).unwrap().serve_patterns().is_empty());
+        bad(r#""worktree:*""#, r#""signal:Deploy.x""#, "bad signal pattern");
+        bad(r#""worktree:*""#, r#""signal:a.**.b""#, "bad signal pattern");
+        bad(r#""worktree:*""#, r#""signal:""#, "bad signal pattern");
+        for (serve, needle) in [(r#"["a..b"]"#, "bad [bus] serve"), (r#"["x", "x"]"#, "duplicate [bus] serve"), (r#"[]"#, "")] {
+            let t = format!("{SPEC}\n[bus]\nserve = {serve}\n");
+            match Manifest::parse(&t) {
+                Ok(_) => assert!(needle.is_empty(), "{serve} should fail"),
+                Err(e) => assert!(!needle.is_empty() && e.contains(needle), "{serve}: {e}"),
+            }
+        }
+        let e = Manifest::parse(&format!("{SPEC}\n[bus]\npublish = true\n")).unwrap_err();
+        assert!(e.contains("unknown field"), "{e}");
     }
 
     #[test]

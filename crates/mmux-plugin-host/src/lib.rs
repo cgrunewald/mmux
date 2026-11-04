@@ -8,6 +8,10 @@
 //!   permission check; the daemon executes them and answers on `reply`.
 //! * `events`: `plugin.view_updated` / `plugin.notify` [`EventData`] to broadcast.
 //!
+//! Bus (docs/relay.html "Plugin bus"): [`PluginHost::bus_plugins`],
+//! [`PluginHost::bus_signal`], [`PluginHost::bus_request`],
+//! [`PluginHost::changed`]; `mmuxd::busplugins` wraps them as bus sinks.
+//!
 //! [`EventData`]: mmux_proto::EventData
 
 pub mod convert;
@@ -17,6 +21,6 @@ pub mod policy;
 pub mod process;
 pub mod registry;
 
-pub use host::{EventStats, HostChannels, HostConfig, PluginHost, PluginRequest};
+pub use host::{BusPlugin, EventStats, HostChannels, HostConfig, PluginHost, PluginRequest};
 pub use manifest::Manifest;
 pub use mmux_plugin_sdk::Permission;

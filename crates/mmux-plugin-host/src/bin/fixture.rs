@@ -8,6 +8,10 @@
 //! * `.hang` → never answers; `.crash` → exits 7
 //! * `.notify` → sends `notify` + `view.update(<name>.good)`
 //! * `.events` → topics received so far
+//! * bus signals: recorded in `.events` as `signal:<topic>` + a `notify`
+//!   `signal <topic> from <from> <data>`
+//! * bus requests (any served topic), by first segment: `crash.*` exits 9,
+//!   `hang.*` never answers, `fail.*` answers an error, else `{echo, topic, from}`
 //! * views: `.good` (markdown), `.bad` (tree with duplicate ids), `.wrongkind` (markdown
 //!   rendered for a view declared as tree)
 
@@ -15,7 +19,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use mmux_plugin_sdk::view::TreeItem;
-use mmux_plugin_sdk::{NotifyLevel, Plugin, View};
+use mmux_plugin_sdk::{JsonRpcError, NotifyLevel, Plugin, View};
 use serde_json::{json, Value};
 
 fn main() {
@@ -25,7 +29,7 @@ fn main() {
     let init_seen = Rc::new(RefCell::new(Value::Null));
     let events = Rc::new(RefCell::new(Vec::<String>::new()));
 
-    let (i1, i2, e1, e2) = (init_seen.clone(), init_seen.clone(), events.clone(), events.clone());
+    let (i1, i2, e1, e2, e3) = (init_seen.clone(), init_seen.clone(), events.clone(), events.clone(), events.clone());
     let good = id("good");
     let plugin = Plugin::new()
         .on_initialize(move |ctx| {
@@ -77,6 +81,19 @@ fn main() {
         .on_event("*", move |ctx, ev| {
             e2.borrow_mut().push(ev.topic.clone());
             let _ = ctx.notify(NotifyLevel::Info, format!("event {}", ev.topic));
+        })
+        .on_signal("**", move |ctx, m| {
+            e3.borrow_mut().push(format!("signal:{}", m.topic));
+            let _ = ctx.notify(NotifyLevel::Info, format!("signal {} from {} {}", m.topic, m.from, m.data));
+        })
+        .serve("**", |_, m| match m.topic.split('.').next().unwrap_or_default() {
+            "crash" => std::process::exit(9),
+            "hang" => {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+                Ok(Value::Null)
+            }
+            "fail" => Err(JsonRpcError::new(mmux_plugin_sdk::jsonrpc::NOT_FOUND, format!("fixture refuses {}", m.topic))),
+            _ => Ok(json!({"echo": m.data, "topic": m.topic, "from": m.from})),
         })
         .view(&id("good"), |_, p| Ok(View::markdown(format!("# good\ncontext: {}", json!(p.context)))))
         .view(&id("bad"), |_, _| Ok(View::tree(vec![TreeItem::new("dup", "a"), TreeItem::new("dup", "b")])))

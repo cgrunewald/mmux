@@ -1,0 +1,9 @@
+name = "bus-echo"
+version = "0.1.0"
+description = "Answers bus requests on echo.** with their input; logs deploy.** signals (example bus plugin)"
+exec = ["node", "dist/main.mjs"]
+activation = ["signal:deploy.**"]
+permissions = ["bus.publish"]
+
+[bus]
+serve = ["echo.**"]

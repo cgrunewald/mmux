@@ -55,6 +55,7 @@ impl JsonRpcError {
             ErrorCode::PermissionDenied => PERMISSION_DENIED,
             ErrorCode::NotFound => NOT_FOUND,
             ErrorCode::Busy => BUSY,
+            ErrorCode::Timeout => TIMEOUT,
             _ => INTERNAL_ERROR,
         };
         Self::new(c, message)

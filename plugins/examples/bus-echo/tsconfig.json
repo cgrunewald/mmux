@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "outDir": "dist",
+    "rootDir": "src",
+    "strict": true,
+    "noUnusedLocals": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "typeRoots": ["../../../sdk/ts/node_modules/@types"],
+    "paths": { "@mmux/plugin-sdk": ["../../../sdk/ts/dist/index.d.ts"] }
+  },
+  "include": ["src"]
+}

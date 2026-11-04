@@ -1,6 +1,11 @@
 //! A small blocking plugin runtime: register handlers, then [`Plugin::run`] serves
 //! JSON-RPC over stdin/stdout until `shutdown` or EOF.
 //!
+//! Bus: [`Plugin::on_signal`] handles `event{topic:"bus.message"}` signals,
+//! [`Plugin::serve`] answers `bus.request`, [`Ctx::publish`] calls `bus.publish`
+//! (needs the `bus.publish` permission). Patterns use the bus grammar
+//! (`deploy.*` = one segment, `deploy.**` = one or more).
+//!
 //! ```no_run
 //! use mmux_plugin_sdk::{Plugin, View};
 //! Plugin::new()
@@ -29,6 +34,8 @@ type CommandFn = Box<dyn FnMut(&mut Ctx<'_>, CommandParams) -> HandlerResult<Val
 type ViewFn = Box<dyn FnMut(&mut Ctx<'_>, ViewRenderParams) -> HandlerResult<View>>;
 type EventFn = Box<dyn FnMut(&mut Ctx<'_>, EventParams)>;
 type InitFn = Box<dyn FnMut(&mut Ctx<'_>) -> HandlerResult<()>>;
+type SignalFn = Box<dyn FnMut(&mut Ctx<'_>, BusMsg)>;
+type ServeFn = Box<dyn FnMut(&mut Ctx<'_>, BusMsg) -> HandlerResult<Value>>;
 
 /// The connection to the host: framed reader/writer plus a backlog of messages
 /// that arrived while a handler was waiting for one of its own responses.
@@ -111,6 +118,12 @@ impl Ctx<'_> {
         self.call(method::SUBSCRIBE, json!({ "topics": topics })).map(|_| ())
     }
 
+    /// Publish on the bus (needs `bus.publish`). Signals return once the daemon
+    /// took them; `opts.kind = Request` waits for the reply (`PublishResult::reply`).
+    pub fn publish(&mut self, topic: &str, data: Value, opts: PublishOpts) -> HandlerResult<PublishResult> {
+        self.call_typed(method::BUS_PUBLISH, &PublishParams { topic: topic.into(), data, opts })
+    }
+
     /// Read a file inside a worktree (needs `fs.read`).
     pub fn read_file(&mut self, path: &str) -> HandlerResult<FsReadResult> {
         self.call_typed(method::FS_READ, &FsReadParams { path: path.into() })
@@ -125,6 +138,8 @@ pub struct Plugin {
     events: Vec<(String, EventFn)>,
     on_init: Option<InitFn>,
     subscriptions: Vec<String>,
+    signals: Vec<(String, SignalFn)>,
+    serves: Vec<(String, ServeFn)>,
 }
 
 impl Plugin {
@@ -151,6 +166,22 @@ impl Plugin {
     pub fn on_event(mut self, pattern: &str, f: impl FnMut(&mut Ctx<'_>, EventParams) + 'static) -> Self {
         self.subscriptions.push(pattern.into());
         self.events.push((pattern.into(), Box::new(f)));
+        self
+    }
+
+    /// Handle bus signals whose topic matches `pattern` (bus grammar). The
+    /// manifest decides which signals reach the plugin (`activation =
+    /// ["signal:<pattern>"]`).
+    pub fn on_signal(mut self, pattern: &str, f: impl FnMut(&mut Ctx<'_>, BusMsg) + 'static) -> Self {
+        self.signals.push((pattern.into(), Box::new(f)));
+        self
+    }
+
+    /// Answer bus requests whose topic matches `pattern` (bus grammar); the most
+    /// specific matching pattern wins. The manifest must list the pattern in
+    /// `[bus] serve`. The result is the reply; an error is returned to the caller.
+    pub fn serve(mut self, pattern: &str, f: impl FnMut(&mut Ctx<'_>, BusMsg) -> HandlerResult<Value> + 'static) -> Self {
+        self.serves.push((pattern.into(), Box::new(f)));
         self
     }
 
@@ -192,6 +223,15 @@ impl Plugin {
                     if method == method::EVENT {
                         if let Ok(ev) = serde_json::from_value::<EventParams>(params) {
                             let mut ctx = Ctx { io: &mut io, init: &init };
+                            if ev.topic == BUS_MESSAGE_TOPIC {
+                                if let Ok(msg) = serde_json::from_value::<BusMsg>(ev.data.clone()) {
+                                    for (pat, f) in self.signals.iter_mut() {
+                                        if mmux_proto::relay::topic_matches(pat, &msg.topic) {
+                                            f(&mut ctx, msg.clone());
+                                        }
+                                    }
+                                }
+                            }
                             for (pat, f) in self.events.iter_mut() {
                                 if topic_matches(pat, &ev.topic) {
                                     f(&mut ctx, ev.clone());
@@ -238,6 +278,18 @@ impl Plugin {
                     .ok_or_else(|| JsonRpcError::new(crate::jsonrpc::NOT_FOUND, format!("unknown view `{}`", p.id)))?;
                 let v = f(&mut Ctx { io, init }, p)?;
                 serde_json::to_value(v).map_err(|e| JsonRpcError::internal(e.to_string()))
+            }
+            method::BUS_REQUEST => {
+                let p: BusRequestParams = parse(params)?;
+                let topic = p.msg.topic.clone();
+                let f = self
+                    .serves
+                    .iter_mut()
+                    .filter(|(pat, _)| mmux_proto::relay::topic_matches(pat, &topic))
+                    .max_by_key(|(pat, _)| mmux_proto::relay::pattern_specificity(pat))
+                    .map(|(_, f)| f)
+                    .ok_or_else(|| JsonRpcError::new(crate::jsonrpc::NOT_FOUND, format!("no handler for {topic}")))?;
+                f(&mut Ctx { io, init }, p.msg)
             }
             method::SHUTDOWN => Ok(Value::Null),
             other => Err(JsonRpcError::method_not_found(other)),
@@ -332,5 +384,43 @@ mod tests {
         assert_eq!(msgs[0], Message::request(1, "git.status", json!({"worktree": "W"})));
         assert_eq!(msgs[1], Message::ok(json!(10), json!({"branch": "main"})));
         assert_eq!(msgs[2], Message::ok(json!(11), json!(5)));
+    }
+
+    #[test]
+    fn bus_signals_requests_and_publish() {
+        let msg = |topic: &str, data: Value| json!({"id": "01J", "topic": topic, "kind": "request", "from": "atlas", "data": data});
+        let input = frames(&[
+            Message::notification("event", json!({"topic": "bus.message", "data": msg("deploy.done", json!({"v": 1}))})),
+            Message::notification("event", json!({"topic": "bus.message", "data": msg("other.x", json!(0))})),
+            Message::request(1, "bus.request", json!({"msg": msg("echo.a.b", json!("hi"))})),
+            Message::request(2, "bus.request", json!({"msg": msg("echo.special", json!(1))})),
+            Message::request(3, "bus.request", json!({"msg": msg("nobody.home", json!(1))})),
+            Message::request(4, "command", json!({"id": "t.pub"})),
+            Message::ok(json!(1), json!({"id": "X", "queued": false, "reply": {"r": 1}})),
+        ]);
+        let out = Shared::default();
+        Plugin::new()
+            .on_signal("deploy.*", |ctx, m| {
+                ctx.notify(NotifyLevel::Info, format!("{} from {} {}", m.topic, m.from, m.data)).unwrap();
+            })
+            .serve("echo.**", |_, m| Ok(json!({"echo": m.data})))
+            .serve("echo.special", |_, _| Ok(json!("special")))
+            .command("t.pub", |ctx, _| {
+                let r = ctx.publish("db.migrate", json!({"v": 3}), PublishOpts { kind: BusKind::Request, to: Some("forge".into()), ..Default::default() })?;
+                Ok(r.reply.unwrap_or_default())
+            })
+            .run_with(Cursor::new(input), out.clone())
+            .unwrap();
+        let msgs = decode_all(&out.0.lock().unwrap());
+        assert_eq!(msgs[0], Message::notification("notify", json!({"level": "info", "text": "deploy.done from atlas {\"v\":1}"})));
+        assert_eq!(msgs[1], Message::ok(json!(1), json!({"echo": "hi"})));
+        assert_eq!(msgs[2], Message::ok(json!(2), json!("special")), "most specific pattern wins");
+        assert!(matches!(&msgs[3], Message::Response { result: Err(e), .. } if e.code == crate::jsonrpc::NOT_FOUND && e.message == "no handler for nobody.home"));
+        let Message::Request { method, params, .. } = &msgs[4] else { panic!("{:?}", msgs[4]) };
+        assert_eq!(method, "bus.publish");
+        assert_eq!(params["to"], json!("forge"));
+        assert_eq!(params["kind"], json!("request"));
+        assert_eq!(msgs[5], Message::ok(json!(4), json!({"r": 1})));
+        assert_eq!(msgs.len(), 6);
     }
 }
