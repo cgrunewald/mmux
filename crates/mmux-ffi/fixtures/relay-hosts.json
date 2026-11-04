@@ -1,0 +1,697 @@
+{
+ "viewport": {
+  "w": 1480,
+  "h": 860,
+  "cell_w": 7.5,
+  "cell_h": 18.75
+ },
+ "hosts": [
+  {
+   "name": "mbp",
+   "local": true
+  },
+  {
+   "name": "atlas",
+   "latency_ms": 18
+  },
+  {
+   "name": "forge",
+   "latency_ms": 41
+  },
+  {
+   "name": "prod-box",
+   "state": "disconnected",
+   "connect": {
+    "connector": "corp",
+    "steps": [
+     {
+      "name": "VPN connected",
+      "state": "done",
+      "detail": "corp-vpn"
+     },
+     {
+      "name": "Kerberos ticket",
+      "state": "done",
+      "detail": "valid 10h"
+     },
+     {
+      "name": "Okta verification code",
+      "state": "active",
+      "detail": "corp-ssh"
+     },
+     {
+      "name": "Check mmuxd on prod-box",
+      "state": "pending"
+     },
+     {
+      "name": "Restore sessions",
+      "state": "pending"
+     }
+    ],
+    "prompt": "Okta verification code",
+    "secret": false,
+    "answer_steps": [
+     {
+      "name": "Check mmuxd on prod-box",
+      "state": "done"
+     },
+     {
+      "name": "Restore sessions",
+      "state": "done",
+      "detail": "none yet"
+     }
+    ],
+    "digits": 6
+   },
+   "address": "prod-box-17.internal"
+  }
+ ],
+ "sessions": [
+  {
+   "host": "atlas",
+   "name": "pty fan-out",
+   "branch": "feat/fanout",
+   "status": "running",
+   "workspace": "mmux"
+  },
+  {
+   "host": "mbp",
+   "name": "keymap engine",
+   "branch": "feat/keymap",
+   "status": "waiting",
+   "workspace": "mmux"
+  },
+  {
+   "host": "forge",
+   "name": "proto codec",
+   "branch": "feat/proto",
+   "status": "done",
+   "workspace": "mmux"
+  },
+  {
+   "host": "forge",
+   "name": "migrate invoices",
+   "branch": "chore/invoices-v2",
+   "status": "running",
+   "workspace": "ledger-api",
+   "cwd": "~/src/ledger-api.worktrees/chore-invoices-v2"
+  },
+  {
+   "host": "atlas",
+   "name": "main",
+   "branch": "main",
+   "status": "idle",
+   "workspace": "ledger-api",
+   "cwd": "~/src/ledger-api"
+  },
+  {
+   "host": "mbp",
+   "name": "shell",
+   "branch": null,
+   "status": "idle",
+   "workspace": "dotfiles",
+   "cwd": "~/.config"
+  }
+ ],
+ "panes": {
+  "test": {
+   "host": "atlas",
+   "session": "pty fan-out",
+   "cwd": "~/src/mmux.worktrees/feat-fanout",
+   "branch": "feat/fanout",
+   "program": "cargo",
+   "title": "cargo test",
+   "status": "waiting",
+   "output": "\u001b[90m❯\u001b[0m cargo test -p mmuxd pane::\n\u001b[90m   Compiling\u001b[0m mmux-vt v0.1.0\n\u001b[90m   Compiling\u001b[0m mmuxd v0.1.0\n\u001b[90m    Finished\u001b[0m test profile in 6.41s\n\u001b[90m     Running\u001b[0m unittests src/lib.rs\n\nrunning 7 tests\ntest pane::spawn_sets_winsize ... \u001b[32mok\u001b[0m\ntest pane::sigint_reaches_child ... \u001b[32mok\u001b[0m\ntest pane::eio_on_exit_emits_exited ... \u001b[32mok\u001b[0m\ntest pane::fanout_two_subscribers ... \u001b[32mok\u001b[0m\ntest pane::lagging_client_gets_resync ... \u001b[31mFAILED\u001b[0m\ntest pane::resume_from_seq ... \u001b[32mok\u001b[0m\ntest pane::snapshot_roundtrip ... \u001b[32mok\u001b[0m\n\nfailures:\n---- pane::lagging_client_gets_resync ----\nthread panicked at crates/mmuxd/src/pty/fanout.rs:142\n  expected \u001b[39mResync { seq: 1048576 }\u001b[0m\n       got \u001b[39mData { seq: 1048576, len: 4096 }\u001b[0m\n\ntest result: \u001b[31mFAILED\u001b[0m. 6 passed; 1 failed\n\n\u001b[90m❯\u001b[0m ",
+   "ahead": 2,
+   "worktree": "~/src/mmux.worktrees/feat-fanout"
+  },
+  "nvim": {
+   "host": "mbp",
+   "session": "pty fan-out",
+   "cwd": "~/src/mmux",
+   "branch": "feat/fanout",
+   "kind": "nvim",
+   "program": "nvim",
+   "title": "nvim · fanout.rs",
+   "status": "idle",
+   "output": "\u001b[?7l\u001b[90m134\u001b[0m   \u001b[35mfn\u001b[0m \u001b[34mpush\u001b[0m(&\u001b[35mmut\u001b[0m self, frame: Frame) {\n\u001b[90m135\u001b[0m       \u001b[35mif\u001b[0m self.queued + frame.len() > self.cap {\n\u001b[90m136\u001b[0m           self.state = State::Lagging;\n\u001b[90m137\u001b[0m           self.queue.clear();\n\u001b[90m138\u001b[0m           \u001b[35mreturn\u001b[0m;\n\u001b[90m139\u001b[0m       }\n\u001b[90m140\u001b[0m       \u001b[35mif\u001b[0m self.state == State::Lagging {\n\u001b[90m141\u001b[0m           \u001b[90m// TODO: emit resync once drained\u001b[0m\n\u001b[90m142\u001b[0m       }\n\u001b[90m143\u001b[0m       self.queued += frame.len();\n\u001b[90m144\u001b[0m       self.queue.push_back(frame);\n\u001b[90m145\u001b[0m   }\n\u001b[90m  NORMAL  fanout.rs                     140:9\u001b[0m\u001b[7;15H"
+  },
+  "bench": {
+   "host": "forge",
+   "session": "proto codec",
+   "cwd": "~/src/mmux",
+   "branch": "splice-bench",
+   "program": "cargo",
+   "title": "bench",
+   "status": "running",
+   "output": "\u001b[90m❯\u001b[0m cargo bench -p mmuxd fanout\nfanout/1_sub/64KiB    time: [\u001b[39m38.2 µs\u001b[0m 38.6 µs 39.1 µs]\nfanout/8_sub/64KiB    time: [\u001b[39m71.9 µs\u001b[0m 72.4 µs 73.0 µs]\n                      change: \u001b[32m−12.4%\u001b[0m (p = 0.00 < 0.05)\nfanout/lagging/1MiB   time: [\u001b[39m212 µs\u001b[0m 215 µs 219 µs]\n\n\u001b[90m❯\u001b[0m ",
+   "script": [
+    {
+     "after_ms": 400,
+     "text": "\u001b7\u001b[999;1H\u001b[8mfanout/16_sub/64KiB done\u001b[0m\u001b8"
+    }
+   ]
+  }
+ },
+ "resources": [
+  {
+   "host": "atlas",
+   "kind": "diff",
+   "uri": "~/src/mmux.worktrees/feat-fanout",
+   "branch": "feat/fanout",
+   "diff": [
+    {
+     "path": "crates/mmuxd/src/pty/fanout.rs",
+     "status": "modified",
+     "added": 11,
+     "deleted": 3,
+     "hunks": [
+      {
+       "header": "@@ -132,13 +132,21 @@ impl Subscriber",
+       "lines": [
+        " 134|    fn push(&mut self, frame: Frame) {",
+        "-|        if self.queued > self.cap {",
+        "+135|        if self.queued + frame.len() > self.cap {",
+        " 136|            self.state = State::Lagging;",
+        " 137|            self.queue.clear();",
+        "-|            self.dropped += 1;",
+        " 138|            return;",
+        " 139|        }",
+        "+140|        if self.state == State::Lagging {",
+        "+141|            // TODO: emit resync once drained",
+        "+142|        }"
+       ]
+      },
+      {
+       "header": "@@ -201,6 +209,10 @@ fn drain",
+       "lines": [
+        " 209|    let n = sub.queue.len();",
+        "-|    sub.flush().await?;",
+        "+210|    if sub.state == State::Lagging && n == 0 {",
+        "+211|        sub.send_resync(self.vt.snapshot()).await?;",
+        "+212|        sub.state = State::Live;",
+        "+213|    }",
+        "+214|    sub.flush().await?;"
+       ]
+      }
+     ]
+    },
+    {
+     "path": "crates/mmuxd/tests/pane.rs",
+     "status": "modified",
+     "hunks": [
+      {
+       "header": "@@ -88,0 +88,3 @@",
+       "lines": [
+        "+88|    // slow client: never grant credit",
+        "+89|    let slow = attach(&d, pane, Credit(0)).await;",
+        "+90|    flood(&d, pane, 2 * MIB).await;"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "host": "forge",
+   "kind": "page",
+   "uri": "~/src/mmux/docs/design.html",
+   "url": "mmux://forge/~/src/mmux/docs/design.html",
+   "html": "<!doctype html><html><head><meta charset=\"utf-8\"><style>\nbody{margin:0;background:#fdfdfb;color:#23252b;font:13px/1.6 Charter,\"Iowan Old Style\",Georgia,serif}\narticle{padding:18px 20px 22px}h1{font:600 20px/1.25 -apple-system,sans-serif;margin:0 0 4px;letter-spacing:-.01em}\n.lede{color:#5e626c;margin:0 0 14px}h2{font:600 14px -apple-system,sans-serif;margin:18px 0 6px}ol{padding-left:18px;margin:6px 0}\ncode{font:11.5px ui-monospace,Menlo,monospace;background:#ecece8;padding:1px 4px;border-radius:3px}\npre{font:11px/1.45 ui-monospace,Menlo,monospace;background:#ecece8;padding:10px 12px;border-radius:6px;overflow:hidden;margin:8px 0}\n</style></head><body><article>\n<h1>mmux design</h1>\n<p class=\"lede\">A Mac app that muxes terminal sessions across machines.</p>\n<h2>Fan-out &amp; backpressure</h2>\n<ol>\n<li>Each subscriber has a bounded queue (default 1 MiB).</li>\n<li>When a queue overflows, don't block the PTY. Mark the subscriber lagging, drop its queue, and send <code>pane.resync</code> once it drains.</li>\n<li>The PTY reader never waits on a client.</li>\n</ol>\n<pre>reader → vt.feed → fan-out\n            ├─ live    → DATA{seq}\n            └─ lagging → RESYNC{snapshot}</pre>\n<h2>Flow control</h2>\n<p>Credit-based, as in SSH channels. The client grants each pane channel a window and tops it up with CREDIT frames.</p>\n</article></body></html>"
+  },
+  {
+   "host": "forge",
+   "kind": "plugin:todo.main",
+   "uri": "todo",
+   "view": {
+    "kind": "tree",
+    "title": "todo · forge",
+    "actions": [
+     {
+      "command": "refresh",
+      "title": "Refresh"
+     }
+    ],
+    "items": [
+     {
+      "id": "inbox",
+      "label": "Inbox",
+      "badge": "3",
+      "expanded": true,
+      "children": [
+       {
+        "id": "t1",
+        "label": "Review fan-out PR",
+        "description": "atlas · feat/fanout",
+        "icon": "○",
+        "action": {
+         "command": "open",
+         "args": {
+          "id": "t1"
+         },
+         "title": "Open"
+        }
+       },
+       {
+        "id": "t2",
+        "label": "Bench lagging client",
+        "description": "forge",
+        "icon": "○",
+        "action": {
+         "command": "open",
+         "args": {
+          "id": "t2"
+         },
+         "title": "Open"
+        }
+       }
+      ]
+     },
+     {
+      "id": "done",
+      "label": "Done",
+      "badge": "12",
+      "children": [
+       {
+        "id": "t0",
+        "label": "Proto codec fuzz"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "host": "forge",
+   "kind": "plugin:todo.add",
+   "uri": "todo/add",
+   "view": {
+    "kind": "form",
+    "title": "Add todo",
+    "submit": {
+     "command": "add",
+     "title": "Add todo"
+    },
+    "fields": [
+     {
+      "id": "title",
+      "label": "Title",
+      "type": "text",
+      "placeholder": "What needs doing?",
+      "required": true
+     },
+     {
+      "id": "pri",
+      "label": "Priority",
+      "type": "number",
+      "value": 2
+     },
+     {
+      "id": "list",
+      "label": "List",
+      "type": "select",
+      "value": "work",
+      "options": [
+       {
+        "value": "work",
+        "label": "Work"
+       },
+       {
+        "value": "home",
+        "label": "Home"
+       }
+      ]
+     },
+     {
+      "id": "done",
+      "label": "Done",
+      "type": "checkbox",
+      "value": false
+     }
+    ]
+   }
+  },
+  {
+   "host": "forge",
+   "kind": "plugin:bench.table",
+   "uri": "bench",
+   "view": {
+    "kind": "table",
+    "title": "bench · forge",
+    "actions": [
+     {
+      "command": "refresh",
+      "title": "Refresh"
+     }
+    ],
+    "columns": [
+     {
+      "id": "name",
+      "title": "Benchmark",
+      "align": "left"
+     },
+     {
+      "id": "p50",
+      "title": "p50",
+      "align": "right"
+     },
+     {
+      "id": "delta",
+      "title": "Δ",
+      "align": "right"
+     }
+    ],
+    "rows": [
+     {
+      "id": "1",
+      "cells": [
+       "fanout/1_sub",
+       "38.6 µs",
+       "−0.4%"
+      ]
+     },
+     {
+      "id": "2",
+      "cells": [
+       "fanout/8_sub",
+       "72.4 µs",
+       "−12.4%"
+      ]
+     },
+     {
+      "id": "3",
+      "cells": [
+       "lagging/1MiB",
+       "215 µs",
+       "+1.1%"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "host": "forge",
+   "kind": "plugin:todo.about",
+   "uri": "todo/about",
+   "view": {
+    "kind": "markdown",
+    "title": "About todo",
+    "text": "**todo** plugin\n\nKeeps per-worktree todos. Click a row to open it; `⌃S o` → *todo* to switch views."
+   }
+  },
+  {
+   "host": "forge",
+   "kind": "plugin:lint.main",
+   "uri": "lint",
+   "view": {
+    "kind": "chart",
+    "title": "lint · forge"
+   }
+  },
+  {
+   "host": "mbp",
+   "kind": "pr",
+   "uri": "gh:pr/14",
+   "mime": "text/markdown",
+   "text": "# #14 pty: fan out frames to every subscriber\n\nfeat/fanout → main · 2 commits · checks passing\n\n## Summary\n\n- One reader per pane; frames are pushed to every attached client.\n- A slow subscriber is marked lagging and resynced from a snapshot instead of blocking the pane.\n\n## Checks\n\n- cargo test -p mmuxd — passed\n- bench fanout/8_sub/64KiB — −12.4%\n"
+  },
+  {
+   "host": "forge",
+   "kind": "log",
+   "uri": "~/.local/state/mmux/mmuxd.log",
+   "mime": "text/plain",
+   "text": "2026-11-30T09:12:03Z INFO  mmuxd: listening on ~/.local/state/mmux/mmuxd.sock\n2026-11-30T09:12:03Z INFO  session: restored 2 sessions (proto codec, migrate invoices)\n2026-11-30T09:14:41Z INFO  pane 3: spawned cargo bench -p mmuxd fanout\n2026-11-30T09:15:20Z WARN  fanout: subscriber 2 lagging (queued 1.2 MiB), resync scheduled\n2026-11-30T09:15:20Z INFO  fanout: subscriber 2 resynced from snapshot\n"
+  },
+  {
+   "host": "forge",
+   "kind": "file",
+   "uri": "~/src/ledger-api/docs/design.md",
+   "mime": "text/markdown",
+   "text": "# Invoices v2\n\nMove invoice totals to integer cents and backfill in batches of 10k.\n\n1. Add `total_cents` (nullable).\n2. Backfill, then make it NOT NULL.\n3. Drop `total` after one release.\n"
+  },
+  {
+   "host": "atlas",
+   "kind": "file",
+   "uri": "~/src/mmux.worktrees/feat-fanout/crates/mmuxd/src/pty/fanout.rs",
+   "mime": "text/x-rust",
+   "text": "pub fn push(&mut self, frame: Frame) {\n    if self.queued + frame.len() > self.cap {\n        self.state = State::Lagging;\n    }\n    self.queued += frame.len();\n    self.queue.push_back(frame);\n}\n"
+  },
+  {
+   "host": "forge",
+   "kind": "diff",
+   "uri": "~/src/ledger-api.worktrees/design-review",
+   "branch": "design-review",
+   "diff": []
+  }
+ ],
+ "workspaces": [
+  {
+   "index": "1",
+   "name": "mmux",
+   "tabs": [
+    {
+     "name": "1",
+     "focused": "test",
+     "layout": {
+      "split": "h",
+      "ratios": [
+       0.535,
+       0.465
+      ],
+      "children": [
+       {
+        "pane": "test"
+       },
+       {
+        "split": "v",
+        "ratios": [
+         0.57,
+         0.43
+        ],
+        "children": [
+         {
+          "pane": "nvim"
+         },
+         {
+          "pane": "bench"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "inspector": {
+    "active": 0,
+    "tabs": [
+     {
+      "host": "atlas",
+      "kind": "diff",
+      "uri": "~/src/mmux.worktrees/feat-fanout",
+      "title": "Changes",
+      "follow": true
+     },
+     {
+      "host": "forge",
+      "kind": "page",
+      "uri": "~/src/mmux/docs/design.html",
+      "title": "design.html"
+     },
+     {
+      "host": "mbp",
+      "kind": "pr",
+      "uri": "gh:pr/14",
+      "title": "PR #14"
+     },
+     {
+      "host": "forge",
+      "kind": "log",
+      "uri": "~/.local/state/mmux/mmuxd.log",
+      "title": "log"
+     }
+    ]
+   }
+  },
+  {
+   "index": "2",
+   "name": "ledger-api",
+   "tabs": [],
+   "inspector": {
+    "active": 0,
+    "tabs": [
+     {
+      "host": "forge",
+      "kind": "plugin:todo.main",
+      "uri": "todo",
+      "title": "todo"
+     },
+     {
+      "host": "forge",
+      "kind": "plugin:todo.add",
+      "uri": "todo/add",
+      "title": "Add todo"
+     }
+    ]
+   }
+  },
+  {
+   "index": "3",
+   "name": "dotfiles",
+   "tabs": []
+  }
+ ],
+ "focus": "test",
+ "workspace": "1",
+ "agent": "claude",
+ "picker": [
+  {
+   "host": "forge",
+   "kind": "page",
+   "title": "design.html",
+   "path": "~/src/mmux/docs",
+   "uri": "~/src/mmux/docs/design.html"
+  },
+  {
+   "host": "forge",
+   "kind": "file",
+   "title": "design.md",
+   "path": "~/src/ledger-api/docs",
+   "uri": "~/src/ledger-api/docs/design.md"
+  },
+  {
+   "host": "forge",
+   "kind": "diff",
+   "title": "Changes in design-review",
+   "path": "ledger-api · worktree",
+   "uri": "~/src/ledger-api.worktrees/design-review"
+  },
+  {
+   "host": "forge",
+   "kind": "url",
+   "title": "localhost:5173/design",
+   "path": "dev server, port forwarded",
+   "uri": "http://localhost:5173/design"
+  },
+  {
+   "host": "forge",
+   "kind": "log",
+   "title": "mmuxd.log",
+   "path": "~/.local/state/mmux",
+   "uri": "~/.local/state/mmux/mmuxd.log"
+  },
+  {
+   "host": "atlas",
+   "kind": "diff",
+   "title": "Changes in feat-fanout",
+   "path": "mmux · worktree",
+   "uri": "~/src/mmux.worktrees/feat-fanout"
+  },
+  {
+   "host": "atlas",
+   "kind": "file",
+   "title": "fanout.rs",
+   "path": "~/src/mmux.worktrees/feat-fanout/crates/mmuxd/src/pty",
+   "uri": "~/src/mmux.worktrees/feat-fanout/crates/mmuxd/src/pty/fanout.rs"
+  },
+  {
+   "host": "mbp",
+   "kind": "pr",
+   "title": "PR #14",
+   "path": "mmux · feat/fanout",
+   "uri": "gh:pr/14"
+  }
+ ],
+ "switches": {
+  "plugin-tree": [
+   {
+    "close": "log"
+   },
+   {
+    "open": {
+     "host": "forge",
+     "kind": "plugin:todo.main",
+     "uri": "todo",
+     "title": "todo"
+    }
+   }
+  ],
+  "plugin-table": [
+   {
+    "close": "log"
+   },
+   {
+    "open": {
+     "host": "forge",
+     "kind": "plugin:bench.table",
+     "uri": "bench",
+     "title": "bench"
+    }
+   }
+  ],
+  "plugin-form": [
+   {
+    "close": "log"
+   },
+   {
+    "open": {
+     "host": "forge",
+     "kind": "plugin:todo.add",
+     "uri": "todo/add",
+     "title": "Add todo"
+    }
+   }
+  ],
+  "plugin-md": [
+   {
+    "close": "log"
+   },
+   {
+    "open": {
+     "host": "forge",
+     "kind": "plugin:todo.about",
+     "uri": "todo/about",
+     "title": "about"
+    }
+   }
+  ],
+  "plugin-invalid": [
+   {
+    "close": "log"
+   },
+   {
+    "open": {
+     "host": "forge",
+     "kind": "plugin:lint.main",
+     "uri": "lint",
+     "title": "lint"
+    }
+   }
+  ],
+  "pane-stale": [
+   {
+    "host": "forge",
+    "host_state": "disconnected"
+   }
+  ],
+  "reconnecting": [
+   {
+    "host": "atlas",
+    "host_state": "reconnecting"
+   }
+  ],
+  "pane-dead": [
+   {
+    "pane": "bench",
+    "dead": "session ended on forge"
+   }
+  ],
+  "pane-exited": [
+   {
+    "pane": "test",
+    "exit": 101
+   }
+  ]
+ },
+ "relay": "relay.json"
+}
