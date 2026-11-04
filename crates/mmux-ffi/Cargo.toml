@@ -16,6 +16,7 @@ name = "mmux-ctl"
 path = "src/bin/mmux-ctl.rs"
 
 [dependencies]
+mmux-relay = { path = "../mmux-relay" }
 mmux-model = { path = "../mmux-model" }
 mmux-proto = { path = "../mmux-proto" }
 mmux-vt = { path = "../mmux-vt" }

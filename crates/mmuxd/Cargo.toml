@@ -22,6 +22,8 @@ default = []
 wasm = ["mmux-plugin-host/wasm"]
 
 [dependencies]
+sha2 = "0.10"
+async-trait = "0.1"
 mmux-proto = { path = "../mmux-proto" }
 mmux-vt = { path = "../mmux-vt" }
 mmux-git = { path = "../mmux-git" }

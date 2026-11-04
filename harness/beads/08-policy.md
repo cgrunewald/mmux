@@ -1,0 +1,7 @@
+# policy: relay.toml parsing, rule matching and safe edits
+Owns: `crates/mmux-relay/src/policy.rs`, `crates/mmux-relay/tests/policy.rs`
+Deps: 01-interfaces
+
+Implement CONTRACTS "relay.toml" and the `policy.rs` API: `parse` (unknown keys → error with line; rule grammar `<src> -> <dst> <cap>[, <cap>]`; node names `[a-z0-9][a-z0-9._-]{0,62}`, `*`, `mac`; caps `topic:<pattern>` validated with the proto pattern grammar, `port:<1-65535>`, `port:*`; bridge `from`/`to` = `node:port`, default id `<from_node>-<from_port>-<to_node>-<to_port>`, duplicate ids → error; `[push]` paths with `~` expansion), `Policy::new` resolving `mac` to the local node, `allows_topic` (self-edge always true; `*` matches any node incl. mac), `allows_port`, the `allow_hint_*` strings (exact form: `mmux relay allow 'atlas -> forge topic:deploy.done'`), `default_path` (env precedence), `load` (missing file → empty), `edit_allow` (add/remove an exact rule line in the `allow` array, keep comments/formatting via toml_edit, create the file 0600 + parent dir if missing, validate the result parses before writing, atomic write), `edit_bridge`.
+
+Prove: `cargo test -p mmux-relay --test policy` covering: a table of (rule, from, to, topic/port, expected) with at least 25 rows incl. wildcard nodes, `mac` alias with and without a local node, `**`, port:*; parse errors carry the right line; edits preserve a comment and are idempotent; a rejected edit leaves the file byte-identical. Break `*` node matching once and show the table fails.

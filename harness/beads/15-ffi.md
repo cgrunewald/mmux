@@ -1,0 +1,9 @@
+# ffi: run the relay inside the app, feed the model, fixture for UI tests
+Owns: `crates/mmux-ffi/src/relay.rs`, `crates/mmux-ffi/tests/relay.rs`, `crates/mmux-ffi/fixtures/relay.json`
+Deps: 09-router, 11-bridges, 12-push, 14-app-model
+
+- Live mode: a `Nodes` impl over the app's live host handles (`Inner` hosts map; the local host is `local()`; `changed()` bumps on host add/remove/reconnect); `Relay::start(nodes, load(default_path()), "mac")` once at startup; poll `relay.toml` like `config_watch.rs` and `set_config` on change (parse errors → keep old, the router emits `ConfigError`); forward `Relay::events()` as `Intent::RelayEvent` and a throttled (≤ 4/s) `Intent::Relay{snapshot}` from `state()` converted via serde; execute `Effect::RelayKillBridge` (`kill_bridge`) and `Effect::RelayOpenConfig` (open relay.toml in the inspector as a file tab on the local host, creating an empty commented file if missing).
+- The relay must not start when there is no `relay.toml` and no rules: it then only answers with an empty snapshot (deny-all is still the behavior if something publishes: nodes get RelayDown? No: attach anyway so durable messages queue correctly; decide and document: attach always, route nothing without rules).
+- Fixture mode: `fixtures/relay.json` (snapshot + a scripted event list) loaded when the fixture names it (follow how three-hosts.json drives fake daemons), so `scripts/ui-test.sh` can show a populated Relay tab with 3 nodes, 2 bridges (one down with an error), ~12 feed rows incl. a denial.
+
+Prove: `cargo test -p mmux-ffi --test relay`: live-mode core with two fake/in-process hosts routes a signal and the store's view shows it in the feed + status item; kill-bridge effect reaches the relay; relay.toml edit is picked up; the fixture loads and produces the expected view JSON (golden). Break the snapshot conversion (rename a field) once and show a test fails.
