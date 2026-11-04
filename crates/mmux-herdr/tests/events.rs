@@ -575,10 +575,10 @@ fn scroll_a_list() {
     let (copy, mut s) = fx.open(
         "scroll",
         "this.stop = false;",
-        // (`v`, not `this`: Boa 0.22 loses `this` in an arrow nested inside another arrow.)
-        r##"const v = this; return div().id("root").size_full().child(div().id("list").size(100).overflow_y_scroll()
+        // `this` in an arrow nested in an arrow (vendored boa_ast patch, tests/js_semantics.rs).
+        r##"return div().id("root").size_full().child(div().id("list").size(100).overflow_y_scroll()
           .children([0,1,2,3,4,5,6,7,8,9].map(i => div().id("r" + i).h(20)
-            .on_scroll_wheel((e, cx) => { log(["row", i, e.delta.y, e.delta_lines ? e.delta_lines.y : null, e.touch_phase]); if (v.stop) cx.stop_propagation(); }))))"##,
+            .on_scroll_wheel((e, cx) => { log(["row", i, e.delta.y, e.delta_lines ? e.delta_lines.y : null, e.touch_phase]); if (this.stop) cx.stop_propagation(); }))))"##,
     );
     let key = format!("{copy}/list");
     let sc = |dy: f32, lines: bool| Input::Scroll {
