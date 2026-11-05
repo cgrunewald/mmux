@@ -305,6 +305,7 @@ final class InspectorContentView: ChromeView {
         case "relay":
             var none: [(String, CGRect)] = []
             y = layoutRelay(c, y: y, draw: false, els: &none)
+        case "agents": var none: [(String, CGRect)] = []; y = layoutAgents(c, y: y, draw: false, els: &none)
         default: break
         }
         return y
@@ -373,6 +374,7 @@ final class InspectorContentView: ChromeView {
             if let pm = c.pmodel { _ = layoutPluginVM(pm, y: y, draw: true, els: &els) }
             else if let p = c.plugin { _ = drawPlugin(p, x: 16, y: y, depth: 0, els: &els) }
         case "relay": _ = layoutRelay(c, y: y, draw: true, els: &els)
+        case "agents": AgentsView.attach(self); _ = layoutAgents(c, y: y, draw: true, els: &els)
         default: break
         }
     }

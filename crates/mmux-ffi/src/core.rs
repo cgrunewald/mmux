@@ -2148,6 +2148,12 @@ impl Inner {
             if let Some(text) = cmd {
                 self.apply(Intent::Command { text });
             }
+        } else if id == "status.agents" {
+            // a10: the status bar's agents item opens the Agents tab
+            self.apply(Intent::Command { text: "agents open".into() });
+        } else if let Some(f) = id.strip_prefix("insp.agents.filter:").and_then(mmux_model::agents::AgentFilter::parse) {
+            // a11: an Agents tab filter pill (rows: AgentsView.swift → Intent::AgentAlertClicked)
+            self.mutate(|s| s.agents.filter = f);
         } else if id == "status.relay" {
             // bead 16: the status bar's relay item opens the Relay tab
             self.apply(Intent::Command { text: "relay open".into() });
