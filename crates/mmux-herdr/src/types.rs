@@ -326,6 +326,10 @@ pub struct Frame {
     pub cursor: CursorKind,
     /// Traffic-light origin (x, y) when the layout positions them (`titlebar: "none"`).
     pub traffic_lights: Option<(f32, f32)>,
+    /// The layout did not place the window buttons (no `traffic_lights` key): the app hides them while this is
+    /// true (the pointer is not over their spot). See `lights_hidden`.
+    #[serde(default)]
+    pub traffic_lights_hidden: bool,
     /// Milliseconds until the engine needs another `frame()` (motion, timers); `None` = idle.
     pub next_wake_ms: Option<u64>,
 }

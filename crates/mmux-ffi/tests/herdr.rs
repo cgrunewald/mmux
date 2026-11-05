@@ -40,6 +40,8 @@ fn start_px(h: &H) -> Arc<Running> {
         layout: Some("pixel-hq".into()),
         ..Default::default()
     };
+    // offline: Pixel HQ's update check would reach GitHub and toast
+    std::env::set_var(mmux_herdr::js::net::OFFLINE_ENV, "1");
     herdr::start(&h.core, opts, Arc::new(MonoMeasure)).expect("herdr starts");
     let r = herdr::running(&h.core).expect("running");
     r.handle.input(mmux_herdr::Input::Resize {
@@ -111,7 +113,8 @@ fn spaces_are_sessions() {
         assert_eq!(s["index"], i + 1);
         let tabs = s["tabs"].as_array().unwrap();
         assert_eq!(tabs.len(), 1, "one tab per space");
-        assert_eq!(tabs[0]["id"], format!("{}:t", s["id"].as_str().unwrap()));
+        // creation-ordered, no session-id digits (Threads sorts tabs by the number in their id)
+        assert_eq!(tabs[0]["id"], format!("tab{}", i + 1));
     }
     // panes: key ids, t<n> addresses, every pane's tab is a space's tab
     let tabs: Vec<String> = snap
@@ -133,7 +136,11 @@ fn spaces_are_sessions() {
             "pane tab {} is a space tab",
             p["tab"]
         );
-        assert!(["working", "blocked", "done", "idle"].contains(&p["status"].as_str().unwrap()));
+        assert!(
+            p["status"].is_null()
+                || ["working", "blocked", "done", "idle"].contains(&p["status"].as_str().unwrap()),
+            "status: an agent's word or null"
+        );
     }
     // the focused pane's space is active and its tab carries the split tree
     let active: Vec<&Value> = snap.spaces.iter().filter(|s| s["active"] == true).collect();
@@ -317,6 +324,24 @@ fn unmapped_verbs_err_and_mapped_ones_run() {
     until("selected", Duration::from_secs(10), || {
         active_id(&r).as_deref() == target["id"].as_str()
     });
+    // `tab<n>` ids route back to their session (mods select tabs by the id they were given)
+    let other = r
+        .bridge
+        .snapshot()
+        .spaces
+        .iter()
+        .find(|s| s["active"] != true)
+        .cloned()
+        .unwrap();
+    let tab = other["tabs"][0]["id"].as_str().unwrap().to_string();
+    assert!(tab.starts_with("tab"), "{tab}");
+    r.bridge.run("tab select", json!({ "id": tab })).unwrap();
+    until("tab selected", Duration::from_secs(10), || {
+        active_id(&r).as_deref() == other["id"].as_str()
+    });
+    let again = r.bridge.snapshot();
+    let same = again.spaces.iter().find(|s| s["id"] == other["id"]).unwrap();
+    assert_eq!(same["tabs"][0]["id"], tab.as_str(), "tab ids stay put across snapshots");
 }
 
 fn noop_observer() -> mmux_ffi::capi::MmuxObserver {
@@ -504,4 +529,67 @@ fn herdr_diags_toast_rate_limited() {
         let _ = r.frame_json(now);
         herdr_toasts(&h).iter().any(|(t, _)| t.contains("no.such.command") || t.contains("again"))
     });
+}
+
+/// Gallery layouts (board, pasture, mission, chat, call, code) count `agents()`. three-hosts has a pane waiting
+/// for input (`test`) and an agent pane at work (`bench`, `agent: true`): both are agents; a plain program
+/// (`nvim`) is not, and its `status` is null (herdr: only a program that reports a status has one).
+#[test]
+fn agents_are_panes_that_report_a_status() {
+    let h = fixture();
+    until("panes", Duration::from_secs(10), || {
+        h.core.with_state(|a| a.panes.len() >= 3)
+    });
+    let r = start_px(&h);
+    let snap = r.bridge.snapshot();
+    let titles = |pred: &dyn Fn(&Value) -> bool| -> Vec<String> {
+        let mut v: Vec<String> = snap
+            .panes
+            .iter()
+            .filter(|p| pred(p))
+            .map(|p| p["title"].as_str().unwrap().to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    let mut agents: Vec<(String, String)> = snap
+        .agents
+        .iter()
+        .map(|a| {
+            (
+                a["title"].as_str().unwrap().to_string(),
+                a["status"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    agents.sort();
+    assert_eq!(
+        agents,
+        vec![
+            ("bench".to_string(), "working".to_string()),
+            ("cargo test".to_string(), "blocked".to_string())
+        ]
+    );
+    assert_eq!(titles(&|p| p["status"].is_null()), vec!["nvim · fanout.rs".to_string()]);
+    for a in &snap.agents {
+        let p = snap.panes.iter().find(|p| p["pane"] == a["pane"]).unwrap();
+        assert_eq!(p["status"], a["status"], "a pane's status is its agent's");
+        assert_eq!(p["program"]["agent"], true);
+    }
+    // every space has a folder: the session cwd, else its panes' (pty fan-out has no session cwd)
+    for s in &snap.spaces {
+        let has_panes = snap.panes.iter().any(|p| p["tab"] == s["tabs"][0]["id"]);
+        if has_panes {
+            assert!(!s["folder"].as_str().unwrap().is_empty(), "space {} has a folder", s["name"]);
+        }
+    }
+}
+
+#[test]
+fn local_folders_expand_home() {
+    let home = std::env::var("HOME").unwrap();
+    assert_eq!(herdr::expand_home("~/src/x"), format!("{}/src/x", home.trim_end_matches('/')));
+    assert_eq!(herdr::expand_home("~"), home);
+    assert_eq!(herdr::expand_home("/abs/~/x"), "/abs/~/x");
+    assert_eq!(herdr::expand_home("~other/x"), "~other/x");
 }

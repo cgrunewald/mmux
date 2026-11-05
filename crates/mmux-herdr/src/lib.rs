@@ -64,8 +64,21 @@ pub const FRAME_TIMEOUT: Duration = Duration::from_millis(50);
 pub const DEFAULT_THEME: &str = "graphite";
 /// At most this many diagnostics are kept (oldest dropped).
 pub const MAX_DIAGS: usize = 256;
-/// Floating blocks are laid out at this size (the mod's content size is not measured yet).
-pub const FLOATING_SIZE: (f32, f32) = (240.0, 120.0);
+
+/// Room around the window buttons' spot that reveals them when the layout did not place them.
+pub const TRAFFIC_LIGHTS_REVEAL: f32 = 12.0;
+
+/// `titlebar: "none"` without `traffic_lights`: the layout says nothing about where the macOS window buttons go,
+/// so it left them no room (the gallery layouts draw a logo or title there). Decided here: they stay hidden
+/// until the pointer is over their spot (default [12, 16]) or the [`TRAFFIC_LIGHTS_REVEAL`] px around it, the way
+/// a full-screen window shows its title bar. A layout that sets `traffic_lights` gets them shown there always.
+pub fn lights_hidden(frames: &layout::Frames, pointer: Option<(f32, f32)>) -> bool {
+    let Some(r) = frames.traffic_lights_rect.filter(|_| !frames.traffic_lights_placed) else {
+        return false;
+    };
+    let zone = Rect::new(0.0, 0.0, r.right() + TRAFFIC_LIGHTS_REVEAL, r.bottom() + TRAFFIC_LIGHTS_REVEAL);
+    !pointer.is_some_and(|(x, y)| zone.contains(x, y))
+}
 
 /// One view copy placed by the layout.
 struct View {
@@ -133,6 +146,8 @@ pub struct Engine {
     cursor: CursorKind,
     drag: Option<Drag>,
     hovered_pane: Option<String>,
+    /// Last pointer position (`MouseMove`); reveals window buttons the layout did not place.
+    pointer: Option<(f32, f32)>,
     next_order: usize,
     frames_drawn: u64,
 }
@@ -180,6 +195,7 @@ impl Engine {
             cursor: CursorKind::Arrow,
             drag: None,
             hovered_pane: None,
+            pointer: None,
             next_order: 0,
             frames_drawn: 0,
         };
@@ -757,15 +773,28 @@ impl Engine {
         self.pump(now_ms);
         let (w, h, _) = self.window;
         self.overlays.set_window(w, h);
-        let floating: BTreeMap<String, (f32, f32)> = self
-            .views
-            .iter()
-            .filter_map(|v| {
-                v.key
-                    .strip_prefix("f:")
-                    .map(|k| (k.to_string(), FLOATING_SIZE))
-            })
-            .collect();
+        // Floating blocks size to their content (as last rendered; 0 × 0 = the mod draws nothing: no frame).
+        let mut floating: BTreeMap<String, (f32, f32)> = BTreeMap::new();
+        {
+            let mut cx = RenderCx {
+                measure: &*self.measure,
+                assets: &mut self.assets,
+                ui: &mut self.events.ui,
+                host: &mut self.rt as &mut dyn RenderHost,
+                text: &self.text,
+                now_ms: self.now,
+            };
+            for v in &mut self.views {
+                let Some(k) = v.key.strip_prefix("f:") else {
+                    continue;
+                };
+                let size = v
+                    .scene
+                    .as_mut()
+                    .map_or((0.0, 0.0), |s| s.natural_size((w, h), &mut cx));
+                floating.insert(k.to_string(), size);
+            }
+        }
         let frames = {
             let le = self.layout.as_mut().expect("layout checked");
             let mut env = Env::new(w, h, &self.palette).with_panes(&self.panes);
@@ -863,6 +892,7 @@ impl Engine {
             drag_regions: frames.drag_regions.clone(),
             cursor: self.cursor,
             traffic_lights: frames.traffic_lights,
+            traffic_lights_hidden: lights_hidden(&frames, self.pointer),
             next_wake_ms: wake,
         };
         self.frames = Some(frames);
@@ -943,6 +973,7 @@ impl Engine {
             _ => {}
         }
         if let Input::MouseMove { x, y, .. } = &ev {
+            self.pointer = Some((*x, *y));
             self.hovered_pane = self.frames.as_ref().and_then(|f| {
                 f.panes
                     .iter()

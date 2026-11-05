@@ -151,7 +151,8 @@
      "after_ms": 400,
      "text": "\u001b7\u001b[999;1H\u001b[8mfanout/16_sub/64KiB done\u001b[0m\u001b8"
     }
-   ]
+   ],
+   "agent": true
   }
  },
  "resources": [

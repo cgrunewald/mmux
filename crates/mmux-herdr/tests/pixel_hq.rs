@@ -156,6 +156,8 @@ impl World {
             layout: Some("pixel-hq".into()),
             ..Default::default()
         };
+        // offline: Pixel HQ's update check would reach GitHub and toast
+        std::env::set_var(mmux_herdr::js::net::OFFLINE_ENV, "1");
         herdr::start(&core, opts, Arc::new(MonoMeasure)).expect("herdr starts");
         let run = herdr::running(&core).expect("running");
         run.handle.input(Input::Resize {

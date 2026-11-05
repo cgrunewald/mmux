@@ -288,6 +288,11 @@ impl Runtime {
         self.watch_interval_ms = ms;
     }
 
+    /// `fetch` fails at once instead of reaching the network (tests; the app reads `MMUX_HERDR_OFFLINE`).
+    pub fn set_offline(&mut self, offline: bool) {
+        self.host.borrow_mut().net.offline = offline;
+    }
+
     // ---------------------------------------------------------------- host calls
 
     /// Runs `f` as one host call on behalf of `copy` (`0` = none): a fresh call id (sync `Context`s from earlier
