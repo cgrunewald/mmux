@@ -6,10 +6,12 @@
 //! xclip -selection clipboard -t TARGETS -o     ─┐
 //! xclip -selection clipboard -t image/png -o   ─┤ clip.get{pane: $MMUX_PANE} on $MMUXD_SOCKET
 //! wl-paste --list-types | --type image/png     ─┘   ─▶ types (one per line) / PNG bytes on stdout
-//!      refused ("no image"), timeout, busy     ─▶ exit 1, nothing on stdout
-//!      daemon unreachable / "no app attached"  ─┐
+//!      refused (bridge off, no Ctrl+V, rate     ─┐
+//!      limit, no image), timeout, busy          │
+//!      daemon unreachable / "no app attached"  ─┤
 //! anything else, or no $MMUX_PANE              ─┴▶ exec the next real xclip / wl-paste on PATH
-//!                                                  (skipping $MMUX_SHIM_DIR and this binary), else exit 1
+//!                                                  (skipping $MMUX_SHIM_DIR and this binary),
+//!                                                  else exit 1, nothing on stdout
 //! ```
 //!
 //! Never sets `DISPLAY` / `WAYLAND_DISPLAY` (§13.6): a forwarded call runs with the
@@ -57,17 +59,24 @@ pub fn run(name: &str, args: &[String]) -> i32 {
         (Ask::Forward, _) | (_, None) => return forward(name, args),
         (a, Some(p)) => (a, p),
     };
+    // The Mac's clipboard only when the bridge says yes. Any "no" (bridge off, no Ctrl+V, rate
+    // limited, no image, timeout) or no answer at all falls through to the real tool, so a Linux
+    // desktop's own clipboard (DISPLAY / WAYLAND_DISPLAY) keeps working; it gives nothing of the Mac's.
     match get(pane, &ask) {
         Ok(Got::Types(t)) if !t.is_empty() => emit(name, t.iter().map(|t| format!("{t}\n")).collect::<String>().as_bytes()),
-        Ok(Got::Types(_)) => no_data(name, &ask),
         Ok(Got::File(path)) => match std::fs::read(&path) {
             Ok(b) if !b.is_empty() => emit(name, &b),
-            _ => no_data(name, &ask),
+            _ => forward_or_no_data(name, args, &ask),
         },
-        Ok(Got::Nothing) => no_data(name, &ask),
-        // nothing on the Mac side can answer: maybe the pane has a real clipboard
-        Err(Fail::Unreachable) => forward(name, args),
-        Err(Fail::Refused) => no_data(name, &ask),
+        Ok(Got::Types(_) | Got::Nothing) | Err(Fail::Refused | Fail::Unreachable) => forward_or_no_data(name, args, &ask),
+    }
+}
+
+/// The real tool when there is one, else exit 1 with its "nothing copied" message.
+fn forward_or_no_data(name: &str, args: &[String], ask: &Ask) -> i32 {
+    match real_tool(name) {
+        Some(real) => exec_real(name, &real, args),
+        None => no_data(name, ask),
     }
 }
 
@@ -192,14 +201,23 @@ fn no_data(name: &str, ask: &Ask) -> i32 {
 
 /// Exec the next real `name` on PATH with the same arguments; none → exit 1.
 fn forward(name: &str, args: &[String]) -> i32 {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let shim = std::env::var_os("MMUX_SHIM_DIR").filter(|s| !s.is_empty()).map(PathBuf::from);
-    let me = std::env::current_exe().ok().and_then(|e| std::fs::metadata(e).ok()).map(|m| (m.dev(), m.ino()));
-    let Some(real) = next_real(name, &path, shim.as_deref(), me) else {
+    let Some(real) = real_tool(name) else {
         eprintln!("{name}: no clipboard (no real {name} on PATH after the mmux shim)");
         return 1;
     };
-    let e = std::process::Command::new(&real).arg0(name).args(args).exec();
+    exec_real(name, &real, args)
+}
+
+/// The next real `name` on this process's PATH (skipping the shim).
+fn real_tool(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let shim = std::env::var_os("MMUX_SHIM_DIR").filter(|s| !s.is_empty()).map(PathBuf::from);
+    let me = std::env::current_exe().ok().and_then(|e| std::fs::metadata(e).ok()).map(|m| (m.dev(), m.ino()));
+    next_real(name, &path, shim.as_deref(), me)
+}
+
+fn exec_real(name: &str, real: &Path, args: &[String]) -> i32 {
+    let e = std::process::Command::new(real).arg0(name).args(args).exec();
     eprintln!("{name}: {}: {e}", real.display());
     126
 }

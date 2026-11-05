@@ -18,17 +18,20 @@ get the Mac's image (Claude Code's Ctrl+V). Seams: `harness/agents/CONTRACTS.md`
                            → 256 KiB chunks, ≤ 4 in flight, progress toast ≥ 512 KiB
                            → commit: the daemon checks size + sha256, then renames into place
    ▼
- the paths, joined by spaces, each shell-quoted only if needed, typed as ONE paste
- (bracketed when the program turned on bracketed paste, mode 2004)
+ the paths, joined by spaces, each shell-quoted only if needed, plus ONE trailing space,
+ typed as ONE paste (bracketed when the program turned on bracketed paste, mode 2004)
 ```
 
 1. **Text only** on the pasteboard: ⌘V types the text (bracketed when the pane asks). Rich text that
    also carries a TIFF rendering stays a text paste. A drop of an image always uploads.
-2. Nothing is typed until every file is committed. Pane closed or host gone mid-upload → the upload is
+2. The trailing space keeps two pastes in a row (or a path and what you type next) separate words,
+   as Terminal.app and iTerm2 do for a dropped file. It is part of the paste, inside the brackets.
+   Text ⌘V is typed exactly as copied, and the `agent_ctrl_v` path sends only Ctrl+V (`\x16`).
+3. Nothing is typed until every file is committed. Pane closed or host gone mid-upload → the upload is
    aborted, the part file deleted, an error toast, nothing typed.
-3. The foreground program is `ssh` / `mosh` / `et` (a nested remote, not an mmux host): a warning toast
+4. The foreground program is `ssh` / `mosh` / `et` (a nested remote, not an mmux host): a warning toast
    "path is on atlas, the pane runs ssh", and the path is still typed.
-4. A Codex pane gets the path too, with a warning: Codex documents image paste into its composer and
+5. A Codex pane gets the path too, with a warning: Codex documents image paste into its composer and
    `-i/--image`, not a typed path (learn.chatgpt.com, Codex image inputs).
 
 ## 2. Where files go, limits, cleanup
@@ -59,11 +62,13 @@ every pane's `PATH` (`$XDG_DATA_HOME/mmux/shim/bin/{xclip,wl-paste}` → `mmux`)
 - `xclip -selection clipboard -t TARGETS -o`, `xclip -selection clipboard -t image/png -o`
 - `wl-paste --list-types`, `wl-paste --type image/png` (and `-t`)
 
-Anything else runs the real `xclip` / `wl-paste` further down `PATH` (or exits 1 "no clipboard").
+Anything else, and every "no" from the bridge (off, no Ctrl+V, rate limited, no image, timeout), runs the
+real `xclip` / `wl-paste` further down `PATH`, so a Linux desktop's own clipboard keeps working; with no
+real tool it exits 1 with nothing on stdout.
 
 ```text
  pane: xclip … -o ─► shim ─clip.get─► mmuxd ─clip.request─► app: gate? ─ yes ─► Mac pasteboard PNG
-                                                                        └ no ─► "no image", exit 1
+                                                                        └ no ─► the real xclip, else exit 1
        ◄── PNG bytes on stdout ◄── file (uploaded with file.put) ◄── clip.reply ◄──┘
 ```
 

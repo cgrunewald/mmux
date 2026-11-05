@@ -107,15 +107,39 @@ fn safe(c: char) -> bool { c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | 
 
 /// One path as the shell should see it: unchanged when it only has safe
 /// characters (`[A-Za-z0-9._/~+-]`), else single-quoted (`'` → `'\''`).
+/// A backslash goes outside the quotes as `\\` (`'\\'`): fish reads `\\` and
+/// `\'` as escapes even inside single quotes; sh, bash, zsh and fish all read
+/// `'a'\\'b'` as `a\b`.
 pub fn quote_path(p: &str) -> String {
     if !p.is_empty() && p.chars().all(safe) {
         return p.to_owned();
     }
-    format!("'{}'", p.replace('\'', r"'\''"))
+    let mut q = String::with_capacity(p.len() + 2);
+    q.push('\'');
+    for c in p.chars() {
+        match c {
+            '\'' => q.push_str(r"'\''"),
+            '\\' => q.push_str(r"'\\'"),
+            c => q.push(c),
+        }
+    }
+    q.push('\'');
+    q
 }
 
-/// The text typed into the pane: quoted paths joined by spaces, no newline.
+/// Quoted paths joined by spaces, no newline.
 pub fn paste_text(paths: &[String]) -> String { paths.iter().map(|p| quote_path(p)).collect::<Vec<_>>().join(" ") }
+
+/// What a path paste types: [`paste_text`] plus one trailing space, so a second paste (or what the
+/// user types next) stays a separate word, as Terminal.app and iTerm2 do for a dropped file. Empty
+/// for no paths. The space is part of the paste (inside the brackets when the pane asked for them).
+/// Text ⌘V and the Ctrl+V-staged clipboard path (`\x16` only) never get it.
+pub fn path_input(paths: &[String]) -> String {
+    match paths {
+        [] => String::new(),
+        _ => format!("{} ", paste_text(paths)),
+    }
+}
 
 /// What the paste goes into.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -388,3 +388,41 @@ async fn symlinked_paste_dir_is_refused() {
     assert_eq!(e.code, ErrorCode::Internal);
     assert!(names(&target).is_empty());
 }
+
+// ---------------------------------------------------------------- tester sweep (paste track, hard cases)
+
+/// The paste dir (or all of `~/.cache`) is deleted while the daemon runs: the next paste recreates it
+/// (0700) instead of failing with `No such file or directory` until the daemon restarts.
+#[tokio::test(flavor = "multi_thread")]
+async fn paste_dir_deleted_while_running_is_recreated() {
+    let (env, dir) = start_own(|_| {}).await;
+    let mut c = env.client().await;
+    put(&mut c, "first.png", &png(1000, 400)).await;
+    std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).unwrap(); // rm -rf ~/.cache
+    let r = put(&mut c, "second.png", &png(1000, 401)).await;
+    assert!(Path::new(&r.path).is_file(), "{r:?}");
+    assert_eq!(mode(&dir), 0o700);
+    // and replaced by a symlink while running: refused, nothing written through it
+    std::fs::remove_dir_all(&dir).unwrap();
+    let target = env.dir.path().join("elsewhere2");
+    std::fs::create_dir_all(&target).unwrap();
+    std::os::unix::fs::symlink(&target, &dir).unwrap();
+    let e = begin(&mut c, &begin_p("third.png", &png(100, 402))).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Internal, "{e:?}");
+    assert!(names(&target).is_empty(), "{:?}", names(&target));
+}
+
+/// 0 bytes, 1 byte, exactly one chunk, one chunk + 1: each lands whole with its sha.
+#[tokio::test(flavor = "multi_thread")]
+async fn sizes_at_the_edges_land_whole() {
+    let (env, _dir) = start_own(|_| {}).await;
+    let mut c = env.client().await;
+    let ch = CHUNK as usize;
+    for (i, n) in [0usize, 1, ch - 1, ch, ch + 1, 2 * ch].into_iter().enumerate() {
+        let data = png(n, 500 + i as u32);
+        let r = put(&mut c, &format!("e{n}.png"), &data).await;
+        let got = std::fs::read(&r.path).unwrap();
+        assert_eq!((got.len(), sha(&got)), (n, sha(&data)), "{n} bytes");
+        assert_eq!(r.size, n as u64);
+    }
+}

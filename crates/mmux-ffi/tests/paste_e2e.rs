@@ -446,7 +446,7 @@ fn step1_png_and_tiff_land_on_atlas_with_the_same_sha() {
     for (p, s) in paths.iter().zip(&shas) {
         assert_eq!(&sha_hex(&std::fs::read(p).unwrap()), s, "same sha on atlas: {p}");
     }
-    let want = format!("^[[200~{} {}^[[201~", quoted(&paths[0]), quoted(&paths[1]));
+    let want = format!("^[[200~{} {} ^[[201~", quoted(&paths[0]), quoted(&paths[1]));
     assert!(want.contains("'"), "atlas paths are quoted (space in its HOME): {want}");
     until_text(h, &atlas, &want);
     assert_eq!(text(h, &atlas).matches("^[[200~").count(), 1, "one bracketed paste");
@@ -463,7 +463,7 @@ fn step1_png_and_tiff_land_on_atlas_with_the_same_sha() {
     assert_eq!(PathBuf::from(&lp), ldir.join(format!("{}-scan.png", &shas[1][..8])));
     assert_eq!(sha_hex(&std::fs::read(&lp).unwrap()), shas[1]);
     assert!(!r.mac.paste_dir().exists(), "mac's mmuxd never got a file.put (it has no paste dir)");
-    until_text(h, &mp, &format!("^[[200~{}^[[201~", quoted(&lp)));
+    until_text(h, &mp, &format!("^[[200~{} ^[[201~", quoted(&lp)));
     println!("step 1: mac pane → local copy {lp}; mac mmuxd paste dir absent");
     h.core.shutdown();
 }
@@ -658,7 +658,7 @@ fn step4_herdr_paste_image_drives_the_same_path() {
     let p = res["result"]["paths"][0].as_str().unwrap().to_string();
     assert!(p.starts_with(&r.atlas.paste_dir().display().to_string()), "{p}");
     assert_eq!(sha_hex(&std::fs::read(&p).unwrap()), sha_hex(&img));
-    until_text(h, &atlas, &format!("^[[200~{}^[[201~", quoted(&p)));
+    until_text(h, &atlas, &format!("^[[200~{} ^[[201~", quoted(&p)));
     println!("step 4: herdr terminal.paste_image {addr} → paste_image → {p}");
     herdr::stop(&h.core);
     h.core.shutdown();

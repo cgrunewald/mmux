@@ -11,7 +11,7 @@
 //!   remote host: file.put.begin ─ have? ─▶ skip the bytes
 //!                               └ chunks, ≤ MAX_IN_FLIGHT (4) in flight, PasteProgress per ack ─▶ commit (sha checked)
 //!   pane closed / host gone at any point ─▶ file.put.abort, error toast, nothing typed
-//!   PasteProgress done ─▶ input? Path: Inner pane ← encode_paste(paste_text(paths)) (bracketed per mode 2004)
+//!   PasteProgress done ─▶ input? Path: Inner pane ← encode_paste(path_input(paths)): quoted, space-joined, one trailing space (bracketed per mode 2004)
 //!                                CtrlV: stage the path for the bridge (p07 reads [`staged`]), pane ← "\x16"
 //! ```
 //!
@@ -223,28 +223,32 @@ fn local_copy(dir: &Path, src: &Path, name: &str, mime: &str, sha: &str) -> std:
     if std::fs::symlink_metadata(&dest).is_ok_and(|m| m.is_file()) && sha256_file(&dest).is_ok_and(|(s, _)| s == sha) {
         return Ok(dest);
     }
-    let tmp = dir.join(format!(".{}-{}.part", &sha[..8], std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    // one temp name per copy: two pastes of the same file at once must not share (and unlink) it
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = dir.join(format!(".{}-{}-{}.part", &sha[..8], std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
-    let mut h = Sha256::new();
-    let mut inp = std::fs::File::open(src)?;
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let k = inp.read(&mut buf)?;
-        if k == 0 {
-            break;
+    let copied = (|| {
+        let mut h = Sha256::new();
+        let mut inp = std::fs::File::open(src)?;
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let k = inp.read(&mut buf)?;
+            if k == 0 {
+                break;
+            }
+            h.update(&buf[..k]);
+            out.write_all(&buf[..k])?;
         }
-        h.update(&buf[..k]);
-        out.write_all(&buf[..k])?;
-    }
-    out.sync_all()?;
-    drop(out);
-    if hex(&h.finalize()) != sha {
+        out.sync_all()?;
+        if hex(&h.finalize()) != sha {
+            return Err(std::io::Error::other("file changed while pasting (sha256 mismatch)"));
+        }
+        std::fs::rename(&tmp, &dest)
+    })();
+    if copied.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(std::io::Error::other("file changed while pasting (sha256 mismatch)"));
     }
-    std::fs::rename(&tmp, &dest)?;
-    Ok(dest)
+    copied.map(|()| dest)
 }
 
 // ------------------------------------------------------------ progress
@@ -450,7 +454,7 @@ pub async fn paste_files(i: &Arc<Inner>, req: PasteReq) -> Result<PasteResult, S
                 }
                 b"\x16".to_vec()
             }
-            _ => ph.term.lock().unwrap().term.encode_paste(&mp::paste_text(&out)),
+            _ => ph.term.lock().unwrap().term.encode_paste(&mp::path_input(&out)),
         };
         tracing::trace!(len = bytes.len(), "paste: typing paths");
         let _ = ph.ops.send(PaneOp::Input(bytes));
@@ -494,12 +498,15 @@ async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepare
     let begin = FilePutBeginParams { name: f.name.clone(), size: f.size, sha256: f.sha.clone(), mime: f.mime.clone(), purpose: Purpose::Paste };
     let b = conn.call::<m::FilePutBegin>(&begin).await.map_err(|e| Stop::Failed(format!("{}: file.put.begin: {e}", h.name)))?;
     let upload = b.upload.clone();
+    // The abort is sent in the background: the error toast must not wait for it (a stalled host
+    // would hold it a second call timeout). The daemon drops the upload with its connection or
+    // after UPLOAD_IDLE_MS anyway.
     let abort = |why: Stop| {
         let (conn, upload) = (conn.clone(), upload.clone());
-        async move {
+        tokio::spawn(async move {
             let _ = conn.call::<m::FilePutAbort>(&FilePutAbortParams { upload }).await;
-            why
-        }
+        });
+        std::future::ready(why)
     };
     if b.have.is_none() {
         let chunk = match b.chunk {
@@ -572,5 +579,42 @@ async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepare
         Ok(r) if r.sha256 == f.sha => Ok(r.path),
         Ok(_) => Err(Stop::Failed(format!("{}: sha256 mismatch after upload", h.name))),
         Err(e) => Err(abort(Stop::Failed(format!("{}: file.put.commit: {e}", h.name))).await),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two pastes of the same file into local panes at once (same sha, same process): both succeed
+    /// and each returned path holds the whole file when it is returned (it gets typed right away).
+    #[test]
+    fn concurrent_local_copies_of_one_file_both_land_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("big.bin");
+        let data: Vec<u8> = (0..8u32 << 20).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+        let (sha, _) = sha256_file(&src).unwrap();
+        for round in 0..4 {
+            let dir = tmp.path().join(format!("paste{round}"));
+            let go = Arc::new(std::sync::Barrier::new(2));
+            let hs: Vec<_> = (0..2)
+                .map(|_| {
+                    let (dir, src, sha, go) = (dir.clone(), src.clone(), sha.clone(), go.clone());
+                    std::thread::spawn(move || {
+                        go.wait();
+                        let p = local_copy(&dir, &src, "big.bin", "", &sha)?;
+                        // what the pane would open right now
+                        Ok::<_, std::io::Error>((p.clone(), sha256_file(&p)?))
+                    })
+                })
+                .collect();
+            for h in hs {
+                let (p, (got, n)) = h.join().unwrap().unwrap_or_else(|e| panic!("round {round}: a concurrent local paste failed: {e}"));
+                assert_eq!((got.as_str(), n), (sha.as_str(), data.len() as u64), "round {round}: {} was not whole when returned", p.display());
+            }
+            let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().ends_with(".part")).collect();
+            assert!(left.is_empty(), "round {round}: partials left: {left:?}");
+        }
     }
 }

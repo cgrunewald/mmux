@@ -331,7 +331,7 @@ Daemon file rules (p02):
  p04: target = pane's host ─ local? copy into local paste dir (same naming) : caps has "files"?
         no → toast "atlas: mmuxd can't receive files · update with `mmux host test atlas`" (error)
         yes → per file sha256 → file.put.begin (have → skip) → chunks (progress toast ≥ 512 KiB) → commit
-   ─► text = paths joined by " ", each shell-quoted only if needed (p03 `quote_path`) ─► Inner::paste(pane, text)
+   ─► text = paths joined by " " + one trailing " ", each shell-quoted only if needed (p03 `path_input`) ─► Inner::paste(pane, text)
        (bracketed when the pane has mode 2004: existing encode_paste)
 ```
 
@@ -345,7 +345,7 @@ Daemon file rules (p02):
 1. Shim = the `mmux` binary under the names `xclip` and `wl-paste` (multi-call), linked in `$XDG_DATA_HOME/mmux/shim/bin` by the daemon at start (Linux only) and put **first** on `PATH` of mmux panes (p01 env line); shell integration re-prepends it after rc files (p06).
 2. Handled: `xclip -selection clipboard -t TARGETS -o`, `xclip -selection clipboard -t image/png -o`, `wl-paste --list-types`, `wl-paste --type image/png` (and `-t`). Anything else → exec the next real `xclip`/`wl-paste` on PATH (skipping the shim dir), or exit 1 "no clipboard".
 3. Shim → `clip.get{pane: $MMUX_PANE}` → daemon emits `clip.request` to clients that subscribed (the app) → first `clip.reply` wins → daemon streams the file (uploaded via `file.put` purpose Clip) to the shim's stdout; timeout 5 s → exit 1.
-4. **Gate (p07, app):** serve only if `clipboard_bridge = true` **and** the user sent Ctrl+V (or ⌘V with agent_ctrl_v) to that pane within the last 3 s; ≤ 1 image per pane per 2 s; otherwise reply `ok:false` (shim exits 1: "no image"). `TARGETS`/list follow the same gate.
+4. **Gate (p07, app):** serve only if `clipboard_bridge = true` **and** the user sent Ctrl+V (or ⌘V with agent_ctrl_v) to that pane within the last 3 s; ≤ 1 image per pane per 2 s; otherwise reply `ok:false` (the shim then runs the real `xclip`/`wl-paste` if there is one, else exits 1 with nothing on stdout). `TARGETS`/list follow the same gate.
 5. Coverage (state it in docs/paste.md): **covered** — Claude Code on Linux hosts where it shells out to `xclip`/`wl-paste` (verify from public docs). **Not covered** — Codex (native clipboard library talking to X11/Wayland directly), anything on macOS remote hosts (`osascript`/NSPasteboard), programs that require `DISPLAY`/`WAYLAND_DISPLAY` before trying. Path paste covers all of these.
 
 ## 13. Proof style

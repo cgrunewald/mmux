@@ -22,7 +22,7 @@ fn quoting_table() {
         ("/tmp/日本.png", "'/tmp/日本.png'"),
         ("/tmp/é.png", "'/tmp/é.png'"),
         ("/tmp/a\nb", "'/tmp/a\nb'"),
-        ("/tmp/a\\b", "'/tmp/a\\b'"),
+        ("/tmp/a\\b", r"'/tmp/a'\\'b'"),
         ("", "''"),
     ];
     for (p, want) in table {
@@ -38,6 +38,34 @@ fn quoted_paths_round_trip_through_sh() {
     let out = std::process::Command::new("/bin/sh").arg("-c").arg(&script).env_clear().output().expect("sh");
     let got: Vec<String> = String::from_utf8(out.stdout).unwrap().split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
     assert_eq!(got, paths);
+}
+
+/// fish reads `\\` and `\'` as escapes even inside single quotes, so a backslash in a path (a HOME or
+/// XDG_CACHE_HOME with one) must not sit inside the quotes: every shell a pane runs gets the path back.
+#[test]
+fn quoted_paths_round_trip_through_bash_zsh_fish() {
+    let paths: Vec<String> = ["/h/a\\\\b/x.png", "/h/a\\'b/x.png", "/h/end\\", "/h/n\\nq'x $y `z` ü.png", "/tmp/a b.png", "/plain/p.png"].map(String::from).to_vec();
+    let mut ran = 0;
+    for (sh, flag) in [("/bin/sh", "-c"), ("/bin/bash", "-c"), ("/opt/homebrew/bin/bash", "-c"), ("/bin/zsh", "-fc"), ("/usr/bin/zsh", "-fc"), ("/opt/homebrew/bin/fish", "-c"), ("/usr/bin/fish", "-c"), ("/usr/local/bin/fish", "-c")] {
+        if !std::path::Path::new(sh).exists() {
+            continue;
+        }
+        ran += 1;
+        let script = format!("for a in {}; printf '%s\\0' \"$a\"; end", paste_text(&paths));
+        let script = if sh.ends_with("fish") { script } else { script.replacen("; printf", "; do printf", 1).replace("; end", "; done") };
+        let out = std::process::Command::new(sh).arg(flag).arg(&script).env_clear().output().expect(sh);
+        let got: Vec<String> = String::from_utf8_lossy(&out.stdout).split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
+        assert_eq!(got, paths, "{sh}: {script}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+    assert!(ran >= 1);
+}
+
+/// A path paste ends with one space (two pastes in a row stay two words); nothing for no paths.
+#[test]
+fn path_input_ends_with_one_space() {
+    assert_eq!(path_input(&["/a/b.png".into(), "/c d/e.png".into()]), "/a/b.png '/c d/e.png' ");
+    assert_eq!(path_input(&["/a.png".into()]), "/a.png ");
+    assert_eq!(path_input(&[]), "");
 }
 
 #[test]
