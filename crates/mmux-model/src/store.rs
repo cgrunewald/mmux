@@ -2457,7 +2457,10 @@ impl AppState {
             },
             Command::Agents(a) => match a {
                 AgentsCmd::Open => match self.hosts.values().find(|h| h.local).or_else(|| self.hosts.values().next()).map(|h| h.id) {
-                    Some(h) => self.inspector_open(h, crate::agents::AGENTS_KIND.into(), crate::agents::AGENTS_URI.into(), Some("Agents".into()), &mut fx),
+                    Some(h) => {
+                        self.inspector_open(h, crate::agents::AGENTS_KIND.into(), crate::agents::AGENTS_URI.into(), Some("Agents".into()), &mut fx);
+                        self.focus = FocusArea::Inspector(crate::agents::AGENTS_KIND.into()); // a17: ↑/↓/Enter work at once
+                    }
                     None => self.toast("agents: no machine yet", "error"),
                 },
                 AgentsCmd::Next => match self.agents.next_target(self.focused_pane()) {

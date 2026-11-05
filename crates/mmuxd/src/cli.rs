@@ -161,7 +161,7 @@ pub fn run(args: Vec<String>) -> i32 {
             Some(Cmd::Bridge { socket }) => {
                 let socket = socket.unwrap_or_else(paths::default_socket);
                 match runtime().block_on(bridge::run(&socket)) {
-                    Ok(()) => 0,
+                    Ok(()) => std::process::exit(0), // the daemon closed: exit now (dropping the runtime would wait on the blocked stdin read)
                     Err(e) => {
                         eprintln!("mmuxd bridge: {e}");
                         1

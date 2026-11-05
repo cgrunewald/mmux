@@ -210,7 +210,13 @@ fn background_job_is_not_the_foreground() {
     let mut p = Pane::shell();
     // `BG$((1+1))` so the echoed command line doesn't contain the marker
     p.send("sleep 31 & echo BG$((1+1))=$! END\n");
-    p.wait_out(" END\r\n");
+    // the echoed command line also ends in " END" (Linux may echo it first): wait for the real line
+    let end = Instant::now() + Duration::from_secs(10);
+    while !p.out.split("BG2=").nth(1).is_some_and(|t| t.contains(" END")) {
+        assert!(Instant::now() < end, "no BG2=<pid> END in pane output: {:?}", p.out);
+        std::thread::sleep(Duration::from_millis(20));
+        p.drain();
+    }
     let bg: i32 = p
         .out
         .split("BG2=")
