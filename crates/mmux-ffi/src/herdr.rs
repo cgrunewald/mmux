@@ -98,7 +98,7 @@ pub const MAPPED_VERBS: &[&str] = &[
     "tab new", "tab close", "tab rename", "tab select", "tab next", "tab prev",
     "split", "pane close", "pane kill", "pane rename", "zoom", "focus pane", "focus", "swap",
     "focus agent next", "focus agent prev", "palette", "herdr layout", "herdr theme",
-    "terminal copy", "terminal select-all", "terminal paste",
+    "terminal copy", "terminal select-all", "terminal paste", "terminal paste-image",
     "app zoom-in", "app zoom-out", "app zoom-reset", "app quit", "app hide", "app hide-others",
     "window close", "window minimize", "window maximize",
 ];
@@ -833,7 +833,8 @@ impl HerdrData for Bridge {
     /// h09 `Route::Mmux` verbs → mmux. Mapped:
     /// `session new|select|rename|next|prev`, `tab new|close|rename|select|next|prev`, `split`, `pane close`,
     /// `zoom`, `focus pane`, `focus`, `swap`, `pane kill`, `focus agent next|prev`, `herdr layout`,
-    /// `herdr theme`, `palette`. Everything else is `Err` (unmapped).
+    /// `herdr theme`, `palette`, `terminal copy|select-all|paste|paste-image`, `app …`, `window …`. Everything else is
+    /// `Err` (unmapped).
     fn run(&self, verb: &str, args: Value) -> Result<Value, String> {
         let i = self.inner()?;
         let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
@@ -1016,6 +1017,12 @@ impl HerdrData for Bridge {
                 Ok(Value::Null)
             }
             "terminal paste" => self.app(mmux_herdr::Effect::App("paste".into())),
+            // p09: the pasteboard's image/files go up to the pane's machine (Swift PasteBridge → `mmux_paste`);
+            // the named pane (if any) gets focus first, as Swift pastes into the focused one
+            "terminal paste-image" => {
+                self.focus(&i, &args);
+                self.app(mmux_herdr::Effect::App("paste_image".into()))
+            }
             "app zoom-in" => self.app(mmux_herdr::Effect::App("zoom_in".into())),
             "app zoom-out" => self.app(mmux_herdr::Effect::App("zoom_out".into())),
             "app zoom-reset" => self.app(mmux_herdr::Effect::App("zoom_reset".into())),
