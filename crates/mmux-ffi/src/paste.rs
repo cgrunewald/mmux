@@ -544,6 +544,8 @@ async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepare
             if let Err(e) = file.read_exact(&mut data) {
                 return Err(abort(Stop::Failed(format!("paste: {e}"))).await);
             }
+            // test-only negative control (scripts/paste-demo.sh): one flipped byte in the last chunk → commit refused (sha256 mismatch)
+            if offset + want as u64 == f.size && std::env::var("MMUX_PASTE_NEGATIVE").as_deref() == Ok("corrupt") { data[want - 1] ^= 1 }
             tracing::trace!(offset, len = want, "paste: chunk");
             let p = FilePutChunkParams { upload: upload.clone(), offset, data };
             let c = conn.clone();
