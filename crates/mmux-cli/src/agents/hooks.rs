@@ -11,8 +11,8 @@
 //!   (`[[hooks.<Event>]]` in config.toml or `hooks.json`, same three levels as
 //!   Claude Code): <https://learn.chatgpt.com/docs/hooks>; `CODEX_HOME` default `~/.codex`.
 //!
-//! Ours are marked by the exact command string ([`CLAUDE_CMD`], [`CODEX_CMD`],
-//! [`CODEX_NOTIFY`]). Install merges (every other hook is kept, bytes outside
+//! Ours are marked by the exact command string ([`claude_cmd`], [`codex_cmd`],
+//! [`codex_notify`]; program = this binary's absolute path). Install merges (every other hook is kept, bytes outside
 //! `hooks` untouched), is idempotent, and backs the file up once to
 //! `<file>.mmux-bak`. Uninstall removes only ours; when the result equals the
 //! backup it puts the backup's exact bytes back.
@@ -24,12 +24,24 @@ use mmux_proto::labels::AgentState;
 use serde_json::{json, Map, Value};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
+/// The running `mmux`, absolute: hooks run with the agent's PATH, which may
+/// not have it (a14: the installer writes this path, not bare `mmux`).
+pub fn exe() -> String {
+    std::env::current_exe().ok().filter(|p| p.is_absolute()).map_or_else(|| "mmux".into(), |p| p.to_string_lossy().into_owned())
+}
+/// `w` as one POSIX shell word.
+fn sh_word(w: &str) -> String {
+    if !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._+-@:,=%".contains(&b)) {
+        return w.to_string();
+    }
+    format!("'{}'", w.replace('\'', "'\\''"))
+}
 /// The command Claude Code runs (hook JSON on stdin).
-pub const CLAUDE_CMD: &str = "mmux agents report --from claude";
+pub fn claude_cmd() -> String { format!("{} agents report --from claude", sh_word(&exe())) }
 /// The command Codex lifecycle hooks run (hook JSON on stdin).
-pub const CODEX_CMD: &str = "mmux agents report --from codex";
+pub fn codex_cmd() -> String { format!("{} agents report --from codex", sh_word(&exe())) }
 /// Codex `notify` argv; Codex appends the JSON payload as one more argument.
-pub const CODEX_NOTIFY: &[&str] = &["mmux", "agents", "report", "--from", "codex"];
+pub fn codex_notify() -> Vec<String> { [exe().as_str(), "agents", "report", "--from", "codex"].map(String::from).to_vec() }
 /// Seconds; the report verb exits within 300 ms even with no daemon. Codex caps
 /// SessionEnd/Interrupt at 3.
 const TIMEOUT_S: i64 = 3;
@@ -125,7 +137,6 @@ pub fn run(args: &[String]) -> i32 {
 /// One hook payload from `app` (`claude`, `codex`) → the report to send, or
 /// None for events that don't change state. `pane` is left default: the
 /// report verb fills it from `$MMUX_PANE`.
-#[allow(dead_code)] // the report verb (`mmux agents report --from`) calls it
 pub fn map_event(app: &str, payload: &Value) -> Option<AgentReportParams> {
     let s = |k: &str| payload.get(k).and_then(Value::as_str);
     let report = |state: Option<AgentState>, ended: bool, event: &str, detail: Option<String>| AgentReportParams {
@@ -545,13 +556,13 @@ fn splice_hooks(t: &str, hooks: Option<&Map<String, Value>>) -> String {
 // ---------------------------------------------------------------- Claude Code
 
 fn install_claude(p: &Paths, dry: bool) -> Result<i32, String> {
-    let c = json_edit(&p.claude_settings, CLAUDE_EVENTS, CLAUDE_CMD, true)?;
+    let c = json_edit(&p.claude_settings, CLAUDE_EVENTS, &claude_cmd(), true)?;
     commit(vec![c], dry)?;
     Ok(0)
 }
 
 fn uninstall_claude(p: &Paths, dry: bool) -> Result<i32, String> {
-    let c = json_edit(&p.claude_settings, CLAUDE_EVENTS, CLAUDE_CMD, false)?;
+    let c = json_edit(&p.claude_settings, CLAUDE_EVENTS, &claude_cmd(), false)?;
     commit(vec![c], dry)?;
     Ok(0)
 }
@@ -566,8 +577,9 @@ fn status_claude(p: &Paths) -> String {
         Ok(h) => h,
         Err(e) => return format!("unreadable: {e}"),
     };
-    let have = CLAUDE_EVENTS.iter().filter(|e| event_has(&hooks, e, CLAUDE_CMD)).count();
-    let foreign = json_foreign(&hooks, CLAUDE_CMD);
+    let cmd = claude_cmd();
+    let have = CLAUDE_EVENTS.iter().filter(|e| event_has(&hooks, e, &cmd)).count();
+    let foreign = json_foreign(&hooks, &cmd);
     let base = state_word(have, CLAUDE_EVENTS.len(), path);
     if foreign.is_empty() {
         base
@@ -596,7 +608,7 @@ fn notify_of(doc: &DocumentMut) -> Option<Vec<String>> {
 }
 
 fn notify_is_ours(n: &[String]) -> bool {
-    n.iter().map(String::as_str).eq(CODEX_NOTIFY.iter().copied())
+    n == codex_notify().as_slice()
 }
 
 fn toml_hooks_mut<'a>(doc: &'a mut DocumentMut, path: &Path) -> Result<&'a mut Table, String> {
@@ -685,8 +697,8 @@ fn install_codex(p: &Paths, dry: bool) -> Result<i32, String> {
         }
         None => {
             let mut a = toml_edit::Array::new();
-            for s in CODEX_NOTIFY {
-                a.push(*s);
+            for s in codex_notify() {
+                a.push(s);
             }
             doc.insert("notify", toml_edit::value(a));
         }
@@ -695,10 +707,10 @@ fn install_codex(p: &Paths, dry: bool) -> Result<i32, String> {
     // Codex loads both hooks.json and inline [hooks] (and warns); use the one already there.
     let hj = p.codex_hooks_json();
     if hj.exists() && doc.get("hooks").is_none() {
-        changes.push(json_edit(&hj, CODEX_EVENTS, CODEX_CMD, true)?);
+        changes.push(json_edit(&hj, CODEX_EVENTS, &codex_cmd(), true)?);
     } else {
         let hooks = toml_hooks_mut(&mut doc, &path)?;
-        toml_add(hooks, CODEX_EVENTS, CODEX_CMD)?;
+        toml_add(hooks, CODEX_EVENTS, &codex_cmd())?;
     }
     let new = doc.to_string();
     changes.insert(0, Change { path, new: Some(new), old });
@@ -714,7 +726,7 @@ fn uninstall_codex(p: &Paths, dry: bool) -> Result<i32, String> {
         if notify_of(&doc).is_some_and(|n| notify_is_ours(&n)) {
             doc.remove("notify");
         }
-        toml_remove(&mut doc, CODEX_CMD);
+        toml_remove(&mut doc, &codex_cmd());
         let mut new = Some(doc.to_string());
         if new.as_deref() != Some(old.as_str()) {
             match read(&bak(&path)) {
@@ -727,7 +739,7 @@ fn uninstall_codex(p: &Paths, dry: bool) -> Result<i32, String> {
     }
     let hj = p.codex_hooks_json();
     if hj.exists() {
-        changes.push(json_edit(&hj, CODEX_EVENTS, CODEX_CMD, false)?);
+        changes.push(json_edit(&hj, CODEX_EVENTS, &codex_cmd(), false)?);
     }
     commit(changes, dry)?;
     Ok(0)
@@ -741,11 +753,11 @@ fn status_codex(p: &Paths) -> String {
     };
     let notify = notify_of(&doc);
     let mut have = doc.get("hooks").and_then(Item::as_table).map_or(0, |h| {
-        CODEX_EVENTS.iter().filter(|e| toml_event_has(h, e, CODEX_CMD)).count()
+        CODEX_EVENTS.iter().filter(|e| toml_event_has(h, e, &codex_cmd())).count()
     });
     let hj = p.codex_hooks_json();
     if let Ok(h) = read(&hj).and_then(|t| json_hooks(t.as_deref(), &hj)) {
-        have = have.max(CODEX_EVENTS.iter().filter(|e| event_has(&h, e, CODEX_CMD)).count());
+        have = have.max(CODEX_EVENTS.iter().filter(|e| event_has(&h, e, &codex_cmd())).count());
     }
     let n_ours = notify.as_deref().is_some_and(notify_is_ours);
     let base = match (n_ours, have) {
