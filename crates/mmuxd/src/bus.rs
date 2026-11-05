@@ -248,6 +248,8 @@ impl Bus {
             ttl_ms: if request { timeout_ms } else { p.ttl_ms },
             sent_ms: now_ms(),
             hops: p.hops,
+            // only a signal's local copy can already have gone out
+            local_done: p.local_done && !request,
         };
         let id = msg.id.clone();
 

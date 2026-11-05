@@ -149,7 +149,16 @@ pub struct BusMsg {
     pub sent_ms: u64,
     /// The relay increments this on each delivery.
     pub hops: u8,
+    /// The origin already dispatched this copy to its own listeners, so the
+    /// relay must not deliver it back to the origin (no echo). Set only by the
+    /// daemon's `agent.state` copy toward `mac`; every other message, including
+    /// `mmux signal X --to mac` on the Mac's own daemon, is delivered back as
+    /// usual. Omitted on the wire when false (old peers read it as false).
+    #[serde(skip_serializing_if = "is_false")]
+    pub local_done: bool,
 }
+
+fn is_false(b: &bool) -> bool { !*b }
 
 impl Default for BusMsg {
     fn default() -> Self {
@@ -164,6 +173,7 @@ impl Default for BusMsg {
             ttl_ms: 0,
             sent_ms: 0,
             hops: 0,
+            local_done: false,
         }
     }
 }
@@ -197,11 +207,15 @@ pub struct BusPublishParams {
     /// a hook or plugin that republishes cannot loop forever. 0 = a fresh
     /// message (old clients omit it). `> MAX_HOPS` → `InvalidParams`.
     pub hops: u8,
+    /// Copied to [`BusMsg::local_done`]: the publisher already dispatched this
+    /// signal locally, so the relay skips the origin. Omitted when false.
+    #[serde(skip_serializing_if = "is_false")]
+    pub local_done: bool,
 }
 
 impl Default for BusPublishParams {
     fn default() -> Self {
-        Self { topic: String::new(), kind: BusKind::Signal, to: None, data: Value::Nil, durable: false, ttl_ms: 0, timeout_ms: 0, hops: 0 }
+        Self { topic: String::new(), kind: BusKind::Signal, to: None, data: Value::Nil, durable: false, ttl_ms: 0, timeout_ms: 0, hops: 0, local_done: false }
     }
 }
 

@@ -290,6 +290,56 @@ async fn the_macs_own_daemon_gets_exactly_one_copy() {
     relay.stop().await;
 }
 
+/// a15c: `mmux signal demo.x --to mac` run on the Mac's own daemon (node named by
+/// hostname) reaches that daemon's own `bus.listen` exactly once, and so does the
+/// agent-notify example for the Mac's own agents. Only the agent.state copy
+/// (`local_done`) skips the echo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mmux_signal_to_mac_on_the_macs_own_daemon_arrives_once() {
+    let (nodes, relay) = net("studio", "allow = [\"* -> mac topic:demo.*\"]\n").await;
+    let studio = &nodes[1];
+    let mut on_studio = studio.client().await;
+    c_listen(&mut on_studio, &["demo.*", "notify.*", "agent.*"]).await;
+    let bin = tmpdir();
+    mmux_link(bin.path());
+    let mmux = |args: &[&str], stdin: Option<String>| {
+        let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").unwrap_or_default());
+        let mut cmd = std::process::Command::new(if stdin.is_some() { "/bin/sh" } else { "mmux" });
+        cmd.args(args).env("PATH", path).env("MMUXD_SOCKET", &studio.sock).env_remove("MMUX_BUS_HOPS").stdin(std::process::Stdio::piped());
+        if stdin.is_some() {
+            cmd.current_dir(example_dir());
+        }
+        let mut child = cmd.spawn().unwrap();
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(stdin.unwrap_or_default().as_bytes()).unwrap();
+        child.wait().unwrap()
+    };
+    let topics = |c: &TestClient, t: &str| c.events.iter().filter_map(|e| e.decode::<t::BusInbound>().ok()).filter(|m| m.topic == t).collect::<Vec<_>>();
+
+    let st = mmux(&["signal", "demo.x", r#"{"n":1}"#, "--to", "mac"], None);
+    assert!(st.success(), "mmux signal exited {st:?}");
+    assert!(on_studio.wait_until(T, |c| !topics(c, "demo.x").is_empty()).await, "demo.x never reached the Mac's own listener");
+
+    // the Mac's own agent goes blocked: local agent.state once, and run.sh's notify.agent once
+    let pane = PaneId::new();
+    publish_state(&studio.daemon, &ev(pane, AgentState::Blocked, 1));
+    assert!(on_studio.wait_until(T, |c| !agent_msgs(c).is_empty()).await);
+    let (msg, _) = agent_msgs(&on_studio).remove(0);
+    let json = serde_json::to_string(&mmux_plugin_host::convert::mp_to_json(&msg.data)).unwrap();
+    assert!(mmux(&["run.sh"], Some(json)).success());
+    assert!(on_studio.wait_until(T, |c| !topics(c, "notify.agent").is_empty()).await, "notify.agent for the Mac's own agent");
+
+    on_studio.wait_until(Duration::from_millis(500), |_| false).await;
+    let x = topics(&on_studio, "demo.x");
+    assert_eq!(x.len(), 1, "demo.x exactly once: {x:?}");
+    assert_eq!((x[0].from.as_str(), x[0].to.as_deref(), x[0].local_done), ("studio", Some("studio"), false), "{:?}", x[0]);
+    assert_eq!(topics(&on_studio, "notify.agent").len(), 1, "notify.agent exactly once");
+    assert_eq!(agent_msgs(&on_studio).len(), 1, "own agent.state exactly once: {:?}", agent_msgs(&on_studio));
+    relay.stop().await;
+}
+
+async fn c_listen(c: &mut TestClient, patterns: &[&str]) { c.ok::<m::BusListen>(&BusListenParams { patterns: patterns.iter().map(|p| p.to_string()).collect() }).await; }
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hundred_flips_in_a_second_are_at_most_ten_signals_and_blocked_arrives() {
     let env = start().await;
