@@ -13,6 +13,8 @@ public final class SidebarView: ChromeView {
     static let wsHeadH: CGFloat = 27
     static let rowH: CGFloat = 42
     static let hostH: CGFloat = 23.5
+    /// Agent badges drawn by the last pass (`sidebar.agents:<host>/<session>`), reported with the rows.
+    var agentEls: [(String, CGRect)] = []
 
     public override func draw(_ dirty: NSRect) {
         let t = theme
@@ -26,6 +28,7 @@ public final class SidebarView: ChromeView {
         }
         guard let m = model else { elements = []; return }
         var els: [(String, CGRect)] = [("sidebar", bounds)]
+        agentEls = []
         let right = bounds.width - 16
         var y = SidebarView.lightsH + 6
         // the host footer owns the bottom: the workspace list is clipped above it (small windows)
@@ -72,6 +75,7 @@ public final class SidebarView: ChromeView {
                     let rr = CGRect(x: 8, y: y, width: bounds.width - 16, height: SidebarView.rowH)
                     drawSession(r, in: rr)
                     els.append((r.id, rr))
+                    els += agentEls; agentEls = []
                     y += SidebarView.rowH
                 }
                 y += 10
@@ -116,8 +120,14 @@ public final class SidebarView: ChromeView {
         Draw.text(r.glyph, x: rr.minX + 28 + (14 - gw) / 2, midY: mid, font: gf, color: gc)
         let tx = rr.minX + 28 + 14 + 8
         let dotsW = CGFloat(r.host_dots.count) * 10 - 3
-        let maxW = rr.maxX - 8 - dotsW - 8 - tx
-        Draw.text(r.name, x: tx, midY: mid - 8, font: UITheme.sans(13, .medium), color: t["fg"], maxWidth: maxW)
+        let nameW = rr.maxX - 8 - dotsW - 8 - tx
+        Draw.text(r.name, x: tx, midY: mid - 8, font: UITheme.sans(13, .medium), color: t["fg"], maxWidth: nameW)
+        // agents badge (`◆1 ●2`): right of the second line, left of the machine dots; the branch yields to it
+        let badgeW = AgentBadges.sessionWidth(r.agents, theme: t)
+        let maxW = badgeW > 0 ? max(0, nameW - badgeW - 10) : nameW
+        if let br = AgentBadges.drawSession(r.agents, right: tx + nameW, midY: mid + 8.5, theme: t, pulse: pulse) {
+            agentEls.append(("sidebar.agents:\(r.host_dots.first?.name ?? "")/\(r.name)", br))
+        }
         var sub = r.branch ?? ""
         if let d = r.detail, !d.isEmpty { sub = sub.isEmpty ? d : "\(sub) · \(d)" }
         let mf = UITheme.mono(11)
