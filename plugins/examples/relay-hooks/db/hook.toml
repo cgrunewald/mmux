@@ -1,0 +1,9 @@
+# db: the example hook from docs/relay.html, pushed to atlas by scripts/relay-demo.sh.
+#   signal  deploy.done  -> tells the Mac: mmux signal notify.migrated --to local
+#   request db.migrate   -> replies {"migrated": true, ...}
+name = "db"
+on = ["deploy.done"]
+serve = ["db.migrate"]
+# `/bin/sh run.sh`, not `./run.sh`: macOS scans a freshly written executable for 9-22 s on first exec.
+run = ["/bin/sh", "run.sh"]
+timeout_ms = 20000
