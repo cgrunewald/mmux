@@ -242,9 +242,30 @@ async fn setup(i: &Arc<Inner>, h: &Arc<HostHandle>, f: &mut Feed) {
     }
 }
 
+/// What to send a host whose welcome has `icase` ([`caps::AGENTS_ICASE`]): `table` as is; else
+/// [`agents_match::for_old_daemon`] (it would read `(?i)` as literal text) and, if variants had to
+/// be dropped, the warning to show once.
+fn table_for(host: &str, icase: bool, table: &AgentTable) -> (AgentTable, Option<String>) {
+    if icase {
+        return (table.clone(), None);
+    }
+    let (t, dropped) = agents_match::for_old_daemon(table);
+    if t != *table {
+        tracing::info!(host, "agent.configure: mmuxd predates (?i) patterns; sending case variants instead");
+    }
+    let warn = (!dropped.is_empty()).then(|| format!("{host}: mmuxd predates (?i) patterns; some case variants of {} were left out (update with `mmux host test {host}`)", dropped.join(", ")));
+    (t, warn)
+}
+
 /// `agent.configure` with `table`; remembered so a reload only re-sends a changed table.
 async fn configure(i: &Arc<Inner>, h: &HostHandle, f: &mut Feed, table: AgentTable) {
-    let r = h.conn.call::<am::AgentConfigure>(&AgentConfigureParams { table: table.clone() }).await;
+    let icase = h.conn.client().and_then(|c| c.welcome()).is_some_and(|w| w.has_cap(caps::AGENTS_ICASE));
+    let (send, warn) = table_for(&h.name, icase, &table);
+    if let Some(w) = warn {
+        tracing::warn!(host = %h.name, "{w}");
+        i.toast_pub(w, "warn");
+    }
+    let r = h.conn.call::<am::AgentConfigure>(&AgentConfigureParams { table: send }).await;
     if let Err(e) = r {
         tracing::warn!(host = %h.name, "agent.configure: {e}");
         i.toast_pub(format!("{}: [agents] not applied: {e}", h.name), "warn");
@@ -396,6 +417,7 @@ fn synthesize(i: &Inner, host: HostId, f: &Feed) -> BTreeMap<PaneId, AgentInfo> 
                 cwd: info.map(|x| x.cwd.clone()).filter(|c| !c.is_empty()),
                 detail: None,
                 seq: 0,
+                via: None,
             },
         );
     }
@@ -543,6 +565,7 @@ pub fn load_fixture(i: &Arc<Inner>, agents: Option<&Value>, script: &[Value], le
                 cwd: info.map(|x| x.cwd.clone()).filter(|c| !c.is_empty()),
                 detail: a.detail,
                 seq,
+                via: None,
             };
             infos.insert(a.pane, (p.host_id, ai));
         }
@@ -588,4 +611,29 @@ pub fn load_fixture(i: &Arc<Inner>, agents: Option<&Value>, script: &[Value], le
             i.apply(Intent::AgentEvent { host_id: hid, ev });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use mmux_proto::agents::{AgentTable, ProgramRule, MAX_PATTERNS};
+
+    use super::table_for;
+
+    fn t(blocked: Vec<String>) -> AgentTable { AgentTable { programs: [("claude".to_owned(), ProgramRule { blocked, ..ProgramRule::default() })].into(), ..AgentTable::default() } }
+
+    /// A host without `agents-icase` gets case variants instead of `(?i)` (it would match the
+    /// literal text "(?i)…"), a warning only when variants didn't fit; a current host gets the table.
+    #[test]
+    fn old_daemon_gets_case_variants_not_ignore_case() {
+        let mine = t(vec!["(?i)approve?".into()]);
+        assert_eq!(table_for("atlas", true, &mine), (mine.clone(), None));
+        let (old, warn) = table_for("atlas", false, &mine);
+        assert_eq!(old.programs["claude"].blocked, ["approve?", "APPROVE?", "Approve?"]);
+        assert_eq!(warn, None);
+        let full = t((0..MAX_PATTERNS).map(|i| format!("(?i)p{i}x")).collect());
+        let (old, warn) = table_for("atlas", false, &full);
+        assert!(old.programs["claude"].blocked.iter().all(|p| !p.starts_with("(?i)")));
+        let w = warn.expect("a warning");
+        assert!(w.starts_with("atlas: mmuxd predates (?i) patterns") && w.contains("programs.claude.blocked"), "{w}");
+    }
 }

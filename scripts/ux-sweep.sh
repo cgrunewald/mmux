@@ -18,6 +18,11 @@ BIN="$APP/Contents/MacOS/mmux"; CTL="$APP/Contents/MacOS/mmux-ctl"
 FIX="${MMUX_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/three-hosts.json}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/mmux-sweep.XXXX")"
 SOCK="$WORK/ctl.sock"
+PID=""
+# a sweep that dies (error, Ctrl-C, kill) must not leave its offscreen app running; logs stay in $WORK
+cleanup() { [[ -n "$PID" ]] && { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }; PID=""; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
 # roles that are only containers or text; everything else is something a person can click
 SKIP_ROLES='^(window|sidebar|panes|inspector|content|tabbar|status|text|group|line|hunk-line)$'
 
@@ -36,7 +41,7 @@ start() {
   esac
   sleep 0.3
 }
-stop() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
+stop() { cleanup; }
 c() { "$CTL" --socket "$SOCK" "$@"; }
 # JSON with the system perl (JSON::PP): the VM has no python3 (and no developer tools to install it)
 snap() {

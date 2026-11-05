@@ -67,6 +67,8 @@ pub struct AlertsConfig {
     pub sound: String,
     /// `needs` | `needs+done` | `off` (validated by [`parse`]; see [`DOCK_BADGES`]).
     pub dock_badge: String,
+    /// Flap window: a pane back in the state it last alerted for within this
+    /// long of leaving it does not alert again.
     pub per_pane_ms: u64,
     /// Alerts per minute; the rest coalesce into one summary.
     pub burst: u32,
@@ -82,7 +84,7 @@ impl Default for AlertsConfig {
             on: vec![AgentState::Blocked, AgentState::Done],
             sound: "blocked".into(),
             dock_badge: "needs".into(),
-            per_pane_ms: 30_000,
+            per_pane_ms: 1_000,
             burst: 3,
             when_focused: false,
             heuristic_confirm_ms: 5_000,

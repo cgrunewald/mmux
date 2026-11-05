@@ -11,9 +11,10 @@
 //!
 //! - Who may ask (§12 item 6): `$MMUX_PANE` is only a claim, any process of
 //!   this user can set it. `clip.get` is served only when the caller (the unix
-//!   socket's peer process, [`ConnCtx::peer_pid`]) is a process of that pane:
-//!   in the session of the pane's shell, or with the pane's pty as its
-//!   controlling terminal ([`of_pane`]). Anyone else (another pane, cron, a
+//!   socket's peer process, [`ConnCtx::peer`], still the process that
+//!   connected) is a process of that pane: in the session of the pane's shell,
+//!   with the pane's pty as its controlling terminal, or a descendant of the
+//!   pane's shell ([`of_pane`]). Anyone else (another pane, cron, a
 //!   plugin, QUIC) → `PermissionDenied` before the app is asked, so a forged
 //!   `$MMUX_PANE` gets nothing even right after the user's Ctrl+V there.
 //! - No connection subscribed to `clip.request` → `NotFound "no app attached"`.
@@ -167,46 +168,7 @@ pub fn prepend_shim(env: &mut Vec<(OsString, OsString)>, dir: &std::path::Path) 
     env.push(("MMUX_SHIM_DIR".into(), dir.as_os_str().to_owned()));
 }
 
-/// Whether process `caller` is a process of the pane whose shell (session
-/// leader, `setsid` at spawn) is `root`: the same session, or the same
-/// controlling terminal. Neither can be faked by another process of the same
-/// user: a session is joined only by being born into it, and a terminal that
-/// is already a session's controlling terminal can't be taken without root.
-/// A pane program that detaches its own child (`setsid`) loses both.
-pub fn of_pane(caller: i32, root: i32) -> bool {
-    if caller <= 0 || root <= 0 {
-        return false;
-    }
-    // SAFETY: getsid has no memory preconditions; -1 = no such process.
-    let (a, b) = unsafe { (libc::getsid(caller), libc::getsid(root)) };
-    if a > 0 && a == b {
-        return true;
-    }
-    matches!((ctty(caller), ctty(root)), (Some(a), Some(b)) if a == b)
-}
-
-/// The device of `pid`'s controlling terminal (`None`: none, gone, or unknown here).
-#[cfg(target_os = "macos")]
-fn ctty(pid: i32) -> Option<u64> {
-    let mut bi: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let sz = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: `bi` is a properly sized, writable proc_bsdinfo.
-    let r = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut bi as *mut libc::proc_bsdinfo).cast(), sz) };
-    // NODEV (all ones) = no controlling terminal
-    (r == sz && bi.e_tdev != 0 && bi.e_tdev != u32::MAX).then_some(u64::from(bi.e_tdev))
-}
-
-/// The device of `pid`'s controlling terminal (`None`: none, gone, or unknown here).
-#[cfg(target_os = "linux")]
-fn ctty(pid: i32) -> Option<u64> {
-    // after "(comm)": state ppid pgrp session tty_nr …
-    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let tty: u64 = s.rsplit_once(')')?.1.split_whitespace().nth(4)?.parse().ok()?;
-    (tty != 0).then_some(tty)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn ctty(_: i32) -> Option<u64> { None }
+pub use crate::peer::of_pane;
 
 /// Delete regular files in `dir` older than `ttl` (clip links left by a previous run).
 fn sweep(dir: &Path, ttl: Duration) {
@@ -234,19 +196,10 @@ impl Daemon {
     }
 
     async fn clip_get(self: &Arc<Self>, conn: &Arc<ConnCtx>, p: ClipGetParams) -> Result<ClipGetResult, RpcError> {
-        let root = match self.panes.lock().unwrap().get(&p.pane) {
-            Some(h) => h.info.lock().unwrap().pane.pid,
-            None => return Err(rpc(ErrorCode::NotFound, format!("no pane {}", p.pane))),
-        };
-        let caller = conn.peer_pid;
-        if !matches!((caller, root), (Some(c), Some(r)) if of_pane(c, r as i32)) {
-            let who = caller.map_or_else(|| "a caller without a local process".to_owned(), |c| format!("pid {c}"));
-            tracing::info!(pane = %p.pane, "clip.get refused: {who} is not a process of the pane");
-            return Err(rpc(
-                ErrorCode::PermissionDenied,
-                format!("clip.get: {who} is not a process of pane {} (not in its session, not on its terminal); $MMUX_PANE alone is not trusted", p.pane),
-            ));
+        if !self.panes.lock().unwrap().contains_key(&p.pane) {
+            return Err(rpc(ErrorCode::NotFound, format!("no pane {}", p.pane)));
         }
+        self.check_caller(conn, p.pane, "clip.get", crate::peer::Others::Refused)?;
         if self.subscribers(t::ClipRequest::NAME).is_empty() {
             return Err(rpc(ErrorCode::NotFound, "no app attached"));
         }
@@ -347,33 +300,6 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// This process vs. a child in a new session (`setsid`, no terminal) vs. a child in ours.
-    #[test]
-    fn of_pane_is_session_or_terminal() {
-        let me = std::process::id() as i32;
-        assert!(of_pane(me, me));
-        let mut same = std::process::Command::new("sleep").arg("5").spawn().unwrap();
-        let mut cmd = std::process::Command::new("sleep");
-        cmd.arg("5");
-        // SAFETY: setsid is async-signal-safe.
-        unsafe {
-            std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
-                libc::setsid();
-                Ok(())
-            })
-        };
-        let mut other = cmd.spawn().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(of_pane(same.id() as i32, me), "a child in the same session");
-        assert!(!of_pane(other.id() as i32, me), "a child in its own session");
-        assert!(!of_pane(me, other.id() as i32));
-        assert!(!of_pane(0, me) && !of_pane(me, 0) && !of_pane(-1, me) && !of_pane(i32::MAX, me));
-        for c in [&mut same, &mut other] {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
 
     #[test]
     fn shim_goes_first_on_path_once() {

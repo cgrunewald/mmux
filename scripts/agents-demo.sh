@@ -16,6 +16,8 @@
 #            idle through 2 more quiet cycles (Osc > Screen)
 #   5 watch  saw every transition in order; agent-notify (on atlas) ran once, for the
 #            blocked agent; atlas's agent.state reached mac's bus (built-in relay rule)
+#   6 atlas  claude whose hook runs `mmux agents report` with no $MMUX_PANE (as on a machine
+#            reached by ssh): OSC 7501 to the terminal → osc working → blocked
 #
 # Everything lives in a temp dir (sockets, HOMEs, CODEX_HOME, config.toml); real ~/.config/mmux,
 # ~/.claude and ~/.codex are never read or written. Exit 0 = every step passed; otherwise the
@@ -146,7 +148,8 @@ done
 # every [[hooks.<Event>]] command in $CODEX_HOME/config.toml with the event JSON on stdin, and at a
 # turn's end the `notify` argv with the JSON as its last argument.
 cat >"$T/bin/codex-hooks" <<'EOF'
-#!/usr/bin/env -S python3 -I
+#!/bin/sh
+''''exec python3 -I "$0" "$@" #'''
 # (the system python3 may predate tomllib: read the two shapes `hooks install` writes)
 import json, os, re, subprocess, sys
 ev = {"working": "UserPromptSubmit", "blocked": "PermissionRequest", "done": "Stop", "idle": "SessionStart"}[sys.argv[1]]
@@ -270,8 +273,18 @@ say "  agent-notify: 1 notify.agent on mac (atlas gemini blocked)"
 nb=$(jq -c 'select(.from=="atlas" and .topic=="agent.state" and .data.agent.app=="gemini" and .data.agent.state=="blocked")' "$T/bus.jsonl" 2>/dev/null | grep -c . || true)
 [ "$nb" -ge 1 ] || fail "atlas agent.state blocked never reached mac's bus (built-in rule): $(head -c 400 "$T/bus.jsonl")"
 say "  bus: atlas agent.state blocked on mac's bus via the built-in rule"
+
+# ---------------------------------------------------------------------------
+step 6 "atlas: hook with no mmux pane (as across ssh) -> OSC to the terminal -> osc working -> blocked"
+# `mmux agents report` with $MMUX_PANE unset: what a hook on a machine reached by ssh sees. It can't
+# tell a daemon, so it writes OSC 7501 to the agent's terminal; this pane's mmuxd reads it.
+cli new atlas -d -s tty -- "$T/bin/claude" --hook-cmd "env -u MMUX_PANE '$MMUX' agents report --from claude --state" --script work:1,ask >/dev/null
+r=$(wait_row atlas claude blocked osc)
+say "  ls: $(jq -c '{machine,app,state,source}' <<<"$r")"
+expect_trail atlas claude '(idle/process )?(idle/osc )?working/osc blocked/osc'
+
 ls=$(cli agents ls --direct)
 say "$ls" | sed 's/^/  /'
 
 say ""
-say "agents-demo: PASS (5 steps)"
+say "agents-demo: PASS (6 steps)"

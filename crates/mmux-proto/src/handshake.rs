@@ -25,6 +25,9 @@ pub mod caps {
     pub const RELAY: &str = "relay";
     /// Agent tracking (`agent.*`, topic `agent.state`; CONTRACTS §3).
     pub const AGENTS: &str = "agents";
+    /// Screen patterns understand a `(?i)` prefix (ignore case). Without it the app sends
+    /// `agents_match::for_old_daemon` (case variants) in `agent.configure`.
+    pub const AGENTS_ICASE: &str = "agents-icase";
     /// `file.put.*` uploads into the paste dir (CONTRACTS §10).
     pub const FILES: &str = "files";
     /// Clipboard bridge (`clip.get`, `clip.reply`, topic `clip.request`; CONTRACTS §12).

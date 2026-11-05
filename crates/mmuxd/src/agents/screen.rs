@@ -9,7 +9,9 @@
 //! PaneCmd::Input ─▶ Activity::on_input
 //! actor tick ─▶ Watcher::poll(now, sample)
 //!   not quiet: active (≥ 16 B in active_window_ms) and ≥ active_window_ms
-//!              since the last activity note ─▶ note{active, tail: []}
+//!              since the last activity note ─▶ note{active, tail} (the engine
+//!              checks it for a prompt: a blinking glyph isn't work, a redraw
+//!              under a prompt isn't an answer)
 //!   quiet ≥ quiet_ms: first time ─▶ sample last SCREEN_LINES non-blank lines
 //!              ─▶ note{!active, tail}; then at most every 2 s, only after new
 //!              input, and only if the tail or input time changed
@@ -28,6 +30,10 @@ pub const ECHO_MS: u64 = 300;
 pub const RESIZE_MS: u64 = 1000;
 /// Bytes within the active window that make a pane active.
 pub const ACTIVE_BYTES: u64 = 16;
+/// Output slower than this (bytes per second) is a trickle, not work: Claude
+/// Code blinks the `●` of a tool waiting for permission (~64 B every 600 ms,
+/// ~110 B/s) while its spinner when working writes 400–900 B/s (engine).
+pub const LOW_RATE_BPS: u64 = 256;
 /// While quiet, the screen is re-sampled at most this often.
 pub const QUIET_RESAMPLE_MS: u64 = 2000;
 /// Output is counted in buckets of this many ms (bounds memory).
@@ -148,7 +154,7 @@ impl Watcher {
             let w = self.watch.active_window_ms;
             if a.active(now, w) && self.last_active_note.is_none_or(|t| now.saturating_sub(t) >= w) {
                 self.last_active_note = Some(now);
-                return Some(self.note(true, Vec::new(), now));
+                return Some(self.note(true, tail_lines(&sample(), SCREEN_LINES), now));
             }
             return None;
         }
@@ -179,6 +185,9 @@ impl Watcher {
         ScreenNote { active, output_bytes, last_output_ms: self.activity.last_output_ms, last_input_ms: self.activity.last_input_ms, tail }
     }
 }
+
+/// `bytes` written in `window_ms` are a trickle (below [`LOW_RATE_BPS`]).
+pub fn trickle(bytes: u64, window_ms: u64) -> bool { bytes.saturating_mul(1000) < LOW_RATE_BPS.saturating_mul(window_ms) }
 
 /// The last `n` non-blank lines of `text` (trailing whitespace trimmed), oldest first.
 pub fn tail_lines(text: &str, n: usize) -> Vec<String> {
@@ -235,8 +244,9 @@ mod tests {
         let mut samples = 0;
         for t in (1_000..4_000).step_by(100) {
             w.activity.on_output(40, t);
-            if let Some(n) = w.poll(t, || unreachable!("no sampling while active")) {
-                assert!(n.active && n.tail.is_empty() && n.output_bytes >= ACTIVE_BYTES);
+            // one sample per activity note (≤ 1 per window), not per poll
+            if let Some(n) = w.poll(t, || "⠋ Thinking".into()) {
+                assert!(n.active && n.tail == ["⠋ Thinking"] && n.output_bytes >= ACTIVE_BYTES);
                 active += 1;
             }
         }
@@ -255,7 +265,7 @@ mod tests {
             }
         }
         assert_eq!(active, 4);
-        assert_eq!(samples, 1, "no resampling while quiet and no input");
+        assert_eq!(samples, 2, "one for the last activity note, one in the quiet: no resampling while quiet and no input");
         assert_eq!(screen.len(), 1);
         assert_eq!(screen[0].0, 3_900 + 1_500);
         assert_eq!(screen[0].1.tail, vec!["x".to_string(), "Do you want to proceed? (y/n)".into()]);
@@ -266,6 +276,19 @@ mod tests {
         let n = w.poll(12_000, || "x\nDo you want to proceed? (y/n) y".into()).unwrap();
         assert_eq!(n.last_input_ms, 12_000);
         assert_eq!(n.tail.last().unwrap(), "Do you want to proceed? (y/n) y");
+    }
+
+    /// Activity notes carry the screen tail (Claude Code blinks the `●` of a tool waiting for
+    /// permission: the engine needs to see the prompt under it).
+    #[test]
+    fn activity_notes_carry_the_tail() {
+        let mut w = Watcher::new(W, 1_000, 0, 0);
+        let mut notes = Vec::new();
+        for t in (1_000..5_000).step_by(600) {
+            w.activity.on_output(64, t);
+            notes.extend(w.poll(t, || "Do you want to proceed?\n ❯ 1. Yes".into()));
+        }
+        assert!(notes.len() >= 2 && notes.iter().all(|n| n.active && n.tail.last().is_some_and(|l| l == " ❯ 1. Yes")), "{notes:?}");
     }
 
     #[test]

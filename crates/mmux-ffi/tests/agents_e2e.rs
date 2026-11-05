@@ -112,7 +112,8 @@ fn write_exec(p: &Path, body: &str) {
 /// What Codex does at a step (public docs: developers.openai.com/codex hooks + `notify`): every
 /// `[[hooks.<Event>]]` command from $CODEX_HOME/config.toml with the event JSON on stdin; at a
 /// turn's end the `notify` argv with the JSON as its last argument. (Same as agents-demo.sh.)
-const CODEX_HOOKS: &str = r#"#!/usr/bin/env -S python3 -I
+const CODEX_HOOKS: &str = r#"#!/bin/sh
+''''exec python3 -I "$0" "$@" #'''
 import json, os, re, subprocess, sys
 ev = {"working": "UserPromptSubmit", "blocked": "PermissionRequest", "done": "Stop", "idle": "SessionStart"}[sys.argv[1]]
 hooks, notify, sect = {}, None, ""

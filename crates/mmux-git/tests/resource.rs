@@ -18,6 +18,16 @@ fn ch() -> ChannelId {
     ChannelId(7)
 }
 
+/// Until resource `id`'s file watcher is armed (it arms after `resource.open`
+/// replies; FSEvents registration is slow under load).
+async fn armed(svc: &mmux_git::GitService, id: mmux_proto::ids::ResourceId) {
+    let end = std::time::Instant::now() + Duration::from_secs(300);
+    while !svc.resource_watching(id) {
+        assert!(std::time::Instant::now() < end, "resource watcher never armed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_finds_files_worktrees_pages_logs_and_ports() {
     let fx = Fixture::new();
@@ -128,6 +138,7 @@ async fn open_file_inline_and_changed_event() {
     };
     assert_eq!(mime, "text/plain");
     assert_eq!(bytes, lines(1..=10).as_bytes());
+    armed(&svc, o.result.id).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     std::fs::write(&path, "new content\n").unwrap();
     let c = wait_event(&mut rx, Duration::from_secs(3), |e| match e {
@@ -196,6 +207,8 @@ async fn open_diff_resource_and_refetch_on_change() {
     let (svc, mut rx) = service(true);
     add(&svc, &fx.repo).await;
     let wt = svc.worktree_by_path(&fx.repo).unwrap();
+    // the watcher may still be arming (WATCH_ARM_WAIT; FSEvents under load)
+    assert!(svc.wait_watching(wt, Duration::from_secs(300)).await, "watcher never armed");
     fx.write("a.txt", "x\n");
     let o = svc
         .resource_open(
@@ -558,6 +571,7 @@ async fn page_resource_changed_on_write_and_rename() {
         EventData::ResourceChanged(r) if r.id == id => Some(r.content.clone()),
         _ => None,
     };
+    armed(&svc, id).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     std::fs::write(&path, "<h1>v2</h1>").unwrap();
     assert_eq!(wait_event(&mut rx, Duration::from_secs(3), pick).await.expect("changed on write"), None, "pages refetch: no inline content");
@@ -567,4 +581,48 @@ async fn page_resource_changed_on_write_and_rename() {
     std::fs::rename(&tmp, &path).unwrap();
     assert_eq!(wait_event(&mut rx, Duration::from_secs(3), pick).await.expect("changed on rename"), None);
     svc.resource_close(ResourceRef { id: o.result.id }).unwrap();
+}
+
+/// A file resource's watcher registers with the OS (FSEvents: fseventsd,
+/// 10 s to minutes under build load) and unregisters on close. `resource.open`
+/// timed out at 20 s in the mmuxd wire tests while it waited for that, and a
+/// close froze the runtime. Neither may block: open replies at once, the edit
+/// made while the watcher arms is still reported, close doesn't stall.
+#[tokio::test(flavor = "current_thread")]
+async fn file_resource_open_and_close_do_not_wait_for_the_os_watcher() {
+    let fx = Fixture::new();
+    fx.write("notes.txt", "one\n");
+    let cfg = mmux_git::Config {
+        watch: false,
+        watch_arm_delay: Duration::from_secs(3),
+        watch_drop_delay: Duration::from_secs(3),
+        ..Default::default()
+    };
+    let (svc, mut rx) = mmux_git::GitService::new(cfg);
+    let t0 = std::time::Instant::now();
+    let o = svc
+        .resource_open(
+            ResourceOpenParams { kind: ResourceKind::File, uri: fx.repo.join("notes.txt").to_string_lossy().into() },
+            ch,
+        )
+        .await
+        .unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(1), "resource.open waited {:?} for the watcher", t0.elapsed());
+    fx.write("notes.txt", "two\n");
+    let c = wait_event(&mut rx, Duration::from_secs(300), |e| match e {
+        EventData::ResourceChanged(r) if r.id == o.result.id => Some(r.content.clone()),
+        _ => None,
+    })
+    .await
+    .expect("the edit made while the watcher armed was never reported");
+    assert!(matches!(c, Some(ResourceContent::Inline { ref bytes, .. }) if bytes == b"two\n"), "{c:?}");
+    svc.resource_close(ResourceRef { id: o.result.id }).unwrap();
+    let mut worst = Duration::ZERO;
+    for _ in 0..20 {
+        let t = std::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        worst = worst.max(t.elapsed());
+    }
+    let closed = t0.elapsed();
+    assert!(worst < Duration::from_secs(1), "the runtime stalled {worst:?} after resource.close ({closed:?} in)");
 }

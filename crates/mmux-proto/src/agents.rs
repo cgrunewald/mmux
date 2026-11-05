@@ -82,6 +82,11 @@ pub struct AgentInfo {
     pub detail: Option<String>,
     /// Per-daemon, monotonic; bumps on every emitted change.
     pub seq: u64,
+    /// The machine the agent runs on when it is not this daemon's: the pane runs
+    /// `ssh` / `mosh` / `et` to it (its destination as typed: `box`, not `dev@box:22`).
+    /// Absent from older daemons and for local agents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// `agent.list {}`.

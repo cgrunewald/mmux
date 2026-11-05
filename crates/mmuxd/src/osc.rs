@@ -29,6 +29,9 @@ pub enum Mark {
     /// OSC 7501;k=v(:k=v)*: `state` (working|blocked|idle|done), `app`.
     /// Unknown keys are ignored; a missing or unknown `state` drops the sequence.
     AgentStatus { state: AgentState, app: Option<String> },
+    /// OSC 7501 with `ended=1` (an agent's session-end hook, e.g. through ssh):
+    /// the agent left the pane. Older daemons read the same sequence as its `state`.
+    AgentEnded { app: Option<String> },
 }
 
 /// Longest `app=` value kept (longer ones are cut at a char boundary).
@@ -142,13 +145,14 @@ fn parse(p: &[u8]) -> Option<Mark> {
     None
 }
 
-/// `state=working:app=claude` (`;` also separates pairs).
+/// `state=working:app=claude` (`;` also separates pairs); `ended=1` → [`Mark::AgentEnded`].
 fn agent_status(kv: &str) -> Option<Mark> {
-    let (mut state, mut app) = (None, None);
+    let (mut state, mut app, mut ended) = (None, None, false);
     for pair in kv.split([':', ';']) {
         let Some((k, v)) = pair.split_once('=') else { continue };
         match k.trim() {
             "state" => state = Some(AgentState::parse(v.trim())?),
+            "ended" => ended = v.trim() == "1",
             "app" => {
                 let v = v.trim();
                 if !v.is_empty() && !v.chars().any(char::is_control) {
@@ -162,7 +166,11 @@ fn agent_status(kv: &str) -> Option<Mark> {
             _ => {}
         }
     }
-    Some(Mark::AgentStatus { state: state?, app })
+    let state = state?;
+    if ended {
+        return Some(Mark::AgentEnded { app });
+    }
+    Some(Mark::AgentStatus { state, app })
 }
 
 /// `file://host/path%20x` → `/path x`. Plain paths pass through.
@@ -253,6 +261,14 @@ mod tests {
             let chunks: Vec<&[u8]> = s.chunks(n).collect();
             assert_eq!(scan_chunks(&chunks), vec![agent(AgentState::Blocked, Some("hermes")), agent(AgentState::Idle, None)], "chunk {n}");
         }
+    }
+
+    /// What hooks print through ssh / tmux passthrough (`mmux agents hooks install --tty`): the
+    /// tmux DCS wrapper (doubled ESC) still yields the inner OSC, and `ended=1` ends the agent.
+    #[test]
+    fn agent_status_ended_and_tmux_wrapped() {
+        let s = b"\x1bPtmux;\x1b\x1b]7501;state=working:app=claude\x07\x1b\\\x1b]7501;state=idle:app=claude:ended=1\x07\x1b]7501;state=idle:ended=0\x07";
+        assert_eq!(scan_chunks(&[s]), vec![agent(AgentState::Working, Some("claude")), Mark::AgentEnded { app: Some("claude".into()) }, agent(AgentState::Idle, None)]);
     }
 
     #[test]

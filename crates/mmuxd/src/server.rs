@@ -50,9 +50,10 @@ pub struct ConnCtx {
     /// Daemon-internal caller (plugin requests): spawned panes aren't attached.
     pub internal: bool,
     /// The process on the other end of a local unix socket, from the kernel at
-    /// connect time (Linux `SO_PEERCRED`, macOS `LOCAL_PEEREPID`). `None`: QUIC,
-    /// in-memory pipes, plugins. `clip.get` serves only a process of the pane (§12.6).
-    pub peer_pid: Option<i32>,
+    /// connect time (Linux `SO_PEERCRED`, macOS `LOCAL_PEEREPID`) with its start
+    /// time (re-checked on use: pid reuse). `None`: QUIC, in-memory pipes,
+    /// plugins. `clip.get` / `agent.report` check it ([`crate::peer`], §12.6, §14).
+    pub peer: Option<crate::peer::Peer>,
 }
 
 impl ConnCtx {
@@ -77,7 +78,7 @@ impl ConnCtx {
             streams: Mutex::new(HashMap::new()),
             resources: Mutex::new(Vec::new()),
             internal,
-            peer_pid: None,
+            peer: None,
         }
     }
 }
@@ -118,8 +119,9 @@ pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener) -> io::Result<()
             drop(stream);
             continue;
         }
+        let peer = crate::peer::Peer::at_accept(pid);
         let d = daemon.clone();
-        tokio::spawn(async move { handle_conn_from(d, stream, pid).await });
+        tokio::spawn(async move { handle_conn_from(d, stream, peer).await });
     }
 }
 
@@ -164,8 +166,8 @@ where
     handle_conn_from(daemon, io, None).await
 }
 
-/// [`handle_conn`] for a local socket whose peer process is `peer_pid` ([`ConnCtx::peer_pid`]).
-pub async fn handle_conn_from<S>(daemon: Arc<Daemon>, io: S, peer_pid: Option<i32>)
+/// [`handle_conn`] for a local socket whose peer process is `peer` ([`ConnCtx::peer`]).
+pub async fn handle_conn_from<S>(daemon: Arc<Daemon>, io: S, peer: Option<crate::peer::Peer>)
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -178,7 +180,7 @@ where
     daemon.register_conn(&out);
     let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT));
     let mut bucket = TokenBucket::new(daemon.cfg.ctrl_rate.0, daemon.cfg.ctrl_rate.1);
-    let ctx = Arc::new(ConnCtx { peer_pid, ..ConnCtx::new(id, out.clone(), false) });
+    let ctx = Arc::new(ConnCtx { peer, ..ConnCtx::new(id, out.clone(), false) });
 
     // Writer: CTRL first, then DATA within credit. Exits once closed and drained.
     let wout = out.clone();
@@ -324,7 +326,7 @@ where
                         accepted = h.try_input(f.payload.clone());
                     }
                     if accepted {
-                        daemon.agents_on_input(h.id); // typed / pasted: done → idle
+                        daemon.agents_on_input(h.id, &f.payload); // typed / pasted: done → idle
                     } else {
                         tracing::warn!(conn = id, pane = %h.id, "input queue full; dropped {n} bytes");
                         let data = mmux_proto::EventData::PaneInputDropped(mmux_proto::events::InputDropped { pane: h.id, channel: f.channel, bytes: n as u64 });

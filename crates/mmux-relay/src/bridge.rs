@@ -83,7 +83,7 @@ struct St {
     attached: HashSet<String>,
     next_conn: u64,
     next_epoch: u64,
-    /// `Nodes::local()` when `mac` was last resolved (configure, recheck,
+    /// The policy's local node when `mac` was last resolved (configure, recheck,
     /// attach/detach).
     last_local: Option<String>,
     /// The bridges as configured (`mac` unresolved), for re-resolving.
@@ -184,7 +184,7 @@ impl Bridges {
     /// was last resolved, re-resolve every bridge's endpoints and re-check
     /// each one against the new policy (without reviving a killed bridge).
     pub(crate) fn recheck(&self) {
-        let moved = self.inner.st.lock().unwrap().last_local != self.inner.nodes.local();
+        let moved = self.inner.st.lock().unwrap().last_local != self.inner.policy_local();
         if moved {
             self.apply(None, false);
         }
@@ -200,7 +200,7 @@ impl Bridges {
             if let Some(specs) = specs {
                 st.raw = specs.to_vec();
             }
-            let local = self.inner.nodes.local();
+            let local = self.inner.policy_local();
             let want: BTreeMap<String, BridgeSpec> = st.raw.iter().map(|s| (id_of(s), resolved(s, local.as_deref()))).collect();
             st.last_local = local;
             let gone: Vec<String> = st.bridges.iter().filter(|(id, b)| want.get(*id) != Some(&b.spec)).map(|(id, _)| id.clone()).collect();
@@ -365,13 +365,20 @@ impl Bridges {
 }
 
 impl Inner {
+    /// The local node of the policy in force. Not `Nodes::local()`: that one
+    /// moves first, and an attach/detach handled between the move and the
+    /// router's `rebuild_policy` would record the move as seen (checking
+    /// against the old policy), so the rebuild's `recheck` found nothing to do
+    /// and a bridge stayed denied (the `local_node_change_rechecks_…` flake).
+    fn policy_local(&self) -> Option<String> { self.policy.read().unwrap().local().map(str::to_owned) }
+
     fn emit(&self, ev: RelayEvent) { let _ = self.events_tx.send(ev); }
 
     /// `node` is the local node, or the local node changed since the last
     /// attach/detach: the router rebuilt the policy (`mac` resolves anew)
     /// before telling us, so every bridge needs its allow check again.
     fn local_moved(&self, st: &mut St, node: &str) -> bool {
-        let local = self.nodes.local();
+        let local = self.policy_local();
         let moved = local.as_deref() == Some(node) || local != st.last_local;
         st.last_local = local;
         moved
@@ -566,4 +573,35 @@ async fn accept(inner: Arc<Inner>, client_a: Client, ev: RelayAccepted, spec: Br
         tracing::debug!(bridge = %spec.id, "splice ended: {e}");
     }
     finish(&inner, Some(&counters));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{nodes::StaticNodes, policy};
+
+    /// The flake in `tests/bridges.rs::local_node_change_rechecks_bridges_that_do_not_touch_it`:
+    /// the local node moves gamma → alpha, and a node attach/detach (another
+    /// task) reaches the bridges before the router's supervisor rebuilds the
+    /// policy. That event must not mark the move as handled, or the rebuild's
+    /// `recheck` sees no move and the bridge stays denied for good.
+    #[tokio::test]
+    async fn a_node_event_between_local_move_and_policy_rebuild_does_not_eat_the_recheck() {
+        let cfg = policy::parse("allow = [\"mac -> beta port:9\"]\n\n[[bridge]]\nid = \"pg\"\nfrom = \"alpha:8\"\nto = \"beta:9\"\n").unwrap();
+        let nodes = StaticNodes::new();
+        nodes.set_local("gamma");
+        let pol = Arc::new(RwLock::new(Policy::new(&cfg, Some("gamma"))));
+        let (tx, _rx) = broadcast::channel(64);
+        let b = Bridges::new(Arc::new(nodes.clone()), pol.clone(), tx);
+        let denied = |b: &Bridges| b.state()[0].error.as_deref().is_some_and(|e| e.starts_with("denied"));
+        b.configure(&cfg.bridges);
+        assert!(denied(&b), "gamma local: mac -> beta doesn't cover alpha");
+
+        nodes.set_local("alpha");
+        b.on_node_detached("gamma"); // the node task's event wins the race with the supervisor
+        // the supervisor: rebuild_policy → recheck
+        *pol.write().unwrap() = Policy::new(&cfg, Some("alpha"));
+        b.recheck();
+        assert!(!denied(&b), "alpha local again: {:?}", b.state()[0]);
+    }
 }

@@ -11,6 +11,9 @@
 //! mmux agents report --from claude|codex [--state S] [--ended] [--event E] [--detail D] [JSON]
 //!     (hooks) JSON = last argv (Codex notify) else stdin ─▶ hooks::map_event
 //!     ─▶ agent.report{pane: $MMUX_PANE} on $MMUXD_SOCKET. Silent on stdout, always exit 0, ≤ 300 ms (200 ms budget).
+//!     no $MMUX_PANE, or no daemon answered ─▶ OSC 7501 to the agent's terminal (/dev/tty, else the
+//!     nearest ancestor's tty; tmux / screen DCS-wrapped): through ssh it reaches the pane on the other
+//!     end, whose mmuxd reads it. MMUX_AGENTS_TTY=0 turns that off.
 //! mmux agents hooks install|uninstall|status [claude|codex] [--dry-run]
 //! ```
 
@@ -116,13 +119,15 @@ fn report(args: &[String]) -> i32 {
         println!("{USAGE}");
         return 0;
     }
-    // Outside an mmux pane: silent no-op, before reading anything.
-    let Some(pane) = std::env::var("MMUX_PANE").ok().and_then(|p| p.trim().parse::<PaneId>().ok()) else {
-        say("not inside an mmux pane ($MMUX_PANE)");
-        return 0;
-    };
+    let pane = std::env::var("MMUX_PANE").ok().and_then(|p| p.trim().parse::<PaneId>().ok());
     let Some(mut params) = r.params(|| read_stdin(STDIN_BUDGET)) else {
         say("nothing to report");
+        return 0;
+    };
+    // Not in an mmux pane of this machine (e.g. at the other end of `ssh`): the terminal carries it.
+    let Some(pane) = pane else {
+        say("not inside an mmux pane ($MMUX_PANE): OSC 7501 to the terminal");
+        tty_report(&params, &say);
         return 0;
     };
     params.pane = pane;
@@ -141,9 +146,54 @@ fn report(args: &[String]) -> i32 {
     });
     match sent {
         Ok(a) => say(&format!("{} {} ({})", a.app, a.state.as_str(), a.source.as_str())),
-        Err(e) => say(&e),
+        Err(e) => {
+            say(&format!("{e}: OSC 7501 to the terminal"));
+            tty_report(&params, &say);
+        }
     }
     0
+}
+
+/// The report as OSC 7501 on the agent's terminal: `/dev/tty`, else the tty of
+/// the nearest ancestor that has one (Claude Code runs hooks without a
+/// controlling terminal; the agent itself has one). Wrapped for tmux (`$TMUX`)
+/// or GNU screen (`$STY`). Best effort, silent.
+fn tty_report(p: &AgentReportParams, say: &dyn Fn(&str)) {
+    if std::env::var("MMUX_AGENTS_TTY").is_ok_and(|v| v == "0") {
+        return;
+    }
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    let state = p.state.unwrap_or(AgentState::Idle);
+    let app = p.app.as_deref().filter(|a| a.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))).unwrap_or("agent");
+    let tmux = set("TMUX");
+    let seq = hooks::osc_bytes(state, app, p.ended, tmux, !tmux && set("STY"));
+    let write = |path: &str| std::fs::OpenOptions::new().write(true).open(path).and_then(|mut f| f.write_all(&seq)).is_ok();
+    if write("/dev/tty") {
+        say("wrote /dev/tty");
+        return;
+    }
+    let ps = |pid: u32, field: &str| -> Option<String> {
+        let o = std::process::Command::new("ps").args(["-o", &format!("{field}="), "-p", &pid.to_string()]).stderr(std::process::Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    };
+    let mut pid = std::os::unix::process::parent_id();
+    for _ in 0..16 {
+        if pid <= 1 {
+            break;
+        }
+        if let Some(t) = ps(pid, "tty").filter(|t| !matches!(t.as_str(), "?" | "??")) {
+            let path = if t.starts_with("/dev/") { t } else { format!("/dev/{t}") };
+            if write(&path) {
+                say(&format!("wrote {path} (pid {pid})"));
+            }
+            return;
+        }
+        match ps(pid, "ppid").and_then(|p| p.parse().ok()) {
+            Some(pp) => pid = pp,
+            None => break,
+        }
+    }
+    say("no terminal to write to");
 }
 
 #[derive(Default)]
@@ -247,6 +297,8 @@ struct Row {
     cwd: Option<String>,
     pid: Option<u32>,
     legacy: bool,
+    /// The remote machine of an agent seen through ssh from this pane.
+    via: Option<String>,
     /// watch only.
     prev: Option<AgentState>,
     gone: bool,
@@ -270,6 +322,7 @@ impl Row {
             detail: a.detail.clone(),
             cwd: a.cwd.clone(),
             pid: a.pid,
+            via: a.via.clone(),
             ..Default::default()
         }
     }
@@ -320,22 +373,26 @@ impl Row {
             cwd: s("cwd"),
             pid: v.get("pid").and_then(Value::as_u64).map(|p| p as u32),
             legacy: v.get("legacy").and_then(Value::as_bool).unwrap_or(false),
+            via: s("via"),
             ..Default::default()
         })
     }
 
     fn json(&self, watch: bool) -> Value {
-        let mut v = json!({
+        let mut j = json!({
             "machine": self.machine, "session": self.session, "session_id": self.session_id,
             "pane": self.pane, "pane_id": self.pane_id, "app": self.app, "label": self.label,
             "state": self.state.as_str(), "source": self.source.as_str(), "age_ms": self.age_ms,
             "detail": self.detail, "cwd": self.cwd, "pid": self.pid, "legacy": self.legacy,
         });
-        if watch {
-            v["prev"] = json!(self.prev.map(AgentState::as_str));
-            v["gone"] = json!(self.gone);
+        if let Some(v) = &self.via {
+            j["via"] = json!(v);
         }
-        v
+        if watch {
+            j["prev"] = json!(self.prev.map(AgentState::as_str));
+            j["gone"] = json!(self.gone);
+        }
+        j
     }
 }
 
@@ -565,7 +622,17 @@ async fn ls(args: &[String], json_alias: bool) -> i32 {
     }
 }
 
+/// Drop a row seen through ssh (`via` = host) when that host lists the same app
+/// itself: the same agent twice; the remote daemon's row wins (mmux-model
+/// `AgentsModel::shadowed`, same rule).
+fn dedupe(rows: &mut Vec<Row>) {
+    let short = |h: &str| h.split('.').next().unwrap_or(h).to_ascii_lowercase();
+    let own: Vec<(String, String)> = rows.iter().filter(|r| r.via.is_none()).map(|r| (short(&r.machine), r.app.clone())).collect();
+    rows.retain(|r| r.via.as_deref().is_none_or(|v| !own.iter().any(|(m, a)| *m == short(v) && *a == r.app && short(&r.machine) != *m)));
+}
+
 fn print_rows(mut rows: Vec<Row>, as_json: bool) -> i32 {
+    dedupe(&mut rows);
     sort_rows(&mut rows);
     let out = if as_json {
         Value::Array(rows.iter().map(|r| r.json(false)).collect()).to_string() + "\n"
@@ -722,4 +789,24 @@ fn clock() -> String {
         return "--:--:--".into();
     }
     format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(machine: &str, app: &str, via: Option<&str>) -> Row { Row { machine: machine.into(), app: app.into(), via: via.map(Into::into), ..Default::default() } }
+
+    /// `ls --direct` merges machines: a local pane's `ssh atlas claude` and atlas's
+    /// own claude are one agent (atlas's row); another app or an unlisted host stays.
+    #[test]
+    fn same_agent_through_ssh_listed_once() {
+        let mut rows = vec![row("local", "claude", Some("atlas.lan")), row("atlas", "claude", None), row("local", "codex", Some("atlas")), row("local", "claude", Some("forge"))];
+        dedupe(&mut rows);
+        let got: Vec<(String, String, Option<String>)> = rows.into_iter().map(|r| (r.machine, r.app, r.via)).collect();
+        assert_eq!(
+            got,
+            vec![("atlas".into(), "claude".into(), None), ("local".into(), "codex".into(), Some("atlas".into())), ("local".into(), "claude".into(), Some("forge".into()))]
+        );
+    }
 }

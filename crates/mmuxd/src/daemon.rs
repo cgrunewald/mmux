@@ -254,6 +254,7 @@ impl Daemon {
                     PaneNote::Dirty(id) => d.journal_pane(id),
                     PaneNote::Exited(id) => d.on_pane_exit(id),
                     PaneNote::AgentStatus(id, state, app) => d.on_agent_status(id, state, app),
+                    PaneNote::AgentEnded(id, app) => d.agents_on_osc_end(id, app),
                     PaneNote::AgentScreen { pane, output_bytes, last_output_ms, last_input_ms, tail, .. } => d.agents_on_screen(pane, output_bytes, last_output_ms, last_input_ms, tail),
                     PaneNote::Open(id, target) => {
                         let p = PaneOpenParams { pane: id, target, cwd: None, source: "osc".into() };
@@ -339,7 +340,7 @@ impl Daemon {
 
     pub fn caps() -> Vec<String> {
         let paste = [(crate::files::IMPLEMENTED, caps::FILES), (crate::clip::IMPLEMENTED, caps::CLIP)].into_iter().filter_map(|(on, c)| on.then_some(c));
-        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY, caps::AGENTS].into_iter().chain(paste).map(|s| s.to_owned()).collect()
+        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY, caps::AGENTS, caps::AGENTS_ICASE].into_iter().chain(paste).map(|s| s.to_owned()).collect()
     }
 
     pub fn welcome(&self) -> Welcome {
@@ -649,10 +650,11 @@ impl Daemon {
             }
             Call::PaneWrite(p) => {
                 let h = self.pane_or_404(p.pane)?;
+                let interrupt = matches!(p.bytes[..], [0x1b] | [0x03]);
                 if !h.try_input(p.bytes.into()) {
                     return Err(rpc(ErrorCode::Busy, "pane input queue full"));
                 }
-                self.agents_on_input(p.pane); // typed / pasted: done → idle
+                self.agents_on_input(p.pane, if interrupt { &[0x1b] } else { &[] }); // typed / pasted: done → idle
                 ok(&Empty {})
             }
             Call::PaneDecorate(p) => {
@@ -938,7 +940,7 @@ impl Daemon {
                 Some(Ok(mmux_proto::files::PasteCall::File(c))) => self.file_call(conn, c).await,
                 Some(Ok(mmux_proto::files::PasteCall::Clip(c))) => self.clip_call(conn, c).await,
                 Some(Err(e)) => Err(e.to_rpc()),
-                None => match self.agent_call(&other).or_else(|| self.label_call(&other)) {
+                None => match self.agent_call(conn, &other).or_else(|| self.label_call(&other)) {
                     Some(r) => r,
                     None => Err(rpc(ErrorCode::UnknownMethod, format!("{} is not implemented by this mmuxd", other.method()))),
                 },

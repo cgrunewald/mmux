@@ -7,7 +7,10 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
     time::Duration,
 };
 
@@ -32,6 +35,14 @@ use crate::{
 /// default first.
 const HUNK_CONTEXTS: [u32; 12] = [3, 0, 1, 2, 4, 5, 6, 7, 8, 10, 12, 20];
 
+/// How long an RPC that discovers a worktree (`repo.add`, `worktree.create`,
+/// `worktree.list`, journal restore) waits for its new watcher to arm. Arming
+/// registers with the OS; on macOS `FSEventStreamStart` is a mach RPC to
+/// fseventsd that took 10–28 s per stream while cargo builds ran (load 10–14),
+/// usually ≪ 1 s. Past this the RPC replies and the watcher keeps arming in the
+/// background, then refreshes once so an edit made meanwhile is reported.
+pub const WATCH_ARM_WAIT: Duration = Duration::from_secs(2);
+
 /// Service configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -52,6 +63,14 @@ pub struct Config {
     pub log_dirs: Vec<PathBuf>,
     /// GitHub CLI used for `pr` resources (§11). Default `gh` on `PATH`.
     pub gh_program: PathBuf,
+    /// Tests: extra time each watcher takes to arm, standing in for a slow
+    /// OS registration (FSEvents under build load). Zero in production.
+    #[doc(hidden)]
+    pub watch_arm_delay: Duration,
+    /// Tests: extra time each watcher takes to drop, standing in for a slow
+    /// OS unregistration (FSEvents under build load). Zero in production.
+    #[doc(hidden)]
+    pub watch_drop_delay: Duration,
 }
 
 impl Default for Config {
@@ -65,6 +84,8 @@ impl Default for Config {
             worktree_roots: HashMap::new(),
             log_dirs: Vec::new(),
             gh_program: PathBuf::from("gh"),
+            watch_arm_delay: Duration::ZERO,
+            watch_drop_delay: Duration::ZERO,
         }
     }
 }
@@ -181,6 +202,23 @@ impl GitService {
         let st = self.lock();
         let h = st.worktrees.get(&id)?.watch.as_ref()?;
         Some(h.stats.snapshot(h.mode, h.files))
+    }
+
+    /// Wait until worktree `id`'s watcher is armed (`watch_stats` is `Some`),
+    /// up to `timeout`. Arming can outlast the RPC that started it (see
+    /// [`WATCH_ARM_WAIT`]); tests that edit files and expect `git.changed` from
+    /// the watcher wait here instead of sleeping.
+    pub async fn wait_watching(&self, id: WorktreeId, timeout: Duration) -> bool {
+        let end = Instant::now() + timeout;
+        loop {
+            if self.watch_stats(id).is_some() {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Hook for `pane.command_finished`: refresh the worktree holding `cwd`.
@@ -364,7 +402,15 @@ impl GitService {
                 }
             };
             if existing.is_none() && self.inner.cfg.watch {
-                self.start_watch(id).await;
+                let (svc, late) = (self.clone(), Arc::new(AtomicBool::new(false)));
+                let arm = tokio::spawn({
+                    let late = late.clone();
+                    async move { svc.start_watch(id, &late).await }
+                });
+                if tokio::time::timeout(WATCH_ARM_WAIT, arm).await.is_err() {
+                    late.store(true, Ordering::SeqCst);
+                    tracing::info!("watch {path_s}: still arming after {WATCH_ARM_WAIT:?}; continuing in the background");
+                }
             }
             if changed {
                 self.emit(EventData::WorktreeChanged(WorktreeChanged {
@@ -807,7 +853,9 @@ impl GitService {
         Ok(summary)
     }
 
-    async fn start_watch(&self, id: WorktreeId) {
+    /// Arm worktree `id`'s watcher. `late`: the RPC that asked stopped waiting
+    /// ([`WATCH_ARM_WAIT`]), so refresh once armed (edits made meanwhile).
+    async fn start_watch(&self, id: WorktreeId, late: &AtomicBool) {
         let Some(paths) = self.lock().worktrees.get(&id).map(|w| w.paths.clone()) else {
             return;
         };
@@ -825,8 +873,12 @@ impl GitService {
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         // Watcher setup blocks (FSEvents stream start / thread join): keep it
         // off the async worker that is serving this RPC.
-        let (p2, dirs) = (paths.clone(), scan.dirs);
-        let started = tokio::task::spawn_blocking(move || watch::start(&p2, mode, &dirs, ev_tx)).await;
+        let (p2, dirs, delay) = (paths.clone(), scan.dirs, self.inner.cfg.watch_arm_delay);
+        let started = tokio::task::spawn_blocking(move || {
+            std::thread::sleep(delay);
+            watch::start(&p2, mode, &dirs, ev_tx)
+        })
+        .await;
         let watcher = match started {
             Ok(Ok(w)) => w,
             Ok(Err(e)) => {
@@ -844,7 +896,7 @@ impl GitService {
             Arc::downgrade(&self.inner),
             id,
             Filter::new(paths),
-            watcher,
+            NativeWatcher::new(watcher, self.inner.cfg.watch_drop_delay),
             mode,
             ev_rx,
             trig_rx,
@@ -857,8 +909,19 @@ impl GitService {
             mode,
             files: scan.files,
         };
-        if let Some(e) = self.lock().worktrees.get_mut(&id) {
-            e.watch = Some(handle);
+        let armed = match self.lock().worktrees.get_mut(&id) {
+            // gone meanwhile (removed): `handle` drops, its task ends
+            Some(e) if e.watch.is_none() => {
+                e.watch = Some(handle);
+                true
+            }
+            _ => false,
+        };
+        if armed && late.load(Ordering::SeqCst) {
+            // Unwatched until now: anything may have changed (summary and open diffs).
+            if let Err(e) = self.refresh_inner(id, false, true).await {
+                tracing::debug!("refresh {id} after a late watch: {e}");
+            }
         }
     }
 }
@@ -888,12 +951,48 @@ fn make_worktree(
     }
 }
 
+/// A worktree's native watcher, owned by its `watch_loop` task, dropped on a
+/// thread of its own: notify's `FsEventWatcher` drop joins its runloop thread,
+/// which unregisters from fseventsd (`FSEventStreamStop` / `Invalidate`),
+/// seconds under build load. The task is dropped where it is aborted (an async
+/// worker: `repo.remove`, a removed worktree), which froze a current-thread
+/// daemon for that long.
+pub(crate) struct NativeWatcher {
+    w: Option<notify::RecommendedWatcher>,
+    /// [`Config::watch_drop_delay`].
+    drop_delay: Duration,
+}
+
+impl NativeWatcher {
+    pub(crate) fn new(w: notify::RecommendedWatcher, drop_delay: Duration) -> Self { Self { w: Some(w), drop_delay } }
+}
+
+impl std::ops::Deref for NativeWatcher {
+    type Target = notify::RecommendedWatcher;
+    fn deref(&self) -> &Self::Target { self.w.as_ref().expect("until drop") }
+}
+
+impl std::ops::DerefMut for NativeWatcher {
+    fn deref_mut(&mut self) -> &mut Self::Target { self.w.as_mut().expect("until drop") }
+}
+
+impl Drop for NativeWatcher {
+    fn drop(&mut self) {
+        let (w, delay) = (self.w.take(), self.drop_delay);
+        // If the thread can't start, the closure (and the watcher) drops here.
+        let _ = std::thread::Builder::new().name("mmux-git watch drop".into()).spawn(move || {
+            std::thread::sleep(delay);
+            drop(w);
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn watch_loop(
     inner: Weak<Inner>,
     id: WorktreeId,
     mut filter: Filter,
-    mut watcher: notify::RecommendedWatcher,
+    mut watcher: NativeWatcher,
     mode: WatchMode,
     mut ev_rx: mpsc::UnboundedReceiver<notify::Result<notify::Event>>,
     mut trig_rx: mpsc::UnboundedReceiver<()>,

@@ -200,16 +200,17 @@ fn cases() -> Vec<Case> {
         Case {
             name: "screen_quiet_tail_read_by_tick",
             table: table(),
-            steps: [appear(), vec![(T + 1000, screen(200, T + 1000, 0, &["Allow? (y/n)"]))]].concat(),
+            steps: [appear(), vec![(T + 1000, screen(2000, T + 1000, 0, &["Allow? (y/n)"]))]].concat(), // a burst, not a trickle
             until: 6000,
             want: vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 5000, Want::S(Blocked, Screen))],
         },
         Case {
-            name: "screen_quiet_no_pattern_stays_working",
+            // no pattern: working for 3 × quiet_ms of quiet, then idle (never done)
+            name: "screen_quiet_no_pattern_stays_working_until_3_quiet_ms",
             table: table(),
-            steps: [appear(), vec![(T + 1000, active(T + 1000)), (T + 5000, quiet(T + 1000, &["Compiling mmuxd"]))]].concat(),
+            steps: [appear(), vec![(T + 1000, active(T + 1000)), (T + 3000, active(T + 3000)), (T + 4500, active(T + 4500)), (T + 8500, quiet(T + 4500, &["Compiling mmuxd"]))]].concat(),
             until: 10000,
-            want: vec![APPEARED, (T + 1000, Want::S(Working, Screen))],
+            want: vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 16_500, Want::S(Idle, Screen))],
         },
         Case {
             name: "echo_within_300ms_ignored",
@@ -332,4 +333,174 @@ fn report_detail_kept_and_default_app_is_agent() {
     let a = e.get(P).expect("agent");
     assert_eq!((a.app.as_str(), a.state, a.detail.as_deref()), ("codex", Working, Some("permission: Bash")));
     assert_eq!(e.agents().count(), 1);
+}
+
+/// OSC through `ssh box` (or a tmux client): the agent is created while an
+/// unmatched program (pid 42) is in front, and goes `gone_ms` after that program
+/// leaves the front, not never. A pane whose shell was in front when the OSC came
+/// (no anchor) keeps the old rule: it stays until ended.
+#[test]
+fn osc_agent_behind_ssh_goes_when_ssh_leaves() {
+    let ssh = |t| (t, proc_(None, 42));
+    let shell = |t| (t, Step::O(Obs::Process { app: None, pid: None }));
+    let steps = vec![ssh(T), (T + 100, osc(Working)), ssh(T + 1000), ssh(T + 2000), shell(T + 3000), shell(T + 4000), shell(T + 5000)];
+    assert_eq!(summarize(&run(table(), steps, 0)), vec![(T + 100, Want::S(Working, Osc)), (T + 4000, Want::Gone)]);
+    // the OSC comes after a few ticks with no agent (the pane state must remember what is in front)
+    let steps = vec![ssh(T), ssh(T + 400), (T + 1100, osc(Working)), shell(T + 2000), shell(T + 3000)];
+    assert_eq!(summarize(&run(table(), steps, 0)), vec![(T + 1100, Want::S(Working, Osc)), (T + 3000, Want::Gone)]);
+    // still in front: stays (and back in front within gone_ms: stays)
+    let steps = vec![ssh(T), (T + 100, osc(Working)), shell(T + 1000), ssh(T + 1500), ssh(T + 3000), ssh(T + 6000)];
+    assert_eq!(summarize(&run(table(), steps, 0)), vec![(T + 100, Want::S(Working, Osc))]);
+    // no anchor: the shell was in front
+    let steps = vec![shell(T), (T + 100, osc(Working)), (T + 1000, proc_(None, 7)), shell(T + 2000), shell(T + 9000)];
+    assert_eq!(summarize(&run(table(), steps, 0)), vec![(T + 100, Want::S(Working, Osc))]);
+}
+
+/// A second agent behind the same ssh after the first one's SessionEnd (`ended=1`)
+/// is anchored to ssh too, also when its OSC comes before the next scan.
+#[test]
+fn osc_agent_after_an_ended_one_is_anchored_too() {
+    let ssh = |t| (t, proc_(None, 42));
+    let shell = |t| (t, Step::O(Obs::Process { app: None, pid: None }));
+    let mut steps = vec![ssh(T), (T + 100, osc(Working)), ssh(T + 200), (T + 300, ended())];
+    for i in 0..10 {
+        steps.push(ssh(T + 400 + i * 200));
+    }
+    steps.extend([(T + 2500, osc(Idle)), ssh(T + 2600), shell(T + 3000), shell(T + 4200)]);
+    let got = summarize(&run(table(), steps, 0));
+    assert_eq!(got.last(), Some(&(T + 4000, Want::Gone)), "{got:?}");
+    // the next agent's OSC comes before the next scan after the first one ended: still anchored
+    let steps = vec![ssh(T), (T + 100, osc(Working)), ssh(T + 200), (T + 300, ended()), (T + 320, osc(Idle)), shell(T + 600), shell(T + 1700)];
+    let got = summarize(&run(table(), steps, 0));
+    assert_eq!(got.last(), Some(&(T + 1700, Want::Gone)), "{got:?}");
+}
+
+// ---- found with the real CLIs (scripts/agents-real.sh) ----------------------------------
+
+fn interrupt() -> Step { Step::O(Obs::Interrupt) }
+
+/// Gemini CLI's auth dialog and Claude Code's onboarding screens: drawn (working), then a
+/// quiet screen no pattern knows. A draw (< min_work_ms of output) is idle after quiet_ms;
+/// real work after QUIET_IDLE × quiet_ms (4 s × 3) of quiet. Never `done`.
+#[test]
+fn quiet_screen_with_no_pattern_goes_idle() {
+    let dialog = ["│   ● 2. Use Gemini API Key   │", "│   (Use Enter to select)   │"];
+    let mut steps = appear();
+    steps.push((T + 1000, active(T + 1000)));
+    steps.push((T + 5000, quiet(T + 1000, &dialog)));
+    let got = summarize(&run(table(), steps, 20_000));
+    assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 5000, Want::S(Idle, Screen))], "a draw");
+    let mut steps = appear();
+    for t in [1000, 2500, 4000, 5000] {
+        steps.push((T + t, active(T + t)));
+    }
+    steps.push((T + 9000, quiet(T + 5000, &dialog)));
+    let got = summarize(&run(table(), steps, 20_000));
+    assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 17_000, Want::S(Idle, Screen))], "after 4 s of work");
+}
+
+/// Claude Code's "Do you want to use this API key?" answered: the redraw is short or echo,
+/// so no working; the next quiet sample shows the prompt line, no pattern → idle.
+#[test]
+fn screen_blocked_goes_idle_when_the_prompt_leaves() {
+    let mut steps = appear();
+    steps.push((T + 1000, active(T + 1000)));
+    steps.push((T + 5000, quiet(T + 1000, &["Do you want to use this API key? (y/n)"])));
+    steps.push((T + 8000, input()));
+    steps.push((T + 10_100, screen(0, T + 8100, T + 8000, &["❯", "⏸ manual mode on · ? for shortcuts"])));
+    let got = summarize(&run(table(), steps, 3000));
+    // quiet_ms after the answer (keys at +8000): idle at the first tick after +12_000
+    let idle = got.last().map(|w| w.0).unwrap_or_default();
+    assert_eq!(got[..3], [APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 5000, Want::S(Blocked, Screen))]);
+    assert!(got.last().is_some_and(|w| w.1 == Want::S(Idle, Screen)) && (T + 12_000..=T + 13_000).contains(&idle), "{got:?}");
+}
+
+/// Real Gemini CLI: Enter on its boxed "Allow execution" prompt redraws inside the echo window
+/// (that output doesn't count), so the pane still looks quiet with the prompt gone; its spinner
+/// starts ~300 ms later. Answering is not idle: blocked → working, nothing in between.
+#[test]
+fn answering_a_screen_prompt_is_not_idle_before_the_work_resumes() {
+    let mut steps = appear();
+    steps.push((T + 1000, active(T + 1000)));
+    steps.push((T + 5000, quiet(T + 1000, &["│ Allow execution of [Shell]? (y/n) │", "│ ● 1. Allow once │"])));
+    steps.push((T + 8000, input()));
+    steps.push((T + 8200, screen(0, T + 8100, T + 8000, &["│ ✓ Shell touch /tmp/x │"])));
+    steps.push((T + 9000, active(T + 9000)));
+    let got = summarize(&run(table(), steps, 1000));
+    assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 5000, Want::S(Blocked, Screen)), (T + 9000, Want::S(Working, Screen))]);
+}
+
+/// Claude Code with hooks: Esc rejects a permission prompt or interrupts a turn and no hook
+/// runs (Stop doesn't on interrupts). The quiet screen after it, without a prompt, is idle.
+#[test]
+fn interrupt_then_quiet_screen_without_prompt_is_idle_for_hooks_and_osc() {
+    for (src, step) in [(Hook, hook as fn(AgentState) -> Step), (Osc, osc)] {
+        for from in [Working, Blocked] {
+            let steps = vec![
+                (T + 10, step(from)),
+                (T + 2000, input()),
+                (T + 2000, interrupt()),
+                (T + 6200, screen(0, T + 2200, T + 2000, &["● Bash(touch /tmp/x)", "⎿  Interrupted · What should Claude do instead?", "❯"])),
+            ];
+            let got = summarize(&run(table(), steps, 1000));
+            assert_eq!(got, vec![(T + 10, Want::S(from, src)), (T + 6200, Want::S(Idle, src))], "{src:?} {from:?}");
+        }
+    }
+}
+
+#[test]
+fn interrupt_needs_a_quiet_screen_without_a_prompt_after_it() {
+    // still a prompt on screen (Esc only closed a menu): stays blocked
+    let got = summarize(&run(table(), vec![(T + 10, hook(Blocked)), (T + 2000, interrupt()), (T + 6200, screen(0, T + 2200, T + 2000, &["Continue? (y/n)"]))], 1000));
+    assert_eq!(got, vec![(T + 10, Want::S(Blocked, Hook))]);
+    // no interrupt: a quiet hook-working screen is the hook's business (precedence)
+    let got = summarize(&run(table(), vec![(T + 10, hook(Working)), (T + 6200, screen(0, T + 2200, T + 2000, &["❯"]))], 20_000));
+    assert_eq!(got, vec![(T + 10, Want::S(Working, Hook))]);
+    // a report after the interrupt settles it (the agent went on): the screen doesn't
+    let steps = vec![(T + 10, hook(Working)), (T + 2000, interrupt()), (T + 2100, hook(Working)), (T + 6200, screen(0, T + 2200, T + 2000, &["❯"]))];
+    assert_eq!(summarize(&run(table(), steps, 1000)), vec![(T + 10, Want::S(Working, Hook))]);
+    // a screen sampled before the interrupt doesn't count
+    let steps = vec![(T + 10, hook(Working)), (T + 9000, interrupt()), (T + 9100, screen(0, T + 2200, T + 2000, &["❯"]))];
+    assert_eq!(summarize(&run(table(), steps, 1000)), vec![(T + 10, Want::S(Working, Hook))]);
+    // an interrupt in an idle pane is nothing
+    let steps = vec![(T + 10, hook(Idle)), (T + 2000, interrupt()), (T + 6200, screen(0, T + 2200, T + 2000, &["❯"]))];
+    assert_eq!(summarize(&run(table(), steps, 1000)), vec![(T + 10, Want::S(Idle, Hook))]);
+}
+
+/// Real Claude Code 2.1, screen only: at a permission prompt it blinks the waiting tool's `●`
+/// (64 B every 600 ms), so the pane is never quiet. A trickle with a prompt on screen is
+/// blocked; real output (a spinner, 400+ B/s) with the same tail is still working.
+#[test]
+fn a_trickle_with_a_prompt_on_screen_is_blocked() {
+    let prompt = ["● Creating file 1", "Do you want to proceed? (y/n)", "❯ 1. Yes"];
+    let mut steps = appear();
+    steps.push((T + 1000, active(T + 1000)));
+    for (i, t) in (3000..9000).step_by(2000).enumerate() {
+        steps.push((T + t, screen(130 + i as u64, T + t - 100, 0, &prompt)));
+    }
+    let got = summarize(&run(table(), steps, 1000));
+    assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 3000, Want::S(Blocked, Screen))]);
+    let mut steps = appear();
+    steps.push((T + 1000, active(T + 1000)));
+    steps.push((T + 3000, screen(1500, T + 2900, 0, &prompt)));
+    let got = summarize(&run(table(), steps, 1000));
+    assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen))], "a spinner is work");
+}
+
+/// Real Claude Code, screen only: at a permission prompt it sometimes redraws more than a
+/// blink (a burst above the trickle rate) with the prompt still on screen. No key was sent:
+/// still blocked (it went working, cutting the needs-you short of heuristic_confirm_ms).
+/// After the answer the same burst is work.
+#[test]
+fn a_burst_under_an_unanswered_screen_prompt_stays_blocked() {
+    let prompt = ["● Bash(touch /tmp/x)", "Do you want to proceed? (y/n)", "❯ 1. Yes"];
+    let mut steps = appear();
+    steps.push((T + 1000, active(T + 1000)));
+    steps.push((T + 5000, quiet(T + 1000, &prompt)));
+    steps.push((T + 7000, screen(1500, T + 6900, 0, &prompt)));
+    steps.push((T + 9000, screen(1500, T + 8900, 0, &prompt)));
+    steps.push((T + 10_000, input()));
+    steps.push((T + 11_000, screen(1500, T + 10_900, T + 10_000, &["⠋ Running…"])));
+    let got = summarize(&run(table(), steps, 1000));
+    assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 5000, Want::S(Blocked, Screen)), (T + 11_000, Want::S(Working, Screen))]);
 }

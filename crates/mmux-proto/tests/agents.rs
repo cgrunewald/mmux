@@ -63,6 +63,7 @@ fn info() -> AgentInfo {
         cwd: Some("/src/mmux".into()),
         detail: Some("permission: Bash".into()),
         seq: 12,
+        via: None,
     }
 }
 

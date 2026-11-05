@@ -133,6 +133,8 @@ impl PolicyError {
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
     rules: Vec<Rule>,
+    /// The node `mac` was resolved to (see [`Policy::local`]).
+    local: Option<String>,
 }
 
 impl Policy {
@@ -145,8 +147,14 @@ impl Policy {
             _ => p.clone(),
         };
         let rules = cfg.builtin_rules().iter().chain(&cfg.allow).map(|r| Rule { src: resolve(&r.src), dst: resolve(&r.dst), caps: r.caps.clone(), text: r.text.clone() }).collect();
-        Policy { rules }
+        Policy { rules, local: local.map(str::to_owned) }
     }
+
+    /// The local node this policy was built for (what `mac` means in it).
+    /// Bridges resolve their `mac` endpoints from this, not from
+    /// `Nodes::local()`, so endpoints and rules always agree: the local node
+    /// can move before the router rebuilds the policy.
+    pub fn local(&self) -> Option<&str> { self.local.as_deref() }
 
     fn edges<'a>(&'a self, from: &'a str, to: &'a str) -> impl Iterator<Item = &'a Cap> + 'a {
         self.rules.iter().filter(move |r| node_matches(&r.src, from) && node_matches(&r.dst, to)).flat_map(|r| r.caps.iter())

@@ -5,7 +5,7 @@
 //! ```text
 //! OSC 7501 ─▶ labels::on_agent_status ─▶ agents_on_osc ─┐
 //! agent.report (hooks, CLI) ───────────────────────────┤
-//! procscan (every scan_ms) ─▶ Obs::Process ─────────────┼─▶ Engine ─▶ Change ─▶ agent.state event
+//! nested::detect (every scan_ms: procscan, ssh/tmux/screen) ─▶ Obs::Process ─┼─▶ Engine ─▶ Change ─▶ agent.state event
 //! PaneNote::AgentScreen ─▶ agents_on_screen ────────────┤                    └▶ bus::publish_state
 //! pane.write / INPUT frames ─▶ agents_on_input ─────────┘
 //! 250 ms task ─▶ agents_tick ─▶ Engine::tick  (+ panes that exited / closed ─▶ gone)
@@ -27,6 +27,7 @@
 
 pub mod bus;
 pub mod engine;
+pub mod nested;
 pub mod procscan;
 pub mod screen;
 
@@ -59,6 +60,7 @@ use self::{
 use crate::{
     daemon::{ok, rpc},
     labels::parse_address,
+    server::ConnCtx,
     Daemon,
 };
 
@@ -96,6 +98,8 @@ pub struct Entry {
     /// Kept so a gone event still names the pane after its labels are forgotten.
     pub address: String,
     pub session: SessionId,
+    /// The remote host (`ssh box claude`, OSC through `ssh box`): [`AgentInfo::via`].
+    pub via: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +113,9 @@ struct Inner {
     scanned_at: u64,
     /// Foreground cwd from the last scan, per pane.
     fg_cwd: HashMap<PaneId, String>,
+    /// What the last scan saw the pane's program run through (`nested::Found`):
+    /// remote host and `tmux › ssh box`, per pane (absent: a plain local program).
+    fg_via: HashMap<PaneId, (Option<String>, Option<String>)>,
     /// Panes whose actor was told to watch (`PaneHandle::agent_watch`), with what.
     watched: HashMap<PaneId, Watch>,
 }
@@ -215,6 +222,7 @@ impl Entry {
             cwd: self.cwd.clone(),
             detail: self.detail.clone(),
             seq: self.seq,
+            via: self.via.clone(),
         }
     }
 }
@@ -280,7 +288,12 @@ impl Daemon {
             (None, Some(o)) => o.address.clone(),
             (None, None) => String::new(),
         };
-        let cwd = g.fg_cwd.get(&c.pane).cloned().or(cwd_pane).or_else(|| old.as_ref().and_then(|o| o.cwd.clone()));
+        let (via, note) = match g.fg_via.get(&c.pane) {
+            Some((v, n)) => (v.clone(), n.clone()),
+            None => (old.as_ref().and_then(|o| o.via.clone()).filter(|_| c.gone), None),
+        };
+        // a remote agent's cwd is on the other machine: the pane's local one would mislead
+        let cwd = if via.is_some() { None } else { g.fg_cwd.get(&c.pane).cloned().or(cwd_pane).or_else(|| old.as_ref().and_then(|o| o.cwd.clone())) };
         let e = Entry {
             app: c.agent.app.clone(),
             label,
@@ -290,9 +303,10 @@ impl Daemon {
             seq,
             pid: c.agent.pid,
             cwd,
-            detail: c.agent.detail.clone().map(|d| cut(d, agents::MAX_DETAIL)),
+            detail: c.agent.detail.clone().or(note).map(|d| cut(d, agents::MAX_DETAIL)),
             address,
             session: if live.is_some() { session } else { old.map(|o| o.session).unwrap_or_default() },
+            via,
         };
         let ev = AgentStateEvent { agent: e.info(c.pane, now), prev: c.prev, gone: c.gone };
         if c.gone {
@@ -333,8 +347,11 @@ impl Daemon {
         AgentListResult { agents, rev }
     }
 
-    fn agent_report(&self, p: AgentReportParams) -> Result<AgentInfo, RpcError> {
+    /// `conn` must be a process of the pane, or the app's connection ([`crate::peer::Others::App`], §14).
+    fn agent_report(&self, conn: &ConnCtx, p: AgentReportParams) -> Result<AgentInfo, RpcError> {
         let id = self.agent_resolve(p.pane, p.address.as_deref())?;
+        self.check_caller(conn, id, "agent.report", crate::peer::Others::App)?;
+        let id = self.agent_report_pane(conn, id, &p);
         if !self.agents.take_report(id, crate::now_ms()) {
             return Err(rpc(ErrorCode::Busy, format!("more than {} agent reports a second from this pane", agents::REPORT_RATE)));
         }
@@ -357,6 +374,31 @@ impl Daemon {
                 AgentInfo { pane: id, address: self.pane_address(id, private), session, ..Default::default() }
             }
         })
+    }
+
+    /// The pane a report from `conn` is really about. A hook carries the
+    /// environment of whoever started the process that runs it: Codex runs its
+    /// hooks and `notify` from a shared app-server daemon that the first Codex
+    /// started (reparented, still in that pane's session), so `$MMUX_PANE` names
+    /// that first pane, long after Codex left it. A report (no explicit address)
+    /// from a process that doesn't descend from the named pane's program, for a
+    /// pane that doesn't run the app, goes to the one pane that does (with none
+    /// or several, to the pane it names, as before).
+    fn agent_report_pane(&self, conn: &ConnCtx, id: PaneId, p: &AgentReportParams) -> PaneId {
+        let (Some(app), None, Some(peer)) = (p.app.as_deref().filter(|a| !a.is_empty()), &p.address, conn.peer) else { return id };
+        let running = self.agents.engine.lock().unwrap().running(app);
+        let [only] = running[..] else { return id };
+        if only == id {
+            return id;
+        }
+        // the agent's own hook descends from the pane's program; Codex's app-server was
+        // reparented (it may still be in the first pane's session, so not `of_pane`)
+        let root = self.pane(id).and_then(|h| h.info.lock().unwrap().pane.pid);
+        if root.is_some_and(|r| crate::peer::descends_from(peer.pid, r as i32)) {
+            return id;
+        }
+        tracing::debug!(from = %id, to = %only, "agent.report from outside the panes: {app} runs in the other pane");
+        only
     }
 
     fn agent_configure(&self, p: AgentConfigureParams) -> Result<AgentConfigureResult, RpcError> {
@@ -386,7 +428,7 @@ impl Daemon {
     }
 
     /// `agent.*` requests; `None` = not an agent method.
-    pub(crate) fn agent_call(&self, call: &Call) -> Option<Result<Value, RpcError>> {
+    pub(crate) fn agent_call(&self, conn: &ConnCtx, call: &Call) -> Option<Result<Value, RpcError>> {
         let c = match agents::decode(call)? {
             Ok(c) => c,
             Err(e) => return Some(Err(e.to_rpc())),
@@ -394,7 +436,7 @@ impl Daemon {
         Some(match c {
             AgentCall::List => ok(&self.agent_list()),
             AgentCall::Configure(p) => self.agent_configure(p).and_then(|r| ok(&r)),
-            AgentCall::Report(p) => self.agent_report(p).and_then(|r| ok(&r)),
+            AgentCall::Report(p) => self.agent_report(conn, p).and_then(|r| ok(&r)),
         })
     }
 
@@ -406,6 +448,15 @@ impl Daemon {
         self.agent_observe(id, Obs::Osc { state, app });
     }
 
+    /// OSC 7501 `ended=1` from pane `id`: the agent's session ended (its hook,
+    /// through ssh or tmux). Like an `ended` report: the agent goes at once.
+    pub fn agents_on_osc_end(&self, id: PaneId, app: Option<String>) {
+        if !self.agent_pane_live(id) || self.agents.engine.lock().unwrap().get(id).is_none() {
+            return;
+        }
+        self.agent_observe(id, Obs::Report { state: None, ended: true, app, detail: None });
+    }
+
     /// Output activity + screen tail of pane `pane` (`PaneNote::AgentScreen`);
     /// `output_bytes` = non-echo output bytes in the last `active_window_ms`.
     pub fn agents_on_screen(&self, pane: PaneId, output_bytes: u64, last_output_ms: u64, last_input_ms: u64, tail: Vec<String>) {
@@ -415,13 +466,17 @@ impl Daemon {
         self.agent_observe(pane, Obs::Screen { output_bytes, last_output_ms, last_input_ms, tail });
     }
 
-    /// The user typed (or pasted) into pane `id` (`done` → `idle`): `pane.write`
-    /// and client INPUT frames. A pane without an agent costs one lookup.
-    pub fn agents_on_input(&self, id: PaneId) {
+    /// The user typed (or pasted) `bytes` into pane `id` (`done` → `idle`; Esc or
+    /// Ctrl-C alone is also an interrupt): `pane.write` and client INPUT frames.
+    /// A pane without an agent costs one lookup.
+    pub fn agents_on_input(&self, id: PaneId, bytes: &[u8]) {
         if self.agents.engine.lock().unwrap().get(id).is_none() {
             return;
         }
         self.agent_observe(id, Obs::Input);
+        if matches!(bytes, [0x1b] | [0x03]) {
+            self.agent_observe(id, Obs::Interrupt);
+        }
     }
 
     /// Pane `id` exited or was removed: its agent goes now (not on the next tick).
@@ -503,20 +558,24 @@ impl Daemon {
                 })
                 .collect();
             let table = self.agents.engine.lock().unwrap().table().clone();
-            let scans: Vec<(PaneId, Option<Scanned>)> = roots.into_iter().map(|(id, pid)| (id, scan_pane(&table, pid))).collect();
+            let scans: Vec<(PaneId, Option<nested::Found>)> = roots.into_iter().map(|(id, pid)| (id, nested::detect(&table, pid))).collect();
             {
                 let mut g = self.agents.inner.lock().unwrap();
                 for (id, fg) in &scans {
-                    match fg.as_ref().and_then(|(_, f)| f.cwd.clone()) {
+                    match fg.as_ref().and_then(|f| f.fg.cwd.clone()) {
                         Some(c) => g.fg_cwd.insert(*id, c),
                         None => g.fg_cwd.remove(id),
+                    };
+                    match fg.as_ref().filter(|f| f.via.is_some() || !f.path.is_empty()) {
+                        Some(f) => g.fg_via.insert(*id, (f.via.clone(), f.note())),
+                        None => g.fg_via.remove(id),
                     };
                 }
             }
             let mut eng = self.agents.engine.lock().unwrap();
             for (id, fg) in scans {
                 let obs = match fg {
-                    Some((app, f)) => Obs::Process { app, pid: Some(f.pid) },
+                    Some(f) => Obs::Process { app: f.app, pid: Some(f.fg.pid) },
                     None => Obs::Process { app: None, pid: None },
                 };
                 if let Some(c) = eng.observe(id, obs, now_ms) {
@@ -539,13 +598,14 @@ impl Daemon {
         {
             // registry state of panes that are gone for good
             let mut g = self.agents.inner.lock().unwrap();
-            let Inner { entries, reports, fg_cwd, watched, .. } = &mut *g;
-            let known: Vec<PaneId> = reports.keys().chain(fg_cwd.keys()).chain(entries.keys()).chain(watched.keys()).copied().collect();
+            let Inner { entries, reports, fg_cwd, fg_via, watched, .. } = &mut *g;
+            let known: Vec<PaneId> = reports.keys().chain(fg_cwd.keys()).chain(fg_via.keys()).chain(entries.keys()).chain(watched.keys()).copied().collect();
             for p in known {
                 if self.pane(p).is_none() {
                     entries.remove(&p);
                     reports.remove(&p);
                     fg_cwd.remove(&p);
+                    fg_via.remove(&p);
                     watched.remove(&p);
                 }
             }
@@ -554,30 +614,6 @@ impl Daemon {
             bus::publish_state(self, ev);
         }
     }
-}
-
-/// A pane's scanned program: its table app (`None` = no match) and the program.
-type Scanned = (Option<String>, procscan::Fg);
-
-/// The pane's foreground program and its table app: the foreground program
-/// itself when it matches, else the first matching program it launched in its
-/// process group (`procscan::launched`: `npx` → `sh -c` → `gemini`), else the
-/// foreground program unmatched. `None`: the pane's shell is in front and runs
-/// nothing.
-fn scan_pane(table: &AgentTable, root: u32) -> Option<Scanned> {
-    let fg = procscan::foreground(root);
-    if let Some(f) = &fg {
-        if let Some(app) = agents_match::match_app(table, &f.argv) {
-            return Some((Some(app), f.clone()));
-        }
-    }
-    let from = fg.as_ref().map_or(root, |f| f.pid);
-    for l in procscan::launched(from) {
-        if let Some(app) = agents_match::match_app(table, &l.argv) {
-            return Some((Some(app), l));
-        }
-    }
-    fg.map(|f| (None, f))
 }
 
 #[cfg(test)]

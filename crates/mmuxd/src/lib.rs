@@ -15,6 +15,7 @@
 //! - [`journal`], [`vtstore`], [`config`]: persistence + restore (§15, Y1/Y5–Y7).
 //! - [`agents`]: agent tracking (`agent.*`, topic `agent.state`; harness/agents/CONTRACTS.md).
 //! - [`files`], [`clip`]: paste uploads (`file.put.*`) and the clipboard bridge (`clip.*`; CONTRACTS §10–§12).
+//! - [`peer`]: a local socket's peer process and whether it is a process of a pane (`clip.get`, `agent.report`).
 //! - [`labels`]: pane labels, OSC 7501 agent status, `t<n>` addresses (herdr `hc`).
 //! - [`nvim`]: msgpack-rpc nvim broker (§9, N1/N2).
 //! - [`paths`]: socket/state/data directory resolution.
@@ -45,6 +46,7 @@ pub mod osc;
 pub mod outq;
 pub mod pane;
 pub mod paths;
+pub mod peer;
 pub mod pty;
 pub mod quic;
 pub mod ring;

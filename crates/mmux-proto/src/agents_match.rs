@@ -152,6 +152,60 @@ pub fn validate(t: &AgentTable) -> Result<(), String> {
     Ok(())
 }
 
+/// The table for an mmuxd without [`crate::handshake::caps::AGENTS_ICASE`], which reads `(?i)` as
+/// literal text: each `(?i)` pattern becomes its case variants (as written, lower, UPPER,
+/// Capitalized; `^` / `$` kept, ASCII only). Every pattern as written comes first, then the other
+/// spellings, ≤ [`MAX_PATTERNS`] per list; `.1` names the lists (`programs.<app>.<list>`) that
+/// lost variants to that limit. Mixed spellings ("aPProve") still don't match there.
+pub fn for_old_daemon(t: &AgentTable) -> (AgentTable, Vec<String>) {
+    let mut out = t.clone();
+    let mut dropped = Vec::new();
+    for (key, r) in out.programs.iter_mut() {
+        for (field, list) in [("blocked", &mut r.blocked), ("idle", &mut r.idle), ("working", &mut r.working)] {
+            if !list.iter().any(|p| p.starts_with(IGNORE_CASE)) {
+                continue;
+            }
+            let rows: Vec<Vec<String>> = list.iter().map(|p| case_variants(p)).collect();
+            let mut new: Vec<String> = Vec::new();
+            let mut lost = false;
+            for i in 0..4 {
+                for p in rows.iter().filter_map(|r| r.get(i)) {
+                    if new.contains(p) {
+                        continue;
+                    }
+                    if new.len() == MAX_PATTERNS {
+                        lost = true;
+                        break;
+                    }
+                    new.push(p.clone());
+                }
+            }
+            if lost {
+                dropped.push(format!("programs.{key}.{field}"));
+            }
+            *list = new;
+        }
+    }
+    (out, dropped)
+}
+
+/// `p` without `(?i)` (just `p` when it has none), then its lower, UPPER and Capitalized spellings.
+fn case_variants(p: &str) -> Vec<String> {
+    let Some(text) = p.strip_prefix(IGNORE_CASE) else { return vec![p.to_owned()] };
+    let lower = text.to_ascii_lowercase();
+    let mut cap = lower.clone();
+    if let Some(i) = cap.find(|c: char| c.is_ascii_alphabetic()) {
+        cap[i..=i].make_ascii_uppercase();
+    }
+    let mut v: Vec<String> = Vec::new();
+    for s in [text.to_owned(), lower, text.to_ascii_uppercase(), cap] {
+        if !v.contains(&s) {
+            v.push(s);
+        }
+    }
+    v
+}
+
 /// What a screen pattern matches, without its `(?i)` / `^` / `$` markers
 /// (empty = an invalid pattern; [`validate`] and the config parser refuse it).
 pub fn pattern_text(p: &str) -> &str { p.strip_prefix(IGNORE_CASE).unwrap_or(p).trim_start_matches('^').trim_end_matches('$') }
@@ -236,6 +290,8 @@ pub fn match_app(table: &AgentTable, argv: &[String]) -> Option<String> {
 /// A screen pattern against one line: literal, case-sensitive substring; a
 /// leading `(?i)` ignores ASCII case, then a leading `^` anchors to the line
 /// start, a trailing `$` to the line end (trailing blanks of line and pattern ignored).
+/// A dialog's frame doesn't count for the anchors: `│ Allow execution …  │`
+/// (Gemini CLI's permission box) starts with `Allow ` (plain indentation does count).
 fn pattern_matches(pat: &str, line: &str) -> bool {
     if let Some(p) = pat.strip_prefix(IGNORE_CASE) {
         return pattern_matches_exact(&p.to_ascii_lowercase(), &line.to_ascii_lowercase());
@@ -257,11 +313,36 @@ fn pattern_matches_exact(pat: &str, line: &str) -> bool {
     }
     // the terminal pads lines with blanks: `$` means "last non-blank"
     let (line, p) = if end { (line.trim_end(), p.trim_end()) } else { (line, p) };
+    let line = if start { unframe_start(line) } else { line };
+    let line = if end { unframe_end(line) } else { line };
     match (start, end) {
         (true, true) => line == p,
         (true, false) => line.starts_with(p),
         (false, true) => line.ends_with(p),
         (false, false) => line.contains(p),
+    }
+}
+
+/// A box-drawing frame character (U+2500–U+257F) or an ASCII `|`.
+fn frame(c: char) -> bool { ('\u{2500}'..='\u{257f}').contains(&c) || c == '|' }
+
+/// `line` after a leading frame (`  │ x` → `x`); unchanged without one.
+fn unframe_start(line: &str) -> &str {
+    let t = line.trim_start();
+    if t.starts_with(frame) {
+        t.trim_start_matches(|c: char| frame(c) || c.is_whitespace())
+    } else {
+        line
+    }
+}
+
+/// `line` without a trailing frame (`x  │` → `x`); unchanged without one.
+fn unframe_end(line: &str) -> &str {
+    let t = line.trim_end();
+    if t.ends_with(frame) {
+        t.trim_end_matches(|c: char| frame(c) || c.is_whitespace())
+    } else {
+        line
     }
 }
 
