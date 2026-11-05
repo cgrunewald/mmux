@@ -42,7 +42,7 @@ check_for() {
   esac
 }
 # h14 herdr states: the app's herdr home is a fresh copy of the Pixel HQ fixture home, the engine clock is fixed.
-HERDR_HOME_FIX="$ROOT/crates/mmux-herdr/tests/fixtures/px-home"
+HERDR_HOME_FIX="${HERDR_HOME_FIX:-$ROOT/crates/mmux-herdr/tests/fixtures/px-home}"
 HERDR_CLOCK=1767225600000
 herdr_layout() { echo "@intent {\"intent\":\"command\",\"text\":\"herdr layout $1\"}"; echo "SLEEP 2.5"; }
 
@@ -112,6 +112,8 @@ steps_for() {
       echo "read-pane focused" ;;
     # h16: Pixel HQ with two agents at work (fixtures/herdr-office.json: OSC 7501 reports + hc labels on two panes)
     herdr-office) echo "$CANCEL_SHEET"; herdr_layout pixel-hq ;;
+    # live gallery layouts (HERDR_HOME_FIX = a home filled by `mmux herdr add`): herdr-ex-<layout>
+    herdr-ex-*) echo "$CANCEL_SHEET"; herdr_layout "${1#herdr-ex-}"; echo "SLEEP 2" ;;
     # h16: a terminal has the keyboard; ctrl-shift-m (keys.json, written by the MusicBox mod) opens the MusicBox,
     # plain keys still reach the terminal
     herdr-keys)
