@@ -7,6 +7,9 @@
 //!  shim ─clip.get{pane}─▶ mmuxd ─clip.request─▶ app (this test) ─file.put + clip.reply─▶ shim stdout
 //! ```
 //!
+//! A shim that reaches the bridge runs **in the pane** (typed into a `PANE_RUNNER` pane), as an
+//! agent's `xclip` does; one run by this test with `$MMUX_PANE` set is outside it and refused (§12.6).
+//!
 //! Temp `HOME` / `XDG_*` for the whole process; `DISPLAY` / `WAYLAND_DISPLAY` removed.
 
 use std::{
@@ -23,7 +26,11 @@ use mmux_proto::{
     methods::{m, Empty, HostSubscribeParams, PaneSpawnParams, SessionCreateParams},
     model::{PaneKind, Size},
 };
-use mmuxd::{server, testclient::TestClient, Config, Daemon};
+use mmuxd::{
+    server,
+    testclient::{shq, TestClient, PANE_RUNNER},
+    Config, Daemon,
+};
 use tokio::io::AsyncWriteExt;
 
 const MMUX: &str = env!("CARGO_BIN_EXE_mmux");
@@ -74,8 +81,17 @@ struct Rig {
     sock: PathBuf,
     _daemon: Arc<Daemon>,
     app: TestClient,
+    session: mmux_proto::ids::SessionId,
+    /// Runs `PANE_RUNNER`.
     pane: PaneId,
     shim: PathBuf,
+}
+
+/// A shim run typed into a runner pane: its files in the rig dir.
+struct InPane {
+    rc: PathBuf,
+    out: PathBuf,
+    err: PathBuf,
 }
 
 async fn rig() -> Rig {
@@ -92,20 +108,61 @@ async fn rig() -> Rig {
     let mut app = TestClient::connect(&sock).await.unwrap();
     app.hello().await.unwrap();
     let s = app.ok::<m::SessionCreate>(&SessionCreateParams { name: "t".into(), worktree: None, cwd: None }).await.id;
-    let argv = vec!["/bin/sh".into(), "-c".into(), "sleep 60".into()];
-    let p = PaneSpawnParams { session: s, kind: PaneKind::Command, argv: Some(argv), cwd: None, env: None, size: Size { cols: 80, rows: 24 }, private: false };
-    let r = app.ok::<m::PaneSpawn>(&p).await;
-    app.credit(r.channel, app.window).await.unwrap();
+    let pane = runner(&mut app, s).await;
     let _: Empty = app.ok::<m::HostSubscribe>(&HostSubscribeParams { topics: vec![ft::ClipRequest::NAME.into()] }).await;
     let shim = dir.path().join("shim");
     std::fs::create_dir_all(&shim).unwrap();
     for n in ["xclip", "wl-paste"] {
         std::os::unix::fs::symlink(MMUX, shim.join(n)).unwrap();
     }
-    Rig { dir, sock, _daemon: daemon, app, pane: r.pane.id, shim }
+    Rig { dir, sock, _daemon: daemon, app, session: s, pane, shim }
+}
+
+/// A `PANE_RUNNER` pane, once its loop runs.
+async fn runner(app: &mut TestClient, s: mmux_proto::ids::SessionId) -> PaneId {
+    let argv = vec!["/bin/sh".into(), "-c".into(), PANE_RUNNER.into()];
+    let p = PaneSpawnParams { session: s, kind: PaneKind::Command, argv: Some(argv), cwd: None, env: None, size: Size { cols: 200, rows: 24 }, private: false };
+    let r = app.ok::<m::PaneSpawn>(&p).await;
+    app.credit(r.channel, app.window).await.unwrap();
+    assert!(app.wait_until(WAIT, |c| c.text(r.channel).contains("RUNNER-READY")).await, "runner pane");
+    r.pane.id
 }
 
 impl Rig {
+    /// Run the shim as `name` inside `pane` (a child of its shell), PATH = shim dir + `later`;
+    /// `forge`: `MMUX_PANE` set to another pane than the one it runs in.
+    async fn in_pane(&mut self, pane: PaneId, name: &str, args: &[&str], later: &[&Path], stdin: &[u8], forge: Option<PaneId>) -> InPane {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = self.dir.path().join("runs");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = |k: &str| d.join(format!("{k}.{n}"));
+        std::fs::write(f("in"), stdin).unwrap();
+        let empty = self.dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let path = std::env::join_paths(std::iter::once(self.shim.as_path()).chain(later.iter().copied()).chain([empty.as_path()])).unwrap();
+        let q = |p: &Path| shq(&p.to_string_lossy());
+        let script = format!(
+            "unset DISPLAY WAYLAND_DISPLAY\nexport PATH={} MMUX_SHIM_DIR={}\n{}{} {} <{} >{} 2>{}\necho $? > {}.tmp && /bin/mv {}.tmp {}\n",
+            shq(&path.to_string_lossy()),
+            q(&self.shim),
+            forge.map(|p| format!("MMUX_PANE={p} ")).unwrap_or_default(),
+            q(&self.shim.join(name)),
+            args.iter().map(|a| shq(a)).collect::<Vec<_>>().join(" "),
+            q(&f("in")),
+            q(&f("out")),
+            q(&f("err")),
+            q(&f("rc")),
+            q(&f("rc")),
+            q(&f("rc")),
+        );
+        let sh = d.join(format!("run.{n}.sh"));
+        std::fs::write(&sh, script).unwrap();
+        let w = mmux_proto::methods::PaneWriteParams { pane, bytes: format!("{}\n", sh.display()).into_bytes() };
+        let _: Empty = self.app.ok::<m::PaneWrite>(&w).await;
+        InPane { rc: f("rc"), out: f("out"), err: f("err") }
+    }
+
     /// `<dir>/fake/xclip`: records its argv (one per line) and stdin.
     fn fake_xclip(&self) -> PathBuf {
         let bin = self.dir.path().join("fake");
@@ -166,6 +223,24 @@ struct Out {
     stderr: String,
 }
 
+impl InPane {
+    async fn finish(self) -> Out {
+        let t0 = std::time::Instant::now();
+        let code = loop {
+            if let Ok(s) = std::fs::read_to_string(&self.rc) {
+                break s.trim().parse().unwrap();
+            }
+            if t0.elapsed() >= RUN {
+                let d = self.rc.parent().unwrap();
+                let files: Vec<String> = std::fs::read_dir(d).unwrap().flatten().map(|e| format!("{}: {:?}", e.file_name().to_string_lossy(), std::fs::read_to_string(e.path()).unwrap_or_default().chars().take(300).collect::<String>())).collect();
+                panic!("shim in the pane hung (exec loop?): {files:#?}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        Out { code, stdout: std::fs::read(&self.out).unwrap(), stderr: std::fs::read_to_string(&self.err).unwrap() }
+    }
+}
+
 async fn finish(child: tokio::process::Child) -> Out {
     let o = tokio::time::timeout(RUN, child.wait_with_output()).await.expect("shim hung (exec loop?)").unwrap();
     Out { code: o.status.code().unwrap_or(-1), stdout: o.stdout, stderr: String::from_utf8_lossy(&o.stderr).into_owned() }
@@ -185,13 +260,13 @@ async fn image_png_reaches_stdout_sha_equal() {
     let img = png(700 * 1024, 3);
     let mut seen = vec![];
     for (name, args) in [("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"][..]), ("wl-paste", &["--type", "image/png"][..])] {
-        let child = r.cmd(name, args, &[], true).spawn().unwrap();
+        let run = r.in_pane(r.pane, name, args, &[], b"", None).await;
         let req = r.request(&seen).await;
         seen.push(req.id);
         assert_eq!((req.pane, req.mime.as_deref(), req.list), (r.pane, Some("image/png"), false), "{name}");
         let path = r.upload(&img).await;
         r.reply(ClipReplyParams { id: req.id, ok: true, types: vec!["image/png".into()], path: Some(path), error: None }).await;
-        let o = finish(child).await;
+        let o = run.finish().await;
         assert_eq!(o.code, 0, "{name}: {}", o.stderr);
         assert_eq!(sha(&o.stdout), sha(&img), "{name}: sha");
         assert!(o.stdout == img, "{name}: bytes");
@@ -203,12 +278,12 @@ async fn targets_list_image_png() {
     let mut r = rig().await;
     let mut seen = vec![];
     for (name, args) in [("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"][..]), ("wl-paste", &["--list-types"][..])] {
-        let child = r.cmd(name, args, &[], true).spawn().unwrap();
+        let run = r.in_pane(r.pane, name, args, &[], b"", None).await;
         let req = r.request(&seen).await;
         seen.push(req.id);
         assert!(req.list && req.mime.is_none(), "{name}");
         r.reply(ClipReplyParams { id: req.id, ok: true, types: vec!["TARGETS".into(), "image/png".into()], path: None, error: None }).await;
-        let o = finish(child).await;
+        let o = run.finish().await;
         assert_eq!(o.code, 0, "{name}: {}", o.stderr);
         let out = String::from_utf8(o.stdout).unwrap();
         assert!(out.lines().any(|l| l == "image/png"), "{name}: {out:?}");
@@ -219,10 +294,10 @@ async fn targets_list_image_png() {
 #[tokio::test(flavor = "multi_thread")]
 async fn denied_reply_exits_1_with_empty_stdout() {
     let mut r = rig().await;
-    let child = r.cmd("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"], &[], true).spawn().unwrap();
+    let run = r.in_pane(r.pane, "xclip", &["-selection", "clipboard", "-t", "image/png", "-o"], &[], b"", None).await;
     let req = r.request(&[]).await;
     r.reply(ClipReplyParams { id: req.id, ok: false, error: Some("no image".into()), ..Default::default() }).await;
-    let o = finish(child).await;
+    let o = run.finish().await;
     assert_eq!(o.code, 1);
     assert!(o.stdout.is_empty());
     assert!(o.stderr.contains("not available"), "{}", o.stderr);
@@ -277,10 +352,37 @@ async fn denied_reply_with_a_real_tool_forwards_to_it() {
     let mut r = rig().await;
     let fake = r.fake_xclip();
     let args = ["-selection", "clipboard", "-t", "image/png", "-o"];
-    let child = r.cmd("xclip", &args, &[&fake], true).spawn().unwrap();
+    let run = r.in_pane(r.pane, "xclip", &args, &[&fake], b"", None).await;
     let req = r.request(&[]).await;
     r.reply(ClipReplyParams { id: req.id, ok: false, error: Some("clipboard bridge is off ([paste] clipboard_bridge)".into()), ..Default::default() }).await;
-    let o = finish(child).await;
+    let o = run.finish().await;
     assert_eq!((o.code, String::from_utf8_lossy(&o.stdout).into_owned()), (0, "real-xclip\n".into()), "{}", o.stderr);
     assert_eq!(r.fake_log().unwrap().0, args.iter().map(|a| format!("{a}\n")).collect::<String>());
+}
+
+/// §12.6: `$MMUX_PANE` is only a claim. A process outside the pane (here: this test's child, as cron or
+/// a script would be) or in another pane that sets it to the pane is refused by the daemon before the app
+/// is asked (the app here would say yes to anything), and the shim runs the real xclip as for any "no".
+/// The same request from inside the pane is served.
+#[tokio::test(flavor = "multi_thread")]
+async fn forged_mmux_pane_is_refused_and_falls_through() {
+    let mut r = rig().await;
+    let fake = r.fake_xclip();
+    let args = ["-selection", "clipboard", "-t", "image/png", "-o"];
+    let o = run(r.cmd("xclip", &args, &[&fake], true), b"").await;
+    assert_eq!((o.code, String::from_utf8_lossy(&o.stdout).into_owned()), (0, "real-xclip\n".into()), "outside: {}", o.stderr);
+    let other = runner(&mut r.app, r.session).await;
+    let o = r.in_pane(other, "xclip", &args, &[&fake], b"", Some(r.pane)).await.finish().await;
+    assert_eq!((o.code, String::from_utf8_lossy(&o.stdout).into_owned()), (0, "real-xclip\n".into()), "another pane: {}", o.stderr);
+    assert!(!r.app.wait_until(Duration::from_millis(300), |c| c.has_event(ft::ClipRequest::NAME, |_| true)).await, "a forged MMUX_PANE never reaches the app");
+
+    let img = png(64 * 1024, 5);
+    let run = r.in_pane(r.pane, "xclip", &args, &[&fake], b"", None).await;
+    let req = r.request(&[]).await;
+    assert_eq!(req.pane, r.pane);
+    let path = r.upload(&img).await;
+    r.reply(ClipReplyParams { id: req.id, ok: true, types: vec!["image/png".into()], path: Some(path), error: None }).await;
+    let o = run.finish().await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(o.stdout == img, "inside the pane: the image");
 }

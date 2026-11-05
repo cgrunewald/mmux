@@ -223,3 +223,55 @@ fn exe_suffix_is_not_part_of_the_name() {
     assert_eq!(name_of(&v(&[".exe"])), ".exe", "nothing before the suffix: kept");
     assert_eq!(match_app(&t, &v(&["vim", "claude.exe"])), None);
 }
+
+/// Tester finding: Codex prints "Press enter to …" (lower case), and ordinary prose with "Allow "
+/// in the middle of a line ("We Allow cookies") is not a permission prompt.
+#[test]
+fn generic_blocked_patterns_ignore_case_and_allow_is_at_line_start() {
+    let codex = &default_table().programs["codex"];
+    for line in ["Press enter to continue", "press ENTER to confirm", "Continue? (Y/N)", "Proceed? [y/N]", "do you want to run this?", "Allow Bash(ls)?", "allow edits to src/?"] {
+        assert_eq!(screen_match(codex, &v(&[line])), Some(AgentState::Blocked), "{line:?}");
+    }
+    for line in ["We Allow cookies on this site", "  Allow Bash(ls)?", "Allowed: 3 files", "This tool will allow you to"] {
+        assert_eq!(screen_match(codex, &v(&[line])), None, "{line:?}");
+    }
+}
+
+/// `(?i)` in front of a pattern ignores ASCII case; it combines with `^` / `$`; without it a pattern is case-sensitive.
+#[test]
+fn ignore_case_prefix() {
+    let rule = ProgramRule { blocked: v(&["(?i)approve?", "(?i)^ok$"]), ..ProgramRule::default() };
+    assert_eq!(screen_match(&rule, &v(&["APPROVE? y"])), Some(AgentState::Blocked));
+    assert_eq!(screen_match(&rule, &v(&["Ok  "])), Some(AgentState::Blocked));
+    assert_eq!(screen_match(&rule, &v(&["not ok"])), None);
+    let empty = table(&[("amp", ProgramRule { blocked: v(&["(?i)^"]), ..ProgramRule::default() })]);
+    assert!(try_merge(&default_table(), &empty).unwrap_err().contains("programs.amp.blocked: empty pattern"));
+}
+
+/// `pi`, `omp`, `crush`: generic names a personal script also has. Built in with `screen = false`;
+/// a layer can turn it back on (`screen = true`) or off for any app; an unset field inherits.
+#[test]
+fn generic_names_have_the_screen_heuristic_off() {
+    let t = default_table();
+    for (k, r) in &t.programs {
+        let off = ["pi", "omp", "crush"].contains(&k.as_str());
+        assert_eq!((r.screen, r.screen_on()), if off { (Some(false), false) } else { (None, true) }, "{k}");
+    }
+    let label_only = table(&[("pi", ProgramRule { label: Some("My Pi".into()), ..ProgramRule::default() })]);
+    assert!(!merge(&t, &label_only).programs["pi"].screen_on(), "unset inherits off");
+    let on = table(&[("pi", ProgramRule { screen: Some(true), ..ProgramRule::default() }), ("gemini", ProgramRule { screen: Some(false), ..ProgramRule::default() })]);
+    let m = try_merge(&t, &on).unwrap();
+    assert!(m.programs["pi"].screen_on() && !m.programs["gemini"].screen_on());
+    // wire (msgpack): absent = None (an older peer's rule), None isn't sent, false round-trips
+    use mmux_proto::value::{from_msgpack, to_msgpack};
+    #[derive(serde::Serialize)]
+    struct Old {
+        r#match: Vec<String>,
+    }
+    let r: ProgramRule = from_msgpack(&to_msgpack(&Old { r#match: v(&["pi"]) }).unwrap()).unwrap();
+    assert_eq!((r.screen, r.r#match), (None, v(&["pi"])));
+    let short = to_msgpack(&ProgramRule::default()).unwrap();
+    assert!(!short.windows(6).any(|w| w == b"screen"), "None isn't sent");
+    let back: ProgramRule = from_msgpack(&to_msgpack(&t.programs["pi"]).unwrap()).unwrap();
+    assert_eq!(back.screen, Some(false));
+}

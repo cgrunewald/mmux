@@ -193,7 +193,7 @@ fn patterns(cx: &mut Cx, it: &Item, ks: &Span, what: &str) -> Option<Vec<String>
     }
     let mut ok = true;
     for (s, sp) in &out {
-        if s.is_empty() {
+        if mmux_proto::agents_match::pattern_text(s).is_empty() {
             cx.err(sp, format!("{what}: empty pattern"));
             ok = false;
         } else if s.len() > MAX_PATTERN {
@@ -365,6 +365,11 @@ fn parse_programs(cx: &mut Cx, t: &dyn TableLike, ks: &Span, out: &mut BTreeMap<
                 "label" => {
                     if let Some(s) = str_of(cx, v, &ks2, &what) {
                         r.label = Some(s.to_string());
+                    }
+                }
+                "screen" => {
+                    if let Some(b) = bool_of(cx, v, &ks2, &what) {
+                        r.screen = Some(b);
                     }
                 }
                 "match" | "argv" | "blocked" | "idle" | "working" => {

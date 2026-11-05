@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use mmux_core::conn::ConnError;
 use mmux_model::layout::PaneRef;
 use mmux_model::paste::{self as mp, PasteDecision, PasteMode, PasteTarget};
 use mmux_model::store::Intent;
@@ -300,6 +301,20 @@ impl Stop {
     }
 }
 
+/// The message for a failed `file.put.*` call to `host`: a dropped connection (killed daemon, cut
+/// network) is said plainly as "paste failed · lost connection to <host>", the transport's words
+/// ("connection closed: write: io: Broken pipe") only in the debug log; anything else as
+/// `<host>: <call>: <error>`.
+fn call_failed(host: &str, call: &str, e: &ConnError) -> String {
+    match e {
+        ConnError::Closed(_) | ConnError::Proto(mmux_proto::error::ProtoError::Closed) => {
+            tracing::debug!(host, "paste: {call}: {e}");
+            format!("paste failed · lost connection to {host}")
+        }
+        _ => format!("{host}: {call}: {e}"),
+    }
+}
+
 /// The pane is still there (attached, not exited) and its host still connected.
 fn alive(i: &Arc<Inner>, pane: &PaneRef) -> Result<(), String> {
     if i.down.load(Ordering::SeqCst) {
@@ -462,17 +477,17 @@ pub async fn paste_files(i: &Arc<Inner>, req: PasteReq) -> Result<PasteResult, S
     Ok(PasteResult { host: host_name, paths: out, sha256s: files.iter().map(|f| f.sha.clone()).collect(), bytes: total })
 }
 
-type ChunkFut = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+type ChunkFut = Pin<Box<dyn Future<Output = Result<(), ConnError>> + Send>>;
 
 /// One `file.put.chunk` in flight: its length, the call, its result once in.
 struct Flight {
     n: u64,
     fut: ChunkFut,
-    done: Option<Result<(), String>>,
+    done: Option<Result<(), ConnError>>,
 }
 
 /// Drive every chunk call in flight; resolves with the oldest one's (length, result) once it is in.
-async fn front_done(q: &mut VecDeque<Flight>) -> (u64, Result<(), String>) {
+async fn front_done(q: &mut VecDeque<Flight>) -> (u64, Result<(), ConnError>) {
     std::future::poll_fn(|cx| {
         for fl in q.iter_mut().filter(|f| f.done.is_none()) {
             if let Poll::Ready(r) = fl.fut.as_mut().poll(cx) {
@@ -496,7 +511,7 @@ async fn front_done(q: &mut VecDeque<Flight>) -> (u64, Result<(), String>) {
 async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepared, on_ack: &mut impl FnMut(u64)) -> Result<String, Stop> {
     let conn = h.conn.clone();
     let begin = FilePutBeginParams { name: f.name.clone(), size: f.size, sha256: f.sha.clone(), mime: f.mime.clone(), purpose: Purpose::Paste };
-    let b = conn.call::<m::FilePutBegin>(&begin).await.map_err(|e| Stop::Failed(format!("{}: file.put.begin: {e}", h.name)))?;
+    let b = conn.call::<m::FilePutBegin>(&begin).await.map_err(|e| Stop::Failed(call_failed(&h.name, "file.put.begin", &e)))?;
     let upload = b.upload.clone();
     // The abort is sent in the background: the error toast must not wait for it (a stalled host
     // would hold it a second call timeout). The daemon drops the upload with its connection or
@@ -536,7 +551,7 @@ async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepare
                 };
                 match r {
                     (n, Ok(())) => on_ack(n),
-                    (_, Err(e)) => return Err(abort(Stop::Failed(format!("{}: file.put.chunk: {e}", h.name))).await),
+                    (_, Err(e)) => return Err(abort(Stop::Failed(call_failed(&h.name, "file.put.chunk", &e))).await),
                 }
                 continue;
             }
@@ -556,7 +571,7 @@ async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepare
             tracing::trace!(offset, len = want, "paste: chunk");
             let p = FilePutChunkParams { upload: upload.clone(), offset, data };
             let c = conn.clone();
-            let fut: ChunkFut = Box::pin(async move { c.call::<m::FilePutChunk>(&p).await.map(|_| ()).map_err(|e| e.to_string()) });
+            let fut: ChunkFut = Box::pin(async move { c.call::<m::FilePutChunk>(&p).await.map(|_| ()) });
             let mut fl = Flight { n: want as u64, fut, done: None };
             std::future::poll_fn(|cx| {
                 if let Poll::Ready(r) = fl.fut.as_mut().poll(cx) {
@@ -578,13 +593,26 @@ async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepare
     match r {
         Ok(r) if r.sha256 == f.sha => Ok(r.path),
         Ok(_) => Err(Stop::Failed(format!("{}: sha256 mismatch after upload", h.name))),
-        Err(e) => Err(abort(Stop::Failed(format!("{}: file.put.commit: {e}", h.name))).await),
+        Err(e) => Err(abort(Stop::Failed(call_failed(&h.name, "file.put.commit", &e))).await),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dropped connection mid-upload reads "paste failed · lost connection to atlas"; a daemon's
+    /// refusal or a timeout keeps its words.
+    #[test]
+    fn lost_connection_is_said_plainly() {
+        let lost = "paste failed · lost connection to atlas";
+        assert_eq!(call_failed("atlas", "file.put.chunk", &ConnError::Closed("write: io: Broken pipe (os error 32)".into())), lost);
+        assert_eq!(call_failed("atlas", "file.put.commit", &ConnError::Closed("host connection dropped".into())), lost);
+        assert_eq!(call_failed("atlas", "file.put.begin", &ConnError::Proto(mmux_proto::error::ProtoError::Closed)), lost);
+        let refused = ConnError::Rpc(mmux_proto::error::RpcError::new(mmux_proto::error::ErrorCode::InvalidParams, "sha256 mismatch"));
+        assert_eq!(call_failed("atlas", "file.put.commit", &refused), "atlas: file.put.commit: InvalidParams: sha256 mismatch");
+        assert_eq!(call_failed("atlas", "file.put.chunk", &ConnError::Timeout("file.put.chunk".into())), "atlas: file.put.chunk: timed out waiting for file.put.chunk");
+    }
 
     /// Two pastes of the same file into local panes at once (same sha, same process): both succeed
     /// and each returned path holds the whole file when it is returned (it gets typed right away).

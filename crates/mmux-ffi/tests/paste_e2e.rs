@@ -516,7 +516,8 @@ impl mmux_ffi::clip::PasteboardSource for Board {
 
 /// The clipboard bridge on a Linux mmuxd: `MMUX_PASTE_LINUX=<docker container>` with `mmux` at
 /// /usr/local/bin/mmux (paste-demo.sh sets it up). Ctrl+V into the pane opens the gate; the pane's
-/// `xclip -selection clipboard -t image/png -o | sha256sum` is the Mac image's sha; without Ctrl+V, exit 1.
+/// `xclip -selection clipboard -t image/png -o | sha256sum` is the Mac image's sha; without Ctrl+V, exit 1; right after
+/// Ctrl+V, `MMUX_PANE` forged to that pane from another pane or from `docker exec` gets nothing (§12.6).
 #[test]
 fn step3_clipboard_bridge_on_linux() {
     let _env = env_lock();
@@ -561,7 +562,8 @@ fn step3_clipboard_bridge_on_linux() {
     let h = &r.h;
     // the pane program, in the container: per Enter, read the clipboard image like Claude Code does on Linux
     let script = format!("{home}/clip.sh");
-    let body = "#!/bin/sh\necho PATH0=${PATH%%:*}; echo SSH=${SSH_CONNECTION:-none}; echo CLIP-READY\nwhile read l; do xclip -selection clipboard -t image/png -o > /tmp/clip.$$; echo RC=$?; echo SHA=$(sha256sum < /tmp/clip.$$ | cut -d' ' -f1); done\n";
+    // a line `P<pane id>` reads with MMUX_PANE forged to that pane (another pane's process)
+    let body = "#!/bin/sh\necho PATH0=${PATH%%:*}; echo SSH=${SSH_CONNECTION:-none}; echo PANE=$MMUX_PANE.; echo CLIP-READY\nwhile read l; do case $l in P*) p=${l#P}; l=forged;; *) p=$MMUX_PANE;; esac; MMUX_PANE=$p xclip -selection clipboard -t image/png -o > /tmp/clip.$$; echo RC=$?; echo SHA=$(sha256sum < /tmp/clip.$$ | cut -d' ' -f1); echo END-$l; done\n";
     let mut c = Command::new("docker").args(["exec", "-i", &ctr, "sh", "-c", &format!("cat > {script} && chmod +x {script}")]).stdin(Stdio::piped()).spawn().unwrap();
     std::io::Write::write_all(c.stdin.as_mut().unwrap(), body.as_bytes()).unwrap();
     drop(c.stdin.take());
@@ -573,6 +575,20 @@ fn step3_clipboard_bridge_on_linux() {
     // no Ctrl+V: the gate refuses, xclip (the shim) exits 1
     ctl(h, "send-keys", json!({"pane": p, "keys": "x<CR>"}));
     until_text(h, &p, "RC=1");
+    // §12.6: right after a Ctrl+V into p, a process that only claims to be p's (MMUX_PANE forged)
+    // gets nothing: from another pane, and from outside every pane (docker exec, like cron)
+    let pane_id = t.split("PANE=").nth(1).and_then(|r| r.split('.').next()).unwrap_or_default().to_string();
+    assert!(!pane_id.is_empty(), "MMUX_PANE in the pane: {t}");
+    let shim_dir = t.split("PATH0=").nth(1).and_then(|r| r.split("SSH=").next()).unwrap_or_default().to_string();
+    let q = new_pane(h, "linux", Path::new(&script), "CLIP-READY");
+    ctl(h, "send-keys", json!({"pane": p, "keys": "<C-v>"}));
+    ctl(h, "send-keys", json!({"pane": q, "keys": format!("P{pane_id}<CR>")}));
+    until_text(h, &q, "END-forged");
+    assert!(!text(h, &q).contains(&want), "another pane forging MMUX_PANE got the Mac image: {}", text(h, &q));
+    ctl(h, "send-keys", json!({"pane": p, "keys": "<C-v>"}));
+    let out = dock(&["exec", "-e", &format!("HOME={home}"), "-e", &format!("MMUX_PANE={pane_id}"), "-e", &format!("MMUXD_SOCKET={home}/d.sock"), &ctr, "sh", "-c", &format!("PATH={shim_dir}:$PATH xclip -selection clipboard -t image/png -o | sha256sum")]);
+    assert!(!out.contains(&want), "a process outside every pane forging MMUX_PANE got the Mac image: {out}");
+    println!("step 3: right after Ctrl+V, MMUX_PANE={pane_id} forged from another pane and from docker exec → not the image");
     // Ctrl+V, then the read: the Mac image, same sha
     ctl(h, "send-keys", json!({"pane": p, "keys": "<C-v>"}));
     ctl(h, "send-keys", json!({"pane": p, "keys": "y<CR>"}));

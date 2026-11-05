@@ -191,3 +191,38 @@ async fn resize_redraw_is_not_work() {
     assert_eq!(a.state, AgentState::Idle, "resizes made it {:?}; events before {before:?}, after {:?}", a.state, trace(&c, pane));
     assert!(!trace(&c, pane).iter().any(|e| e.contains(":working:")), "{:?}", trace(&c, pane));
 }
+
+/// `pi`, `omp` and `crush` are common names for personal scripts. Their built-in rules have
+/// `screen = false`: such a program is an agent by presence only, its state comes only from OSC /
+/// hooks, so a script named `pi` that prints a lot and then "(y/n)" never becomes working or
+/// needs-you (no alert). The same output from `gemini` (screen on) does.
+#[tokio::test(flavor = "multi_thread")]
+async fn generic_program_names_get_no_screen_states() {
+    let env = start().await;
+    let mut c = env.client().await;
+    subscribe(&mut c, &["agent.state"]).await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    let mut panes = vec![];
+    for name in ["gemini", "pi", "omp", "crush"] {
+        let bin = fake_agent(env.dir.path(), name);
+        let argv = vec![bin.to_string_lossy().into_owned(), "--script".into(), "work:3,ask".into()];
+        panes.push((name, spawn(&mut c, s, argv, (80, 24)).await.pane.id));
+    }
+    let gemini = panes[0].1;
+    let b = wait_agent(&mut c, gemini, "gemini blocked from the screen", |a| a.state == AgentState::Blocked).await;
+    assert_eq!(b.source, AgentSource::Screen, "{b:?}");
+    // the others printed the same "(y/n)" over the same quiet spell, and more
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for (name, pane) in &panes[1..] {
+        let a = wait_agent(&mut c, *pane, &format!("{name} present"), |a| a.app == *name).await;
+        assert_eq!((a.state, a.source), (AgentState::Idle, AgentSource::Process), "{name}: {a:?}; {:?}", trace(&c, *pane));
+        let t = trace(&c, *pane);
+        assert!(!t.iter().any(|e| e.contains(":blocked:") || e.contains(":working:")), "{name}: {t:?}");
+    }
+    // OSC still sets a state for them (here: needs you)
+    let osc = fake_agent(env.dir.path(), "pi");
+    let p2 = spawn(&mut c, s, vec![osc.to_string_lossy().into_owned(), "--osc".into(), "--script".into(), "ask".into()], (80, 24)).await.pane.id;
+    let o = wait_agent(&mut c, p2, "pi blocked by OSC", |a| a.state == AgentState::Blocked).await;
+    assert_eq!(o.source, AgentSource::Osc, "{o:?}");
+}

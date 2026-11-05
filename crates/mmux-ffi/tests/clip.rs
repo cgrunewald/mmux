@@ -2,14 +2,15 @@
 //!
 //! ```text
 //!  Core(Live) ── local host = real mmuxd ($MMUX_SOCKET, own HOME), one pane
-//!  test client ── clip.get{pane, mime, list} ─▶ mmuxd ─clip.request─▶ app (clip::on_clip_request)
+//!  shim: `mmuxd bridge` started in the pane ── clip.get{pane, mime, list} ─▶ mmuxd ─clip.request─▶ app
 //!                                                       ◀─clip.reply── gate + fake PasteboardSource
 //!  Ctrl+V = ctl `send-keys <C-v>` → the pane's key encoding → pane input → clip::note_input
 //! ```
 //!
 //! No Ctrl+V → refused; Ctrl+V then request → path with sha-equal bytes (+ info toast);
 //! 3.5 s later → refused; two images 1 s apart → second refused; bridge off → refused,
-//! TARGETS (list) gated the same way. The real Mac pasteboard is never read.
+//! TARGETS (list) gated the same way; a caller outside the pane naming it is refused by mmuxd even
+//! right after Ctrl+V (§12.6). The real Mac pasteboard is never read.
 //! Tests share process env (HOME, MMUX_*) and the global provider: each takes [`ENV`] first.
 
 mod common;
@@ -158,7 +159,7 @@ struct Rig {
     pane: PaneRef,
     key: String,
     board: Arc<FakeBoard>,
-    /// The "shim": a second client of mmuxd that calls clip.get.
+    /// The "shim": a second client of mmuxd that calls clip.get, made from inside the pane.
     shim: Client,
     rt: tokio::runtime::Runtime,
     _dir: tempfile::TempDir,
@@ -193,8 +194,9 @@ fn rig(bridge: bool) -> Rig {
     let local = mmux_ffi::hosts::local_name();
     until("local host connected", T, || h.core.with_state(|s| s.hosts.values().any(|x| x.name == local && x.state == mmux_model::store::ConnState::Connected)));
     let before: Vec<PaneRef> = h.core.with_state(|s| s.panes.keys().copied().collect());
+    // runs each script path typed into it as a child of the pane's shell (in its session)
     let sh = root.join("pane.sh");
-    std::fs::write(&sh, "#!/bin/sh\necho READY\nexec cat\n").unwrap();
+    std::fs::write(&sh, "#!/bin/sh\ntrap '' INT\necho READY\nwhile IFS= read -r f; do sh \"$f\" & done\n").unwrap();
     std::fs::set_permissions(&sh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     h.core.command(&format!("split right --host {local} --cmd {}", sh.display()));
     let mut pane = None;
@@ -207,11 +209,38 @@ fn rig(bridge: bool) -> Rig {
     until("READY", T, || h.core.pane_text(&key, 50).unwrap_or_default().contains("READY"));
 
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let shim = rt.block_on(async {
-        let io = tokio::net::UnixStream::connect(&d.sock).await.unwrap();
-        Client::connect(io, Hello::new("clip-test", ClientId::new(), &[]), ClientOpts::default()).await.unwrap().0
-    });
+    let shim = in_pane_client(&h, &key, &root, &rt);
     Rig { h, d, pane, key, board, shim, rt, _dir: dir }
+}
+
+/// A client of mmuxd made by a process of the pane: `mmuxd bridge` on two FIFOs, started by typing
+/// a script's path into the pane's read loop.
+fn in_pane_client(h: &H, key: &str, root: &Path, rt: &tokio::runtime::Runtime) -> Client {
+    use tokio::net::unix::pipe::OpenOptions;
+    let (to, from) = (root.join("to.fifo"), root.join("from.fifo"));
+    for f in [&to, &from] {
+        let c = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo {}", f.display());
+    }
+    let script = root.join("bridge.sh");
+    // `from` first: once `to` has a reader, `from` has a writer
+    std::fs::write(&script, format!("exec '{}' bridge --socket \"$MMUXD_SOCKET\" 1<>'{}' 0<>'{}' 2>>'{}'\n", mmuxd_bin().display(), from.display(), to.display(), root.join("bridge.err").display())).unwrap();
+    h.core.paste(Some(key), &script.display().to_string()).unwrap();
+    let r = h.core.ctl(json!({"cmd": "send-keys", "args": {"pane": key, "keys": "<CR>"}}));
+    assert!(r["error"].is_null(), "send-keys: {r}");
+    rt.block_on(async {
+        let rx = OpenOptions::new().open_receiver(&from).unwrap();
+        let t = Instant::now();
+        let tx = loop {
+            match OpenOptions::new().open_sender(&to) {
+                Ok(tx) => break tx,
+                Err(e) => assert!(t.elapsed() < T, "the pane's bridge never opened its FIFO: {e}"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        Client::connect(tokio::io::join(rx, tx), Hello::new("clip-test", ClientId::new(), &[]), ClientOpts::default()).await.unwrap().0
+    })
 }
 
 impl Rig {
@@ -305,6 +334,32 @@ fn one_image_per_pane_per_two_seconds() {
     std::thread::sleep(Duration::from_millis(2100).saturating_sub(t0.elapsed()));
     r.ctrl_v();
     assert!(r.get(false).unwrap().path.is_some(), "allowed again after 2 s");
+}
+
+/// §12.6: a process outside the pane (cron, a script, another pane) that names it, as a forged
+/// `$MMUX_PANE` does, is refused by mmuxd right after the user's Ctrl+V there: the app is never asked,
+/// the pasteboard never read, and the pane's own read in the same window still gets the image.
+#[test]
+fn forged_pane_outside_is_refused_right_after_ctrl_v() {
+    let _env = env_lock();
+    let r = rig(true);
+    let outside = r.rt.block_on(async {
+        let io = tokio::net::UnixStream::connect(&r.d.sock).await.unwrap();
+        Client::connect(io, Hello::new("forger", ClientId::new(), &[]), ClientOpts::default()).await.unwrap().0
+    });
+    r.ctrl_v();
+    for list in [false, true] {
+        let p = ClipGetParams { pane: r.pane.pane_id, mime: (!list).then(|| "image/png".into()), list };
+        match r.rt.block_on(outside.call::<fm::ClipGet>(&p)) {
+            Err(ConnError::Rpc(e)) => {
+                assert_eq!(e.code, ErrorCode::PermissionDenied, "{e:?}");
+                assert!(e.message.contains("not a process of pane"), "{}", e.message);
+            }
+            other => panic!("a caller outside the pane must be refused: {other:?}"),
+        }
+    }
+    assert_eq!(r.board.reads.load(Ordering::SeqCst), 0, "pasteboard never read");
+    assert!(r.get(false).expect("the pane's own read, same Ctrl+V").path.is_some());
 }
 
 /// `[paste] clipboard_bridge` off (the default): refused even right after Ctrl+V, TARGETS too;

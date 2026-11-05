@@ -28,7 +28,9 @@ get the Mac's image (Claude Code's Ctrl+V). Seams: `harness/agents/CONTRACTS.md`
    as Terminal.app and iTerm2 do for a dropped file. It is part of the paste, inside the brackets.
    Text ⌘V is typed exactly as copied, and the `agent_ctrl_v` path sends only Ctrl+V (`\x16`).
 3. Nothing is typed until every file is committed. Pane closed or host gone mid-upload → the upload is
-   aborted, the part file deleted, an error toast, nothing typed.
+   aborted, the part file deleted, an error toast, nothing typed. A connection that drops mid-upload
+   (daemon killed, network cut) reads `paste failed · lost connection to atlas`; the transport's own
+   words are in the app log at debug.
 4. The foreground program is `ssh` / `mosh` / `et` (a nested remote, not an mmux host): a warning toast
    "path is on atlas, the pane runs ssh", and the path is still typed.
 5. A Codex pane gets the path too, with a warning: Codex documents image paste into its composer and
@@ -76,6 +78,15 @@ The gate (app side): the bridge is on (`[paste] clipboard_bridge = true` or pale
 `paste clipboard-bridge on`) **and** you pressed Ctrl+V in that pane in the last 3 s; at most one image per
 pane per 2 s. A program can't read your clipboard on its own; a 5 s timeout ends any wait.
 
+**Who may ask (mmuxd side).** `$MMUX_PANE` is only a claim: any process of your user (another pane, cron,
+a script) can set it to the pane you're pasting into. So mmuxd serves `clip.get` only to **a process of
+that pane**: it takes the caller's pid from the unix socket (Linux `SO_PEERCRED`, macOS `LOCAL_PEEREPID`)
+and requires its session to be the pane shell's session, or its controlling terminal to be the pane's pty.
+Neither can be faked by another process of the same user. Anything else gets `PermissionDenied` before the
+app is asked, even right after your Ctrl+V there, and the shim falls through to the real tool as for any
+"no". A pane program that detaches a child into its own session (`setsid`) loses both, so that child
+can't read the bridge either; QUIC callers and plugins never can.
+
 **Covered:** Claude Code on Linux hosts when its Ctrl+V reads the clipboard with `xclip` or `wl-paste`
 (public docs: code.claude.com/docs/en/interactive-mode "Ctrl+V pastes an image"; CHANGELOG 2.0.52 falls back
 to `wl-paste`, 2.1.332 names `wl-clipboard`/`xclip` when it can't read an image).
@@ -106,7 +117,8 @@ If the bridge doesn't answer for an agent, path paste still works.
 
 - `scripts/paste-demo.sh`: two real daemons (mac, atlas); a 4 MiB PNG + a TIFF land on atlas with the
   same sha and the claude pane gets one bracketed paste of both quoted paths; an old daemon refuses;
-  the bridge on a real Linux mmuxd (docker); herdr's `terminal.paste_image`; the VM toasts.
+  the bridge on a real Linux mmuxd (docker), and `MMUX_PANE` forged right after Ctrl+V from another
+  pane and from `docker exec` getting nothing; herdr's `terminal.paste_image`; the VM toasts.
   `MMUX_PASTE_NEGATIVE=corrupt` flips one byte and must fail at step 1 (`sha256 mismatch`, nothing typed).
 - `scripts/vm-run.sh 'scripts/os-e2e.sh'` part 4: real ⌘V key events: text → the text, an image → the
   upload's path.
