@@ -5,7 +5,7 @@
 //! ```text
 //! Process (table match) ─ held appear_ms (confirmed by a later scan) ─▶ idle
 //! Osc / Report ─ create at once, state by tier (Osc 3 > Hook 2 > Screen 1)
-//! Screen (heuristics on, no higher tier spoke):
+//! Screen (heuristics on, the app's rule has screen on, no higher tier spoke):
 //!   ≥ 16 B in active_window_ms, not echo (≤ 300 ms after input) ─▶ working
 //!   quiet ≥ quiet_ms ─▶ screen_match(tail): blocked │ idle → done iff worked ≥ min_work_ms │ stay
 //! Input: done ─▶ idle (any tier)        pid change: tiers reset, state idle
@@ -260,7 +260,7 @@ impl Engine {
                 }
             }
             Obs::Screen { output_bytes, last_output_ms, last_input_ms, tail } => {
-                if !enabled || !heuristics || p.agent.is_none() || p.top > rank(AgentSource::Screen) {
+                if !enabled || !heuristics || p.agent.is_none() || p.top > rank(AgentSource::Screen) || !rule(&self.table, p.agent.as_ref()).screen_on() {
                     return None;
                 }
                 let echo = last_input_ms != 0 && last_output_ms >= last_input_ms && last_output_ms - last_input_ms <= ECHO_MS;
@@ -302,7 +302,10 @@ impl Engine {
                 }
             }
             if heuristics && p.agent.is_some() && p.top <= rank(AgentSource::Screen) {
-                quiet(p, rule(&self.table, p.agent.as_ref()), t.quiet_ms, t.min_work_ms, now_ms);
+                let r = rule(&self.table, p.agent.as_ref());
+                if r.screen_on() {
+                    quiet(p, r, t.quiet_ms, t.min_work_ms, now_ms);
+                }
             }
             out.extend(commit(*pane, p, t.coalesce_ms, now_ms));
         }

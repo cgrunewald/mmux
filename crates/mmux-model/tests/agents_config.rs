@@ -282,3 +282,23 @@ fn whole_config_still_loads_around_agent_errors() {
     assert!(c.agents.heuristics);
     assert!(c.ui_set.iter().any(|k| k == "sidebar_position"));
 }
+
+/// `screen = false|true` per program (presence only / back on); `(?i)` patterns; a pattern that is
+/// only markers (`^`, `(?i)$`) is empty here as it is in the daemon's `validate`.
+#[test]
+fn program_screen_flag_and_pattern_markers() {
+    let (a, d) = parse("[agents.programs.pi]\nscreen = true\n[agents.programs.my-pi]\nmatch = [\"pi2\"]\nscreen = false\nblocked = [\"(?i)press enter\"]\n");
+    assert!(d.is_empty(), "{}", render(&d));
+    assert_eq!(a.programs["pi"].screen, Some(true));
+    assert_eq!((a.programs["my-pi"].screen, a.programs["my-pi"].blocked.clone()), (Some(false), vec!["(?i)press enter".to_string()]));
+    let merged = mmux_proto::agents_match::try_merge(&mmux_proto::agents_match::default_table(), &a.table()).unwrap();
+    assert!(merged.programs["pi"].screen_on() && !merged.programs["my-pi"].screen_on());
+    assert!(!merged.programs["omp"].screen_on(), "built-in off stays off");
+
+    let (a, d) = parse("[agents.programs.x]\nmatch = [\"x\"]\nscreen = \"no\"\nidle = [\"^\", \"(?i)$\", \"ok\"]\n");
+    let e = errors(&d);
+    assert_eq!(e.len(), 3, "{}", render(&d));
+    assert!(e[0].message.contains("agents.programs.x.screen") && e[0].loc.line == 3, "{}", e[0]);
+    assert!(e[1].message.contains("empty pattern") && e[2].message.contains("empty pattern"), "{}", render(&d));
+    assert_eq!((a.programs["x"].screen, a.programs["x"].idle.is_empty()), (None, true));
+}

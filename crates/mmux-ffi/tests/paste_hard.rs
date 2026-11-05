@@ -281,7 +281,8 @@ fn stalled_host_mid_upload_fails_within_one_timeout() {
     h.core.shutdown();
 }
 
-/// atlas's mmuxd is killed mid-upload: error toast within a few seconds, nothing typed.
+/// atlas's mmuxd is killed mid-upload: error toast "paste failed · lost connection to atlas" within a
+/// few seconds, nothing typed.
 #[test]
 fn killed_host_mid_upload_fails_fast() {
     let _env = env_lock();
@@ -304,6 +305,8 @@ fn killed_host_mid_upload_fails_fast() {
     assert!(res["error"].is_string(), "{res}");
     assert!(error_toast(h).is_some(), "an error toast: {:?}", toasts(h));
     assert!(waited < Duration::from_secs(5), "error after {waited:?}");
+    // said plainly, not the transport's words ("file.put.chunk: connection closed: write: io: Broken pipe")
+    assert_eq!(error_toast(h).as_deref(), Some("paste failed · lost connection to atlas"), "{res}");
     assert_eq!(text(h, &p), before, "nothing typed");
     h.core.shutdown();
 }

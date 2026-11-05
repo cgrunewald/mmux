@@ -49,6 +49,10 @@ pub struct ConnCtx {
     pub resources: Mutex<Vec<mmux_proto::ids::ResourceId>>,
     /// Daemon-internal caller (plugin requests): spawned panes aren't attached.
     pub internal: bool,
+    /// The process on the other end of a local unix socket, from the kernel at
+    /// connect time (Linux `SO_PEERCRED`, macOS `LOCAL_PEEREPID`). `None`: QUIC,
+    /// in-memory pipes, plugins. `clip.get` serves only a process of the pane (§12.6).
+    pub peer_pid: Option<i32>,
 }
 
 impl ConnCtx {
@@ -73,6 +77,7 @@ impl ConnCtx {
             streams: Mutex::new(HashMap::new()),
             resources: Mutex::new(Vec::new()),
             internal,
+            peer_pid: None,
         }
     }
 }
@@ -101,8 +106,8 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener) -> io::Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
-        let uid = match stream.peer_cred() {
-            Ok(c) => c.uid(),
+        let (uid, pid) = match stream.peer_cred() {
+            Ok(c) => (c.uid(), c.pid()),
             Err(e) => {
                 tracing::warn!("peer credentials: {e}; rejecting");
                 continue;
@@ -114,7 +119,7 @@ pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener) -> io::Result<()
             continue;
         }
         let d = daemon.clone();
-        tokio::spawn(async move { handle_conn(d, stream).await });
+        tokio::spawn(async move { handle_conn_from(d, stream, pid).await });
     }
 }
 
@@ -156,6 +161,14 @@ pub async fn handle_conn<S>(daemon: Arc<Daemon>, io: S)
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
+    handle_conn_from(daemon, io, None).await
+}
+
+/// [`handle_conn`] for a local socket whose peer process is `peer_pid` ([`ConnCtx::peer_pid`]).
+pub async fn handle_conn_from<S>(daemon: Arc<Daemon>, io: S, peer_pid: Option<i32>)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
     let (rd, wr) = tokio::io::split(io);
     let mut reader = FramedRead::new(rd, FrameCodec);
     let mut writer = FramedWrite::new(wr, FrameCodec);
@@ -165,7 +178,7 @@ where
     daemon.register_conn(&out);
     let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT));
     let mut bucket = TokenBucket::new(daemon.cfg.ctrl_rate.0, daemon.cfg.ctrl_rate.1);
-    let ctx = Arc::new(ConnCtx::new(id, out.clone(), false));
+    let ctx = Arc::new(ConnCtx { peer_pid, ..ConnCtx::new(id, out.clone(), false) });
 
     // Writer: CTRL first, then DATA within credit. Exits once closed and drained.
     let wout = out.clone();

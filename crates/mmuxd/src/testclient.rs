@@ -281,3 +281,72 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TestClient<S> {
         self.events.iter().any(|e| e.topic == topic && pred(e))
     }
 }
+
+// ================================================================ a process of a pane (tests)
+
+/// A pane program for tests: runs every script path it reads on its terminal
+/// as a background child of the pane's shell, so in the pane's session with the
+/// pane's controlling terminal. What a program running in the pane (an agent,
+/// its `xclip`) is to the daemon; `clip.get` serves only such callers (§12.6).
+/// A Ctrl+C typed into the pane doesn't end it.
+pub const PANE_RUNNER: &str = "trap '' INT; echo RUNNER-READY; while IFS= read -r f; do sh \"$f\" & done";
+
+/// The client side of [`InPane`]: the two FIFOs `mmuxd bridge` runs on.
+pub type FifoIo = tokio::io::Join<tokio::net::unix::pipe::Receiver, tokio::net::unix::pipe::Sender>;
+
+/// One connection to be made from inside a [`PANE_RUNNER`] pane: `mmuxd bridge`
+/// on two FIFOs. Type [`InPane::line`] into the pane, then [`InPane::connect`].
+#[derive(Debug)]
+pub struct InPane {
+    /// What to type into the pane (the script's path and a newline).
+    pub line: Vec<u8>,
+    to: std::path::PathBuf,
+    from: std::path::PathBuf,
+}
+
+/// Shell single quotes.
+pub fn shq(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }
+
+impl InPane {
+    /// FIFOs and a script in `dir` that run `<mmuxd> bridge --socket $MMUXD_SOCKET` on them.
+    pub fn bridge(mmuxd: &Path, dir: &Path) -> std::io::Result<Self> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::fs::create_dir_all(dir)?;
+        let (to, from) = (dir.join(format!("to.{n}")), dir.join(format!("from.{n}")));
+        for f in [&to, &from] {
+            let c = std::ffi::CString::new(f.as_os_str().as_encoded_bytes()).map_err(std::io::Error::other)?;
+            // SAFETY: `c` is a valid NUL-terminated path.
+            if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        let script = dir.join(format!("bridge.{n}.sh"));
+        let body = format!(
+            // `from` first: once `to` has a reader (connect's sender open), `from` has a writer
+            "exec {} bridge --socket \"$MMUXD_SOCKET\" 1<>{} 0<>{} 2>>{}\n",
+            shq(&mmuxd.to_string_lossy()),
+            shq(&from.to_string_lossy()),
+            shq(&to.to_string_lossy()),
+            shq(&dir.join("bridge.err").to_string_lossy())
+        );
+        std::fs::write(&script, body)?;
+        Ok(Self { line: format!("{}\n", script.display()).into_bytes(), to, from })
+    }
+
+    /// The client once the pane's bridge has the FIFOs open (≤ `within`).
+    pub async fn connect(self, within: Duration) -> std::io::Result<TestClient<FifoIo>> {
+        use tokio::net::unix::pipe::OpenOptions;
+        let rx = OpenOptions::new().open_receiver(&self.from)?;
+        let deadline = std::time::Instant::now() + within;
+        let tx = loop {
+            // ENXIO until a reader (the bridge) has it open
+            match OpenOptions::new().open_sender(&self.to) {
+                Ok(tx) => break tx,
+                Err(e) if std::time::Instant::now() >= deadline => return Err(e),
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        };
+        Ok(TestClient::new(tokio::io::join(rx, tx)))
+    }
+}

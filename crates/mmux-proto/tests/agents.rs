@@ -78,6 +78,7 @@ fn table() -> AgentTable {
             blocked: vec!["Do you want to proceed?".into()],
             idle: vec!["^> $".into()],
             working: vec!["esc to interrupt".into()],
+            screen: Some(false),
         },
     );
     programs.insert("goose".to_owned(), ProgramRule { enabled: false, ..Default::default() });

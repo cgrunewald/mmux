@@ -45,7 +45,12 @@ count by script name (`node …/claude` is `claude`), a trailing `.exe` is
 dropped (npm's `claude-code/bin/claude.exe`), and a launcher in front
 (`npx …` / `npm exec`, a Python or Node wrapper, `sh -c 'claude; exec $SHELL'`)
 counts by the first matching program it started in its process group. Built-in screen patterns
-are generic only: `(y/n)`, `[Y/n]`, `Do you want to`, `Allow `, `Press Enter`.
+are generic only, all ignoring case: `(y/n)`, `[Y/n]`, `Do you want to`, `Press Enter`, and `Allow `
+at the start of a line (so prose that says "allow" isn't a prompt).
+
+`pi`, `omp` and `crush` are also common names for personal scripts, so their built-in rules have
+`screen = false`: a program by that name shows as present (idle), but only OSC 7501 or hooks set its
+state; its output never makes it working or needs-you.
 
 ## 3. Config
 
@@ -78,10 +83,18 @@ match = ["my-agent"]              # program names; `argv = ["-m my_agent"]` = su
 label = "My Agent"
 [agents.programs.goose]
 enabled = false                   # remove a built-in
+[agents.programs.pi]
+screen = true                     # it really is the Pi agent: screen heuristic back on
+[agents.programs.my-script]
+match = ["my-script"]
+screen = false                    # presence only; states only from OSC / hooks
 ```
 
 Patterns are literal, case-sensitive substrings of the last 8 non-blank
-screen lines; a leading `^` / trailing `$` anchors to a line's start / end.
+screen lines; a leading `(?i)` ignores (ASCII) case, then a leading `^` /
+trailing `$` anchors to a line's start / end (`"(?i)^allow "`). `screen`
+unset inherits from the layer below (built-in: on, except `pi`, `omp`,
+`crush`); any layer can set it either way.
 Limits: 64 programs, 16 patterns per list, 128 B per pattern. Mistakes show as
 config diagnostics with line and column, like the rest of config.toml.
 

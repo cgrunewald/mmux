@@ -5,9 +5,18 @@
 
 use crate::agents::{AgentState, AgentTable, AgentTiming, ProgramRule, MAX_PATTERN, MAX_PATTERNS, MAX_PROGRAMS, SCREEN_LINES};
 
-/// Generic "needs you" screen patterns every built-in app gets (CONTRACTS §4.2).
-/// App-specific strings are added only when confirmed from public docs.
-pub const GENERIC_BLOCKED: &[&str] = &["(y/n)", "[Y/n]", "Do you want to", "Allow ", "Press Enter"];
+/// Generic "needs you" screen patterns every built-in app gets (CONTRACTS §4.2),
+/// all ignoring case (Codex prints "Press enter"); `Allow ` only at a line's
+/// start, so prose that says "allow" isn't a prompt. App-specific strings are
+/// added only when confirmed from public docs.
+pub const GENERIC_BLOCKED: &[&str] = &["(?i)(y/n)", "(?i)[Y/n]", "(?i)Do you want to", "(?i)^Allow ", "(?i)Press Enter"];
+
+/// Pattern prefix: ignore ASCII case.
+pub const IGNORE_CASE: &str = "(?i)";
+
+/// Built-in apps whose program names personal scripts also use: no screen
+/// heuristic ([`ProgramRule::screen`] = false), presence only unless OSC / hooks speak.
+pub const NO_SCREEN: &[&str] = &["crush", "omp", "pi"];
 
 /// Built-in apps: (table key, program names, label).
 const BUILTINS: &[(&str, &[&str], &str)] = &[
@@ -37,12 +46,13 @@ fn strings(s: &[&str]) -> Vec<String> { s.iter().map(|x| (*x).to_owned()).collec
 
 /// The built-in table: every entry of [`BUILTINS`] (the agents herdr's
 /// programs.json lists, plus aider and hermes), each with the generic blocked
-/// screen patterns.
+/// screen patterns; [`NO_SCREEN`] apps with the screen heuristic off.
 pub fn default_table() -> AgentTable {
     let programs = BUILTINS
         .iter()
         .map(|(key, names, label)| {
-            let rule = ProgramRule { r#match: strings(names), label: Some((*label).to_owned()), blocked: strings(GENERIC_BLOCKED), ..ProgramRule::default() };
+            let screen = NO_SCREEN.contains(key).then_some(false);
+            let rule = ProgramRule { r#match: strings(names), label: Some((*label).to_owned()), blocked: strings(GENERIC_BLOCKED), screen, ..ProgramRule::default() };
             ((*key).to_owned(), rule)
         })
         .collect();
@@ -53,8 +63,9 @@ pub fn default_table() -> AgentTable {
 /// `enabled = false` in `over` is removed.
 ///
 /// A field counts as set in `over` when it differs from its default: a
-/// non-empty list, a `Some` label, a non-default timing value, `enabled` /
-/// `heuristics` = false (so any layer can turn them off). An app only in
+/// non-empty list, a `Some` label or `screen`, a non-default timing value,
+/// `enabled` / `heuristics` = false (so any layer can turn them off; `screen`
+/// both ways). An app only in
 /// `over` is added as is. Limits are not checked here: see [`try_merge`].
 pub fn merge(base: &AgentTable, over: &AgentTable) -> AgentTable {
     let mut out = base.clone();
@@ -93,6 +104,9 @@ fn merge_rule(r: &mut ProgramRule, o: &ProgramRule) {
     if o.label.is_some() {
         r.label.clone_from(&o.label);
     }
+    if o.screen.is_some() {
+        r.screen = o.screen;
+    }
 }
 
 fn merge_timing(b: &AgentTiming, o: &AgentTiming) -> AgentTiming {
@@ -110,7 +124,7 @@ fn merge_timing(b: &AgentTiming, o: &AgentTiming) -> AgentTiming {
 }
 
 /// Check the §3 limits: ≤ [`MAX_PROGRAMS`] apps, ≤ [`MAX_PATTERNS`] per list,
-/// patterns non-empty (after `^`/`$`) and ≤ [`MAX_PATTERN`] bytes. The error
+/// patterns non-empty (after `(?i)`, `^`, `$`) and ≤ [`MAX_PATTERN`] bytes. The error
 /// names the offending key, e.g. `programs.claude.blocked: 17 patterns (max 16)`.
 pub fn validate(t: &AgentTable) -> Result<(), String> {
     if t.programs.len() > MAX_PROGRAMS {
@@ -129,7 +143,7 @@ pub fn validate(t: &AgentTable) -> Result<(), String> {
                 if p.len() > MAX_PATTERN {
                     return Err(format!("programs.{key}.{field}: pattern of {} bytes (max {MAX_PATTERN})", p.len()));
                 }
-                if p.trim_start_matches('^').trim_end_matches('$').is_empty() {
+                if pattern_text(p).is_empty() {
                     return Err(format!("programs.{key}.{field}: empty pattern"));
                 }
             }
@@ -137,6 +151,10 @@ pub fn validate(t: &AgentTable) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// What a screen pattern matches, without its `(?i)` / `^` / `$` markers
+/// (empty = an invalid pattern; [`validate`] and the config parser refuse it).
+pub fn pattern_text(p: &str) -> &str { p.strip_prefix(IGNORE_CASE).unwrap_or(p).trim_start_matches('^').trim_end_matches('$') }
 
 fn base(s: &str) -> &str { s.rsplit('/').next().unwrap_or(s) }
 
@@ -216,9 +234,16 @@ pub fn match_app(table: &AgentTable, argv: &[String]) -> Option<String> {
 }
 
 /// A screen pattern against one line: literal, case-sensitive substring; a
-/// leading `^` anchors to the line start, a trailing `$` to the line end
-/// (trailing blanks of line and pattern ignored).
+/// leading `(?i)` ignores ASCII case, then a leading `^` anchors to the line
+/// start, a trailing `$` to the line end (trailing blanks of line and pattern ignored).
 fn pattern_matches(pat: &str, line: &str) -> bool {
+    if let Some(p) = pat.strip_prefix(IGNORE_CASE) {
+        return pattern_matches_exact(&p.to_ascii_lowercase(), &line.to_ascii_lowercase());
+    }
+    pattern_matches_exact(pat, line)
+}
+
+fn pattern_matches_exact(pat: &str, line: &str) -> bool {
     let (start, p) = match pat.strip_prefix('^') {
         Some(p) => (true, p),
         None => (false, pat),

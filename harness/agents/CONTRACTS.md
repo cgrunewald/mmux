@@ -142,12 +142,18 @@ A newer daemon's unknown fields are ignored (serde default). `AgentState` is fro
    `goose`, `hermes`. `match` = names compared to `name_of(unwrap_argv(argv))` (port of
    `crates/mmux-cli/src/hc/proc.rs`; interpreter scripts → script name). `argv` = substrings that must
    all occur in the joined argv (e.g. `aider` run as `python -m aider` → match `python*` + argv `-m aider`).
-2. Built-in screen patterns: generic only (`(y/n)`, `[Y/n]`, `Do you want to`, `Allow `, `Press Enter`)
-   plus app-specific strings **only** if verified from public docs/screenshots (cite in close reason).
+2. Built-in screen patterns: generic only (`(?i)(y/n)`, `(?i)[Y/n]`, `(?i)Do you want to`, `(?i)^Allow `,
+   `(?i)Press Enter`: any case, `Allow ` only at a line's start) plus app-specific strings **only** if
+   verified from public docs/screenshots (cite in close reason).
 3. Patterns: literal substrings, case-sensitive, matched against the last `SCREEN_LINES` non-blank
-   screen lines; a leading `^` / trailing `$` anchors to line start / end. No regex dependency.
+   screen lines; a leading `(?i)` ignores ASCII case, then a leading `^` / trailing `$` anchors to line
+   start / end. Empty after those markers = invalid (`validate`, config.toml). No regex dependency.
 4. Merge: `builtin < daemon.toml [agents] < agent.configure (from the app's config.toml)`, per app key,
-   field by field; `enabled = false` removes an app. `merge(base, over) -> AgentTable` is pure.
+   field by field; `enabled = false` removes an app; `screen` (Option) is set by any layer either way,
+   unset inherits. `merge(base, over) -> AgentTable` is pure.
+5. `ProgramRule.screen = Some(false)`: no screen heuristic for that app (presence from the process scan,
+   states only from Osc/Hook). Built-in for `pi`, `omp`, `crush` (`NO_SCREEN`): generic names that
+   personal scripts also have, which "(y/n)" would otherwise turn into false needs-you alerts.
 
 ### Config (`config.toml` on the Mac; `daemon.toml` `[agents]` on headless hosts has the same table part)
 
@@ -346,7 +352,12 @@ Daemon file rules (p02):
 2. Handled: `xclip -selection clipboard -t TARGETS -o`, `xclip -selection clipboard -t image/png -o`, `wl-paste --list-types`, `wl-paste --type image/png` (and `-t`). Anything else → exec the next real `xclip`/`wl-paste` on PATH (skipping the shim dir), or exit 1 "no clipboard".
 3. Shim → `clip.get{pane: $MMUX_PANE}` → daemon emits `clip.request` to clients that subscribed (the app) → first `clip.reply` wins → daemon streams the file (uploaded via `file.put` purpose Clip) to the shim's stdout; timeout 5 s → exit 1.
 4. **Gate (p07, app):** serve only if `clipboard_bridge = true` **and** the user sent Ctrl+V (or ⌘V with agent_ctrl_v) to that pane within the last 3 s; ≤ 1 image per pane per 2 s; otherwise reply `ok:false` (the shim then runs the real `xclip`/`wl-paste` if there is one, else exits 1 with nothing on stdout). `TARGETS`/list follow the same gate.
-5. Coverage (state it in docs/paste.md): **covered** — Claude Code on Linux hosts where it shells out to `xclip`/`wl-paste` (verify from public docs). **Not covered** — Codex (native clipboard library talking to X11/Wayland directly), anything on macOS remote hosts (`osascript`/NSPasteboard), programs that require `DISPLAY`/`WAYLAND_DISPLAY` before trying. Path paste covers all of these.
+6. **Caller check (daemon):** `clip.get{pane}` is served only to a process of that pane: the unix socket
+   peer's pid (`SO_PEERCRED` / `LOCAL_PEEREPID`, kept in `ConnCtx::peer_pid`) has the pane shell's
+   session id, or the pane's pty as its controlling terminal (`clip::of_pane`). Otherwise
+   `PermissionDenied "… is not a process of pane <id> …"` before any `clip.request` (no peer pid: QUIC,
+   plugins → refused). The shim treats it as any refusal. `agent.report` is **not** checked (§14).
+7. Coverage (state it in docs/paste.md): **covered** — Claude Code on Linux hosts where it shells out to `xclip`/`wl-paste` (verify from public docs). **Not covered** — Codex (native clipboard library talking to X11/Wayland directly), anything on macOS remote hosts (`osascript`/NSPasteboard), programs that require `DISPLAY`/`WAYLAND_DISPLAY` before trying. Path paste covers all of these.
 
 ## 13. Proof style
 
@@ -357,6 +368,13 @@ Gate: `harness/agents/check` (a17/p10).
 ## 14. Changes since the plan
 
 (Orchestrator appends deviations from closed beads here.)
+
+- Tester hardening: §12 item 6 (clip.get caller check); §4 items 2–5 (`(?i)`, `^Allow `, `screen = false`
+  for `pi`/`omp`/`crush`); a connection lost mid-upload toasts `paste failed · lost connection to <host>`.
+- `agent.report` keeps trusting `$MMUX_PANE` / `--address`: a forged report can only fake or hide a
+  needs-you chip/alert (no data leaves), any process of the user can do the same by writing OSC 7501 to
+  the pane's pty device (owner-writable), and `mmux agents report --address` from outside a pane and hooks
+  of agents that detach them are legitimate callers a session check would break.
 
 ## 13. Decisions (orchestrator, settling the open questions)
 

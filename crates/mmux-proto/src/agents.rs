@@ -160,16 +160,27 @@ pub struct ProgramRule {
     /// Substrings that must all occur in the joined argv.
     pub argv: Vec<String>,
     pub label: Option<String>,
-    /// Screen patterns (literal, case-sensitive; `^` / `$` anchor to line start / end).
+    /// Screen patterns (literal, case-sensitive; `^` / `$` anchor to line start / end;
+    /// a `(?i)` prefix ignores ASCII case).
     pub blocked: Vec<String>,
     pub idle: Vec<String>,
     pub working: Vec<String>,
+    /// `Some(false)`: no screen heuristic for this app (presence from the process
+    /// table only; states only from OSC / hooks). For generic program names that
+    /// personal scripts also use (`pi`, `omp`, `crush`). `None` = inherit (on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen: Option<bool>,
 }
 
 impl Default for ProgramRule {
     fn default() -> Self {
-        Self { enabled: true, r#match: vec![], argv: vec![], label: None, blocked: vec![], idle: vec![], working: vec![] }
+        Self { enabled: true, r#match: vec![], argv: vec![], label: None, blocked: vec![], idle: vec![], working: vec![], screen: None }
     }
+}
+
+impl ProgramRule {
+    /// Whether the screen heuristic may set this app's state ([`ProgramRule::screen`]).
+    pub fn screen_on(&self) -> bool { self.screen != Some(false) }
 }
 
 /// State machine timing, in ms.
