@@ -468,9 +468,11 @@ async fn route_msg(inner: &Arc<Inner>, from: &str, mut received: BusMsg) {
     let mut all_done = true;
     let mut set = tokio::task::JoinSet::new();
     for to in targets {
-        if to == from {
-            // No echo: the origin already dispatched its own copy locally (e.g. the
-            // Mac's daemon sending `agent.state` to `mac`). Durable: counts as done.
+        if to == from && msg.local_done {
+            // No echo: the origin already dispatched this copy locally (the Mac's
+            // daemon sending `agent.state` to `mac`). Durable: counts as done.
+            // Without `local_done` (e.g. `mmux signal X --to mac` on the Mac's own
+            // daemon) the origin gets it back like any other target.
             tracing::debug!(id = %msg.id, %from, "signal to its own origin: not echoed back");
             continue;
         }

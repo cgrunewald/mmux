@@ -9,7 +9,8 @@
 //!                                                 └─ else: pending (latest per pane, FIFO) ─▶ pump task sends at the next slot
 //! send(ev) ─▶ BusMsg{topic "agent.state", data = AgentStateEvent JSON}
 //!               ├─ Bus::dispatch_local  (always: this node's hooks / plugins / bus.listen)
-//!               └─ relay attached ─▶ pump task ─▶ Bus::publish(AGENT_CONN, to "mac")  (in order)
+//!               └─ relay attached ─▶ pump task ─▶ Bus::publish(AGENT_CONN, to "mac", local_done)  (in order)
+//!                    local_done: the relay never echoes this copy back to its origin
 //!                    the relay delivers only with a rule `* -> mac topic:agent.*` (deny by default)
 //! ```
 //!
@@ -179,7 +180,9 @@ fn send_now(bus: &Bus, s: &Slot, ev: &AgentStateEvent) {
     tracing::trace!(pane = %ev.agent.pane, seq = ev.agent.seq, handlers, "agent.state on the bus");
     // `to: "mac"` from the node named `mac` would short-circuit back here.
     if bus.relay_conn().is_some() && !node.is_empty() && node != TO_MAC {
-        let p = BusPublishParams { topic: TOPIC.into(), kind: BusKind::Signal, to: Some(TO_MAC.into()), data, ..Default::default() };
+        // `local_done`: dispatched above, so the relay must not echo it back when
+        // this node is the Mac's own (named by hostname, resolved from `mac`).
+        let p = BusPublishParams { topic: TOPIC.into(), kind: BusKind::Signal, to: Some(TO_MAC.into()), data, local_done: true, ..Default::default() };
         let _ = s.tx.send(Cmd::Relay(p));
     }
 }

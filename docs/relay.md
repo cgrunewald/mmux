@@ -206,11 +206,17 @@ segments, then most segments) answers.
 
 ## 7. Hops and loop protection
 
-1. **No echo**: the relay never delivers a signal back to the node it came
-   from. A `to: mac` signal sent by the Mac's own daemon is dropped at the
-   relay (durable: acked), since the origin already handled its own copy
-   locally (that is how `agent.state` reaches local hooks once). Requests are
-   not echoes: `--to mac --wait` from the Mac is still served.
+1. **No echo, only for copies already handled locally**: a signal whose
+   `local_done` flag is set is never delivered back to the node it came from
+   (durable: acked). Only the daemon's own `agent.state` copy toward `mac` sets
+   it: the origin dispatched that copy to its hooks and listeners first, so on
+   the Mac's own daemon (node named by hostname) the relayed copy would be a
+   second one. Every other signal addressed back to its origin is delivered
+   like any other: `mmux signal X --to mac` run on the Mac reaches the Mac's
+   own listeners exactly once, and so does the agent-notify example for the
+   Mac's own agents. The flag is omitted on the wire when false, so older
+   peers are unaffected. Requests are never skipped: `--to mac --wait` from
+   the Mac is served.
 2. Every delivery increments `hops`; hooks and plugins that publish while
    handling a message carry its count forward (`MMUX_BUS_HOPS`, the SDKs do it).
 3. The relay drops a message past 4 hops (`Routed ok:false, dropped: more than

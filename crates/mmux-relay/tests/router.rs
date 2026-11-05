@@ -425,9 +425,11 @@ async fn builtin_agent_rule_reaches_the_mac_until_turned_off() {
     relay.stop().await;
 }
 
-/// A signal is never delivered back to the node it came from: `to: mac` from the
-/// Mac's own daemon is not echoed (it would double what the origin dispatched
-/// locally); durable copies are still acked. Requests are not echoes and are served.
+/// A signal the origin already dispatched locally (`local_done`, the daemon's
+/// `agent.state` copy toward `mac`) is never delivered back to it: no double copy
+/// on the Mac's own daemon; durable copies are still acked. Every other signal to
+/// the origin (`mmux signal X --to mac` on the Mac) is delivered back, exactly once.
+/// Requests are not echoes and are served.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_echo_back_to_the_sender() {
     let (net, relay) = start(&["* -> mac topic:notify.*", "* -> * topic:db.*"]).await;
@@ -437,14 +439,26 @@ async fn no_echo_back_to_the_sender() {
     let mut c = mac.client().await;
     let mut ev = relay.events();
 
-    let a = c.ok::<m::BusPublish>(&signal("agent.state", Some("mac"))).await;
-    let n = c.ok::<m::BusPublish>(&signal("notify.x", Some("mac"))).await;
-    let d = c.ok::<m::BusPublish>(&BusPublishParams { durable: true, ..signal("notify.later", Some("mac")) }).await;
+    let done = |p: BusPublishParams| BusPublishParams { local_done: true, ..p };
+    let a = c.ok::<m::BusPublish>(&done(signal("agent.state", Some("mac")))).await;
+    let n = c.ok::<m::BusPublish>(&done(signal("notify.x", Some("mac")))).await;
+    let d = c.ok::<m::BusPublish>(&done(BusPublishParams { durable: true, ..signal("notify.later", Some("mac")) })).await;
     assert!(wait_for(T, || mac.daemon.bus.queued() == 0).await, "durable to self never acked");
     got_none(&mut on_mac).await;
     let ids = [a.id, n.id, d.id];
     let feed = relay.state().feed;
     assert!(!feed.iter().any(|f| matches!(&f.event, RelayEvent::Routed { id, ok: true, .. } if ids.contains(id))), "echo routed: {feed:?}");
+
+    // without `local_done`: `mmux signal notify.y --to mac` on the Mac reaches its own listeners once
+    let y = c.ok::<m::BusPublish>(&signal("notify.y", Some("mac"))).await;
+    let got = got_one(&mut on_mac).await;
+    assert_eq!((got.id.as_str(), got.topic.as_str(), got.from.as_str(), got.local_done), (y.id.as_str(), "notify.y", "mac-local", false));
+    let z = c.ok::<m::BusPublish>(&BusPublishParams { durable: true, ..signal("notify.z", Some("mac")) }).await;
+    assert!(on_mac.wait_until(T, |c| inbound(c).len() == 2).await, "durable to self not delivered: {:?}", inbound(&on_mac));
+    assert!(wait_for(T, || mac.daemon.bus.queued() == 0).await, "durable to self never acked");
+    on_mac.wait_until(Duration::from_millis(300), |_| false).await;
+    let got: Vec<String> = inbound(&on_mac).into_iter().map(|m| m.id).collect();
+    assert_eq!(got, vec![y.id, z.id], "each exactly once");
 
     // a request to self still gets served (and its reply)
     let r = c.ok::<m::BusPublish>(&request("db.query", "mac")).await;
