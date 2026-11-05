@@ -1,0 +1,82 @@
+{
+  "base": "three-hosts.json",
+  "panes": {
+    "invoices": {
+      "host": "forge",
+      "session": "migrate invoices",
+      "cwd": "~/src/ledger-api.worktrees/chore-invoices-v2",
+      "branch": "chore/invoices-v2",
+      "program": "aider",
+      "title": "aider",
+      "output": "\u001b[90m❯\u001b[0m aider --model sonnet\nAider v0.0 · repo-map: 412 files\n\u001b[32m>\u001b[0m "
+    },
+    "ledger": {
+      "host": "atlas",
+      "session": "main",
+      "cwd": "~/src/ledger-api",
+      "branch": "main",
+      "program": "codex",
+      "title": "codex",
+      "output": "\u001b[90m❯\u001b[0m codex\n\u001b[1mcodex\u001b[0m reading src/invoices/mod.rs\n\u001b[90m• running cargo check\u001b[0m\n"
+    },
+    "dots": {
+      "host": "mbp",
+      "session": "shell",
+      "cwd": "~/.config",
+      "program": "gemini",
+      "title": "gemini",
+      "output": "\u001b[90m❯\u001b[0m gemini\n\u001b[36m✦\u001b[0m Updating ghostty/config …\n"
+    },
+    "notes": {
+      "host": "mbp",
+      "session": "shell",
+      "cwd": "~/.config",
+      "program": "opencode",
+      "title": "opencode",
+      "output": "\u001b[90m❯\u001b[0m opencode\n\u001b[90mready\u001b[0m\n"
+    }
+  },
+  "workspaces": [
+    {
+      "index": "2",
+      "name": "ledger-api",
+      "tabs": [
+        {
+          "name": "1",
+          "focused": "ledger",
+          "layout": {"split": "h", "ratios": [0.5, 0.5], "children": [{"pane": "ledger"}, {"pane": "invoices"}]}
+        }
+      ],
+      "inspector": {
+        "active": 0,
+        "tabs": [
+          {"host": "forge", "kind": "plugin:todo.main", "uri": "todo", "title": "todo"},
+          {"host": "forge", "kind": "plugin:todo.add", "uri": "todo/add", "title": "Add todo"}
+        ]
+      }
+    },
+    {
+      "index": "3",
+      "name": "dotfiles",
+      "tabs": [
+        {
+          "name": "1",
+          "focused": "dots",
+          "layout": {"split": "v", "ratios": [0.6, 0.4], "children": [{"pane": "dots"}, {"pane": "notes"}]}
+        }
+      ]
+    }
+  ],
+  "agents": [
+    {"pane": "test", "app": "claude", "state": "blocked", "source": "hook", "age_ms": 95000, "detail": "permission: Bash"},
+    {"pane": "ledger", "app": "codex", "state": "working", "source": "osc", "age_ms": 42000},
+    {"pane": "bench", "app": "claude", "state": "done", "source": "osc", "age_ms": 30000, "detail": "turn complete"},
+    {"pane": "invoices", "app": "aider", "state": "idle", "source": "process", "age_ms": 600000},
+    {"pane": "dots", "app": "gemini", "state": "working", "source": "screen", "age_ms": 8000},
+    {"pane": "notes", "app": "opencode", "state": "idle", "source": "hook", "age_ms": 240000}
+  ],
+  "script": [
+    {"after_ms": 800, "pane": "ledger", "state": "blocked", "source": "osc", "detail": "approval: apply patch"}
+  ],
+  "legacy_hosts": ["forge"]
+}

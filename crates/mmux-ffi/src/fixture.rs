@@ -7,8 +7,10 @@
 //!
 //! Schema (fixtures/three-hosts.json is the reference):
 //! ```text
-//! { "viewport": {w,h,cell_w,cell_h}, "config": "<toml>"?,
+//! { "base": "<fixture file, relative to this one>"?,
+//!   "viewport": {w,h,cell_w,cell_h}, "config": "<toml>"?,
 //!   "hosts": [{name, local?, latency_ms?, state?: "connected"|"disconnected"|"failed",
+//!              socket?: "<unix socket of a real/test daemon instead of a fake one>",
 //!              connect?: {connector, steps:[{name,state}], prompt?, secret?, answer_steps?:[..]}}],
 //!   "sessions": [{host, name, branch?, status?, workspace?: "<index or name>", attention?, cwd?}],
 //!   "panes": {"<key>": {host, session?, cwd?, branch?, worktree?, program?, title?, status?, agent?,
@@ -23,13 +25,24 @@
 //!   "focus": "<pane key>"?, "workspace": "<index>"?, "agent": "<default ctl agent name>"?,
 //!   "switches": {"<name>": [{close?: "<inspector tab title>", open?: {host, kind, uri, title},
 //!                select?: "<tab title>", host?: "<name>", host_state?: "connected"|"reconnecting"|
-//!                "disconnected"|"failed", pane?: "<key>", exit?: <code>, signal?: <n>, dead?: "<reason>"}]} }
+//!                "disconnected"|"failed", pane?: "<key>", exit?: <code>, signal?: <n>, dead?: "<reason>"}]},
+//!   // agents (harness/agents/CONTRACTS.md §6; fed by `crate::agents::load_fixture` through the same
+//!   // intents as live hosts: AgentsSupport, AgentsList per host, then AgentEvent per script step)
+//!   "agents": [{pane: "<key>", app?: "claude", label?, state: "working|blocked|idle|done",
+//!               source?: "osc|hook|screen|process" (default osc), age_ms?, detail?}],
+//!   "script": [{after_ms, pane: "<key>", state?, source?, detail?, gone?}],
+//!   "legacy_hosts": ["<host name>"] }   // these hosts get Support::Legacy (banner, rows legacy)
 //! Switches are applied at run time with the test-only ctl command `fixture {"switch": "<name>"}`
 //! (ui-test states the start-up fixture can't show: plugin tabs, A6 stale/dead/exited/reconnecting).
 //! Hosts are ranked in the sidebar in fixture order; `connect.connector` (or `connector`)
 //! labels a signed-out host (`corp · signed out`).
 //! layout = {"pane": "<key>"} | {"split": "h"|"v", "ratios": [..], "children": [layout..]}
 //! ```
+//! `base`: the base fixture is loaded first (recursively) and this file is laid over it: objects
+//! (`panes`, `switches`, `viewport`) merge key by key; arrays of named things replace the base entry
+//! with the same identity (`hosts`/`picker` by name, `sessions` by host+name, `workspaces` by index,
+//! `resources` by host+kind+uri) and append the rest; anything else replaces the base value.
+//! Fixture pane ids are the fake daemon's (random): ui-tests address panes by `find`/fixture key.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -83,6 +96,72 @@ pub struct Fixture {
     /// Agents on fixture panes (harness/agents/CONTRACTS.md §6), read by `crate::agents::load_fixture`.
     #[serde(default)]
     pub agents: Option<serde_json::Value>,
+    /// Agent state changes played at `after_ms` (`crate::agents::load_fixture`).
+    #[serde(default)]
+    pub script: Vec<serde_json::Value>,
+    /// Hosts shown as legacy daemons (limited detection).
+    #[serde(default)]
+    pub legacy_hosts: Vec<String>,
+}
+
+/// Read a fixture file, resolving `base` (see the module doc).
+pub fn read_fixture(path: &Path) -> Result<serde_json::Value, String> {
+    read_fixture_depth(path, 0)
+}
+
+fn read_fixture_depth(path: &Path, depth: u32) -> Result<serde_json::Value, String> {
+    if depth > 8 {
+        return Err(format!("fixture {}: `base` nested too deep", path.display()));
+    }
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("fixture {}: {e}", path.display()))?;
+    let mut v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("fixture {}: {e}", path.display()))?;
+    let base = v.as_object_mut().and_then(|o| o.remove("base"));
+    let Some(base) = base else { return Ok(v) };
+    let name = base.as_str().ok_or_else(|| format!("fixture {}: `base` must be a file name", path.display()))?;
+    let bp = path.parent().unwrap_or(Path::new(".")).join(name);
+    let mut b = read_fixture_depth(&bp, depth + 1)?;
+    overlay(&mut b, v);
+    Ok(b)
+}
+
+/// Identity of an array element of `key` for `base` overlays.
+fn identity(key: &str, e: &serde_json::Value) -> Option<String> {
+    let f = |k: &str| e.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    match key {
+        "hosts" | "picker" => Some(f("name") + &f("title")),
+        "sessions" => Some(f("host") + "\0" + &f("name")),
+        "workspaces" => Some(f("index")),
+        "resources" => Some(f("host") + "\0" + &f("kind") + "\0" + &f("uri")),
+        _ => None,
+    }
+}
+
+fn overlay(base: &mut serde_json::Value, over: serde_json::Value) {
+    use serde_json::Value;
+    let (Value::Object(b), Value::Object(o)) = (base, over) else { return };
+    for (k, v) in o {
+        match (b.get_mut(&k), v) {
+            (Some(Value::Object(bo)), Value::Object(oo)) if matches!(k.as_str(), "panes" | "switches" | "viewport") => {
+                for (kk, vv) in oo {
+                    bo.insert(kk, vv);
+                }
+            }
+            (Some(Value::Array(ba)), Value::Array(oa)) if identity(&k, &Value::Null).is_some() => {
+                for e in oa {
+                    let id = identity(&k, &e);
+                    match ba.iter().position(|x| identity(&k, x) == id) {
+                        Some(n) => ba[n] = e,
+                        None => ba.push(e),
+                    }
+                }
+            }
+            (_, v) => {
+                b.insert(k, v);
+            }
+        }
+    }
 }
 
 /// One step of a fixture switch; the set fields apply in field order.
@@ -196,6 +275,9 @@ pub struct FHost {
     /// Address for the connect sheet's `via` line.
     #[serde(default)]
     pub address: Option<String>,
+    /// Connect to the daemon on this unix socket (local connector, no bootstrap) instead of a fake.
+    #[serde(default)]
+    pub socket: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -349,10 +431,8 @@ pub fn crlf(s: &str) -> String {
 }
 
 pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
-    let text =
-        std::fs::read_to_string(path).map_err(|e| format!("fixture {}: {e}", path.display()))?;
-    let fx: Fixture =
-        serde_json::from_str(&text).map_err(|e| format!("fixture {}: {e}", path.display()))?;
+    let fx: Fixture = serde_json::from_value(read_fixture(path)?)
+        .map_err(|e| format!("fixture {}: {e}", path.display()))?;
     if let Some(c) = &fx.config {
         *i.config_text.lock().unwrap() = Some(c.clone());
         i.apply(Intent::ConfigLoaded {
@@ -387,7 +467,18 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
     for h in &fx.hosts {
         let id = host_id_for(&h.name);
         let state = h.state.as_deref().unwrap_or("connected");
-        if state == "connected" {
+        if let (Some(sock), "connected") = (&h.socket, state) {
+            let c = mmux_core::connector::local::LocalConnector {
+                socket: Some(sock.into()),
+                mmuxd: Some("/usr/bin/false".into()),
+            };
+            let opts = ConnectOpts {
+                initial_attempts: 1,
+                bootstrap: None,
+                ..Default::default()
+            };
+            crate::hosts::connect_host(i, h.name.clone(), h.local, Arc::new(c), opts, h.latency_ms, None);
+        } else if state == "connected" {
             let d = new_daemon(id);
             i.fixture
                 .lock()
@@ -679,7 +770,7 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
             .collect();
         i.apply(Intent::PickerCatalog { entries });
     }
-    crate::agents::load_fixture(i, fx.agents.as_ref(), &refs);
+    crate::agents::load_fixture(i, fx.agents.as_ref(), &fx.script, &fx.legacy_hosts, &refs);
     Ok(())
 }
 
