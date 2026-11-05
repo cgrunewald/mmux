@@ -1,0 +1,974 @@
+{
+  "window": {
+    "x": 0.0,
+    "y": 0.0,
+    "w": 900.0,
+    "h": 600.0
+  },
+  "nodes": [
+    {
+      "path": [],
+      "key": "root",
+      "id": "root",
+      "kind": "row",
+      "rect": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 900.0,
+        "h": 600.0
+      },
+      "content": {
+        "x": 8.0,
+        "y": 8.0,
+        "w": 884.0,
+        "h": 584.0
+      },
+      "size": null,
+      "min": null,
+      "max": null
+    },
+    {
+      "path": [
+        0
+      ],
+      "key": "sidebar",
+      "id": "sidebar",
+      "kind": "column",
+      "rect": {
+        "x": 8.0,
+        "y": 8.0,
+        "w": 268.0,
+        "h": 584.0
+      },
+      "content": {
+        "x": 9.0,
+        "y": 9.0,
+        "w": 266.0,
+        "h": 582.0
+      },
+      "size": {
+        "px": 268.0
+      },
+      "min": 44.0,
+      "max": 480.0
+    },
+    {
+      "path": [
+        0,
+        0
+      ],
+      "key": "brand",
+      "id": "brand",
+      "kind": "block",
+      "rect": {
+        "x": 9.0,
+        "y": 9.0,
+        "w": 266.0,
+        "h": 46.0
+      },
+      "content": {
+        "x": 9.0,
+        "y": 9.0,
+        "w": 266.0,
+        "h": 46.0
+      },
+      "size": {
+        "px": 46.0
+      },
+      "min": null,
+      "max": null
+    },
+    {
+      "path": [
+        0,
+        1
+      ],
+      "key": "sidebar-lists",
+      "id": "sidebar-lists",
+      "kind": "column",
+      "rect": {
+        "x": 9.0,
+        "y": 55.0,
+        "w": 266.0,
+        "h": 474.0
+      },
+      "content": {
+        "x": 9.0,
+        "y": 55.0,
+        "w": 266.0,
+        "h": 474.0
+      },
+      "size": null,
+      "min": null,
+      "max": null
+    },
+    {
+      "path": [
+        0,
+        1,
+        0
+      ],
+      "key": "spaces",
+      "id": "spaces",
+      "kind": "block",
+      "rect": {
+        "x": 9.0,
+        "y": 55.0,
+        "w": 266.0,
+        "h": 104.0
+      },
+      "content": {
+        "x": 9.0,
+        "y": 55.0,
+        "w": 266.0,
+        "h": 104.0
+      },
+      "size": {
+        "px": 104.0
+      },
+      "min": 90.0,
+      "max": null
+    },
+    {
+      "path": [
+        0,
+        1,
+        1
+      ],
+      "key": "agents",
+      "id": "agents",
+      "kind": "block",
+      "rect": {
+        "x": 9.0,
+        "y": 159.0,
+        "w": 266.0,
+        "h": 370.0
+      },
+      "content": {
+        "x": 9.0,
+        "y": 159.0,
+        "w": 266.0,
+        "h": 370.0
+      },
+      "size": {
+        "weight": 1.0
+      },
+      "min": 90.0,
+      "max": null
+    },
+    {
+      "path": [
+        0,
+        2
+      ],
+      "key": "sidebar-footer",
+      "id": "sidebar-footer",
+      "kind": "block",
+      "rect": {
+        "x": 9.0,
+        "y": 529.0,
+        "w": 266.0,
+        "h": 62.0
+      },
+      "content": {
+        "x": 9.0,
+        "y": 529.0,
+        "w": 266.0,
+        "h": 62.0
+      },
+      "size": {
+        "px": 62.0
+      },
+      "min": null,
+      "max": null
+    },
+    {
+      "path": [
+        1
+      ],
+      "key": "work",
+      "id": "work",
+      "kind": "column",
+      "rect": {
+        "x": 284.0,
+        "y": 8.0,
+        "w": 608.0,
+        "h": 584.0
+      },
+      "content": {
+        "x": 284.0,
+        "y": 8.0,
+        "w": 608.0,
+        "h": 584.0
+      },
+      "size": null,
+      "min": null,
+      "max": null
+    },
+    {
+      "path": [
+        1,
+        0
+      ],
+      "key": "tabs",
+      "id": "tabs",
+      "kind": "block",
+      "rect": {
+        "x": 284.0,
+        "y": 8.0,
+        "w": 608.0,
+        "h": 42.0
+      },
+      "content": {
+        "x": 285.0,
+        "y": 9.0,
+        "w": 606.0,
+        "h": 40.0
+      },
+      "size": {
+        "px": 42.0
+      },
+      "min": null,
+      "max": null
+    },
+    {
+      "path": [
+        1,
+        1
+      ],
+      "key": "work-body",
+      "id": "work-body",
+      "kind": "row",
+      "rect": {
+        "x": 284.0,
+        "y": 58.0,
+        "w": 608.0,
+        "h": 498.0
+      },
+      "content": {
+        "x": 292.0,
+        "y": 66.0,
+        "w": 592.0,
+        "h": 482.0
+      },
+      "size": null,
+      "min": null,
+      "max": null
+    },
+    {
+      "path": [
+        1,
+        1,
+        0
+      ],
+      "key": "main",
+      "id": "main",
+      "kind": "block",
+      "rect": {
+        "x": 292.0,
+        "y": 66.0,
+        "w": 592.0,
+        "h": 482.0
+      },
+      "content": {
+        "x": 292.0,
+        "y": 66.0,
+        "w": 592.0,
+        "h": 482.0
+      },
+      "size": null,
+      "min": null,
+      "max": null
+    },
+    {
+      "path": [
+        1,
+        2
+      ],
+      "key": "status",
+      "id": "status",
+      "kind": "block",
+      "rect": {
+        "x": 284.0,
+        "y": 564.0,
+        "w": 608.0,
+        "h": 28.0
+      },
+      "content": {
+        "x": 285.0,
+        "y": 565.0,
+        "w": 606.0,
+        "h": 26.0
+      },
+      "size": {
+        "px": 28.0
+      },
+      "min": null,
+      "max": null
+    }
+  ],
+  "blocks": [
+    {
+      "path": [
+        0,
+        0
+      ],
+      "id": "brand",
+      "rect": {
+        "x": 9.0,
+        "y": 9.0,
+        "w": 266.0,
+        "h": 46.0
+      },
+      "content": {
+        "kind": "mod",
+        "name": "company-brand",
+        "props": {}
+      },
+      "z": 2
+    },
+    {
+      "path": [
+        0,
+        1,
+        0
+      ],
+      "id": "spaces",
+      "rect": {
+        "x": 9.0,
+        "y": 55.0,
+        "w": 266.0,
+        "h": 104.0
+      },
+      "content": {
+        "kind": "mod",
+        "name": "company-spaces",
+        "props": {}
+      },
+      "z": 2
+    },
+    {
+      "path": [
+        0,
+        1,
+        1
+      ],
+      "id": "agents",
+      "rect": {
+        "x": 9.0,
+        "y": 159.0,
+        "w": 266.0,
+        "h": 370.0
+      },
+      "content": {
+        "kind": "mod",
+        "name": "company-agents",
+        "props": {}
+      },
+      "z": 2
+    },
+    {
+      "path": [
+        0,
+        2
+      ],
+      "id": "sidebar-footer",
+      "rect": {
+        "x": 9.0,
+        "y": 529.0,
+        "w": 266.0,
+        "h": 62.0
+      },
+      "content": {
+        "kind": "mod",
+        "name": "company-brand",
+        "props": {
+          "footer": true
+        }
+      },
+      "z": 2
+    },
+    {
+      "path": [
+        1,
+        0
+      ],
+      "id": "tabs",
+      "rect": {
+        "x": 285.0,
+        "y": 9.0,
+        "w": 606.0,
+        "h": 40.0
+      },
+      "content": {
+        "kind": "mod",
+        "name": "company-tabs",
+        "props": {}
+      },
+      "z": 3
+    },
+    {
+      "path": [
+        1,
+        1,
+        0
+      ],
+      "id": "main",
+      "rect": {
+        "x": 292.0,
+        "y": 66.0,
+        "w": 592.0,
+        "h": 482.0
+      },
+      "content": {
+        "kind": "tab"
+      },
+      "z": 3
+    },
+    {
+      "path": [
+        1,
+        2
+      ],
+      "id": "status",
+      "rect": {
+        "x": 285.0,
+        "y": 565.0,
+        "w": 606.0,
+        "h": 26.0
+      },
+      "content": {
+        "kind": "mod",
+        "name": "company-status",
+        "props": {}
+      },
+      "z": 8
+    }
+  ],
+  "panes": [
+    {
+      "pane": "p1",
+      "block": [
+        1,
+        1,
+        0
+      ],
+      "rect": {
+        "x": 292.0,
+        "y": 66.0,
+        "w": 292.0,
+        "h": 482.0
+      },
+      "body": {
+        "x": 293.0,
+        "y": 107.0,
+        "w": 290.0,
+        "h": 440.0
+      },
+      "grid": {
+        "x": 307.0,
+        "y": 123.0,
+        "w": 262.0,
+        "h": 408.0
+      },
+      "header": {
+        "rect": {
+          "x": 293.0,
+          "y": 67.0,
+          "w": 290.0,
+          "h": 40.0
+        },
+        "visible": true,
+        "content": {
+          "name": "company-pane",
+          "props": {}
+        },
+        "position": "top",
+        "reveal": "always",
+        "program_background": false,
+        "z": 5
+      },
+      "focused": true,
+      "framed": true,
+      "border": [
+        1.0,
+        [
+          137,
+          180,
+          250,
+          255
+        ]
+      ]
+    },
+    {
+      "pane": "p2",
+      "block": [
+        1,
+        1,
+        0
+      ],
+      "rect": {
+        "x": 592.0,
+        "y": 66.0,
+        "w": 292.0,
+        "h": 482.0
+      },
+      "body": {
+        "x": 593.0,
+        "y": 107.0,
+        "w": 290.0,
+        "h": 440.0
+      },
+      "grid": {
+        "x": 607.0,
+        "y": 123.0,
+        "w": 262.0,
+        "h": 408.0
+      },
+      "header": {
+        "rect": {
+          "x": 593.0,
+          "y": 67.0,
+          "w": 290.0,
+          "h": 40.0
+        },
+        "visible": true,
+        "content": {
+          "name": "company-pane",
+          "props": {}
+        },
+        "position": "top",
+        "reveal": "always",
+        "program_background": false,
+        "z": 7
+      },
+      "focused": false,
+      "framed": true,
+      "border": [
+        1.0,
+        [
+          49,
+          50,
+          68,
+          255
+        ]
+      ]
+    }
+  ],
+  "pane_dividers": [
+    {
+      "block": [
+        1,
+        1,
+        0
+      ],
+      "split": [],
+      "before": 0,
+      "axis": "row",
+      "hit": {
+        "x": 584.0,
+        "y": 66.0,
+        "w": 8.0,
+        "h": 482.0
+      }
+    }
+  ],
+  "dividers": [
+    {
+      "at": {
+        "container": [
+          0,
+          1
+        ],
+        "before": 0,
+        "after": 1
+      },
+      "axis": "column",
+      "line": {
+        "x": 9.0,
+        "y": 159.0,
+        "w": 266.0,
+        "h": 0.0
+      },
+      "hit": {
+        "x": 9.0,
+        "y": 156.0,
+        "w": 266.0,
+        "h": 6.0
+      },
+      "resizable": true
+    },
+    {
+      "at": {
+        "container": [
+          0
+        ],
+        "before": 0,
+        "after": 1
+      },
+      "axis": "column",
+      "line": {
+        "x": 9.0,
+        "y": 55.0,
+        "w": 266.0,
+        "h": 0.0
+      },
+      "hit": {
+        "x": 9.0,
+        "y": 52.0,
+        "w": 266.0,
+        "h": 6.0
+      },
+      "resizable": false
+    },
+    {
+      "at": {
+        "container": [
+          0
+        ],
+        "before": 1,
+        "after": 2
+      },
+      "axis": "column",
+      "line": {
+        "x": 9.0,
+        "y": 529.0,
+        "w": 266.0,
+        "h": 0.0
+      },
+      "hit": {
+        "x": 9.0,
+        "y": 526.0,
+        "w": 266.0,
+        "h": 6.0
+      },
+      "resizable": false
+    },
+    {
+      "at": {
+        "container": [
+          1
+        ],
+        "before": 0,
+        "after": 1
+      },
+      "axis": "column",
+      "line": {
+        "x": 284.0,
+        "y": 54.0,
+        "w": 608.0,
+        "h": 0.0
+      },
+      "hit": {
+        "x": 284.0,
+        "y": 51.0,
+        "w": 608.0,
+        "h": 6.0
+      },
+      "resizable": false
+    },
+    {
+      "at": {
+        "container": [
+          1
+        ],
+        "before": 1,
+        "after": 2
+      },
+      "axis": "column",
+      "line": {
+        "x": 284.0,
+        "y": 560.0,
+        "w": 608.0,
+        "h": 0.0
+      },
+      "hit": {
+        "x": 284.0,
+        "y": 557.0,
+        "w": 608.0,
+        "h": 6.0
+      },
+      "resizable": false
+    },
+    {
+      "at": {
+        "container": [],
+        "before": 0,
+        "after": 1
+      },
+      "axis": "row",
+      "line": {
+        "x": 280.0,
+        "y": 8.0,
+        "w": 0.0,
+        "h": 584.0
+      },
+      "hit": {
+        "x": 277.0,
+        "y": 8.0,
+        "w": 6.0,
+        "h": 584.0
+      },
+      "resizable": true
+    }
+  ],
+  "floating": [],
+  "drag_regions": [
+    {
+      "x": 9.0,
+      "y": 9.0,
+      "w": 266.0,
+      "h": 46.0
+    },
+    {
+      "x": 284.0,
+      "y": 8.0,
+      "w": 608.0,
+      "h": 42.0
+    }
+  ],
+  "traffic_lights": [
+    12.0,
+    16.0
+  ],
+  "traffic_lights_rect": {
+    "x": 12.0,
+    "y": 16.0,
+    "w": 52.0,
+    "h": 14.0
+  },
+  "items": [
+    {
+      "t": "rect",
+      "rect": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 900.0,
+        "h": 600.0
+      },
+      "fill": {
+        "solid": [
+          17,
+          17,
+          27,
+          255
+        ]
+      },
+      "radius": {
+        "tl": 0.0,
+        "tr": 0.0,
+        "br": 0.0,
+        "bl": 0.0
+      },
+      "border": null,
+      "shadow": null,
+      "opacity": 1.0
+    },
+    {
+      "t": "rect",
+      "rect": {
+        "x": 8.0,
+        "y": 8.0,
+        "w": 268.0,
+        "h": 584.0
+      },
+      "fill": {
+        "solid": [
+          24,
+          24,
+          37,
+          255
+        ]
+      },
+      "radius": {
+        "tl": 0.0,
+        "tr": 0.0,
+        "br": 0.0,
+        "bl": 0.0
+      },
+      "border": [
+        1.0,
+        [
+          49,
+          50,
+          68,
+          255
+        ]
+      ],
+      "shadow": null,
+      "opacity": 1.0
+    },
+    {
+      "t": "rect",
+      "rect": {
+        "x": 284.0,
+        "y": 8.0,
+        "w": 608.0,
+        "h": 42.0
+      },
+      "fill": {
+        "solid": [
+          24,
+          24,
+          37,
+          255
+        ]
+      },
+      "radius": {
+        "tl": 0.0,
+        "tr": 0.0,
+        "br": 0.0,
+        "bl": 0.0
+      },
+      "border": [
+        1.0,
+        [
+          49,
+          50,
+          68,
+          255
+        ]
+      ],
+      "shadow": null,
+      "opacity": 1.0
+    },
+    {
+      "t": "rect",
+      "rect": {
+        "x": 292.0,
+        "y": 66.0,
+        "w": 292.0,
+        "h": 482.0
+      },
+      "fill": {
+        "solid": [
+          30,
+          30,
+          46,
+          255
+        ]
+      },
+      "radius": {
+        "tl": 0.0,
+        "tr": 0.0,
+        "br": 0.0,
+        "bl": 0.0
+      },
+      "border": [
+        1.0,
+        [
+          137,
+          180,
+          250,
+          255
+        ]
+      ],
+      "shadow": null,
+      "opacity": 1.0
+    },
+    {
+      "t": "slot",
+      "rect": {
+        "x": 293.0,
+        "y": 107.0,
+        "w": 290.0,
+        "h": 440.0
+      },
+      "slot": {
+        "kind": "pane",
+        "pane": "p1",
+        "padding": [
+          16.0,
+          14.0
+        ],
+        "opacity": 1.0
+      }
+    },
+    {
+      "t": "rect",
+      "rect": {
+        "x": 592.0,
+        "y": 66.0,
+        "w": 292.0,
+        "h": 482.0
+      },
+      "fill": {
+        "solid": [
+          30,
+          30,
+          46,
+          255
+        ]
+      },
+      "radius": {
+        "tl": 0.0,
+        "tr": 0.0,
+        "br": 0.0,
+        "bl": 0.0
+      },
+      "border": [
+        1.0,
+        [
+          49,
+          50,
+          68,
+          255
+        ]
+      ],
+      "shadow": null,
+      "opacity": 1.0
+    },
+    {
+      "t": "slot",
+      "rect": {
+        "x": 593.0,
+        "y": 107.0,
+        "w": 290.0,
+        "h": 440.0
+      },
+      "slot": {
+        "kind": "pane",
+        "pane": "p2",
+        "padding": [
+          16.0,
+          14.0
+        ],
+        "opacity": 1.0
+      }
+    },
+    {
+      "t": "rect",
+      "rect": {
+        "x": 284.0,
+        "y": 564.0,
+        "w": 608.0,
+        "h": 28.0
+      },
+      "fill": {
+        "solid": [
+          24,
+          24,
+          37,
+          255
+        ]
+      },
+      "radius": {
+        "tl": 0.0,
+        "tr": 0.0,
+        "br": 0.0,
+        "bl": 0.0
+      },
+      "border": [
+        1.0,
+        [
+          49,
+          50,
+          68,
+          255
+        ]
+      ],
+      "shadow": null,
+      "opacity": 1.0
+    }
+  ]
+}

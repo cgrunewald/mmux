@@ -128,6 +128,8 @@ pub struct Inner {
     pub busy: std::sync::atomic::AtomicUsize,
     /// R-AUTOCONNECT: retry scheduler for offline live hosts.
     pub auto: crate::autoconnect::Auto,
+    /// h13: the herdr engine (layouts, themes, JS mods), when the app started it.
+    pub herdr: crate::herdr::Slot,
 }
 
 /// The one core object.
@@ -216,6 +218,7 @@ impl Core {
             emit_thread_id: Mutex::default(),
             svc: crate::services::Svc::new(),
             auto: Default::default(),
+            herdr: Default::default(),
         });
         // emitter thread
         let th = std::thread::Builder::new()
@@ -263,6 +266,7 @@ impl Core {
             return;
         }
         let i = &self.inner;
+        crate::herdr::stop_inner(i);
         // final journal write
         let json = i.st.lock().unwrap().app.persist_json();
         i.journal.write_now(&json);
@@ -864,9 +868,25 @@ impl Inner {
                 rows,
             } => {
                 let i = self.clone();
+                // h16: a split lands in the focused pane's session (that session's tab is where it shows;
+                // herdr maps space = session), not the host's first session
+                let session = {
+                    let s = self.st.lock().unwrap();
+                    s.app
+                        .focused_pane()
+                        .filter(|p| p.host_id == host_id)
+                        .and_then(|p| s.app.panes.get(&p).and_then(|x| x.session_id))
+                        .and_then(|sid| {
+                            s.app
+                                .sessions
+                                .iter()
+                                .find(|x| x.host_id == host_id && x.id == sid)
+                                .map(|x| x.name.clone())
+                        })
+                };
                 self.spawn(async move {
                     match i
-                        .spawn_pane(host_id, kind, cwd, argv, cols, rows, None)
+                        .spawn_pane(host_id, kind, cwd, argv, cols, rows, session.as_deref())
                         .await
                     {
                         Ok(p) => {
@@ -1030,6 +1050,7 @@ impl Inner {
                 ));
                 self.emit_event(json!({"type": "notify", "text": text}));
             }
+            Effect::Herdr { args } => crate::herdr::on_command(self, args),
             Effect::InstallCli => {
                 let i = self.clone();
                 self.spawn(async move {
@@ -1580,6 +1601,23 @@ impl Inner {
             )
         };
         let Some(win) = vm_win else { return };
+        // h16: a pane a herdr layout hosts takes the mouse in its hosted terminal area (selection, mouse
+        // reporting, ⌘-click), not mmux's own (hidden) layout and its split handles. An open palette / picker
+        // keeps its click-outside rule (below).
+        let hosted = {
+            let s = self.st.lock().unwrap();
+            (!s.app.palette.open && s.app.picker.is_none())
+                .then(|| s.app.hosted_at(m.window, m.x, m.y))
+                .flatten()
+                .map(|h| (h, s.app.focused_pane() == Some(h.pane)))
+        };
+        if let Some((hp, focused)) = hosted {
+            if m.kind == MouseKind::Down && !focused {
+                self.apply(Intent::Focus { pane: hp.pane });
+            }
+            self.pane_mouse(hp.pane, hp.rect(), m);
+            return;
+        }
         // handles first (they sit between panes)
         if m.kind == MouseKind::Down && m.button == Button::Left {
             for h in &win.handles {

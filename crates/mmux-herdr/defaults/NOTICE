@@ -1,0 +1,22 @@
+mmux herdr defaults
+
+This folder is what mmux seeds into a new herdr home (~/.config/mmux/herdr,
+or $MMUX_HERDR_HOME). It never overwrites a file the person already has.
+
+Vendored from herdr-app (https://herdr.dev), Copyright herdr-app authors,
+licensed under the Apache License, Version 2.0 (see LICENSE), unmodified:
+
+  mods/files/        mods/changes/      mods/menu/        mods/new-menu/
+  mods/machine-add/  mods/picker/       mods/worktree/    mods/prompt/
+  mods/confirm/      mods/toast/
+  programs.json      keys.json          keys.macos.json
+
+Written for mmux (not herdr-app files), under mmux's own license:
+
+  layouts/mmux.json  today's mmux window (sidebar, panes, inspector, status
+                     bar) built from mmux's built-in blocks
+
+Vendored from herdr-app defaults/icons/, unmodified (program icons used by
+programs.json and the mods): icons/*.svg. Their licenses are in
+icons/LICENSES.md and icons/LICENSE-*.txt: Simple Icons (CC0 1.0), Lucide
+(ISC, with MIT Feather-derived icons), LobeHub icons (MIT), oh-my-pi (MIT).

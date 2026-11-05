@@ -30,6 +30,7 @@ pub mod skill;
 pub mod pluginview;
 pub mod store;
 pub mod theme;
+pub mod theme_herdr;
 pub mod view;
 
 pub use command::Command;

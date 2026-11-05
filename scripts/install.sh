@@ -32,6 +32,7 @@ mv -f "$PREFIX/.mmux.new" "$PREFIX/mmux"
 if [ "$(readlink "$PREFIX/mmuxd" 2>/dev/null)" != mmux ]; then
   ln -sfn mmux "$PREFIX/.mmuxd.link" && mv -f "$PREFIX/.mmuxd.link" "$PREFIX/mmuxd"
 fi
+HC=$(dirname "$FROM")/hc; [ -x "$HC" ] && cp -f "$HC" "$PREFIX/.hc.new" && chmod 755 "$PREFIX/.hc.new" && mv -f "$PREFIX/.hc.new" "$PREFIX/hc" && echo "installed hc → $PREFIX/hc (from $HC)"
 echo "installed $("$PREFIX/mmux" --version) → $PREFIX/mmux (from $FROM)"
 echo "          $("$PREFIX/mmuxd" --version) → $PREFIX/mmuxd -> mmux"
 case ":$PATH:" in *":$PREFIX:"*) ;; *) echo "note: $PREFIX is not on PATH; add it to your shell profile" ;; esac

@@ -25,6 +25,7 @@
 
 mod app;
 mod attach;
+mod herdr;
 mod hosttest;
 mod relay;
 
@@ -178,6 +179,7 @@ fn multi_call(args: &[String]) -> Option<i32> {
         "listen" => Some(mmuxd::buscli::listen(&args[2..])),
         // docs/relay.html: args start at the verb (`relay` | `bridge` | `push`)
         "relay" | "bridge" | "push" => Some(relay::run(&args[1..])),
+        "herdr" => Some(herdr::cli(&args[2..])),
         // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
         "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,

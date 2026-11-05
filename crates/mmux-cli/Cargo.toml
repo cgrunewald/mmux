@@ -11,6 +11,10 @@ rust-version.workspace = true
 name = "mmux"
 path = "src/main.rs"
 
+[[bin]]
+name = "hc"
+path = "src/bin/hc.rs"
+
 [dependencies]
 mmux-relay = { path = "../mmux-relay" }
 mmux-core = { path = "../mmux-core" }
@@ -18,6 +22,7 @@ mmux-model = { path = "../mmux-model" }
 serde_json = { workspace = true }
 mmux-proto = { path = "../mmux-proto" }
 mmux-vt = { path = "../mmux-vt" }
+mmux-herdr = { path = "../mmux-herdr" }
 anyhow = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }

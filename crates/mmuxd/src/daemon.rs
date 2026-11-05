@@ -125,6 +125,8 @@ pub struct Daemon {
     clients: Mutex<HashMap<u64, std::sync::Weak<ConnCtx>>>,
     /// `pane.open` rate limits (R-OPEN).
     open_limits: crate::open::Limits,
+    /// Pane labels, agent status, `t<n>` addresses (h10).
+    pub(crate) labels: crate::labels::Labels,
 }
 
 pub(crate) fn rpc(code: ErrorCode, msg: impl Into<String>) -> RpcError { RpcError::new(code, msg) }
@@ -224,11 +226,13 @@ impl Daemon {
             plugin_streams: Mutex::new(HashMap::new()),
             clients: Mutex::new(HashMap::new()),
             open_limits: Default::default(),
+            labels: Default::default(),
         });
         d.hooks.bind(&d); // hooks.rs: MMUXD_SOCKET / MMUX_NODE for hook runs (bead 05, one-line exception)
         d.bus.set_sinks("hooks", d.hooks.sinks());
         crate::busplugins::watch(&d.bus, &d.plugins);
         let ext = state.ext.clone();
+        d.load_labels(&state, handoff.is_some());
         let weak = Arc::downgrade(&d);
         tokio::spawn(async move {
             while let Some(n) = notes_rx.recv().await {
@@ -239,6 +243,7 @@ impl Daemon {
                 match n {
                     PaneNote::Dirty(id) => d.journal_pane(id),
                     PaneNote::Exited(id) => d.on_pane_exit(id),
+                    PaneNote::AgentStatus(id, state, app) => d.on_agent_status(id, state, app),
                     PaneNote::Open(id, target) => {
                         let p = PaneOpenParams { pane: id, target, cwd: None, source: "osc".into() };
                         if let Err(e) = d.pane_open(p) {
@@ -387,6 +392,7 @@ impl Daemon {
     fn delete_pane_files(&self, id: PaneId) {
         let _ = std::fs::remove_file(self.vt_path(id));
         let _ = std::fs::remove_file(nvim::session_file_for(&self.cfg.state_dir, id));
+        self.forget_labels(id);
     }
 
     // ------------------------------------------------------------ lifecycle
@@ -898,7 +904,10 @@ impl Daemon {
             }
 
             Call::ClientList(_) => ok(&ClientListResult { clients: self.clients() }),
-            other => Err(rpc(ErrorCode::UnknownMethod, format!("{} is not implemented by this mmuxd", other.method()))),
+            other => match self.label_call(&other) {
+                Some(r) => r,
+                None => Err(rpc(ErrorCode::UnknownMethod, format!("{} is not implemented by this mmuxd", other.method()))),
+            },
         }
     }
 
@@ -1008,6 +1017,8 @@ impl Daemon {
         set("MMUX_PANE", id.to_string().into());
         set("MMUX_SESSION", session.to_string().into());
         set("MMUXD_SOCKET", self.cfg.socket.clone().into_os_string());
+        set("HC_TERMINAL_ID", self.pane_address(id, private).into());
+        set("MMUX_HERDR", "1".into());
         set("PWD", cwd.clone().into());
         for (k, v) in &env_over {
             set(k, v.into());
