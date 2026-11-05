@@ -157,6 +157,7 @@ pub fn signal(args: &[String]) -> i32 {
         ttl_ms: ms(a.ttl),
         timeout_ms: ms(a.timeout),
         hops: env_hops(),
+        ..Default::default()
     };
     let rt = match runtime() {
         Ok(r) => r,
