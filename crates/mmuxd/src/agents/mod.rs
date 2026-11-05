@@ -8,31 +8,82 @@
 //! procscan (every scan_ms) ─▶ Obs::Process ─────────────┼─▶ Engine ─▶ Change ─▶ agent.state event
 //! PaneNote::AgentScreen ─▶ agents_on_screen ────────────┤                    └▶ bus::publish_state
 //! pane input ─▶ agents_on_input ────────────────────────┘
-//! 250 ms task ─▶ agents_tick ─▶ Engine::tick
+//! 250 ms task ─▶ agents_tick ─▶ Engine::tick  (+ panes that exited / closed ─▶ gone)
 //! ```
 //!
 //! Layout: [`engine`] (a03), [`procscan`] (a04), [`screen`] (a06), [`bus`] (a15);
 //! this file is the registry and glue (a02).
+//!
+//! The engine decides; this file only feeds it and turns every [`engine::Change`]
+//! into an [`Entry`] (what `agent.list` shows) and one `agent.state` event with
+//! the next `seq`. Lock order: `engine` → `inner` → (labels, panes). Nothing
+//! that holds the label or pane locks calls in here.
 
 pub mod bus;
 pub mod engine;
 pub mod procscan;
 pub mod screen;
 
-use std::sync::{atomic::AtomicU64, Mutex};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+};
 
 use mmux_proto::{
-    agents::{self, AgentCall, AgentConfigureResult, AgentListResult, AgentState, AgentTable},
+    agents::{
+        self, AgentCall, AgentConfigureParams, AgentConfigureResult, AgentInfo, AgentListResult, AgentReportParams, AgentSource, AgentState,
+        AgentStateEvent, AgentTable,
+    },
+    agents_match,
     error::{ErrorCode, RpcError},
-    ids::PaneId,
+    ids::{PaneId, SessionId},
     methods::Call,
+    model::PaneState,
     value::Value,
+    Event,
 };
 
+use self::engine::{Change, Engine, Obs};
 use crate::{
     daemon::{ok, rpc},
+    labels::parse_address,
     Daemon,
 };
+
+/// What `agent.list` shows for one pane: the last emitted change.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Entry {
+    pub app: String,
+    pub label: String,
+    pub state: AgentState,
+    pub source: AgentSource,
+    /// Daemon epoch ms of the last state change.
+    pub at: u64,
+    /// `seq` of the change that produced this entry.
+    pub seq: u64,
+    pub pid: Option<u32>,
+    pub cwd: Option<String>,
+    pub detail: Option<String>,
+    /// Kept so a gone event still names the pane after its labels are forgotten.
+    pub address: String,
+    pub session: SessionId,
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    entries: HashMap<PaneId, Entry>,
+    /// `agent.report` times in the last second, per pane.
+    reports: HashMap<PaneId, VecDeque<u64>>,
+    /// The table the app pushed (`agent.configure`).
+    pushed: Option<AgentTable>,
+    /// Last process scan.
+    scanned_at: u64,
+    /// Foreground cwd from the last scan, per pane.
+    fg_cwd: HashMap<PaneId, String>,
+}
 
 /// The daemon's agent registry.
 #[derive(Debug, Default)]
@@ -42,52 +93,400 @@ pub struct Agents {
     pub seq: AtomicU64,
     /// `daemon.toml [agents]`: overrides the table the app pushes (key by key).
     pub local: Option<AgentTable>,
+    inner: Mutex<Inner>,
+}
+
+/// The effective table: built-ins < the app's push < `daemon.toml` (CONTRACTS §13.1).
+pub fn effective_table(pushed: Option<&AgentTable>, local: Option<&AgentTable>) -> AgentTable {
+    let mut t = agents_match::default_table();
+    if let Some(p) = pushed {
+        t = agents_match::merge(&t, p);
+    }
+    if let Some(l) = local {
+        t = agents_match::merge(&t, l);
+    }
+    t
+}
+
+/// Longest timing value accepted from a table (1 h).
+const MAX_TIMING_MS: u64 = 3_600_000;
+
+/// Limits of a pushed table (CONTRACTS §3): programs and patterns via
+/// [`agents_match::validate`], plus timing bounds; a bad table → `InvalidParams`.
+pub fn validate_table(t: &AgentTable) -> Result<(), RpcError> {
+    agents_match::validate(t).map_err(|e| rpc(ErrorCode::InvalidParams, format!("agents: {e}")))?;
+    if let Some((app, _)) = t.programs.iter().find(|(_, r)| r.label.as_ref().is_some_and(|l| l.len() > agents::MAX_PATTERN)) {
+        return Err(rpc(ErrorCode::InvalidParams, format!("agents: programs.{app}.label: max {} bytes", agents::MAX_PATTERN)));
+    }
+    let tm = &t.timing;
+    let all = [
+        ("appear_ms", tm.appear_ms),
+        ("gone_ms", tm.gone_ms),
+        ("scan_ms", tm.scan_ms),
+        ("active_window_ms", tm.active_window_ms),
+        ("quiet_ms", tm.quiet_ms),
+        ("min_work_ms", tm.min_work_ms),
+        ("coalesce_ms", tm.coalesce_ms),
+    ];
+    if let Some((k, v)) = all.iter().find(|(_, v)| *v > MAX_TIMING_MS) {
+        return Err(rpc(ErrorCode::InvalidParams, format!("agents.timing.{k} = {v}: max {MAX_TIMING_MS}")));
+    }
+    if tm.scan_ms < 100 {
+        return Err(rpc(ErrorCode::InvalidParams, format!("agents.timing.scan_ms = {}: min 100", tm.scan_ms)));
+    }
+    Ok(())
+}
+
+/// `s` cut to `max` bytes at a char boundary.
+fn cut(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s
 }
 
 impl Agents {
     /// `local` = `daemon.toml [agents]`.
     pub fn new(local: Option<AgentTable>) -> Self {
-        // stub: a02 (built-in table merged with `local`)
-        Self { engine: Mutex::new(engine::Engine::new(local.clone().unwrap_or_default())), seq: AtomicU64::new(0), local }
+        let table = effective_table(None, local.as_ref());
+        Self { engine: Mutex::new(Engine::new(table)), seq: AtomicU64::new(0), local, inner: Mutex::new(Inner::default()) }
+    }
+
+    /// One `agent.report` from `pane` at `now`: false = over [`agents::REPORT_RATE`] in the last second.
+    fn take_report(&self, pane: PaneId, now: u64) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let q = g.reports.entry(pane).or_default();
+        while q.front().is_some_and(|t| now.saturating_sub(*t) >= 1000) {
+            q.pop_front();
+        }
+        if q.len() >= agents::REPORT_RATE as usize {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+}
+
+impl Entry {
+    fn info(&self, pane: PaneId, now: u64) -> AgentInfo {
+        AgentInfo {
+            pane,
+            address: self.address.clone(),
+            session: self.session,
+            app: self.app.clone(),
+            label: self.label.clone(),
+            state: self.state,
+            source: self.source,
+            at: self.at,
+            age_ms: now.saturating_sub(self.at),
+            pid: self.pid,
+            cwd: self.cwd.clone(),
+            detail: self.detail.clone(),
+            seq: self.seq,
+        }
     }
 }
 
 impl Daemon {
+    /// A pane that is there and whose program has not exited.
+    fn agent_pane_live(&self, id: PaneId) -> bool {
+        self.pane(id).is_some_and(|h| {
+            let i = h.info.lock().unwrap();
+            i.pane.exit_status.is_none() && i.pane.state != PaneState::Exited
+        })
+    }
+
+    /// Pane by id, or by `address` (`t<n>` or a pane id) when given.
+    fn agent_resolve(&self, pane: PaneId, address: Option<&str>) -> Result<PaneId, RpcError> {
+        let id = match address {
+            Some(a) => match a.parse::<PaneId>() {
+                Ok(id) => id,
+                Err(_) => {
+                    if parse_address(a).is_none() {
+                        return Err(rpc(ErrorCode::InvalidParams, format!("bad pane address {a:?} (want t<n>)")));
+                    }
+                    let ids: Vec<(PaneId, bool)> = self.panes.lock().unwrap().values().map(|h| (h.id, h.info.lock().unwrap().pane.private)).collect();
+                    ids.into_iter().find(|(id, private)| self.pane_address(*id, *private) == a).map(|(id, _)| id).ok_or_else(|| rpc(ErrorCode::NotFound, format!("no pane {a}")))?
+                }
+            },
+            None => pane,
+        };
+        if self.agent_pane_live(id) {
+            Ok(id)
+        } else {
+            Err(rpc(ErrorCode::NotFound, format!("no pane {id}")))
+        }
+    }
+
+    /// Feed one observation (engine lock held through the emit, so `seq` follows engine order).
+    fn agent_observe(&self, pane: PaneId, obs: Obs) -> Option<AgentInfo> {
+        let now = crate::now_ms();
+        let mut eng = self.agents.engine.lock().unwrap();
+        let change = eng.observe(pane, obs, now)?;
+        let ev = self.agent_emit(&eng, change, now);
+        drop(eng);
+        bus::publish_state(self, &ev);
+        Some(ev.agent)
+    }
+
+    /// Record `c` (bump `seq`, update the entry) and send `agent.state`. Called with the engine locked.
+    fn agent_emit(&self, eng: &Engine, c: Change, now: u64) -> AgentStateEvent {
+        let live = self.pane(c.pane);
+        let (session, cwd_pane, private) = match &live {
+            Some(h) => {
+                let i = h.info.lock().unwrap();
+                (h.session, Some(i.pane.osc7_cwd.clone().unwrap_or_else(|| i.pane.cwd.clone())), i.pane.private)
+            }
+            None => (SessionId::default(), None, false),
+        };
+        let label = eng.table().programs.get(&c.agent.app).and_then(|r| r.label.clone()).unwrap_or_else(|| c.agent.app.clone());
+        let mut g = self.agents.inner.lock().unwrap();
+        let seq = self.agents.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let old = g.entries.get(&c.pane).cloned();
+        let address = match (&live, &old) {
+            (Some(_), _) => self.pane_address(c.pane, private),
+            (None, Some(o)) => o.address.clone(),
+            (None, None) => String::new(),
+        };
+        let cwd = g.fg_cwd.get(&c.pane).cloned().or(cwd_pane).or_else(|| old.as_ref().and_then(|o| o.cwd.clone()));
+        let e = Entry {
+            app: c.agent.app.clone(),
+            label,
+            state: c.agent.state,
+            source: c.agent.source,
+            at: c.agent.at,
+            seq,
+            pid: c.agent.pid,
+            cwd,
+            detail: c.agent.detail.clone().map(|d| cut(d, agents::MAX_DETAIL)),
+            address,
+            session: if live.is_some() { session } else { old.map(|o| o.session).unwrap_or_default() },
+        };
+        let ev = AgentStateEvent { agent: e.info(c.pane, now), prev: c.prev, gone: c.gone };
+        if c.gone {
+            g.entries.remove(&c.pane);
+        } else {
+            g.entries.insert(c.pane, e);
+        }
+        tracing::debug!(pane = %c.pane, seq, gone = c.gone, "agent.state {} {} ({})", ev.agent.app, ev.agent.state.as_str(), ev.agent.source.as_str());
+        if let Ok(event) = Event::typed::<agents::t::AgentStateChanged>(&ev) {
+            let _ = self.events.send(event);
+        }
+        ev
+    }
+
+    fn agent_list(&self) -> AgentListResult {
+        let now = crate::now_ms();
+        let g = self.agents.inner.lock().unwrap();
+        let mut agents: Vec<AgentInfo> = g.entries.iter().map(|(p, e)| e.info(*p, now)).collect();
+        drop(g);
+        agents.retain(|a| self.agent_pane_live(a.pane));
+        agents.sort_by_key(|a| (parse_address(&a.address), a.pane));
+        AgentListResult { agents, rev: self.agents.seq.load(Ordering::SeqCst) }
+    }
+
+    fn agent_report(&self, p: AgentReportParams) -> Result<AgentInfo, RpcError> {
+        let id = self.agent_resolve(p.pane, p.address.as_deref())?;
+        if !self.agents.take_report(id, crate::now_ms()) {
+            return Err(rpc(ErrorCode::Busy, format!("more than {} agent reports a second from this pane", agents::REPORT_RATE)));
+        }
+        if p.state.is_none() && !p.ended {
+            return Err(rpc(ErrorCode::InvalidParams, "agent.report needs a state or ended = true"));
+        }
+        let detail = p.detail.or(p.event).filter(|d| !d.is_empty()).map(|d| cut(d, agents::MAX_DETAIL));
+        let app = p.app.filter(|a| !a.is_empty());
+        if let Some(info) = self.agent_observe(id, Obs::Report { state: p.state, ended: p.ended, app, detail }) {
+            return Ok(info);
+        }
+        // nothing changed (or coalesced): what the pane shows now
+        let now = crate::now_ms();
+        let g = self.agents.inner.lock().unwrap();
+        Ok(match g.entries.get(&id) {
+            Some(e) => e.info(id, now),
+            None => {
+                drop(g);
+                let (session, private) = self.pane(id).map(|h| (h.session, h.info.lock().unwrap().pane.private)).unwrap_or_default();
+                AgentInfo { pane: id, address: self.pane_address(id, private), session, ..Default::default() }
+            }
+        })
+    }
+
+    fn agent_configure(&self, p: AgentConfigureParams) -> Result<AgentConfigureResult, RpcError> {
+        validate_table(&p.table)?;
+        let pushed = agents_match::try_merge(&agents_match::default_table(), &p.table).map_err(|e| rpc(ErrorCode::InvalidParams, format!("agents: {e}")))?;
+        let table = match &self.agents.local {
+            Some(l) => agents_match::merge(&pushed, l),
+            None => pushed,
+        };
+        let apps = table.programs.keys().cloned().collect();
+        self.agents.inner.lock().unwrap().pushed = Some(p.table);
+        self.agents.engine.lock().unwrap().set_table(table);
+        Ok(AgentConfigureResult { apps })
+    }
+
     /// `agent.*` requests; `None` = not an agent method.
     pub(crate) fn agent_call(&self, call: &Call) -> Option<Result<Value, RpcError>> {
         let c = match agents::decode(call)? {
             Ok(c) => c,
             Err(e) => return Some(Err(e.to_rpc())),
         };
-        // stub: a02
         Some(match c {
-            AgentCall::List => ok(&AgentListResult::default()),
-            AgentCall::Configure(p) => ok(&AgentConfigureResult { apps: p.table.programs.keys().cloned().collect() }),
-            AgentCall::Report(_) => Err(rpc(ErrorCode::UnknownMethod, "agent.report is not implemented by this mmuxd yet")),
+            AgentCall::List => ok(&self.agent_list()),
+            AgentCall::Configure(p) => self.agent_configure(p).and_then(|r| ok(&r)),
+            AgentCall::Report(p) => self.agent_report(p).and_then(|r| ok(&r)),
         })
     }
 
     /// OSC 7501 from pane `id` (called by `labels::on_agent_status`).
     pub fn agents_on_osc(&self, id: PaneId, state: AgentState, app: Option<String>) {
-        // stub: a02
-        let _ = (id, state, app);
+        if !self.agent_pane_live(id) {
+            return;
+        }
+        self.agent_observe(id, Obs::Osc { state, app });
     }
 
     /// Output activity + screen tail of pane `pane` (`PaneNote::AgentScreen`).
     pub fn agents_on_screen(&self, pane: PaneId, active: bool, last_output_ms: u64, last_input_ms: u64, tail: Vec<String>) {
-        // stub: a02 (feeds Obs::Screen; a06 sends the note)
-        let _ = (pane, active, last_output_ms, last_input_ms, tail);
+        if !self.agents.engine.lock().unwrap().table().heuristics || !self.agent_pane_live(pane) {
+            return;
+        }
+        // the note says "active" (≥ 16 bytes in the window, CONTRACTS §4.3); the engine counts bytes
+        let output_bytes = if active { engine::ACTIVE_BYTES } else { 0 };
+        self.agent_observe(pane, Obs::Screen { output_bytes, last_output_ms, last_input_ms, tail });
     }
 
     /// The user typed into pane `id` (`done` → `idle`).
     pub fn agents_on_input(&self, id: PaneId) {
-        // stub: a02
-        let _ = id;
+        if self.agents.engine.lock().unwrap().get(id).is_none() {
+            return;
+        }
+        self.agent_observe(id, Obs::Input);
     }
 
-    /// Every 250 ms: process scan when due, engine timers, emit changes.
+    /// Every 250 ms: process scan when due, engine timers, emit changes;
+    /// agents of panes that exited or closed go.
     pub fn agents_tick(&self, now_ms: u64) {
-        // stub: a02
-        let _ = now_ms;
+        let (enabled, scan_ms) = {
+            let e = self.agents.engine.lock().unwrap();
+            (e.table().enabled, e.table().timing.scan_ms.max(100))
+        };
+        let due = {
+            let mut g = self.agents.inner.lock().unwrap();
+            let due = now_ms.saturating_sub(g.scanned_at) >= scan_ms;
+            if due {
+                g.scanned_at = now_ms;
+            }
+            due
+        };
+        let mut out = Vec::new();
+        if due && enabled {
+            // scan outside every lock: procscan reads the OS process table
+            let roots: Vec<(PaneId, u32)> = self
+                .panes
+                .lock()
+                .unwrap()
+                .values()
+                .filter_map(|h| {
+                    let i = h.info.lock().unwrap();
+                    (i.pane.exit_status.is_none() && i.pane.state == PaneState::Running).then_some((h.id, i.pane.pid?))
+                })
+                .collect();
+            let scans: Vec<(PaneId, Option<procscan::Fg>)> = roots.into_iter().map(|(id, pid)| (id, procscan::foreground(pid))).collect();
+            {
+                let mut g = self.agents.inner.lock().unwrap();
+                for (id, fg) in &scans {
+                    match fg.as_ref().and_then(|f| f.cwd.clone()) {
+                        Some(c) => g.fg_cwd.insert(*id, c),
+                        None => g.fg_cwd.remove(id),
+                    };
+                }
+            }
+            let mut eng = self.agents.engine.lock().unwrap();
+            for (id, fg) in scans {
+                let obs = match fg {
+                    Some(f) => Obs::Process { app: agents_match::match_app(eng.table(), &f.argv), pid: Some(f.pid) },
+                    None => Obs::Process { app: None, pid: None },
+                };
+                if let Some(c) = eng.observe(id, obs, now_ms) {
+                    out.push(self.agent_emit(&eng, c, now_ms));
+                }
+            }
+        }
+        {
+            let mut eng = self.agents.engine.lock().unwrap();
+            for c in eng.tick(now_ms) {
+                out.push(self.agent_emit(&eng, c, now_ms));
+            }
+            let dead: Vec<PaneId> = eng.agents().map(|(p, _)| p).filter(|p| !self.agent_pane_live(*p)).collect();
+            for p in dead {
+                if let Some(c) = eng.remove(p) {
+                    out.push(self.agent_emit(&eng, c, now_ms));
+                }
+            }
+        }
+        {
+            // registry state of panes that are gone for good
+            let mut g = self.agents.inner.lock().unwrap();
+            let Inner { entries, reports, fg_cwd, .. } = &mut *g;
+            let known: Vec<PaneId> = reports.keys().chain(fg_cwd.keys()).chain(entries.keys()).copied().collect();
+            for p in known {
+                if self.pane(p).is_none() {
+                    entries.remove(&p);
+                    reports.remove(&p);
+                    fg_cwd.remove(&p);
+                }
+            }
+        }
+        for ev in &out {
+            bus::publish_state(self, ev);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mmux_proto::agents::ProgramRule;
+
+    use super::*;
+
+    #[test]
+    fn report_rate_is_per_pane_and_sliding() {
+        let a = Agents::new(None);
+        let (p, q) = (PaneId::new(), PaneId::new());
+        for i in 0..agents::REPORT_RATE as u64 {
+            assert!(a.take_report(p, 10_000 + i), "report {i}");
+        }
+        assert!(!a.take_report(p, 10_500), "21st within a second");
+        assert!(a.take_report(q, 10_500), "other pane has its own budget");
+        assert!(a.take_report(p, 11_000), "oldest left the window");
+        assert!(!a.take_report(p, 11_000));
+    }
+
+    #[test]
+    fn table_limits() {
+        let mut t = AgentTable::default();
+        assert!(validate_table(&t).is_ok());
+        t.programs.insert("x".into(), ProgramRule { blocked: vec!["y".into(); agents::MAX_PATTERNS + 1], ..Default::default() });
+        assert_eq!(validate_table(&t).unwrap_err().code, ErrorCode::InvalidParams);
+        t.programs.insert("x".into(), ProgramRule { idle: vec!["y".repeat(agents::MAX_PATTERN + 1)], ..Default::default() });
+        assert_eq!(validate_table(&t).unwrap_err().code, ErrorCode::InvalidParams);
+        t.programs.clear();
+        for i in 0..=agents::MAX_PROGRAMS {
+            t.programs.insert(format!("p{i}"), ProgramRule::default());
+        }
+        assert_eq!(validate_table(&t).unwrap_err().code, ErrorCode::InvalidParams);
+        let mut t = AgentTable::default();
+        t.timing.scan_ms = 0;
+        assert_eq!(validate_table(&t).unwrap_err().code, ErrorCode::InvalidParams);
+    }
+
+    #[test]
+    fn detail_cut_at_char_boundary() {
+        assert_eq!(cut("é".repeat(200), agents::MAX_DETAIL).len(), agents::MAX_DETAIL);
+        assert_eq!(cut(format!("{}é", "a".repeat(255)), agents::MAX_DETAIL), "a".repeat(255));
     }
 }
