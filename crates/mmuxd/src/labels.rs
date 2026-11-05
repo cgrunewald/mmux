@@ -175,6 +175,7 @@ impl Daemon {
         if self.pane(id).is_none() {
             return;
         }
+        self.agents_on_osc(id, state, app.clone());
         let private = self.private_pane(id);
         self.pane_address(id, private);
         let (e, view) = {

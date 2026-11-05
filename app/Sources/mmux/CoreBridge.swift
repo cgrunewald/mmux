@@ -44,7 +44,20 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
     }
 
     func onToast(_ toast: ToastView) {}  // also in the view model
-    func onOpenURL(_ url: URL) { NSWorkspace.shared.open(url) }
+    func onOpenURL(_ url: URL) {
+        // agent_alert / dock_badge ride this callback (CoreAdapter.coreEvent); never opened
+        if let (kind, json) = CoreAdapter.coreEvent(url) {
+            switch kind {
+            case "agent_alert": AgentAlerts.post(json)
+            case "dock_badge":
+                let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+                AgentAlerts.dockBadge(o?["text"] as? String)
+            default: break
+            }
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
 
     static func map(_ r: CtlUiRequest) -> CtlUIRequest {
         func b(_ m: MouseButton) -> String { m == .right ? "right" : m == .middle ? "middle" : m == .none ? "none" : "left" }

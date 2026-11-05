@@ -18,6 +18,9 @@
 //! [quic]                 # H2: QUIC listener, off unless listen is set
 //! listen = "0.0.0.0:7787"  # same as `serve --quic`; dir = identity + authorized_clients
 //!
+//! [agents]                 # agent detection table (harness/agents/CONTRACTS.md §4); overrides the app's
+//! heuristics = false
+//!
 //! [git]
 //! watch_budget = 200000    # above this many files a worktree is polled instead (§8)
 //! poll_interval_ms = 5000  # polling period for over-budget worktrees
@@ -41,6 +44,8 @@ pub struct DaemonConfig {
     pub daemon: DaemonSection,
     pub git: GitSection,
     pub quic: QuicSection,
+    /// `[agents]`: the agent detection table on this host; overrides the app's key by key.
+    pub agents: Option<mmux_proto::agents::AgentTable>,
 }
 
 /// `[quic]` (H2): QUIC listener address and identity/pin directory.

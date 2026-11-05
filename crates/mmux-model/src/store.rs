@@ -12,7 +12,7 @@ use mmux_proto::ids::{HostId, PaneId, SessionId};
 use mmux_proto::model::PaneKind;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{self, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
+use crate::command::{self, AgentsCmd, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
 use crate::config::{self, Config, Diagnostic, ToastDelivery};
 use crate::expr::{self, Context, Value};
 use crate::keymap::{self, Engine, KeyResult, Keymap, TickResult};
@@ -559,6 +559,13 @@ pub enum Effect {
     RelayKillBridge { id: String },
     /// `relay config`: open relay.toml in the inspector.
     RelayOpenConfig,
+    /// Post a macOS notification for an agent (`MMUX_ALERTS=log`: one JSON line instead).
+    /// `key` = the row key (`<host>/<pane>`, the notification thread); click → `Intent::AgentAlertClicked`.
+    AgentAlert { id: u64, key: String, pane: PaneRef, title: String, body: String, state: mmux_proto::agents::AgentState, sound: bool },
+    /// Set (Some) or clear (None) the dock badge.
+    DockBadge { text: Option<String> },
+    /// Push the `[agents]` table to `host_id` (`agent.configure`), e.g. after a config reload.
+    AgentConfigure { host_id: HostId },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -668,6 +675,16 @@ pub enum Intent {
     Relay { snapshot: crate::relay::RelaySnapshot },
     /// One `mmux_relay::RelayEvent` as JSON; the model decides toasts.
     RelayEvent { event: serde_json::Value },
+    /// `agent.list` from a host (on connect / reconnect).
+    AgentsList { host_id: HostId, list: mmux_proto::agents::AgentListResult },
+    /// One `agent.state` event from a host.
+    AgentEvent { host_id: HostId, ev: mmux_proto::agents::AgentStateEvent },
+    /// What the host's daemon supports (`agents` cap, legacy h10, nothing).
+    AgentsSupport { host_id: HostId, support: crate::agents::Support },
+    /// The user clicked an agent notification (`key` = row key).
+    AgentAlertClicked { key: String },
+    /// The app became (`true`) or stopped being the active app.
+    AppActive { active: bool },
 }
 
 /// Persisted part of the state (workspaces + windows).
@@ -769,6 +786,9 @@ pub struct AppState {
     /// The relay tab / status item / toasts (docs/relay.html).
     #[serde(default, skip_serializing_if = "crate::relay::RelayModel::is_empty")]
     pub relay: crate::relay::RelayModel,
+    /// Agents on every machine (harness/agents/CONTRACTS.md §6).
+    #[serde(default, skip_serializing_if = "crate::agents::AgentsModel::is_empty")]
+    pub agents: crate::agents::AgentsModel,
     #[serde(skip)]
     pub active: ActiveConfig,
     #[serde(skip)]
@@ -847,6 +867,7 @@ impl AppState {
             ghostty: None,
             synced_tabs: BTreeMap::new(),
             relay: Default::default(),
+            agents: Default::default(),
             active: ActiveConfig::default(),
             engine: Engine::new(),
             in_hook: false,
@@ -1248,6 +1269,9 @@ impl AppState {
     }
 
     fn inspector_content(&self, t: &InspectorTab, color: Color) -> InspectorContentView {
+        if t.resource.kind == crate::agents::AGENTS_KIND {
+            return InspectorContentView::Agents(self.agents.view(self, self.agents.filter));
+        }
         if t.resource.kind == crate::relay::RELAY_KIND {
             let fg = self.active.theme.foreground;
             let colors = self.host_colors();
@@ -2414,6 +2438,14 @@ impl AppState {
                 RelayCmd::KillBridge(id) => fx.push(Effect::RelayKillBridge { id }),
                 RelayCmd::Config => fx.push(Effect::RelayOpenConfig),
             },
+            Command::Agents(a) => match a {
+                AgentsCmd::Open => match self.hosts.values().find(|h| h.local).or_else(|| self.hosts.values().next()).map(|h| h.id) {
+                    Some(h) => self.inspector_open(h, crate::agents::AGENTS_KIND.into(), crate::agents::AGENTS_URI.into(), Some("Agents".into()), &mut fx),
+                    None => self.toast("agents: no machine yet", "error"),
+                },
+                // stub: a08 (focus the next blocked, then done agent; alerts on/off)
+                AgentsCmd::Next | AgentsCmd::Alerts(_) => {}
+            },
             Command::Repeat => {
                 if let Some(l) = self.engine.last_commands().map(|v| v.to_vec()) {
                     for c in l {
@@ -2653,8 +2685,8 @@ impl AppState {
         }
         ws.inspector.tabs.push(InspectorTab { resource: res, title, pinned: false, follow: false, cursor: None });
         ws.inspector.active = ws.inspector.tabs.len() - 1;
-        // the relay tab is built from the model (Intent::Relay), nothing to load
-        if kind != crate::relay::RELAY_KIND {
+        // the relay / agents tabs are built from the model, nothing to load
+        if kind != crate::relay::RELAY_KIND && kind != crate::agents::AGENTS_KIND {
             fx.push(Effect::OpenResource { host_id: host, kind, uri });
         }
     }
@@ -2672,7 +2704,7 @@ impl AppState {
         } else if ws.inspector.active > idx {
             ws.inspector.active -= 1;
         }
-        if t.resource.kind != crate::relay::RELAY_KIND {
+        if t.resource.kind != crate::relay::RELAY_KIND && t.resource.kind != crate::agents::AGENTS_KIND {
             fx.push(Effect::CloseResource { host_id: t.resource.host_id, kind: t.resource.kind, uri: t.resource.uri });
         }
         self.picker_recent.retain(|e| !(e.host_id == back.host_id && e.uri == back.uri));
@@ -3293,7 +3325,8 @@ impl AppState {
                                 right = None;
                             }
                             let diagnostics = info.nvim.as_ref().map(|n| n.diagnostics).filter(|d| *d != Default::default());
-                            PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics }
+                            let agent = self.agents.pane_badge(p);
+                            PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics, agent }
                         },
                         exited: info.exited,
                         conn: ps.conn,
@@ -3416,7 +3449,9 @@ impl AppState {
                     Status::Waiting => self.active.config.status_colors.get("waiting").copied().or_else(|| theme.token("warn")),
                     s => self.active.config.status_colors.get(status_name(s)).copied(),
                 };
+                let agents = ss.iter().find_map(|s| self.agents.session_badge((s.host_id, s.id)));
                 SessionRow {
+                    agents,
                     id: format!("sidebar.session:{name}"),
                     glyph: status.glyph().into(),
                     status,
@@ -3526,6 +3561,7 @@ impl AppState {
         let status = StatusView {
             zoomed,
             relay: self.relay.status(self.now_ms),
+            agents: self.agents.status(),
             mode: (self.engine.mode != "main").then(|| self.engine.mode.clone()),
             mode_label: self.engine.mode.clone(),
             pending: pending.clone(),
@@ -3892,6 +3928,8 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             if let Some(at) = s.engine.next_deadline(&km) {
                 fx.push(Effect::ScheduleTick { at_ms: at });
             }
+            let now = s.now_ms;
+            fx.extend(s.agents.tick(now));
         }
         Intent::Viewport { window, w, h, cell_w, cell_h } => {
             let vp = Viewport { w, h, cell_w, cell_h };
@@ -4012,6 +4050,20 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
         Intent::GhosttyConfig { path, text } => s.ghostty = path.zip(text),
         Intent::SessionLayoutLoaded { host_id, session, layout } => s.session_layout_loaded(host_id, session, &layout, &mut fx),
         Intent::Relay { snapshot } => s.relay.apply_snapshot(snapshot),
+        Intent::AgentsList { host_id, list } => {
+            let now = s.now_ms;
+            s.agents.apply_list(host_id, list, now);
+        }
+        Intent::AgentEvent { host_id, ev } => {
+            let now = s.now_ms;
+            fx.extend(s.agents.apply_event(host_id, ev, now));
+        }
+        Intent::AgentsSupport { host_id, support } => s.agents.set_support(host_id, support),
+        // stub: a08 (focus the row's workspace/session/pane, mark it seen)
+        Intent::AgentAlertClicked { key } => {
+            let _ = key;
+        }
+        Intent::AppActive { active } => s.agents.app_active = active,
         Intent::RelayEvent { event } => {
             let now = s.now_ms;
             for (text, level) in s.relay.apply_event(&event, now) {

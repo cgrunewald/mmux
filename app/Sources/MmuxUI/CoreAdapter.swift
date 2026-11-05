@@ -167,6 +167,11 @@ public enum CoreAdapter {
             out["kind"] = "relay"
             out["sub"] = sub(c["header"])
             out["relay"] = c
+        case "agents":
+            // core's AgentsView as-is (AgentsView.swift decodes and draws it)
+            out["kind"] = "agents"
+            out["sub"] = sub(c["header"])
+            out["agents"] = c
         case "error":
             // quiet state: a small red glyph, the message in muted text (no raw red developer error)
             out["kind"] = "error"
@@ -178,6 +183,17 @@ public enum CoreAdapter {
         }
         v["content"] = out
         return v
+    }
+
+    /// Callback kinds core sends over `on_open_url` (mmux-ffi capi.rs `event_url`):
+    /// `mmux-event:<kind>?<percent-encoded JSON>` → (kind, JSON); nil for a real URL.
+    /// Kinds: `agent_alert` (Effect::AgentAlert), `dock_badge` (`{"text": "3" | null}`).
+    public static func coreEvent(_ url: URL) -> (kind: String, json: String)? {
+        guard url.scheme == "mmux-event" else { return nil }
+        let s = url.absoluteString.dropFirst("mmux-event:".count)
+        guard let q = s.firstIndex(of: "?") else { return (String(s), "{}") }
+        let json = String(s[s.index(after: q)...]).removingPercentEncoding ?? "{}"
+        return (String(s[..<q]), json)
     }
 
     static func diffLine(_ l: J) -> J {

@@ -57,6 +57,19 @@ impl Element {
     }
 }
 
+/// An agent badge (sidebar session / pane header): label = its text; state
+/// `agents-blocked` / `agents-working` / `agents-done` from the top state.
+fn agent_badge(id: &str, b: &crate::agents::AgentBadge, f: &dyn Fn(&str, Option<RectF>) -> Option<RectF>) -> Element {
+    use mmux_proto::agents::AgentState;
+    let st = match b.top {
+        AgentState::Blocked => "agents-blocked",
+        AgentState::Working => "agents-working",
+        AgentState::Done => "agents-done",
+        AgentState::Idle => "agents-idle",
+    };
+    Element::new(id, "badge", b.text.clone()).at(f(id, None)).st(true, st)
+}
+
 /// Build the tree for one window. `frames` (from `core.frames`) supply rects for chrome
 /// Swift lays out; core-computed rects (panes, handles, chrome regions) are used otherwise.
 pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> Element {
@@ -76,7 +89,13 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
         for r in &vm.sidebar.sessions {
             let hosts: Vec<&str> = r.host_dots.iter().map(|d| d.name.as_str()).collect();
             let label = format!("{} {}{} {}", r.glyph, r.name, r.branch.as_ref().map(|b| format!(" {b}")).unwrap_or_default(), hosts.join(" "));
-            s.push(Element::new(&r.id, "session", label).at(f(&r.id, None)).st(r.active, "active").st(true, status_state(r.status)));
+            let mut e = Element::new(&r.id, "session", label).at(f(&r.id, None)).st(r.active, "active").st(true, status_state(r.status));
+            if let Some(b) = &r.agents {
+                // §8 `sidebar.agents:<host>/<session>`: the row's first machine
+                let id = format!("sidebar.agents:{}/{}", hosts.first().copied().unwrap_or_default(), r.name);
+                e = e.kids(vec![agent_badge(&id, b, &f)]);
+            }
+            s.push(e);
         }
         for r in &vm.sidebar.hosts {
             let label = if r.label.is_empty() { format!("{} {}{}", r.name, r.state, r.latency.as_ref().map(|l| format!(" {l}")).unwrap_or_default()) } else { format!("{} {}", r.name, r.label) };
@@ -93,13 +112,21 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
     let mut panes = Vec::new();
     for p in &w.panes {
         let label = format!("{} {}{}", p.header.machine, p.header.cwd, p.header.branch.as_ref().map(|b| format!(" {b}")).unwrap_or_default());
+        let chip: Vec<Element> = p
+            .header
+            .agent
+            .as_ref()
+            .map(|b| agent_badge(&format!("pane.agent:{}", p.id.strip_prefix("pane:").unwrap_or(&p.id)), b, &f))
+            .into_iter()
+            .collect();
         panes.push(
             Element::new(&p.id, "pane", label)
                 .at(f(&p.id, Some(p.rect)))
                 .st(p.focused, "focused")
                 .st(p.dimmed, "dimmed")
                 .st(p.zoomed, "zoomed")
-                .st(p.exited, "exited"),
+                .st(p.exited, "exited")
+                .kids(chip),
         );
     }
     for h in &w.handles {
@@ -213,6 +240,26 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
                 body.push(Element::new(&row.id, "row", format!("{} {} {} {}", row.time, row.edge, row.topic, row.detail)).at(f(&row.id, None)));
             }
         }
+        if let Some(crate::view::InspectorContentView::Agents(a)) = &vm.inspector.content {
+            for b in &a.filters {
+                body.push(Element::new(&b.id, "button", b.label.clone()).at(f(&b.id, None)).st(b.active, "active"));
+            }
+            for l in &a.legacy {
+                body.push(Element::new(&l.id, "banner", l.text.clone()).at(f(&l.id, None)));
+            }
+            for r in &a.rows {
+                body.push(
+                    Element::new(&r.id, "row", format!("{} · {} · {}", r.label, r.status, r.detail))
+                        .at(f(&r.id, None))
+                        .st(true, r.state.as_str())
+                        .st(r.seen, "seen")
+                        .st(r.heuristic, "heuristic"),
+                );
+            }
+            if let Some(e) = &a.empty {
+                body.push(Element::new("insp.agents.empty", "empty", e.title.clone()).at(f("insp.agents.empty", None)));
+            }
+        }
         ik.push(Element::new("insp.content", "content", "inspector content").at(f("insp.content", None)).kids(body));
         kids.push(Element::new("insp", "inspector", "inspector").at(f("insp", w.inspector_rect)).kids(ik));
     }
@@ -246,6 +293,11 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
             Element::new(&id, "button", format!("{} {}", h.key, h.title)).at(f(&id, None))
         })
         .collect();
+    let mut hint_kids = hint_kids;
+    if let Some(a) = &vm.status.agents {
+        // click = `agents open`
+        hint_kids.push(Element::new("status.agents", "button", a.clone()).at(f("status.agents", None)));
+    }
     kids.push(Element::new("status", "statusbar", sl.join(" · ")).at(f("status", Some(w.status_rect))).kids(hint_kids));
 
     // popovers (on top: last)

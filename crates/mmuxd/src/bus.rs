@@ -49,6 +49,8 @@ use crate::{
 
 /// How often unacked durable messages are re-emitted while a relay is attached.
 pub const REDELIVER_EVERY: Duration = Duration::from_secs(30);
+/// Conn id the daemon publishes its own signals as (`agent.state`, harness/agents/CONTRACTS.md §5).
+pub const AGENT_CONN: u64 = u64::MAX - 1;
 
 /// Something on this node that handles bus messages (a hook, a plugin).
 #[async_trait]
@@ -205,7 +207,7 @@ impl Bus {
     }
 
     /// `bus.publish` from connection `conn`.
-    async fn publish(self: &Arc<Self>, conn: u64, p: BusPublishParams) -> Result<BusPublishResult, RpcError> {
+    pub(crate) async fn publish(self: &Arc<Self>, conn: u64, p: BusPublishParams) -> Result<BusPublishResult, RpcError> {
         let allowed = self.buckets.lock().unwrap().entry(conn).or_insert_with(|| TokenBucket::new(PUBLISH_RATE, PUBLISH_BURST)).take();
         if !allowed {
             return Err(rpc(ErrorCode::Busy, format!("bus.publish rate limited ({PUBLISH_RATE}/s, burst {PUBLISH_BURST})")));
@@ -311,21 +313,12 @@ impl Bus {
 
     /// Hand one (new) message to this node's sinks and listeners.
     async fn dispatch(&self, msg: BusMsg) -> Result<BusDeliverResult, RpcError> {
-        let sinks: Vec<Arc<dyn BusSink>> = self.sinks.lock().unwrap().iter().map(|(_, s)| s.clone()).collect();
         if msg.kind == BusKind::Signal {
-            let mut handlers = self.fan_out(&msg);
-            let msg = Arc::new(msg);
-            for s in sinks {
-                if best_match(&s.on(), &msg.topic).or_else(|| best_match(&s.serve(), &msg.topic)).is_none() {
-                    continue;
-                }
-                handlers += 1;
-                let msg = msg.clone();
-                tokio::spawn(async move { s.signal(&msg).await });
-            }
+            let handlers = self.dispatch_local(msg);
             return Ok(BusDeliverResult { handlers, duplicate: false, reply: None });
         }
 
+        let sinks: Vec<Arc<dyn BusSink>> = self.sinks.lock().unwrap().iter().map(|(_, s)| s.clone()).collect();
         self.fan_out(&msg);
         let mut best: Option<((u32, u32), Arc<dyn BusSink>)> = None;
         for s in sinks {
@@ -344,6 +337,25 @@ impl Bus {
             Ok(Err(e)) => Err(e),
             Err(_) => Err(rpc(ErrorCode::Timeout, format!("{} did not reply within {ttl} ms", sink.name()))),
         }
+    }
+
+    /// Fan a signal out to this node's matching sinks (each spawned) and
+    /// `bus.listen` connections, without the relay; returns the handler count.
+    /// The daemon's own signals (`agent.state`, conn [`AGENT_CONN`]) come
+    /// straight here. Must be called inside a tokio runtime.
+    pub(crate) fn dispatch_local(&self, msg: BusMsg) -> u32 {
+        let sinks: Vec<Arc<dyn BusSink>> = self.sinks.lock().unwrap().iter().map(|(_, s)| s.clone()).collect();
+        let mut handlers = self.fan_out(&msg);
+        let msg = Arc::new(msg);
+        for s in sinks {
+            if best_match(&s.on(), &msg.topic).or_else(|| best_match(&s.serve(), &msg.topic)).is_none() {
+                continue;
+            }
+            handlers += 1;
+            let msg = msg.clone();
+            tokio::spawn(async move { s.signal(&msg).await });
+        }
+        handlers
     }
 
     /// Emit `bus.inbound` to every listener whose patterns match; returns the count.

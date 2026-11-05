@@ -295,6 +295,12 @@ extension InspectorContentView {
         RelayView(model: c.relay ?? RelayModel()).layout(y: y, width: bounds.width, theme: theme, draw: draw, els: &els)
     }
 
+    // MARK: agents (harness/agents/CONTRACTS.md §6; AgentsView.swift draws it)
+
+    func layoutAgents(_ c: InspectorContent, y: CGFloat, draw: Bool, els: inout [(String, CGRect)]) -> CGFloat {
+        AgentsView(model: c.agents ?? AgentsViewModel()).layout(y: y, width: bounds.width, theme: theme, draw: draw, els: &els)
+    }
+
     // MARK: X4 plugin view model
 
     static let pRowH: CGFloat = 24

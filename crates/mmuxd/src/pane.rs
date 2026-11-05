@@ -106,6 +106,8 @@ pub enum PaneNote {
     Open(PaneId, String),
     /// OSC 7501 agent status from the pane's output (h10).
     AgentStatus(PaneId, mmux_proto::labels::AgentState, Option<String>),
+    /// Output activity and the last non-blank screen lines (agents heuristics; sent by a06).
+    AgentScreen { pane: PaneId, active: bool, last_output_ms: u64, last_input_ms: u64, tail: Vec<String> },
 }
 
 /// Mutable pane metadata shared between the actor and the daemon.

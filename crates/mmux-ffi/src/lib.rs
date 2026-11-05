@@ -5,12 +5,14 @@
 //!   libghostty-vt terminals → `PaneFrame`s, observer emitter thread.
 //! - [`hosts`]: HostConn per host (Live config / Fixture fakes), connect sheet UI.
 //! - [`fixture`]: Fixture mode (Z7).
+//! - [`agents`]: agents per host, legacy daemons, `ctl agents` (harness/agents/CONTRACTS.md §6).
 //! - [`config_watch`]: config load, watch, hot reload.
 //! - [`journal`]: app journal (Y8).
 //! - [`ctl`] / [`ctl_client`]: `mmux ctl` server + client (Z1/Z3/Z6/K3).
 //! - [`scheme`]: `mmux://` (I3 app side).
 //! - [`capi`]: `extern "C"` functions (the ABI); [`types`]: records crossing it.
 
+pub mod agents;
 pub mod autoconnect;
 pub mod capi;
 pub mod config_watch;

@@ -65,6 +65,9 @@ pub struct PaneHeader {
     /// Editor diagnostics badge for the open buffer (`nvim.diagnostics`); None when clean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<DiagBadge>,
+    /// Agent chip (`pane.agent:<host>/<pane>`, label `claude · needs you · 1m`); None = no agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::agents::AgentBadge>,
 }
 
 /// Diagnostic counts for a pane header badge (mock: red `2` / amber `1`).
@@ -235,6 +238,9 @@ pub struct SessionRow {
     /// Workspace index the session is grouped under.
     #[serde(default)]
     pub workspace: Option<String>,
+    /// Agents badge (`sidebar.agents:<host>/<session>`, `◆1 ●2`); None = no agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<crate::agents::AgentBadge>,
 }
 
 /// One sidebar section: a workspace and its sessions (mock: mmux / ledger-api / dotfiles).
@@ -323,6 +329,9 @@ pub struct StatusView {
     /// traffic (docs/relay.html).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
+    /// Agents item (`status.agents`, `◆ 1 needs you · ● 3 working`); None = no agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -458,6 +467,8 @@ pub enum InspectorContentView {
     Error { header: String, message: String },
     /// Relay tab (kind `relay`, uri `relay:`; docs/relay.html), built by [`crate::relay`].
     Relay(crate::relay::RelayView),
+    /// Agents tab (kind `agents`, uri `agents:`), built by [`crate::agents`].
+    Agents(crate::agents::AgentsView),
 }
 
 /// Inspector "Changes" body (mock: `atlas · feat/fanout   2 files · +14 −3  [Stage all]`).

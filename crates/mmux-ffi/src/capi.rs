@@ -75,6 +75,34 @@ impl Observer for CObserver {
             f(self.0.ctx, a.as_ptr());
         }
     }
+    fn on_agent_alert(&self, alert_json: &str) {
+        self.on_open_url(&event_url(EVENT_AGENT_ALERT, alert_json));
+    }
+    fn on_dock_badge(&self, text: Option<&str>) {
+        self.on_open_url(&event_url(EVENT_DOCK_BADGE, &serde_json::json!({ "text": text }).to_string()));
+    }
+}
+
+/// Callback kinds that ride `on_open_url` (no new slot in `MmuxObserver`, so the C ABI
+/// and the Swift wrapper stay as they are): `mmux-event:<kind>?<percent-encoded JSON>`.
+/// The app's `onOpenURL` routes this scheme by kind and never opens it.
+pub const EVENT_SCHEME: &str = "mmux-event";
+/// `Effect::AgentAlert` JSON (`{id, key, pane, title, body, state, sound}`).
+pub const EVENT_AGENT_ALERT: &str = "agent_alert";
+/// `{"text": "3" | null}`.
+pub const EVENT_DOCK_BADGE: &str = "dock_badge";
+
+/// `mmux-event:<kind>?<json, every byte but [A-Za-z0-9-._~] percent-encoded>`.
+pub fn event_url(kind: &str, json: &str) -> String {
+    let mut u = format!("{EVENT_SCHEME}:{kind}?");
+    for b in json.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            u.push(b as char);
+        } else {
+            u.push_str(&format!("%{b:02X}"));
+        }
+    }
+    u
 }
 
 impl Drop for CObserver {

@@ -13,6 +13,7 @@
 //! - [`quic`]: QUIC listener (H2): mTLS-pinned connections served like socket ones.
 //! - [`bridge`]: `mmuxd bridge` stdio ⇄ socket splice with start-on-demand (R1).
 //! - [`journal`], [`vtstore`], [`config`]: persistence + restore (§15, Y1/Y5–Y7).
+//! - [`agents`]: agent tracking (`agent.*`, topic `agent.state`; harness/agents/CONTRACTS.md).
 //! - [`labels`]: pane labels, OSC 7501 agent status, `t<n>` addresses (herdr `hc`).
 //! - [`nvim`]: msgpack-rpc nvim broker (§9, N1/N2).
 //! - [`paths`]: socket/state/data directory resolution.
@@ -21,6 +22,7 @@
 //!   durable queue, hook bundles, bridge listeners, plugin sinks and `mmux signal|listen`
 //!   (docs/relay.html).
 
+pub mod agents;
 pub mod bridge;
 pub mod bus;
 pub mod buscli;

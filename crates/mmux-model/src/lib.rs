@@ -13,7 +13,10 @@
 //! - [`expr`]: `when` / `wait --for` language
 //! - [`palette`]: palette ranking (fuzzy + recents/frequency + key lookup)
 //! - [`relay`]: the Relay inspector tab, status item and toasts (docs/relay.html)
+//! - [`agents`], [`agents_config`]: agents on every machine, `[agents]` (harness/agents/CONTRACTS.md)
 
+pub mod agents;
+pub mod agents_config;
 pub mod command;
 pub mod config;
 pub mod diffrows;

@@ -80,6 +80,9 @@ pub struct Fixture {
     /// Named run-time state switches (ctl `fixture`).
     #[serde(default)]
     pub switches: BTreeMap<String, Vec<FSwitch>>,
+    /// Agents on fixture panes (harness/agents/CONTRACTS.md §6), read by `crate::agents::load_fixture`.
+    #[serde(default)]
+    pub agents: Option<serde_json::Value>,
 }
 
 /// One step of a fixture switch; the set fields apply in field order.
@@ -676,6 +679,7 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
             .collect();
         i.apply(Intent::PickerCatalog { entries });
     }
+    crate::agents::load_fixture(i, fx.agents.as_ref(), &refs);
     Ok(())
 }
 

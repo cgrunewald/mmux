@@ -23,6 +23,8 @@ pub mod caps {
     pub const PORTFWD: &str = "portfwd";
     /// Bus + relay methods (`bus.*`, `relay.*`, `hook.*`; docs/relay.html).
     pub const RELAY: &str = "relay";
+    /// Agent tracking (`agent.*`, topic `agent.state`; CONTRACTS §3).
+    pub const AGENTS: &str = "agents";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

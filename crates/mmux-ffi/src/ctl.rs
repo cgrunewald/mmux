@@ -462,6 +462,7 @@ async fn run(
             .map(|(c, h)| json!({"cmd": c, "usage": h}))
             .collect::<Vec<_>>())),
         "state" => i.readstate(s(a, "path")),
+        "agents" => Ok(crate::agents::ctl_agents(i, a)),
         // test-only (fixture mode): approve a `[ctl] require_approval` group up front, so a
         // run whose approval sheet is off screen (VM journeys) can still be driven
         "approve" => {
