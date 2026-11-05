@@ -128,6 +128,8 @@ pub struct Inner {
     pub busy: std::sync::atomic::AtomicUsize,
     /// R-AUTOCONNECT: retry scheduler for offline live hosts.
     pub auto: crate::autoconnect::Auto,
+    /// h13: the herdr engine (layouts, themes, JS mods), when the app started it.
+    pub herdr: crate::herdr::Slot,
 }
 
 /// The one core object.
@@ -216,6 +218,7 @@ impl Core {
             emit_thread_id: Mutex::default(),
             svc: crate::services::Svc::new(),
             auto: Default::default(),
+            herdr: Default::default(),
         });
         // emitter thread
         let th = std::thread::Builder::new()
@@ -263,6 +266,7 @@ impl Core {
             return;
         }
         let i = &self.inner;
+        crate::herdr::stop_inner(i);
         // final journal write
         let json = i.st.lock().unwrap().app.persist_json();
         i.journal.write_now(&json);
@@ -1027,6 +1031,7 @@ impl Inner {
                 ));
                 self.emit_event(json!({"type": "notify", "text": text}));
             }
+            Effect::Herdr { args } => crate::herdr::on_command(self, args),
             Effect::InstallCli => {
                 let i = self.clone();
                 self.spawn(async move {

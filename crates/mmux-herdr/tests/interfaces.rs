@@ -202,7 +202,9 @@ fn engine_handle_round_trip() {
         Arc::new(MonoMeasure),
     )
     .unwrap();
-    assert_eq!(h.set_layout(Some("pixel-hq".into())), Ok(()));
+    // an empty home has no layouts: unknown names fail, off (None) always works
+    assert!(h.set_layout(Some("pixel-hq".into())).is_err());
+    assert_eq!(h.set_layout(None), Ok(()));
     assert_eq!(h.set_theme("graphite".into()), Ok(()));
     assert!(h
         .input(Input::Resize {
@@ -213,7 +215,8 @@ fn engine_handle_round_trip() {
         .is_empty());
     h.data_changed();
     assert_eq!(h.frame(0), Some(Frame::default()));
-    assert!(h.diags().is_empty());
+    // only the failed set_layout above
+    assert!(h.diags().iter().all(|d| d.to_string().contains("pixel-hq")), "{:?}", h.diags());
     let (layout, generation) = h
         .call(
             |e| {
@@ -225,7 +228,7 @@ fn engine_handle_round_trip() {
             None,
         )
         .unwrap();
-    assert_eq!((layout.as_deref(), generation), (Some("pixel-hq"), 7));
+    assert_eq!((layout.as_deref(), generation), (None, 7));
     // The engine's JS context is live on its thread.
     let v = h
         .call(

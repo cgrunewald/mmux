@@ -107,6 +107,10 @@ pub struct PaneLabels {
     pub address: String,
     pub labels: BTreeMap<String, String>,
     pub agent_status: Option<AgentStatus>,
+    /// The pane's root process (its shell), when the daemon knows it. `hc` reads it for
+    /// pid/foreground on macOS, which hides other processes' environment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
 
 /// `pane.label.list{}`: every live pane on this daemon, by address order.

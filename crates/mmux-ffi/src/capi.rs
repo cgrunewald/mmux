@@ -87,7 +87,7 @@ impl Drop for CObserver {
 
 /// Opaque handle.
 pub struct MmuxCore {
-    core: Core,
+    pub(crate) core: Core,
 }
 
 unsafe fn s<'a>(p: *const c_char) -> Option<&'a str> {

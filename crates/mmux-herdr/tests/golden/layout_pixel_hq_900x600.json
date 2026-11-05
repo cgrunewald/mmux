@@ -877,7 +877,10 @@
       "slot": {
         "kind": "pane",
         "pane": "p1",
-        "padding": 14.0,
+        "padding": [
+          16.0,
+          14.0
+        ],
         "opacity": 1.0
       }
     },
@@ -926,7 +929,10 @@
       "slot": {
         "kind": "pane",
         "pane": "p2",
-        "padding": 14.0,
+        "padding": [
+          16.0,
+          14.0
+        ],
         "opacity": 1.0
       }
     },

@@ -309,10 +309,10 @@ pub enum DisplayItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Slot {
-    /// `pane` = mmux pane id.
+    /// `pane` = mmux pane id. `padding` = terminal grid inset `[vertical, horizontal]` in points.
     Pane {
         pane: String,
-        padding: f32,
+        padding: [f32; 2],
         opacity: f32,
     },
     /// `mmux.sidebar`, `mmux.inspector`, `mmux.status`, `mmux.palette`.
@@ -499,10 +499,23 @@ pub enum Effect {
     SetTitle(Option<String>),
     OpenUrl(String),
     FocusPane(String),
-    PickFolder { req: u64, prompt: Option<String> },
-    PickFiles { req: u64, multiple: bool },
+    PickFolder {
+        req: u64,
+        prompt: Option<String>,
+    },
+    PickFiles {
+        req: u64,
+        multiple: bool,
+    },
     StartWindowDrag,
-    Log { level: u8, msg: String },
+    Log {
+        level: u8,
+        msg: String,
+    },
+    /// Put text on the system clipboard (`cx.write_to_clipboard`, input cmd-c/cmd-x).
+    Clipboard(String),
+    /// Zoom (maximize) the window: a double click on a `window_drag` region.
+    Maximize,
 }
 
 // ---------------------------------------------------------------------------------------------- diagnostics

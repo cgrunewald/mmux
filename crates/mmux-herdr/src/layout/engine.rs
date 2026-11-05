@@ -18,8 +18,8 @@
 //!   panes, `header` (default [`PANE_HEADER_H`] px) inside the border at `top`/`bottom`; `reveal: "hover"` lays
 //!   the header over the terminal (no resize) and marks it visible only on the hovered pane. `veil` dims every
 //!   pane but the focused one with the theme `background` when split and not zoomed.
-//! - `Slot::Pane` rect = the pane body (inside border, outside header); `padding` = `terminal_padding`'s
-//!   horizontal value (the exact `[v, h]` grid inset is in [`PaneFrame::grid`]); `opacity` = `terminal_opacity`.
+//! - `Slot::Pane` rect = the pane body (inside border, outside header); `padding` = `terminal_padding` `[v, h]`
+//!   (the grid inset rect is [`PaneFrame::grid`]); `opacity` = `terminal_opacity`.
 //! - Floating blocks: anchored 12 px inside their node at `edge`/`align` (saved spot wins), sized from
 //!   `Env::floating_sizes` (the mod's content size; default 0×0) plus 5 px above and below. `peek` (left/right):
 //!   only `peek` px show at the node edge until hovered. Frame paint: theme `background`, 1 px `border`, radius 8,
@@ -878,7 +878,7 @@ impl Ctx<'_> {
                     rect: content,
                     slot: Slot::Pane {
                         pane: t.clone(),
-                        padding: pad[1],
+                        padding: pad,
                         opacity,
                     },
                 });
@@ -1183,7 +1183,7 @@ impl Ctx<'_> {
                 rect: body,
                 slot: Slot::Pane {
                     pane: pane.clone(),
-                    padding: tpad[1],
+                    padding: tpad,
                     opacity,
                 },
             });
