@@ -153,12 +153,16 @@ fn list(path: &Path) -> i32 {
         Err(c) => return c,
     };
     println!("{}", path.display());
-    if cfg.allow.is_empty() {
+    let builtin = cfg.builtin_rules();
+    if cfg.allow.is_empty() && builtin.is_empty() {
         println!("allow: none (everything between nodes is denied)");
     } else {
         println!("allow:");
         for r in &cfg.allow {
             println!("  {}", r.text);
+        }
+        for r in &builtin {
+            println!("  {}  (built-in; opt out: builtin = {{ agents = false }})", r.text);
         }
     }
     if !cfg.bridges.is_empty() {
