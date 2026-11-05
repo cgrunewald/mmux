@@ -300,16 +300,21 @@ fn pixel_hq_hermes_announce_reads_hc_get() {
 
 #[test]
 fn machine_ls_add_rename_rm() {
-    let cfg = "# my hosts\n[hosts.box]\nconnect = \"local\"\n\n[hosts.dead]\nconnect = \"nope\"\n\n[connectors.nope]\nkind = \"command\"\nstream = \"exit 3\"\nexec = \"exit 3\"\n";
+    // `box` (local connector) is this computer: not a machine line. `lp` reaches this daemon the
+    // way a remote does (a command connector streaming its socket), so its probe connects.
+    let cfg = "# my hosts\n[hosts.box]\nconnect = \"local\"\n\n[hosts.dead]\nconnect = \"nope\"\n\n[hosts.lp]\nconnect = \"nc\"\n\n[connectors.nope]\nkind = \"command\"\nstream = \"exit 3\"\nexec = \"exit 3\"\n\n[connectors.nc]\nkind = \"command\"\nstream = \"nc -U {env.MMUX_SOCKET}\"\nexec = \"sh -c {cmd}\"\n";
     let e = Env::new(cfg);
+    // what the probe looks for on a remote: ~/.local/bin/mmuxd (the multi-call mmux)
+    std::fs::create_dir_all(e.path("home/.local/bin")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_mmux"), e.path("home/.local/bin/mmuxd")).unwrap();
     let ls = e.json(&["machine", "ls"]);
     let ms = ls["machines"].as_array().unwrap();
-    assert_eq!(ms.iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["box", "dead"], "{ls}");
-    assert_eq!((ms[0]["state"].as_str(), ms[0]["temporary"].as_bool()), (Some("connected"), Some(false)), "{ls}");
-    assert!(ms[0]["version"].is_string() && ms[0]["why"].is_null(), "{ls}");
-    assert_eq!(ms[1]["state"], "unreachable", "{ls}");
-    assert!(ms[1]["why"].is_string(), "{ls}");
-    assert_eq!(e.json(&["machine", "ls", "--no-probe"])["machines"][1]["state"], "unknown");
+    assert_eq!(ms.iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["dead", "lp"], "{ls}");
+    assert_eq!((ms[1]["state"].as_str(), ms[1]["temporary"].as_bool()), (Some("connected"), Some(false)), "{ls}");
+    assert!(ms[1]["version"].is_string() && ms[1]["why"].is_null(), "{ls}");
+    assert_eq!(ms[0]["state"], "unreachable", "{ls}");
+    assert!(ms[0]["why"].is_string(), "{ls}");
+    assert_eq!(e.json(&["machine", "ls", "--no-probe"])["machines"][0]["state"], "unknown");
 
     let a = e.json(&["machine", "add", "me@vps.example.com"]);
     assert_eq!((a["machine"]["name"].as_str(), a["machine"]["target"].as_str()), (Some("vps"), Some("me@vps.example.com")), "{a}");
@@ -326,10 +331,29 @@ fn machine_ls_add_rename_rm() {
     let text = std::fs::read_to_string(e.path("config.toml")).unwrap();
     assert!(text.starts_with("# my hosts\n[hosts.desk]\n") && !text.contains("[hosts.dead]") && text.contains("[connectors.nope]"), "{text}");
     let names: Vec<String> = e.json(&["machine", "ls", "--no-probe"])["machines"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(names, vec!["desk", "lab", "vps"]);
+    // desk (renamed box) and lab use the local connector: this computer, not listed
+    assert_eq!(names, vec!["lp", "vps"]);
     // a renamed machine keeps working as an address prefix
     e.spawn(&[sv(&["/bin/sh", "-c", "sleep 60"])]);
     assert_eq!(e.json(&["get", "desk/t1"])["address"], "desk/t1");
     let (code, _, _) = e.hc(&["machine", "frob"]);
     assert_eq!(code, 2);
+}
+
+/// `pid`/`argv` are the pane's root (the shell the daemon started); `foreground` is the program
+/// the shell runs in front, `env` wrappers skipped (`env FOO=1 hermes` is hermes).
+#[test]
+fn pid_is_the_shell_foreground_is_the_program() {
+    let e = Env::new("");
+    let h = hermes(&e);
+    e.spawn(&[sv(&["/bin/sh", "-c", &format!("set -m; /usr/bin/env FOO=1 {h}; true")])]);
+    let g = e.json(&["get", "t1"]);
+    if !sees_processes(&g) {
+        return;
+    }
+    let g = e.wait_get("t1", "hermes in front", |v| v["foreground"]["name"] == "hermes");
+    assert!(g["argv"][0].as_str().unwrap().ends_with("sh"), "pane root is the shell: {g}");
+    assert!(g["pid"].as_i64().unwrap() > 0 && g["pid"] != g["foreground"]["pid"], "{g}");
+    assert!(g["foreground"]["argv"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().ends_with("/bin/hermes")), "{g}");
+    assert!(!g["foreground"]["argv"][0].as_str().unwrap().ends_with("env"), "{g}");
 }
