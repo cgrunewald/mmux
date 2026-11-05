@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# harness/agents/check: the gate for the agents track (bead a17; harness/agents/CONTRACTS.md §13).
+#
+#   1 cargo build  --workspace --all-targets
+#   2 cargo clippy --workspace --all-targets -- -D warnings
+#   3 cargo test   --workspace                       (a failed test gets one rerun alone, reported)
+#   4 scripts/agents-demo.sh                          must PASS
+#   5 MMUX_AGENTS_NEGATIVE=flat agents-demo.sh        must FAIL, at step 4 (source precedence)
+#
+# Exit 0 only if every stage holds. Logs: $CHECK_LOGS (default a temp dir).
+set -uo pipefail
+cd "$(dirname "$0")/../.." || exit 1
+# shellcheck source=harness/env.sh
+source harness/env.sh
+LOGS=${CHECK_LOGS:-$(mktemp -d /tmp/mmux-agents-check.XXXXXX)}
+mkdir -p "$LOGS"
+
+ok() { printf 'check: ok    %s\n' "$*"; }
+die() { printf 'check: FAIL  %s (logs: %s)\n' "$*" "$LOGS"; exit 1; }
+run() { # run <log> <cmd…>
+  local log=$1
+  shift
+  "$@" >"$LOGS/$log" 2>&1
+}
+
+run build.log cargo build --workspace --all-targets || { tail -n 30 "$LOGS/build.log"; die "cargo build --workspace --all-targets"; }
+ok "cargo build --workspace --all-targets"
+
+run clippy.log cargo clippy --workspace --all-targets -- -D warnings || { grep -E '^(error|warning)' -A6 "$LOGS/clippy.log" | head -n 60; die "cargo clippy --workspace --all-targets -- -D warnings"; }
+ok "cargo clippy --workspace --all-targets -- -D warnings"
+
+# Rerun one failed test alone: `cargo test -p <crate> --test <file>|--lib -- --exact <path>`.
+alone() {
+  local t=$1 name=${1##*::} file kind crate
+  file=$(rg -l --glob 'crates/*/{tests,src}/**/*.rs' "fn ${name}\b" crates | head -n 1)
+  [ -n "$file" ] || return 1
+  crate=$(sed -n 's/^name = "\(.*\)"/\1/p' "${file%%/src/*}/Cargo.toml" "${file%%/tests/*}/Cargo.toml" 2>/dev/null | head -n 1)
+  # a unit test (lib or bin) runs over every target of its crate, filtered to the name
+  case "$file" in */tests/*) kind=(--test "$(basename "${file#*/tests/}" .rs)") ;; *) kind=() ;; esac
+  run "retry-$name.log" cargo test -p "$crate" "${kind[@]}" -- --exact "$t"
+  grep -q "^test result: ok. 1 passed" "$LOGS/retry-$name.log"
+}
+
+if run test.log cargo test --workspace --no-fail-fast; then
+  ok "cargo test --workspace ($(grep -c '^test .* ok$' "$LOGS/test.log") tests ok)"
+else
+  failed=$(grep -E '^test .* FAILED$' "$LOGS/test.log" | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | sort -u)
+  [ -n "$failed" ] || { tail -n 40 "$LOGS/test.log"; die "cargo test --workspace (no failing test named: build or harness error)"; }
+  # Other workers build in this checkout and macOS scans fresh binaries: timing tests
+  # can fail under load (CONTRACTS.md "known flake"). Each gets one rerun alone, named here.
+  for t in $failed; do
+    if alone "$t"; then
+      printf 'check: flaky %s (failed in the workspace run, passed alone)\n' "$t"
+    else
+      grep -E "^---- $t " -A8 "$LOGS/test.log" | head -n 20
+      die "cargo test --workspace: $t (fails alone too)"
+    fi
+  done
+  ok "cargo test --workspace ($(grep -c '^test .* ok$' "$LOGS/test.log") ok; $(wc -w <<<"$failed" | tr -d ' ') flaky, each passed alone)"
+fi
+
+if run demo.log scripts/agents-demo.sh; then
+  ok "scripts/agents-demo.sh: $(tail -n 1 "$LOGS/demo.log")"
+else
+  tail -n 25 "$LOGS/demo.log"
+  die "scripts/agents-demo.sh"
+fi
+
+if KEEP=0 MMUX_AGENTS_NEGATIVE=flat run negative.log scripts/agents-demo.sh; then
+  tail -n 25 "$LOGS/negative.log"
+  die "negative control: the demo PASSED with every source tier equal (step 4 proves nothing)"
+fi
+line=$(grep -E '^agents-demo: FAIL step' "$LOGS/negative.log" | tail -n 1)
+case "$line" in
+"agents-demo: FAIL step 4 ("*) ok "negative control failed as it must: $line" ;;
+*)
+  tail -n 25 "$LOGS/negative.log"
+  die "negative control failed somewhere other than step 4: ${line:-<no FAIL line>}"
+  ;;
+esac
+
+echo "check: PASS (logs: $LOGS)"
