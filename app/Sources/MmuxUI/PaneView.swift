@@ -21,6 +21,7 @@ public final class PaneView: ChromeView {
         super.init(frame: .zero)
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         attach(source)
+        registerForDraggedTypes([.fileURL, .png, .tiff])   // p08: drop files/images → this pane's machine
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -218,5 +219,14 @@ public final class PaneView: ChromeView {
             }
         }
         elements = els
+    }
+
+    // MARK: drop (p08, CONTRACTS §11): files / images dropped on a pane upload to its machine, then its paths are typed
+
+    public override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
+        PasteBridge.wantsFiles(s.draggingPasteboard.types ?? [], drop: true) ? .copy : []
+    }
+    public override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        PasteBridge.paste(s.draggingPasteboard, pane: model.pane.string, drop: true)
     }
 }
