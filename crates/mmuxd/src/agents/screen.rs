@@ -23,6 +23,9 @@ use mmux_proto::agents::{AgentTiming, SCREEN_LINES};
 
 /// Output within this long after input is echo and is ignored.
 pub const ECHO_MS: u64 = 300;
+/// Output within this long after a resize is the program redrawing for the
+/// new size (SIGWINCH; TUIs may debounce it), not work, and is ignored.
+pub const RESIZE_MS: u64 = 1000;
 /// Bytes within the active window that make a pane active.
 pub const ACTIVE_BYTES: u64 = 16;
 /// While quiet, the screen is re-sampled at most this often.
@@ -41,12 +44,17 @@ pub struct Activity {
     pub last_input_ms: u64,
     /// (bucket start ms, bytes) of recent non-echo output, oldest first.
     window: VecDeque<(u64, u64)>,
+    /// Daemon epoch ms of the last resize; 0 = none.
+    last_resize_ms: u64,
 }
 
 impl Activity {
     /// `n` bytes of output at `now`.
     pub fn on_output(&mut self, n: usize, now: u64) {
-        if n == 0 || (self.last_input_ms != 0 && now.saturating_sub(self.last_input_ms) < ECHO_MS) {
+        if n == 0
+            || (self.last_input_ms != 0 && now.saturating_sub(self.last_input_ms) < ECHO_MS)
+            || (self.last_resize_ms != 0 && now.saturating_sub(self.last_resize_ms) < RESIZE_MS)
+        {
             return;
         }
         self.last_output_ms = now;
@@ -62,6 +70,9 @@ impl Activity {
 
     /// Input written to the pane at `now`.
     pub fn on_input(&mut self, now: u64) { self.last_input_ms = now; }
+
+    /// The pane was resized at `now`: the redraw that follows is not activity.
+    pub fn on_resize(&mut self, now: u64) { self.last_resize_ms = now; }
 
     /// Non-echo output bytes within `window_ms` before `now` (bucket granularity).
     pub fn bytes_in(&self, now: u64, window_ms: u64) -> u64 {
@@ -193,6 +204,18 @@ mod tests {
         a.on_output(100, 10_400);
         assert!(a.active(10_400, 1000));
         assert_eq!(a.last_output_ms, 10_400);
+    }
+
+    #[test]
+    fn redraw_after_resize_is_ignored() {
+        let mut a = Activity::default();
+        a.on_resize(20_000);
+        a.on_output(4000, 20_050);
+        a.on_output(4000, 20_999);
+        assert!(!a.active(20_999, 1000));
+        assert_eq!(a.last_output_ms, 0);
+        a.on_output(100, 21_000);
+        assert!(a.active(21_000, 1000), "output after the redraw window counts");
     }
 
     #[test]

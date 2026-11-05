@@ -177,6 +177,11 @@ pub fn unwrap_argv(mut argv: &[String]) -> &[String] {
 pub fn name_of(argv: &[String]) -> String {
     let Some(a0) = argv.first() else { return String::new() };
     let exe = base(a0.trim_start_matches('-'));
+    // npm ships native CLIs as `<name>.exe` on every OS (claude-code 2.x: bin/claude.exe)
+    let exe = match exe.len().checked_sub(4).filter(|&n| n > 0 && exe.is_char_boundary(n)) {
+        Some(n) if exe[n..].eq_ignore_ascii_case(".exe") => &exe[..n],
+        _ => exe,
+    };
     let lower = exe.to_ascii_lowercase();
     let interp = ["python", "node", "bun", "deno", "ruby", "perl"].iter().any(|i| lower.strip_prefix(i).is_some_and(|r| r.chars().all(|c| c.is_ascii_digit() || c == '.')));
     if interp {

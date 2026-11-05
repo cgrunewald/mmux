@@ -209,3 +209,17 @@ fn only_the_last_screen_lines_non_blank_lines_count() {
     tail.push("   ".into());
     assert_eq!(screen_match(&rule, &tail), Some(AgentState::Blocked));
 }
+
+/// `npm i -g @anthropic-ai/claude-code` (2.x) installs a native binary named
+/// `claude.exe` and links `bin/claude` to it: run by its real path (an alias,
+/// a launcher, `readlink -f`), argv[0] ends in `claude.exe`.
+#[test]
+fn exe_suffix_is_not_part_of_the_name() {
+    let t = default_table();
+    let real = "/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe";
+    assert_eq!(name_of(&v(&[real])), "claude");
+    assert_eq!(match_app(&t, &v(&[real, "--continue"])).as_deref(), Some("claude"));
+    assert_eq!(name_of(&v(&["CODEX.EXE"])), "CODEX");
+    assert_eq!(name_of(&v(&[".exe"])), ".exe", "nothing before the suffix: kept");
+    assert_eq!(match_app(&t, &v(&["vim", "claude.exe"])), None);
+}

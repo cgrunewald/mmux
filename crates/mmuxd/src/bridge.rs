@@ -97,6 +97,17 @@ pub async fn connect_or_start(socket: &Path) -> io::Result<UnixStream> {
     if let Ok(s) = UnixStream::connect(socket).await {
         return Ok(s);
     }
+    // Start on demand only where a daemon may live: the default runtime dir (created
+    // as needed) or a socket dir that still exists. A reconnecting client re-runs
+    // `bridge --socket <tmp>/d.sock` after a test/demo removed <tmp>: don't
+    // re-create it and run a daemon there forever.
+    let parent_gone = socket.parent().is_some_and(|d| !d.as_os_str().is_empty() && !d.exists());
+    if parent_gone && socket != crate::paths::runtime_dir().join(crate::paths::SOCKET_NAME) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{}: its directory is gone; not starting a daemon there", socket.display()),
+        ));
+    }
     let status = self_cmd()?
         .arg("serve")
         .arg("--daemonize")

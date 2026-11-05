@@ -10,7 +10,7 @@ use std::{
 };
 
 use mmuxd::{
-    agents::procscan::{foreground, Fg},
+    agents::procscan::{foreground, launched, Fg},
     pty::{self, ReadResult, SpawnSpec},
 };
 
@@ -234,6 +234,7 @@ fn background_job_is_not_the_foreground() {
         "background sleep {bg} is running"
     );
     p.stays_none(400);
+    assert_eq!(launched(p.pid as u32), vec![], "a background job (its own group) is not something the shell launched in front");
     // a foreground job next to it is seen, and it is not the background one
     p.send("sleep 32\n");
     let fg = p
@@ -305,4 +306,29 @@ fn other_users_processes_are_not_read() {
     if unsafe { libc::geteuid() } != 0 {
         assert_eq!(foreground(1), None);
     }
+}
+
+/// A launcher in front (the group leader) and the program it runs as a child
+/// in its group: `launched` follows the group down, `foreground` stays the leader.
+#[test]
+fn launched_follows_the_foreground_group_down() {
+    let mut p = Pane::shell();
+    let script = p.dir.join("claude");
+    std::fs::write(&script, "import time\ntime.sleep(600)\n").unwrap();
+    let script = script.to_str().unwrap().to_owned();
+    p.send(&format!("{py} -c 'import subprocess, sys; subprocess.run(sys.argv[1:])' {py} {script}\n", py = python3()));
+    let fg = p.wait_fg("python launcher", |f| f.as_ref().is_some_and(|f| f.argv.get(1).map(String::as_str) == Some("-c"))).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    let l = loop {
+        // (macOS's /usr/bin/python3 shim runs xcodebuild first, as a short-lived child)
+        let l = launched(fg.pid);
+        if l.first().is_some_and(|f| f.argv.last() == Some(&script)) || Instant::now() > end {
+            break l;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert_eq!(l[0].argv.last(), Some(&script), "{l:?}");
+    p.kill.push(l[0].pid as i32);
+    assert_eq!(l[0].cwd.as_deref(), Some(p.dir.to_str().unwrap()));
 }

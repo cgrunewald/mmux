@@ -61,6 +61,9 @@ pub struct Manifest {
     pub sessions: Vec<Session>,
     pub scrollback: Vec<(SessionId, bool)>,
     pub panes: Vec<HandedPane>,
+    /// Agent states (daemon memory): carried so a blocked agent stays blocked.
+    #[serde(default)]
+    pub agents: Vec<crate::agents::Handed>,
 }
 
 /// What a pane actor hands back when frozen.
@@ -248,6 +251,7 @@ pub async fn collect(d: &Arc<Daemon>, listener_fd: RawFd) -> Manifest {
         sessions,
         scrollback: d.scrollback_overrides(),
         panes,
+        agents: d.agents_handoff(),
     }
 }
 

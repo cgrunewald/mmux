@@ -175,6 +175,25 @@ impl Engine {
         self.panes.iter().filter_map(|(p, s)| Some((*p, s.agent.as_ref()?)))
     }
 
+    /// Every agent with the highest tier that spoke for it and whether a
+    /// foreground program matched it: what a re-exec upgrade carries over.
+    pub fn handoff(&self) -> Vec<(PaneId, Agent, AgentSource, bool)> {
+        let src = |r: u8| match r {
+            3 => AgentSource::Osc,
+            2 => AgentSource::Hook,
+            1 => AgentSource::Screen,
+            _ => AgentSource::Process,
+        };
+        self.panes.iter().filter_map(|(id, p)| Some((*id, p.agent.clone()?, src(p.top), p.matched))).collect()
+    }
+
+    /// Take over an agent from the image before a re-exec upgrade: same state,
+    /// same tier, already emitted (clients reconnect and list it).
+    pub fn adopt(&mut self, pane: PaneId, agent: Agent, top: AgentSource, matched: bool, now_ms: u64) {
+        let emitted = Some(agent.state);
+        self.panes.insert(pane, Pane { agent: Some(agent), top: rank(top), matched, emitted, last_emit: Some(now_ms), ..Pane::default() });
+    }
+
     /// Feed one observation; returns the change to emit now, if any.
     pub fn observe(&mut self, pane: PaneId, obs: Obs, now_ms: u64) -> Option<Change> {
         let t = self.table.timing;

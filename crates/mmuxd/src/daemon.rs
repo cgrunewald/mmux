@@ -592,6 +592,7 @@ impl Daemon {
         for sid in ids {
             self.journal_session(sid);
         }
+        self.agents_adopt(m.agents); // agent states are memory: the old image handed them over
         self.agents_rewatch(); // new actors: agents found before (in place) are watched again
         self.shutting_down.store(false, Ordering::Relaxed);
         tracing::info!(

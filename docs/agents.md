@@ -41,7 +41,10 @@ Rules:
 Built-in programs: aider, amp, antigravity (`agy`), claude, codex, copilot,
 crush, cursor-agent, dsh-tui, gemini, goose, grok, hermes, kimi, kiro
 (`kiro-cli`), omp, opencode, pi, pig, qoder (`qodercli`). Interpreter scripts
-count by script name (`node …/claude` is `claude`). Built-in screen patterns
+count by script name (`node …/claude` is `claude`), a trailing `.exe` is
+dropped (npm's `claude-code/bin/claude.exe`), and a launcher in front
+(`npx …` / `npm exec`, a Python or Node wrapper, `sh -c 'claude; exec $SHELL'`)
+counts by the first matching program it started in its process group. Built-in screen patterns
 are generic only: `(y/n)`, `[Y/n]`, `Do you want to`, `Allow `, `Press Enter`.
 
 ## 3. Config
@@ -96,14 +99,18 @@ mmux agents hooks uninstall [claude|codex]
 
 1. Only the `hooks` entries (and Codex `notify`) are touched; everything else in
    the file stays byte for byte. A backup is kept as `<file>.mmux-bak`;
-   uninstall restores it when nothing else changed.
+   uninstall restores it when nothing else changed. A symlinked file (a
+   dotfiles repo) is edited where the link points; the link stays.
 2. The command is the absolute path of the `mmux` that installed it. It does
    nothing outside an mmux pane, prints nothing and always exits 0, so it
    never slows or breaks the agent.
 3. Claude Code: SessionStart → idle; UserPromptSubmit / tool use → working;
    PermissionRequest and permission/elicitation notifications → needs you;
    Stop → done; SessionEnd → gone.
-4. Codex: `notify` (turn complete → done) plus its lifecycle hooks. If
+4. Codex: `notify` (turn complete → done) plus its lifecycle hooks. Codex runs
+   hooks only after you review and trust them: open Codex and run `/hooks`
+   once after installing (the installer says so); until then only `notify`
+   reports. If
    `notify` is already set to another program, mmux changes nothing and exits 3
    with the line to chain (`mmux agents report --from codex "$JSON"`).
 
@@ -159,20 +166,28 @@ the hook JSON from stdin (Codex `notify`: the last argument) and never fails.
 | labels only (older mmuxd) | OSC 7501 states + program-name matches (idle), banner `atlas: limited detection · update mmuxd` |
 | neither | program names only, same banner |
 
-Update with `mmux host test atlas` (installs the current mmuxd).
+An old daemon names a pane's program by its OS process name, so without OSC
+only native binaries started from the pane's shell show (`node`/`python3`
+agents such as Gemini CLI don't). Update with `mmux host test atlas` (installs
+the current mmuxd).
 
 ## 9. Limits
 
 1. Screen states are guesses: an agent that prints nothing while it thinks
    looks idle-then-working; a prompt that isn't in the patterns stays working.
    Use hooks or OSC for exact states.
-2. Agents in a nested `ssh` inside a pane are invisible (the pane's program is
-   `ssh`); run mmuxd on that machine instead.
+2. Agents in a nested `ssh`, `tmux` or `screen` inside a pane are invisible
+   (the pane's program is `ssh` / the tmux client; tmux's server and its panes
+   are not the pane's children); run mmuxd on that machine, or the agent in an
+   mmux pane, instead. OSC 7501 reaches mmux through tmux only with
+   `allow-passthrough`.
 3. Codex has no permission-request hook in `notify`; needs-you for Codex comes
    from its lifecycle hooks, OSC or the screen.
-4. Detail text is cut to 256 B; `agent.report` is limited to 20 per second per
+4. A resize (and the redraw it causes, ≤ 1 s) is not activity. An `mmuxd
+   upgrade` (re-exec) keeps every agent's state and source.
+5. Detail text is cut to 256 B; `agent.report` is limited to 20 per second per
    pane. Pane output is never logged above `trace`.
-5. Process detection needs macOS or Linux (`/proc`); elsewhere only OSC and
+6. Process detection needs macOS or Linux (`/proc`); elsewhere only OSC and
    hooks work.
 
 ## 10. Proof

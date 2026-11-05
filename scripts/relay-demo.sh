@@ -45,6 +45,13 @@ NODE_DIR=$(dirname "$(node -e 'process.stdout.write(process.execPath)')")
 BASE_PATH="$NODE_DIR:/usr/bin:/bin:/usr/sbin:/sbin"
 STEP=0
 PIDS=()
+# A pid and everything under it: `cmd &` on a shell function backgrounds a subshell whose child
+# is the real program, so killing only $! would orphan it.
+kill_tree() {
+  local c
+  for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
+  kill "$1" 2>/dev/null || true
+}
 RELAY_PID=
 LOG=
 
@@ -62,7 +69,7 @@ fail() {
 }
 cleanup() {
   local rc=$?
-  for p in "${PIDS[@]}" $RELAY_PID; do kill "$p" 2>/dev/null || true; done
+  for p in "${PIDS[@]}" $RELAY_PID; do kill_tree "$p"; done
   wait 2>/dev/null || true
   if [ "${KEEP:-0}" = 1 ]; then say "relay-demo: kept $T"; else rm -rf "$T"; fi
   exit $rc

@@ -61,17 +61,23 @@ else
   ok "cargo test --workspace ($(grep -c '^test .* ok$' "$LOGS/test.log") ok; $(wc -w <<<"$failed" | tr -d ' ') flaky, each passed alone)"
 fi
 
-if run demo.log scripts/agents-demo.sh; then
-  ok "scripts/agents-demo.sh: $(tail -n 1 "$LOGS/demo.log")"
+# leakcheck: the demo must PASS and leave no process behind (a leaked `agents watch` once
+# kept re-starting the demo's daemons in deleted temp dirs)
+if run demo.log harness/agents/leakcheck scripts/agents-demo.sh; then
+  ok "scripts/agents-demo.sh: $(grep '^agents-demo:' "$LOGS/demo.log" | tail -n 1); $(tail -n 1 "$LOGS/demo.log")"
 else
   tail -n 25 "$LOGS/demo.log"
   die "scripts/agents-demo.sh"
 fi
 
-if KEEP=0 MMUX_AGENTS_NEGATIVE=flat run negative.log scripts/agents-demo.sh; then
+if KEEP=0 MMUX_AGENTS_NEGATIVE=flat run negative.log harness/agents/leakcheck scripts/agents-demo.sh; then
   tail -n 25 "$LOGS/negative.log"
   die "negative control: the demo PASSED with every source tier equal (step 4 proves nothing)"
 fi
+grep -q '^leakcheck: .* 0 leftover' "$LOGS/negative.log" || {
+  tail -n 25 "$LOGS/negative.log"
+  die "negative control: the failed demo left processes behind"
+}
 line=$(grep -E '^agents-demo: FAIL step' "$LOGS/negative.log" | tail -n 1)
 case "$line" in
 "agents-demo: FAIL step 4 ("*) ok "negative control failed as it must: $line" ;;
