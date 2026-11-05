@@ -1,0 +1,290 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mmux agents spec</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Same datasheet language as docs/relay.html: cobalt strip, exact panels, one wiring diagram, wave board.
+   Board = the brief's components as tasks (beads), filterable by track and status. */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#0b0f1c,#e7eaf6);--mute:light-dark(#4a5268,#9aa3bf);--rule:light-dark(#d9def0,#232a44);--zone:light-dark(#eef2ff,#121831);--co:#1240e0;--co2:light-dark(#1240e0,#7d97ff);--ok:light-dark(#11804a,#4fd18b);--run:light-dark(#b36b00,#ffb547);--bad:light-dark(#c2261b,#ff7a6e);--pa:light-dark(#7a2bd6,#c39bff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(22px,3vw,44px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.strip{background:var(--co);color:#fff}
+.strip h1{font:700 clamp(30px,4.4vw,48px)/1.05 "Space Grotesk",sans-serif;letter-spacing:-.02em;margin:0 0 10px}
+.strip p{margin:0;max-width:74ch;font-size:17px;color:#dfe6ff}
+.strip .meta{margin-top:14px;font-size:14px;color:#b9c7ff}
+.strip code{background:#0d33b8;color:#fff;padding:1px 5px;border-radius:3px}
+h2{font:600 26px/1.15 "Space Grotesk",sans-serif;letter-spacing:-.01em;margin:0 0 12px}
+h3{font:600 17px/1.3 "Space Grotesk",sans-serif;margin:0 0 6px}
+code,.mono{font:13.5px/1.5 "JetBrains Mono",ui-monospace,monospace}
+p code,li code,td code{background:var(--zone);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+.top{display:grid;gap:24px;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);align-items:stretch}
+.fig{border:1px solid var(--rule);background:var(--zone);padding:8px;align-self:start}
+.fig svg{display:block;width:100%;height:auto}
+.fig ol{display:none;margin:8px 0;padding-left:20px}
+.panel{border:1px solid var(--rule);padding:18px 20px}
+.panel ol{margin:6px 0 0;padding-left:20px}.panel li{margin:4px 0}
+.inv{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(14em,1fr));margin-top:12px}
+.inv div{border-top:3px solid var(--co2);padding-top:8px;font-size:15px}
+.grid2{display:grid;gap:28px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--mute)}
+pre{overflow-x:auto;background:var(--zone);border:1px solid var(--rule);padding:12px 14px;margin:8px 0 0}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 10px}
+.bar button{font:500 14px Inter,sans-serif;min-height:36px;padding:0 14px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);border-radius:18px;cursor:pointer}
+.bar button[aria-pressed=true]{background:var(--co);border-color:var(--co);color:#fff}
+.bar .tally{margin-left:auto;color:var(--mute);font-size:14px}
+.bar .lab{font-size:13px;color:var(--mute);font-weight:600;margin-right:2px}
+.prog{height:8px;background:var(--zone);border:1px solid var(--rule);margin:8px 0 18px;display:flex}
+.prog i{display:block;height:100%}
+.waves{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.wave h3{font-size:15px;color:var(--mute);border-bottom:1px solid var(--rule);padding-bottom:6px}
+.card{border:1px solid var(--rule);border-left:4px solid var(--rule);padding:10px 12px;margin-top:10px;background:var(--bg)}
+.card[data-s=closed]{border-left-color:var(--ok)}.card[data-s=in_progress]{border-left-color:var(--run)}.card[data-s=open]{border-left-color:var(--co2)}
+.card .t{font-weight:600;font-size:15px;display:flex;gap:8px;align-items:baseline}
+.card .tr{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:1px 6px;border-radius:3px;color:#fff;background:var(--co)}
+.card .tr.p{background:var(--pa)}
+.card .d{font-size:14px;color:var(--mute);margin-top:3px}
+.card .f{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:6px;font-size:13px;color:var(--mute)}
+.card details{border:0;padding:6px 0 0;font-size:13px}.card summary{font-weight:500;color:var(--co2)}
+.card ul{margin:4px 0;padding-left:18px}.card li{overflow-wrap:anywhere}
+.pill{font-size:13px;font-weight:600;white-space:nowrap}
+.pill.closed{color:var(--ok)}.pill.in_progress{color:var(--run)}.pill.open{color:var(--co2)}.pill.blocked{color:var(--mute)}
+details{border-top:1px solid var(--rule);padding:10px 0}summary{cursor:pointer;font-weight:600}
+.q li{margin:6px 0}
+.yes{color:var(--ok);font-weight:600}.no{color:var(--bad);font-weight:600}
+@media(max-width:860px){.top,.grid2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.fig svg{display:none}.fig ol{display:block}table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+
+<header class="band strip"><div class="wrap">
+  <h1>mmux agents: every agent, every machine, and pictures that land</h1>
+  <p>Each machine's daemon works out which panes run a coding agent and what it is doing. The Mac gathers that into sidebar badges, an Agents tab, notifications and a dock badge, the <code>mmux agents</code> CLI, bus events, and herdr's agent API. Second track: paste a screenshot into any pane and the file arrives on that pane's machine.</p>
+  <div class="meta">Branch <code>agents</code> · beads harness <code>harness/agents/</code> · contracts <code>harness/agents/CONTRACTS.md</code> (wins on conflicts) · 27 beads, 7 waves</div>
+</div></header>
+
+<section class="band"><div class="wrap top">
+  <div class="fig" role="img" aria-label="Diagram: on each machine four sources (program table, OSC 7501, hooks, screen heuristics) feed the daemon's engine, which emits agent.state; the Mac app aggregates every machine into AgentsModel, which feeds the sidebar, Agents tab, notifications, CLI, bus and herdr.">
+    <svg viewBox="0 0 900 400" aria-hidden="true">
+      <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--co2)"/></marker></defs>
+      <g font-family="Inter" font-size="13" fill="var(--ink)">
+        <!-- one machine, detailed -->
+        <rect x="16" y="20" width="360" height="250" rx="6" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.5"/>
+        <text x="30" y="44" font-family="Space Grotesk" font-weight="700" font-size="16">atlas · mmuxd</text>
+        <g font-size="12.5">
+          <rect x="30" y="60" width="150" height="34" rx="4" fill="var(--zone)" stroke="var(--rule)"/><text x="40" y="81">a · program table</text>
+          <rect x="30" y="102" width="150" height="34" rx="4" fill="var(--zone)" stroke="var(--co2)" stroke-width="2"/><text x="40" y="123">b · OSC 7501 (wins)</text>
+          <rect x="30" y="144" width="150" height="34" rx="4" fill="var(--zone)" stroke="var(--rule)"/><text x="40" y="165">c · hooks → report</text>
+          <rect x="30" y="186" width="150" height="34" rx="4" fill="var(--zone)" stroke="var(--rule)" stroke-dasharray="5 4"/><text x="40" y="207">d · screen heuristics</text>
+        </g>
+        <line x1="180" y1="77" x2="232" y2="130" stroke="var(--co2)" stroke-width="2" marker-end="url(#ah)"/>
+        <line x1="180" y1="119" x2="232" y2="136" stroke="var(--co2)" stroke-width="2" marker-end="url(#ah)"/>
+        <line x1="180" y1="161" x2="232" y2="146" stroke="var(--co2)" stroke-width="2" marker-end="url(#ah)"/>
+        <line x1="180" y1="203" x2="232" y2="152" stroke="var(--co2)" stroke-width="2" marker-end="url(#ah)"/>
+        <rect x="236" y="110" width="126" height="58" rx="5" fill="var(--co)"/>
+        <text x="299" y="134" text-anchor="middle" fill="#fff" font-family="Space Grotesk" font-weight="700">engine</text>
+        <text x="299" y="153" text-anchor="middle" fill="#dfe6ff" font-size="11.5">precedence · debounce</text>
+        <text x="30" y="250" font-size="12" fill="var(--mute)">agent.list · agent.state · bus agent.state</text>
+        <!-- more machines -->
+        <rect x="16" y="288" width="170" height="44" rx="5" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.5"/><text x="101" y="315" text-anchor="middle" font-weight="600">forge · mmuxd</text>
+        <rect x="206" y="288" width="170" height="44" rx="5" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.5"/><text x="291" y="315" text-anchor="middle" font-weight="600">mac · mmuxd</text>
+        <line x1="376" y1="140" x2="470" y2="190" stroke="var(--co2)" stroke-width="2.5" marker-end="url(#ah)"/>
+        <line x1="186" y1="300" x2="470" y2="214" stroke="var(--co2)" stroke-width="2.5" marker-end="url(#ah)"/>
+        <line x1="376" y1="306" x2="470" y2="222" stroke="var(--co2)" stroke-width="2.5" marker-end="url(#ah)"/>
+        <!-- Mac -->
+        <rect x="474" y="150" width="170" height="96" rx="6" fill="var(--co)"/>
+        <text x="559" y="184" text-anchor="middle" fill="#fff" font-family="Space Grotesk" font-weight="700" font-size="17">Mac app</text>
+        <text x="559" y="206" text-anchor="middle" fill="#dfe6ff">AgentsModel</text>
+        <text x="559" y="226" text-anchor="middle" fill="#dfe6ff" font-size="11.5">seen · alerts · rows()</text>
+        <g font-size="13">
+          <text x="700" y="70">sidebar + pane badges</text><text x="700" y="112">Agents tab</text><text x="700" y="154">notifications · dock</text>
+          <text x="700" y="196">status item</text><text x="700" y="238">mmux agents CLI</text><text x="700" y="280">herdr agent API</text>
+        </g>
+        <g stroke="var(--co2)" stroke-width="1.6" marker-end="url(#ah)">
+          <line x1="644" y1="180" x2="694" y2="66"/><line x1="644" y1="186" x2="694" y2="108"/><line x1="644" y1="192" x2="694" y2="150"/>
+          <line x1="644" y1="198" x2="694" y2="192"/><line x1="644" y1="206" x2="694" y2="234"/><line x1="644" y1="214" x2="694" y2="276"/>
+        </g>
+        <text x="16" y="372" font-size="12" fill="var(--mute)">arrows: data flow · dashed source = lowest confidence · the Mac dials every daemon</text>
+      </g>
+    </svg>
+    <ol>
+      <li>Each mmuxd watches its own panes from 4 sources: a program table, OSC 7501 (wins), hooks, screen heuristics.</li>
+      <li>Its engine applies precedence and debounce, then emits <code>agent.state</code>.</li>
+      <li>The Mac aggregates every machine in <code>AgentsModel</code>.</li>
+      <li>From there: badges, the Agents tab, notifications, the dock badge, the status item, the CLI and herdr.</li>
+    </ol>
+  </div>
+  <div class="panel">
+    <h3>Decisions settled</h3>
+    <ol>
+      <li><b>Detection:</b> all four sources. OSC 7501 beats hooks, hooks beat screen heuristics, and the program table only decides that an agent is there.</li>
+      <li><b>Where:</b> each daemon tracks its own panes. The Mac aggregates and owns "seen" and alerts.</li>
+      <li><b>UI:</b> native mmux: badges, an Agents tab, notifications and the dock badge. herdr reads the same rows.</li>
+      <li><b>Scope:</b> every connected machine, the CLI, bus <code>agent.state</code>, and the herdr feed.</li>
+      <li><b>Paste:</b> pasting the file path is the main path. The xclip/wl-paste bridge is opt-in and Linux only.</li>
+    </ol>
+    <div class="inv">
+      <div><h3>One source</h3><code>AgentsModel::rows()</code> feeds the UI, the CLI, ctl and herdr.</div>
+      <div><h3>Old daemons work</h3>Without the <code>agents</code> cap the app falls back to labels and program names, with a banner.</div>
+      <div><h3>Quiet by default</h3>No alert for a focused pane. At most one per pane per 30 s, 3 a minute, and the rest go into one summary.</div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" style="background:var(--zone)"><div class="wrap">
+  <h2>Every bead, by wave</h2>
+  <div class="bar" id="trk"></div>
+  <div class="bar" id="bar"></div>
+  <div class="prog" id="prog"></div>
+  <div class="waves" id="waves"></div>
+  <p style="font-size:14px;color:var(--mute);margin-top:16px">Beads that share a wave own separate paths, checked with <code>harness/agents/check-ownership</code>. Every bead names a deliberate break that must make a test fail. Seeding (<code>harness/agents/seed</code>, label <code>agents</code>) fills in the ids.</p>
+</div></section>
+
+<section class="band"><div class="wrap grid2">
+  <div>
+    <h2>State and precedence</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Source</th><th>Gives</th><th>Tier</th></tr></thead>
+      <tbody>
+        <tr><td>a · program table</td><td>presence + app (stable 500 ms; gone after 1 s)</td><td>presence</td></tr>
+        <tr><td>b · OSC 7501</td><td>state + app, immediately</td><td>3</td></tr>
+        <tr><td>c · hooks (<code>mmux agents report</code>)</td><td>state + detail ("permission: Bash")</td><td>2</td></tr>
+        <tr><td>d · screen</td><td>working on output; on quiet ≥ 4 s, the screen's last lines decide blocked / done / idle</td><td>1</td></tr>
+      </tbody>
+    </table></div>
+    <ol style="margin-top:12px">
+      <li>A lower tier never overrides a higher one that has spoken during this agent's life. Within a tier, the latest wins.</li>
+      <li>When you type into a <code>done</code> pane it becomes <code>idle</code>. When you focus it, the app marks it seen.</li>
+      <li>Changes are coalesced to one per pane per 250 ms. Changes to blocked, done or gone are sent at once.</li>
+      <li>Heuristics apply only when no explicit source has spoken. Echo within 300 ms of your input is ignored.</li>
+    </ol>
+  </div>
+  <div>
+    <h2>config.toml</h2>
+<pre class="mono">[agents]
+enabled = true
+heuristics = true
+
+[agents.alerts]
+on = ["blocked", "done"]
+sound = "blocked"          # none | blocked | all
+dock_badge = "needs"       # needs | needs+done | off
+per_pane_ms = 30000
+burst = 3                  # per minute; rest → 1 summary
+
+[agents.programs.my-agent]
+match = ["my-agent"]
+blocked = ["Approve? (y/n)"]
+
+[paste]
+max_edge = 0               # px, 0 = keep Retina size
+clipboard_bridge = false   # opt-in xclip/wl-paste shim
+agent_ctrl_v = false</pre>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Wire additions</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Method / event</th><th>Caller</th><th>Does</th></tr></thead>
+    <tbody id="wire"></tbody>
+  </table></div>
+  <details><summary>CLI</summary>
+<pre class="mono">mmux agents ls [--json] [--host h…]     # app aggregate if running, else connects to each host
+mmux agents watch [--json]               # one line per agent.state
+mmux agents report --from claude|codex   # hook verb: always exit 0, ≤ 300 ms
+mmux agents hooks install|uninstall|status claude|codex [--dry-run]
+mmux ctl agents · mmux ctl paste-image --file x.png [--pane host/pane]</pre></details>
+  <details><summary>Element ids (ctl + ui-test)</summary>
+<pre class="mono">sidebar.agents:&lt;host&gt;/&lt;session&gt;   pane.agent:&lt;host&gt;/&lt;pane&gt;   status.agents
+insp.agents.filter:&lt;all|needs|working|done|idle&gt;   insp.agents.row:&lt;host&gt;/&lt;pane&gt;
+insp.agents.legacy:&lt;host&gt;   insp.agents.empty   toast.paste:&lt;n&gt;</pre></details>
+  <details><summary>Notification rules</summary><ol>
+    <li>An alert fires when an agent becomes blocked, or goes from working to done.</li>
+    <li>No alert when the pane is focused in the key window, when the same state was already alerted, or within 30 s of the pane's last alert. A state that came from the screen must hold for 5 s first.</li>
+    <li>At most 3 alerts a minute. Extra ones are combined into "3 agents need you".</li>
+    <li>Clicking an alert focuses its workspace, session and pane. The dock badge counts blocked agents, plus unseen done ones if configured.</li>
+  </ol></details>
+</div></section>
+
+<section class="band" style="background:var(--zone)"><div class="wrap grid2">
+  <div>
+    <h2>Paste: a screenshot into any pane</h2>
+    <ol>
+      <li>⌘V, or a drop onto a pane, carrying an image (PNG, TIFF → PNG, or image file URLs) or any file. Text-only ⌘V works as it does today.</li>
+      <li>Optional downscale (<code>max_edge</code>). Each file's sha256 is checked against the pane's machine: <code>file.put.begin</code> is skipped if the file is already there, then 256 KiB chunks go up, 4 in flight, and <code>commit</code> verifies the sha.</li>
+      <li>The file lands in <code>~/.cache/mmux/paste/&lt;sha8&gt;-name.png</code> (macOS: <code>~/Library/Caches/mmux/paste</code>), mode 0600. Files are deleted after 7 days or once the folder passes 512 MiB.</li>
+      <li>The app pastes the path into the pane as a bracketed paste, quoted only when needed. Claude Code and Codex attach it; other programs just get the path.</li>
+      <li>On a local pane the app copies the file into the paste folder; nothing is uploaded. If the daemon is too old, a toast says how to update it. If the pane runs <code>ssh</code>, a toast warns that the path is on the wrong machine.</li>
+    </ol>
+  </div>
+  <div>
+    <h2>Clipboard bridge (opt-in)</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Case</th><th>Covered</th></tr></thead>
+      <tbody>
+        <tr><td>Path paste, any agent, any OS</td><td class="yes">yes · main path</td></tr>
+        <tr><td>Claude Code's own Ctrl+V on Linux via <code>xclip</code> / <code>wl-paste</code></td><td class="yes">yes · shim</td></tr>
+        <tr><td>Codex's Ctrl+V (native clipboard library, X11/Wayland)</td><td class="no">no · use path paste</td></tr>
+        <tr><td>Agents on a macOS remote host (<code>osascript</code>, NSPasteboard)</td><td class="no">no · use path paste</td></tr>
+        <tr><td>Programs that require <code>DISPLAY</code> / <code>WAYLAND_DISPLAY</code></td><td class="no">not unless verified</td></tr>
+      </tbody>
+    </table></div>
+    <p style="font-size:15px">The shim is the <code>mmux</code> binary running under the name <code>xclip</code> or <code>wl-paste</code>, first on PATH in mmux panes. It answers only within 3 s of a Ctrl+V you typed into that pane, at most once every 2 s. Every other use is passed to the real tool.</p>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Open questions</h2>
+  <ol class="q" id="q"></ol>
+</div></section>
+
+<script>{
+const beads=[[1, "a01-interfaces", "—", "interfaces", "compiling seams for agent tracking (proto, daemon, model, ffi, cli, Swift stubs)", "open", [], "a", ["crates/mmux-proto/src/agents.rs", "crates/mmux-proto/src/agents_match.rs", "crates/mmux-proto/src/lib.rs", "crates/mmux-proto/src/handshake.rs", "crates/mmux-proto/tests/agents.rs", "crates/mmuxd/src/agents/mod.rs", "crates/mmuxd/src/agents/engine.rs", "crates/mmuxd/src/agents/procscan.rs", "crates/mmuxd/src/agents/screen.rs", "crates/mmuxd/src/agents/bus.rs", "crates/mmuxd/src/lib.rs", "crates/mmuxd/src/daemon.rs", "crates/mmuxd/src/labels.rs", "crates/mmuxd/src/pane.rs", "crates/mmuxd/src/config.rs", "crates/mmuxd/src/bus.rs", "crates/mmux-model/src/agents.rs", "crates/mmux-model/src/agents_config.rs", "crates/mmux-model/src/lib.rs", "crates/mmux-model/src/store.rs", "crates/mmux-model/src/view.rs", "crates/mmux-model/src/element.rs", "crates/mmux-model/src/config.rs", "crates/mmux-model/src/command.rs", "crates/mmux-ffi/src/agents.rs", "crates/mmux-ffi/src/lib.rs", "crates/mmux-ffi/src/core.rs", "crates/mmux-ffi/src/capi.rs", "crates/mmux-ffi/src/ctl.rs", "crates/mmux-ffi/src/fixture.rs", "crates/mmux-ffi/src/hosts.rs", "crates/mmux-cli/src/main.rs", "crates/mmux-cli/src/agents/mod.rs", "crates/mmux-cli/src/agents/hooks.rs", "app/Sources/MmuxUI/AgentsView.swift", "app/Sources/MmuxUI/AgentBadges.swift", "app/Sources/MmuxUI/InspectorBodies.swift", "app/Sources/MmuxUI/Model.swift", "app/Sources/MmuxUI/CoreAdapter.swift", "app/Sources/mmux/AgentAlerts.swift", "app/Sources/mmux/CoreBridge.swift", "scripts/ui-test.sh"], ""], [2, "a02-skeleton", "—", "skeleton", "one claude-like pane becomes an agent on agent.list and agent.state, end to end in mmuxd", "open", ["a01"], "a", ["crates/mmuxd/src/agents/mod.rs", "crates/mmuxd/tests/agents_skeleton.rs", "crates/mmuxd/tests/fixtures/agents/fake-agent.py"], "drop the `seq` bump on emit; the ordering assertion must fail."], [2, "a03-engine", "—", "engine", "the pure agent state machine with source precedence, debounce and coalescing", "open", ["a01"], "a", ["crates/mmuxd/src/agents/engine.rs", "crates/mmuxd/tests/agents_engine.rs"], "swap Hook and Screen tier ranks; the \"Hook working, then Screen idle\" case must fail."], [2, "a04-procscan", "—", "procscan", "a pane's foreground program argv from the OS (macOS libproc, Linux /proc)", "open", ["a01"], "a", ["crates/mmuxd/src/agents/procscan.rs", "crates/mmuxd/tests/agents_procscan.rs"], "skip the wrapper descent; the `env … nohup` case must fail."], [2, "a05-table", "—", "table", "built-in agent programs, merge, argv naming and screen patterns", "open", ["a01"], "a", ["crates/mmux-proto/src/agents_match.rs", "crates/mmux-proto/tests/agents_match.rs"], "make `merge` replace whole rules instead of fields; the override test must fail."], [2, "a06-screen", "—", "screen", "per-pane output activity and screen-tail sampling for the heuristic source", "open", ["a01"], "a", ["crates/mmuxd/src/agents/screen.rs", "crates/mmuxd/src/pane.rs", "crates/mmuxd/tests/agents_screen.rs"], "send screen notes for unwatched panes; the zero-cost assertion must fail."], [2, "a07-config", "—", "config", "[agents] in config.toml with diagnostics", "open", ["a01"], "a", ["crates/mmux-model/src/agents_config.rs", "crates/mmux-model/tests/agents_config.rs"], "drop the default for `per_pane_ms`; the defaults test must fail."], [2, "a08-model", "—", "model", "AgentsModel — aggregate per host, badges, Agents tab view, status, seen, alert policy", "open", ["a01"], "a", ["crates/mmux-model/src/agents.rs", "crates/mmux-model/tests/agents.rs"], "ignore `per_pane_ms`; the rate-limit test must fail."], [2, "a13-hooks", "—", "hooks", "`mmux agents hooks install|uninstall|status claude|codex` and the hook event → state map", "open", ["a01"], "a", ["crates/mmux-cli/src/agents/hooks.rs", "crates/mmux-cli/tests/agents_hooks.rs"], "make uninstall remove every hook; the user-hooks-kept test must fail."], [2, "p01-paste-interfaces", "—", "paste interfaces", "file.put / clip wire types, stubs, shared-file wiring, ui-test states", "open", ["a01"], "p", ["crates/mmux-proto/src/files.rs", "crates/mmux-proto/src/lib.rs", "crates/mmux-proto/src/handshake.rs", "crates/mmux-proto/tests/files.rs", "crates/mmuxd/src/files.rs", "crates/mmuxd/src/clip.rs", "crates/mmuxd/src/lib.rs", "crates/mmuxd/src/daemon.rs", "crates/mmuxd/src/config.rs", "crates/mmux-model/src/paste.rs", "crates/mmux-model/src/lib.rs", "crates/mmux-model/src/store.rs", "crates/mmux-model/src/config.rs", "crates/mmux-model/src/command.rs", "crates/mmux-ffi/src/paste.rs", "crates/mmux-ffi/src/clip.rs", "crates/mmux-ffi/src/lib.rs", "crates/mmux-ffi/src/core.rs", "crates/mmux-ffi/src/capi.rs", "crates/mmux-ffi/src/ctl.rs", "crates/mmux-ffi/src/hosts.rs", "crates/mmux-cli/src/main.rs", "crates/mmux-cli/src/clipshim.rs", "app/Sources/MmuxUI/PasteBridge.swift", "app/Sources/mmux/CoreBridge.swift", "scripts/ui-test.sh"], "drop `serde_bytes` on `data`; the \"encodes as bin\" test must fail."], [3, "a09-ffi", "—", "ffi", "per-host agent feed into the model, legacy daemons, alerts out, ctl agents, fixture", "open", ["a02", "a05", "a07", "a08"], "a", ["crates/mmux-ffi/src/agents.rs", "crates/mmux-ffi/tests/agents.rs", "crates/mmux-ffi/fixtures/agents.json", "crates/mmux-ffi/src/fixture.rs"], "skip `agent.configure` on reconnect; the reconnect test must fail."], [3, "a14-cli", "—", "cli", "`mmux agents ls|watch|json|report` across machines", "open", ["a02", "a13"], "a", ["crates/mmux-cli/src/agents/mod.rs", "crates/mmux-cli/tests/agents_cli.rs"], "make `report` exit non-zero on connect failure; the no-daemon test must fail."], [3, "a15-bus", "—", "bus", "agent.state signals for hooks and plugins on every node (+ the Mac with a rule)", "open", ["a02"], "a", ["crates/mmuxd/src/agents/bus.rs", "crates/mmuxd/tests/agents_bus.rs", "plugins/examples/agent-notify/"], "publish only through the relay (no local dispatch); the no-relay hook test must fail."], [3, "p02-files-daemon", "—", "files", "chunked, sha-checked file.put into the paste dir, limits and cleanup", "open", ["p01"], "p", ["crates/mmuxd/src/files.rs", "crates/mmuxd/tests/files.rs"], "skip the sha comparison on commit; the wrong-sha test must fail."], [3, "p03-paste-model", "—", "paste model", "[paste] config, path quoting, agent-aware decision, progress toasts", "open", ["p01", "a08"], "p", ["crates/mmux-model/src/paste.rs", "crates/mmux-model/tests/paste.rs"], "let `quote_path` skip escaping `'`; the quoting table must fail."], [4, "a10-swift-badges", "—", "swift", "agent badges in the sidebar, pane headers and status bar", "open", ["a09"], "a", ["app/Sources/MmuxUI/AgentBadges.swift", "app/Sources/MmuxUI/SidebarView.swift", "app/Sources/MmuxUI/StatusBarView.swift", "app/Sources/MmuxUI/PaneFrame.swift", "app/Tests/approved/agents-badges.png", "app/Tests/approved/dracula-agents-badges.png", "docs/img/app/agents-badges.png", "docs/img/app/dracula-agents-badges.png"], "draw the badge without reporting its frame; the `find` check must fail."], [4, "a11-swift-agents-view", "—", "swift", "the Agents inspector tab (every agent across machines; enter focuses)", "open", ["a09"], "a", ["app/Sources/MmuxUI/AgentsView.swift", "app/Tests/approved/agents-view.png", "app/Tests/approved/agents-view-needs.png", "app/Tests/approved/paper-agents-view.png", "app/Tests/approved/agents-legacy.png", "docs/img/app/agents-view.png", "docs/img/app/agents-view-needs.png", "docs/img/app/paper-agents-view.png", "docs/img/app/agents-legacy.png"], "map Enter to the wrong row index; the focus assertion must fail."], [4, "a12-swift-alerts", "—", "swift", "macOS notifications + dock badge for agents that need you or finished", "open", ["a09"], "a", ["app/Sources/mmux/AgentAlerts.swift", "app/Sources/mmux/AppDelegate.swift", "app/Tests/approved/agents-alert.png", "docs/img/app/agents-alert.png"], "post the alert when the pane is focused (drop the suppression check in the model call path); the \"focused → no line\" half of check_for must fail."], [4, "a16-herdr-feed", "—", "herdr feed", "herdr's agent API reads AgentsModel (single source)", "open", ["a09"], "a", ["crates/mmux-ffi/src/herdr.rs", "crates/mmux-ffi/tests/herdr_agents.rs"], "keep the old `labels.state` fallback; the single-source test must fail."], [4, "p04-paste-ffi", "—", "paste ffi", "upload engine to the pane's machine, local copy, path into the pane, ctl paste-image", "open", ["p02", "p03"], "p", ["crates/mmux-ffi/src/paste.rs", "crates/mmux-ffi/tests/paste.rs", "crates/mmux-core/src/conn/fake.rs"], "type the path before commit returns; the \"nothing typed on failure\" test must fail."], [4, "p05-clip-daemon", "—", "clip daemon", "clip.get from the shim, clip.request to the app, reply streamed back", "open", ["p01", "p02"], "p", ["crates/mmuxd/src/clip.rs", "crates/mmuxd/tests/clip.rs"], "let a late reply overwrite the first; the first-wins test must fail."], [5, "a17-integration", "—", "integration", "fake agents over real mmuxd daemons end to end, negative control, VM states, docs", "open", ["a03", "a04", "a06", "a10", "a11", "a12", "a13", "a14", "a15", "a16"], "a", ["crates/mmux-ffi/tests/agents_e2e.rs", "scripts/agents-demo.sh", "harness/agents/check", "docs/agents.md", "docs/agents.html", "crates/mmuxd/src/agents/engine.rs"], ""], [5, "p06-clip-shim", "—", "clip shim", "xclip / wl-paste multi-call that reads the Mac clipboard image through the daemon", "open", ["p05"], "p", ["crates/mmux-cli/src/clipshim.rs", "crates/mmux-cli/tests/clipshim.rs", "shell-integration/"], "forget to skip the shim dir when forwarding (exec loop); the forwarding test must fail (bounded by a timeout)."], [5, "p07-clip-app", "—", "clip app", "answer clip.request only after an explicit Ctrl+V into that pane, rate-limited, opt-in", "open", ["p04", "p05"], "p", ["crates/mmux-ffi/src/clip.rs", "crates/mmux-ffi/tests/clip.rs", "crates/mmux-ffi/src/core.rs"], "remove the time window check; the \"no Ctrl+V\" test must fail."], [5, "p08-swift-paste", "—", "swift paste", "⌘V images/files and drag-drop onto a pane, TIFF→PNG, downscale, provider for the bridge", "open", ["p04"], "p", ["app/Sources/MmuxUI/PasteBridge.swift", "app/Sources/MmuxUI/RootView.swift", "app/Sources/MmuxUI/PaneView.swift", "app/Tests/approved/paste-progress.png", "app/Tests/approved/paste-old-daemon.png", "docs/img/app/paste-progress.png", "docs/img/app/paste-old-daemon.png"], "route text-only ⌘V through PasteBridge; the text paste check in the drive log must fail."], [6, "p09-herdr-paste", "—", "herdr paste-image", "map herdr's `terminal paste-image` to the paste path", "open", ["a16", "p08"], "p", ["crates/mmux-ffi/src/herdr.rs", "app/Sources/MmuxUI/HerdrCanvasView.swift", "crates/mmux-ffi/tests/herdr_paste.rs"], "map it to `\"paste\"`; the effect assertion must fail."], [7, "p10-paste-integration", "—", "paste integration", "bytes land on the right machine with the same sha, the pane gets the path; docs", "open", ["p06", "p07", "p09", "a17"], "p", ["crates/mmux-ffi/tests/paste_e2e.rs", "scripts/paste-demo.sh", "docs/paste.md", "harness/agents/check", "docs/agents.html", "crates/mmux-ffi/src/paste.rs"], ""]];
+const wire=[
+ ["agent.list","app, CLI","Every live agent on this daemon: state, source, age_ms, detail, seq"],
+ ["agent.report","hooks (mmux agents report)","Hook-tier state for $MMUX_PANE; creates the agent; 20/s per pane"],
+ ["agent.configure","app on (re)connect","Push config.toml's [agents] table: builtin < daemon.toml < this"],
+ ["agent.state","daemon → client (event) + bus signal","Change with prev/gone; local hooks always, mac with a relay rule"],
+ ["file.put.begin · chunk · commit · abort","app (paste)","Chunked upload with a sha256 check into the paste folder; deduplicated by sha"],
+ ["clip.get","xclip / wl-paste shim","Ask the Mac for its clipboard image (gated, 5 s timeout)"],
+ ["clip.request · clip.reply","daemon → app · app → daemon","Bridge round trip; the first reply wins"],
+ ["caps: agents · files · clip","handshake","Old daemons: legacy agent rows, a paste toast, no bridge"]];
+const questions=[
+ "Detection table location: the plan pushes config.toml's [agents] table to each daemon (agent.configure) over daemon.toml over the built-ins. Is a Mac-pushed table on a shared remote host OK, or should daemon.toml win?",
+ "Bus to the Mac needs a user rule `* -> mac topic:agent.*` (deny by default kept). Should `mmux agents hooks install` or first run offer to add it?",
+ "Codex lifecycle hooks: the plan relies only on the documented `notify` (turn complete → done); working/blocked for Codex come from OSC or the screen unless its public docs list more hooks when the bead runs.",
+ "Built-in screen patterns: only generic prompts unless app-specific strings can be confirmed from public docs or screenshots. Can someone capture real claude/codex/gemini prompts to tune them?",
+ "`mmux agents ls` on the Mac: prefer the running app's aggregate (needs ctl) or always connect directly? The plan uses the app when it answers, else direct.",
+ "Does Claude Code on Linux need DISPLAY or WAYLAND_DISPLAY set before it runs xclip/wl-paste? If it does, the shim would also need a fake display variable, which could break other tools.",
+ "Paste retention: 7 days and 512 MiB. Agents read the file when it is attached; is a longer keep needed for resumed sessions?",
+ "Codex attaching pasted image paths in its TUI: confirm from the public docs. If it does not, the codex rule should type `-i <path>`-style text or nothing.",
+ "The concurrent \"herdr shows 0 agents\" fix touches crates/mmux-ffi/src/herdr.rs: a16 should land after it, and the herdr feed then switches to AgentsModel."];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const closed=new Set(beads.filter(b=>b[5]==="closed").map(b=>b[1].split("-")[0]));
+const stateOf=b=>b[5]==="open"&&b[6].some(d=>!closed.has(d))?"blocked":b[5];
+const label={closed:"done",in_progress:"running",open:"ready",blocked:"waiting"};
+let filter="all",track="all";
+const bar=document.getElementById("bar"),trk=document.getElementById("trk"),waves=document.getElementById("waves"),prog=document.getElementById("prog");
+function render(){
+  const inT=b=>track==="all"||b[7]===track;
+  const pool=beads.filter(inT);
+  const counts={all:pool.length};pool.forEach(b=>{const s=stateOf(b);counts[s]=(counts[s]||0)+1});
+  trk.innerHTML=`<span class="lab">Track</span>`+[["all","Both"],["a","Agents"],["p","Paste"]].map(([k,t])=>`<button aria-pressed="${track===k}" data-t="${k}">${t} ${beads.filter(b=>k==="all"||b[7]===k).length}</button>`).join("");
+  bar.innerHTML=`<span class="lab">Status</span>`+["all","closed","in_progress","open","blocked"].map(k=>`<button aria-pressed="${filter===k}" data-k="${k}">${k==="all"?"All":label[k]} ${counts[k]||0}</button>`).join("")+`<span class="tally">${counts.closed||0} of ${pool.length} done</span>`;
+  const col={closed:"var(--ok)",in_progress:"var(--run)",open:"var(--co2)",blocked:"var(--rule)"};
+  prog.innerHTML=["closed","in_progress","open","blocked"].map(k=>`<i style="width:${100*(counts[k]||0)/Math.max(pool.length,1)}%;background:${col[k]}"></i>`).join("");
+  const ws=[...new Set(beads.map(b=>b[0]))];
+  waves.innerHTML=ws.map(w=>{const cs=pool.filter(b=>b[0]===w&&(filter==="all"||stateOf(b)===filter));if(!cs.length)return"";return`<div class="wave"><h3>Wave ${w}</h3>${cs.map(b=>{const s=stateOf(b);return`<div class="card" data-s="${s}"><div class="t"><span class="tr ${b[7]}">${b[7]==="a"?"agents":"paste"}</span>${esc(b[1])}</div><div class="d"><b>${esc(b[3])}</b>: ${esc(b[4])}</div><div class="f"><span class="pill ${s}">${label[s]}</span><span class="mono">${esc(b[2])}</span>${b[6].length?`<span>needs ${esc(b[6].join(", "))}</span>`:"<span>no deps</span>"}</div><details><summary>${b[8].length} owned paths · break</summary><ul>${b[8].map(o=>`<li><code>${esc(o)}</code></li>`).join("")}</ul>${b[9]?`<div><b>Break:</b> ${esc(b[9])}</div>`:""}</details></div>`}).join("")}</div>`}).join("");
+}
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.k){filter=b.dataset.k;render()}if(b.dataset.t){track=b.dataset.t;render()}});
+render();
+document.getElementById("wire").innerHTML=wire.map(r=>`<tr><td><code>${esc(r[0])}</code></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join("");
+document.getElementById("q").innerHTML=questions.map(q=>`<li>${esc(q)}</li>`).join("");
+}</script>
