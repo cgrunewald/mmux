@@ -15,6 +15,7 @@
 pub mod agents;
 pub mod autoconnect;
 pub mod capi;
+pub mod clip;
 pub mod config_watch;
 pub mod core;
 pub mod ctl;
@@ -26,6 +27,7 @@ pub mod hosts;
 pub mod install;
 pub mod journal;
 pub mod panes;
+pub mod paste;
 pub mod relay;
 pub mod scheme;
 pub mod services;

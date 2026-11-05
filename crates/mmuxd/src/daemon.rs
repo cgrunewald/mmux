@@ -129,6 +129,10 @@ pub struct Daemon {
     pub(crate) labels: crate::labels::Labels,
     /// Agent tracking (`agent.*`).
     pub agents: crate::agents::Agents,
+    /// Paste uploads (`file.put.*`).
+    pub files: crate::files::Files,
+    /// Clipboard bridge (`clip.*`).
+    pub clip: crate::clip::Clip,
 }
 
 pub(crate) fn rpc(code: ErrorCode, msg: impl Into<String>) -> RpcError { RpcError::new(code, msg) }
@@ -231,6 +235,8 @@ impl Daemon {
             open_limits: Default::default(),
             labels: Default::default(),
             agents,
+            files: Default::default(),
+            clip: Default::default(),
         });
         d.hooks.bind(&d); // hooks.rs: MMUXD_SOCKET / MMUX_NODE for hook runs (bead 05, one-line exception)
         d.bus.set_sinks("hooks", d.hooks.sinks());
@@ -332,7 +338,8 @@ impl Daemon {
     fn tick(&self) -> u64 { self.activity.fetch_add(1, Ordering::Relaxed) }
 
     pub fn caps() -> Vec<String> {
-        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY, caps::AGENTS].iter().map(|s| (*s).to_owned()).collect()
+        let paste = [(crate::files::IMPLEMENTED, caps::FILES), (crate::clip::IMPLEMENTED, caps::CLIP)].into_iter().filter_map(|(on, c)| on.then_some(c));
+        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY, caps::AGENTS].into_iter().chain(paste).map(|s| s.to_owned()).collect()
     }
 
     pub fn welcome(&self) -> Welcome {
@@ -921,9 +928,14 @@ impl Daemon {
             }
 
             Call::ClientList(_) => ok(&ClientListResult { clients: self.clients() }),
-            other => match self.agent_call(&other).or_else(|| self.label_call(&other)) {
-                Some(r) => r,
-                None => Err(rpc(ErrorCode::UnknownMethod, format!("{} is not implemented by this mmuxd", other.method()))),
+            other => match mmux_proto::files::decode(&other) {
+                Some(Ok(mmux_proto::files::PasteCall::File(c))) => self.file_call(conn, c).await,
+                Some(Ok(mmux_proto::files::PasteCall::Clip(c))) => self.clip_call(conn, c).await,
+                Some(Err(e)) => Err(e.to_rpc()),
+                None => match self.agent_call(&other).or_else(|| self.label_call(&other)) {
+                    Some(r) => r,
+                    None => Err(rpc(ErrorCode::UnknownMethod, format!("{} is not implemented by this mmuxd", other.method()))),
+                },
             },
         }
     }
@@ -1024,6 +1036,7 @@ impl Daemon {
                 env.push(("PATH".into(), v));
             }
         }
+        if let Some(shim) = crate::clip::shim_dir() { crate::clip::prepend_shim(&mut env, &shim); } // paste: clipboard shim first on PATH (CONTRACTS §12)
         let mut set = |k: &str, v: OsString| {
             env.retain(|(ek, _)| ek != k);
             env.push((k.into(), v));
@@ -1482,6 +1495,7 @@ impl Daemon {
     pub fn conn_gone(&self, conn: &ConnCtx) {
         self.bus.conn_gone(conn.id);
         self.rports.conn_gone(conn.id);
+        self.files.conn_gone(conn.id);
         self.conn_streams_gone(conn);
         let chans: Vec<ChannelId> = conn.channels.lock().unwrap().keys().copied().collect();
         for ch in chans {

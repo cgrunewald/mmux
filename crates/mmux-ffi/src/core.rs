@@ -1194,6 +1194,8 @@ impl Inner {
                 self.emit_event(v);
             }
             Effect::DockBadge { text } => self.send(Out::DockBadge(text)),
+            // `paste image`: Swift reads the pasteboard and calls `mmux_paste` (CONTRACTS §11)
+            Effect::PasteImage { pane } => self.send(Out::Url(crate::capi::event_url(crate::capi::EVENT_PASTE_IMAGE, &json!({ "pane": pane.map(|p| pane_key(&p)) }).to_string()))),
             // stub: a09 (agent.configure with the [agents] table from config.toml)
             Effect::AgentConfigure { host_id } => {
                 let _ = host_id;

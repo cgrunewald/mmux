@@ -27,6 +27,7 @@
 mod agents;
 mod app;
 mod attach;
+mod clipshim;
 mod herdr;
 mod hosttest;
 mod relay;
@@ -167,6 +168,10 @@ fn multi_call(args: &[String]) -> Option<i32> {
     }
     if name == "mmux-ctl" {
         return Some(ctl(args[1..].to_vec()));
+    }
+    // CONTRACTS §12: the clipboard shim, linked as `xclip` / `wl-paste` in $MMUX_SHIM_DIR
+    if name == "xclip" || name == "wl-paste" {
+        return Some(clipshim::run(&name, &args[1..]));
     }
     match args.get(1).map(String::as_str)? {
         "daemon" => {

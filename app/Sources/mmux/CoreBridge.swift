@@ -5,8 +5,23 @@ import AppKit
 import MmuxCore
 import MmuxUI
 
+// Paste (harness/agents/CONTRACTS.md §11, §12): C ABI not in the MmuxCore wrapper yet, so bound
+// directly (capi.rs `mmux_paste`, `mmux_set_pasteboard_provider`; both act on the latest core).
+@_silgen_name("mmux_paste") private func mmux_paste(_ json: UnsafePointer<CChar>?) -> Int32
+private typealias PasteboardFn = @convention(c) (UnsafePointer<CChar>?, UnsafeMutablePointer<Int>?) -> UnsafeMutablePointer<UInt8>?
+@_silgen_name("mmux_set_pasteboard_provider") private func mmux_set_pasteboard_provider(_ cb: PasteboardFn?)
+
+/// Core asks for the pasteboard (clipboard bridge): a malloc'ed copy core frees.
+private let pasteboardProvider: PasteboardFn = { query, outLen in
+    guard let query, let d = PasteBridge.provide(String(cString: query)), !d.isEmpty,
+          let p = malloc(d.count)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+    d.copyBytes(to: p, count: d.count)
+    outLen?.pointee = d.count
+    return p
+}
+
 final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
-    var core: MmuxCore!
+    var core: MmuxCore! { didSet { if core != nil { installPasteboardProvider() } } }
     let merger = ViewModelMerger()
     var onModel: ((ViewModelUI) -> Void)?
     var onCtl: ((UInt64, CtlUIRequest) -> Void)?
@@ -52,6 +67,9 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
             case "dock_badge":
                 let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
                 AgentAlerts.dockBadge(o?["text"] as? String)
+            case "paste_image":
+                let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+                pasteFiles(pane: o?["pane"] as? String, PasteBridge.collect(.general))
             default: break
             }
             return
@@ -106,6 +124,15 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
     }
 
     func paste(_ text: String) { core.paste(text) }
+
+    /// Images / files onto the pane's machine (core uploads, then types the paths). Empty = no-op.
+    func pasteFiles(pane: String?, _ items: [PasteBridge.Item], input: Bool = true) {
+        guard !items.isEmpty else { return }
+        _ = PasteBridge.request(pane: pane, items: items, input: input).withCString { mmux_paste($0) }
+    }
+
+    /// Register the pasteboard provider for the clipboard bridge (after the core exists).
+    func installPasteboardProvider() { mmux_set_pasteboard_provider(pasteboardProvider) }
 
     func viewport(window: UInt64, w: Double, h: Double, cellW: Double, cellH: Double, scale: Double) {
         core?.viewport(window: window, w: w, h: h, cellW: cellW, cellH: cellH, scale: scale)

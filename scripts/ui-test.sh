@@ -24,6 +24,15 @@ RELAY_OPEN='@intent {"intent":"command","text":"relay open"}'
 AGENTS_OPEN='@intent {"intent":"command","text":"agents open"}'
 # agents-alert clicks this Agents row (the pane the fixture script flips to blocked); fixtures/agents.json pins it (a09/a11)
 AGENTS_ALERT_ROW="${AGENTS_ALERT_ROW:-}"
+# paste states (CONTRACTS §9, §11): a committed PNG > 512 KiB (so the progress toast shows), pasted with ctl
+PASTE_IMG="${PASTE_IMG:-$ROOT/app/Resources/brand/icon-1024.png}"
+# fixture fake daemon knobs (mmux-core conn/fake.rs, p04): per-chunk delay; MMUX_FAKE_FILES=0 drops the `files` cap
+paste_env() {
+  case "$1" in
+    *paste-progress) echo "MMUX_FAKE_PUT_DELAY_MS=1500" ;;
+    *paste-old-daemon) echo "MMUX_FAKE_FILES=0" ;;
+  esac
+}
 # Relay states run on the fixture with a scripted relay; everything else on three-hosts (relay-free on purpose).
 fix_for() {
   case "$1" in
@@ -44,6 +53,9 @@ check_for() {
       [[ "$before" == *'insp.relay.kill:pg'* ]] || { echo "kill button not in the tree before the click: $before"; return 1; }
       [[ "$after" != *'insp.relay.kill:pg'* ]] || { echo "bridge pg still has a kill button after ctl click --el: $after"; return 1; }
       [[ "$row" == *'insp.relay.bridge:pg'* && "$row" != *running* ]] || { echo "bridge pg row still running: $row"; return 1; } ;;
+    paste-old-daemon)
+      # the paste is refused (no `files` cap): the ctl reply is an error that names the fix
+      grep -q 'mmux host test' "$2" || { echo "no 'mmux host test' error for an old daemon"; return 1; } ;;
     agents-alert)
       # the fixture script flips a pane to blocked: exactly one alert line (MMUX_ALERTS=log), a blocked row,
       # and after `ctl click` on that row the dock badge drops (two `agents` replies: before / after)
@@ -133,6 +145,10 @@ steps_for() {
                   j find '{"query":"id:insp.agents.row:* state:blocked"}'; j agents '{}'
                   [[ -n "$AGENTS_ALERT_ROW" ]] && j click "{\"el\":\"$AGENTS_ALERT_ROW\"}"
                   echo "SLEEP 0.6"; j agents '{}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    # harness/agents/CONTRACTS.md §9 (p04/p08): upload progress toast mid-upload (wait:false), and an old daemon
+    # without the `files` cap (error toast naming `mmux host test`)
+    paste-progress)   echo "$CANCEL_SHEET"; j paste-image "{\"file\":\"$PASTE_IMG\",\"wait\":false}"; echo "SLEEP 1.2" ;;
+    paste-old-daemon) echo "$CANCEL_SHEET"; j paste-image "{\"file\":\"$PASTE_IMG\"}"; echo "SLEEP 0.6" ;;
     # theme coverage (§12 all four themes): <theme>-<state> = that state under paper / dracula
     paper-*|dracula-*|nightfall-*) steps_for "${1#*-}" ;;
     # h14 herdr layouts (HerdrCanvasView): Pixel HQ, and mmux's own panels as native blocks (layouts/mmux.json)
@@ -234,7 +250,7 @@ run_one() {
     j shot "{\"out\":\"$png\",\"scale\":2}"
     sleep 1.5
     echo quit
-  } | MMUX_HERDR_OFFLINE=1 MMUX_ALERTS=log MMUX_ALERT_LOG="$WORK/$name.alerts" MMUX_DEBUG_HERDR="$hdbg" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$fix" --drive --config "$cfg" --data "$WORK/data-$name" \
+  } | env $(paste_env "$name") MMUX_HERDR_OFFLINE=1 MMUX_ALERTS=log MMUX_ALERT_LOG="$WORK/$name.alerts" MMUX_DEBUG_HERDR="$hdbg" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$fix" --drive --config "$cfg" --data "$WORK/data-$name" \
       > "$WORK/$name.log" 2>&1
   if [[ ! -f "$png" ]]; then echo "FAIL $name: no shot"; sed 's/^/    /' "$WORK/$name.log" | tail -5; return 1; fi
   herdr_assert "$name" "$WORK/$name.log" || { sed 's/^/    /' "$WORK/$name.log" | tail -8; return 1; }
@@ -256,7 +272,9 @@ THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-curso
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
 # harness/agents/CONTRACTS.md §9: fail until a09–a12 land (fixtures/agents.json, badges, tab, alerts)
 AGENTS="agents-badges agents-view agents-view-needs agents-alert agents-legacy paper-agents-view dracula-agents-badges"
-[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $HERDR $HERDR_EX"
+# harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
+PASTE="paste-progress paste-old-daemon"
+[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $HERDR $HERDR_EX"
 fail=0; n=0
 for s in ${ONLY:-$ALL}; do n=$((n+1)); run_one "$s" || fail=$((fail+1)); done
 echo "ui-test: $((n-fail))/$n passed"

@@ -14,6 +14,7 @@
 //! - [`bridge`]: `mmuxd bridge` stdio ⇄ socket splice with start-on-demand (R1).
 //! - [`journal`], [`vtstore`], [`config`]: persistence + restore (§15, Y1/Y5–Y7).
 //! - [`agents`]: agent tracking (`agent.*`, topic `agent.state`; harness/agents/CONTRACTS.md).
+//! - [`files`], [`clip`]: paste uploads (`file.put.*`) and the clipboard bridge (`clip.*`; CONTRACTS §10–§12).
 //! - [`labels`]: pane labels, OSC 7501 agent status, `t<n>` addresses (herdr `hc`).
 //! - [`nvim`]: msgpack-rpc nvim broker (§9, N1/N2).
 //! - [`paths`]: socket/state/data directory resolution.
@@ -29,8 +30,10 @@ pub mod buscli;
 pub mod busplugins;
 pub mod busqueue;
 pub mod cli;
+pub mod clip;
 pub mod config;
 pub mod daemon;
+pub mod files;
 pub mod handoff;
 pub mod hooks;
 pub mod journal;

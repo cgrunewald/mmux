@@ -14,6 +14,7 @@
 //! - [`palette`]: palette ranking (fuzzy + recents/frequency + key lookup)
 //! - [`relay`]: the Relay inspector tab, status item and toasts (docs/relay.html)
 //! - [`agents`], [`agents_config`]: agents on every machine, `[agents]` (harness/agents/CONTRACTS.md)
+//! - [`paste`]: `[paste]`, path quoting, paste decisions and progress toasts (CONTRACTS §11)
 
 pub mod agents;
 pub mod agents_config;
@@ -28,6 +29,7 @@ pub mod keys;
 pub mod layout;
 pub mod layoutsync;
 pub mod palette;
+pub mod paste;
 pub mod relay;
 pub mod skill;
 pub mod pluginview;

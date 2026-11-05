@@ -15,6 +15,7 @@ pub mod channel;
 pub mod envelope;
 pub mod error;
 pub mod events;
+pub mod files;
 pub mod frame;
 pub mod handshake;
 pub mod harness;

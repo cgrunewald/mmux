@@ -12,7 +12,7 @@ use mmux_proto::ids::{HostId, PaneId, SessionId};
 use mmux_proto::model::PaneKind;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{self, AgentsCmd, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
+use crate::command::{self, AgentsCmd, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, PasteCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
 use crate::config::{self, Config, Diagnostic, ToastDelivery};
 use crate::expr::{self, Context, Value};
 use crate::keymap::{self, Engine, KeyResult, Keymap, TickResult};
@@ -566,6 +566,8 @@ pub enum Effect {
     DockBadge { text: Option<String> },
     /// Push the `[agents]` table to `host_id` (`agent.configure`), e.g. after a config reload.
     AgentConfigure { host_id: HostId },
+    /// `paste image`: collect the pasteboard's images/files and paste them into `pane` (Swift → `mmux_paste`).
+    PasteImage { pane: Option<PaneRef> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -685,6 +687,17 @@ pub enum Intent {
     AgentAlertClicked { key: String },
     /// The app became (`true`) or stopped being the active app.
     AppActive { active: bool },
+    /// Paste upload progress (CONTRACTS §11): one toast per paste `id`, replaced in place.
+    PasteProgress {
+        id: u64,
+        text: String,
+        #[serde(default)]
+        pct: Option<u8>,
+        #[serde(default)]
+        done: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
 }
 
 /// Persisted part of the state (workspaces + windows).
@@ -789,6 +802,9 @@ pub struct AppState {
     /// Agents on every machine (harness/agents/CONTRACTS.md §6).
     #[serde(default, skip_serializing_if = "crate::agents::AgentsModel::is_empty")]
     pub agents: crate::agents::AgentsModel,
+    /// Paste progress toasts and the clipboard-bridge toggle (CONTRACTS §11).
+    #[serde(default)]
+    pub paste: crate::paste::PasteState,
     #[serde(skip)]
     pub active: ActiveConfig,
     #[serde(skip)]
@@ -868,6 +884,7 @@ impl AppState {
             synced_tabs: BTreeMap::new(),
             relay: Default::default(),
             agents: Default::default(),
+            paste: Default::default(),
             active: ActiveConfig::default(),
             engine: Engine::new(),
             in_hook: false,
@@ -2443,9 +2460,20 @@ impl AppState {
                     Some(h) => self.inspector_open(h, crate::agents::AGENTS_KIND.into(), crate::agents::AGENTS_URI.into(), Some("Agents".into()), &mut fx),
                     None => self.toast("agents: no machine yet", "error"),
                 },
-                // stub: a08 (focus the next blocked, then done agent; alerts on/off)
-                AgentsCmd::Next | AgentsCmd::Alerts(_) => {}
+                AgentsCmd::Next => match self.agents.next_target(self.focused_pane()) {
+                    Some(p) => self.set_focus_pane(p, &mut fx),
+                    None => self.toast("no agent needs you", "info"),
+                },
+                AgentsCmd::Alerts(on) => {
+                    let on = self.agents.set_alerts(on);
+                    self.toast(if on { "agent alerts on" } else { "agent alerts off" }, "info");
+                }
             },
+            Command::Paste(PasteCmd::Image) => fx.push(Effect::PasteImage { pane: self.focused_pane() }),
+            Command::Paste(PasteCmd::ClipboardBridge(on)) => {
+                self.paste.bridge = Some(on);
+                self.toast(if on { "clipboard bridge on" } else { "clipboard bridge off" }, "info");
+            }
             Command::Repeat => {
                 if let Some(l) = self.engine.last_commands().map(|v| v.to_vec()) {
                     for c in l {
@@ -3257,6 +3285,7 @@ impl AppState {
         if matches!(self.focus, FocusArea::Inspector(_)) && self.workspace().is_none_or(|w| w.inspector.tabs.is_empty()) {
             self.focus = FocusArea::Pane;
         }
+        crate::agents::sync(self, fx);
     }
 
     // ---------------------------------------------------------------- view
@@ -3930,6 +3959,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             }
             let now = s.now_ms;
             fx.extend(s.agents.tick(now));
+            crate::paste::tick(s, now);
         }
         Intent::Viewport { window, w, h, cell_w, cell_h } => {
             let vp = Viewport { w, h, cell_w, cell_h };
@@ -4059,11 +4089,13 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             fx.extend(s.agents.apply_event(host_id, ev, now));
         }
         Intent::AgentsSupport { host_id, support } => s.agents.set_support(host_id, support),
-        // stub: a08 (focus the row's workspace/session/pane, mark it seen)
         Intent::AgentAlertClicked { key } => {
-            let _ = key;
+            if let Some(p) = s.agents.alert_clicked(&key) {
+                s.set_focus_pane(p, &mut fx);
+            }
         }
         Intent::AppActive { active } => s.agents.app_active = active,
+        Intent::PasteProgress { id, text, pct, done, error } => crate::paste::on_progress(s, id, text, pct, done, error),
         Intent::RelayEvent { event } => {
             let now = s.now_ms;
             for (text, level) in s.relay.apply_event(&event, now) {
