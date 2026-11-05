@@ -14,7 +14,7 @@
 //! Two clocks: daemons send `age_ms` (their clock, skew-free); rows keep
 //! `since_ms` on the app clock (store `now_ms`, `Intent::Tick`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mmux_proto::{
     agents::{AgentListResult, AgentSource, AgentState, AgentStateEvent},
@@ -22,7 +22,12 @@ use mmux_proto::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{layout::PaneRef, store::AppState, store::Effect, view::EmptyView};
+use crate::{
+    agents_config::AlertsConfig,
+    layout::PaneRef,
+    store::{AppState, Effect},
+    view::{EmptyView, Status},
+};
 
 /// The Agents inspector tab's resource kind and uri.
 pub const AGENTS_KIND: &str = "agents";
@@ -102,7 +107,7 @@ pub struct AgentBadge {
     pub blocked: u16,
     pub done: u16,
     pub idle: u16,
-    /// The state that wins: blocked > done (unseen) > working > idle.
+    /// The state that wins: blocked > working > done (unseen) > idle.
     pub top: AgentState,
     /// `◆1 ●2`.
     pub text: String,
@@ -141,7 +146,7 @@ impl AgentFilter {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentsView {
-    /// `Agents · 1 needs you · 3 working`
+    /// `Agents · 5 on 3 machines`
     pub header: String,
     pub filter: AgentFilter,
     pub filters: Vec<AgentFilterView>,
@@ -185,6 +190,16 @@ pub struct AgentRowView {
     /// Screen-sourced (heuristic) state.
     pub heuristic: bool,
     pub legacy: bool,
+    /// `◆` / `●` / `✓` / `○` of the shown state.
+    pub glyph: String,
+    pub session: String,
+    pub machine: String,
+    /// Branch, else cwd.
+    pub place: String,
+    /// Time in state: `12s`, `4m`, `2h`.
+    pub age: String,
+    /// `permission: Bash`.
+    pub note: Option<String>,
 }
 
 impl Default for AgentRowView {
@@ -201,6 +216,12 @@ impl Default for AgentRowView {
             seen: false,
             heuristic: false,
             legacy: false,
+            glyph: String::new(),
+            session: String::new(),
+            machine: String::new(),
+            place: String::new(),
+            age: String::new(),
+            note: None,
         }
     }
 }
@@ -225,93 +246,633 @@ pub struct AgentsModel {
     pub filter: AgentFilter,
     /// The app is the active app (`Intent::AppActive`).
     pub app_active: bool,
+    /// `[agents.alerts]` (copied from the config by [`sync`]).
+    #[serde(skip)]
+    pub alerts: AlertsConfig,
+    /// `agents alerts on|off|toggle` (wins over `alerts.enabled`).
+    #[serde(skip)]
+    pub alerts_override: Option<bool>,
+    /// The focused pane and whether its window is key in the active app.
+    #[serde(skip)]
+    focus: Option<(PaneRef, bool)>,
+    /// Latest app clock seen (ages in badges).
+    #[serde(skip)]
+    now: u64,
+    #[serde(skip)]
+    book: AlertBook,
+    /// Host / session names (filled by [`sync`]) for rows created between syncs.
+    #[serde(skip)]
+    names: Names,
+    /// Panes whose `PaneInfo.agent/status` we set (reset when their row goes).
+    #[serde(skip)]
+    derived: BTreeSet<PaneRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Names {
+    hosts: BTreeMap<HostId, String>,
+    sessions: BTreeMap<(HostId, SessionId), String>,
+}
+
+/// §7 bookkeeping.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct AlertBook {
+    next_id: u64,
+    /// Last alert time per pane key (`per_pane_ms`).
+    last: BTreeMap<String, u64>,
+    /// `(pane, state)` alerted and not left since.
+    alerted: BTreeMap<String, AgentState>,
+    /// Screen-sourced transitions waiting for `heuristic_confirm_ms`.
+    pending: BTreeMap<String, AgentState>,
+    /// Burst window start and alerts sent in it.
+    window: Option<(u64, u32)>,
+    /// Keys over the burst within the window (one summary at window end).
+    overflow: Vec<String>,
+    /// Last dock badge sent.
+    dock: Option<String>,
+}
+
+/// Burst window (§7 rule 3).
+pub const BURST_WINDOW_MS: u64 = 60_000;
+/// Key of the coalesced summary alert.
+pub const SUMMARY_KEY: &str = "agents:summary";
+
+fn glyph(s: AgentState) -> &'static str {
+    match s {
+        AgentState::Blocked => "◆",
+        AgentState::Working => "●",
+        AgentState::Done => "✓",
+        AgentState::Idle => "○",
+    }
+}
+
+fn word(s: AgentState) -> &'static str {
+    match s {
+        AgentState::Blocked => "needs you",
+        AgentState::Working => "working",
+        AgentState::Done => "done",
+        AgentState::Idle => "idle",
+    }
+}
+
+/// `12s`, `4m`, `2h`, `3d`.
+pub fn age(ms: u64) -> String {
+    let s = ms / 1000;
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m", s / 60),
+        3600..=86_399 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86_400),
+    }
+}
+
+impl AgentRow {
+    /// The state as shown: seen `done` renders as idle (§7 rule 7).
+    pub fn shown(&self) -> AgentState {
+        if self.state == AgentState::Done && self.seen {
+            AgentState::Idle
+        } else {
+            self.state
+        }
+    }
+
+    /// blocked, done (unseen), working, idle.
+    fn rank(&self) -> u8 {
+        match self.shown() {
+            AgentState::Blocked => 0,
+            AgentState::Done => 1,
+            AgentState::Working => 2,
+            AgentState::Idle => 3,
+        }
+    }
+}
+
+fn badge<'a>(rows: impl Iterator<Item = &'a AgentRow>) -> Option<AgentBadge> {
+    let mut b = AgentBadge::default();
+    let mut any = false;
+    for r in rows {
+        any = true;
+        match r.shown() {
+            AgentState::Blocked => b.blocked += 1,
+            AgentState::Working => b.working += 1,
+            AgentState::Done => b.done += 1,
+            AgentState::Idle => b.idle += 1,
+        }
+    }
+    if !any {
+        return None;
+    }
+    // top: blocked > working > done (unseen) > idle
+    b.top = if b.blocked > 0 {
+        AgentState::Blocked
+    } else if b.working > 0 {
+        AgentState::Working
+    } else if b.done > 0 {
+        AgentState::Done
+    } else {
+        AgentState::Idle
+    };
+    let parts: Vec<String> = [(AgentState::Blocked, b.blocked), (AgentState::Working, b.working), (AgentState::Done, b.done)]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(s, n)| format!("{}{n}", glyph(s)))
+        .collect();
+    b.text = if parts.is_empty() { format!("○{}", b.idle) } else { parts.join(" ") };
+    Some(b)
 }
 
 impl AgentsModel {
     /// Nothing known yet (skipped when the state is serialized).
-    pub fn is_empty(&self) -> bool { *self == Self::default() }
+    pub fn is_empty(&self) -> bool { self.rows.is_empty() && self.support.is_empty() && self.filter == AgentFilter::default() && !self.app_active }
+
+    /// Alerts on (`alerts.enabled`, overridden by `agents alerts on|off|toggle`).
+    pub fn alerts_enabled(&self) -> bool { self.alerts_override.unwrap_or(self.alerts.enabled) }
+
+    /// `agents alerts on|off|toggle` (`None` = toggle); returns the new setting.
+    pub fn set_alerts(&mut self, on: Option<bool>) -> bool {
+        let v = on.unwrap_or(!self.alerts_enabled());
+        self.alerts_override = Some(v);
+        v
+    }
+
+    fn row_from(&self, host: HostId, a: mmux_proto::agents::AgentInfo, now: u64) -> AgentRow {
+        let pane = PaneRef::new(host, a.pane);
+        let session = (a.session != SessionId::default()).then_some(a.session);
+        let label = if a.label.is_empty() { a.app.clone() } else { a.label };
+        AgentRow {
+            key: pane.to_string(),
+            host: self.names.hosts.get(&host).cloned().unwrap_or_default(),
+            host_id: host,
+            pane,
+            session,
+            session_name: session.and_then(|s| self.names.sessions.get(&(host, s)).cloned()).unwrap_or_default(),
+            app: a.app,
+            label,
+            state: a.state,
+            source: a.source,
+            since_ms: now.saturating_sub(a.age_ms),
+            cwd: a.cwd,
+            branch: None,
+            title: String::new(),
+            detail: a.detail,
+            seen: false,
+            legacy: self.support.get(&host) == Some(&Support::Legacy),
+        }
+    }
+
+    /// Keep what the app learned about a row (names, seen) across an update.
+    fn merge_old(new: &mut AgentRow, old: &AgentRow) {
+        if new.state == old.state {
+            new.since_ms = old.since_ms;
+            new.seen = old.seen;
+        }
+        for (n, o) in [(&mut new.host, &old.host), (&mut new.session_name, &old.session_name), (&mut new.title, &old.title)] {
+            if n.is_empty() {
+                n.clone_from(o);
+            }
+        }
+        if new.branch.is_none() {
+            new.branch.clone_from(&old.branch);
+        }
+    }
 
     /// `agent.list` from `host` replaces its rows.
     pub fn apply_list(&mut self, host: HostId, l: AgentListResult, now: u64) {
-        // stub: a08
-        let _ = (host, l, now);
+        self.now = self.now.max(now);
+        let keys: Vec<String> = self.rows.values().filter(|r| r.host_id == host).map(|r| r.key.clone()).collect();
+        let old: BTreeMap<String, AgentRow> = keys.into_iter().filter_map(|k| self.rows.remove_entry(&k)).collect();
+        for a in l.agents {
+            let mut r = self.row_from(host, a, now);
+            if let Some(o) = old.get(&r.key) {
+                Self::merge_old(&mut r, o);
+            }
+            self.forget_left(&r.key, r.state);
+            self.rows.insert(r.key.clone(), r);
+        }
+        for k in old.keys().filter(|k| !self.rows.contains_key(*k)).cloned().collect::<Vec<_>>() {
+            self.forget(&k);
+        }
     }
 
     /// One `agent.state` from `host`; returns alerts / dock badge effects.
     pub fn apply_event(&mut self, host: HostId, e: AgentStateEvent, now: u64) -> Vec<Effect> {
-        // stub: a08
-        let _ = (host, e, now);
-        Vec::new()
+        self.now = self.now.max(now);
+        let mut fx = self.roll_window(now);
+        let key = PaneRef::new(host, e.agent.pane).to_string();
+        if e.gone {
+            self.rows.remove(&key);
+            self.forget(&key);
+        } else {
+            let mut r = self.row_from(host, e.agent, now);
+            let prev = match self.rows.get(&key) {
+                Some(o) => {
+                    Self::merge_old(&mut r, o);
+                    Some(o.state)
+                }
+                None => e.prev,
+            };
+            let state = r.state;
+            let screen = r.source == AgentSource::Screen;
+            self.rows.insert(key.clone(), r);
+            if prev != Some(state) {
+                self.forget_left(&key, state);
+                self.book.pending.remove(&key);
+                fx.extend(self.consider(&key, prev, state, screen, now));
+            }
+        }
+        fx.extend(self.dock_fx());
+        fx
     }
 
     pub fn set_support(&mut self, host: HostId, s: Support) {
-        // stub: a08
-        let _ = (host, s);
+        self.support.insert(host, s);
+        for r in self.rows.values_mut().filter(|r| r.host_id == host) {
+            r.legacy = s == Support::Legacy;
+        }
     }
 
     /// The host disconnected: its rows go.
     pub fn host_gone(&mut self, host: HostId) {
-        // stub: a08
-        let _ = host;
+        let gone: Vec<String> = self.rows.values().filter(|r| r.host_id == host).map(|r| r.key.clone()).collect();
+        for k in gone {
+            self.rows.remove(&k);
+            self.forget(&k);
+        }
+        self.support.remove(&host);
     }
 
     /// The user focused `pane` (marks its `done` seen when `key_window`).
     pub fn focused(&mut self, pane: PaneRef, key_window: bool, now: u64) {
-        // stub: a08
-        let _ = (pane, key_window, now);
-    }
-
-    /// Heuristic confirm and coalesced burst summary.
-    pub fn tick(&mut self, now: u64) -> Vec<Effect> {
-        // stub: a08
-        let _ = now;
-        Vec::new()
-    }
-
-    /// Every row, by key. THE source for herdr, ctl and the CLI.
-    pub fn rows(&self) -> Vec<&AgentRow> { self.rows.values().collect() }
-
-    /// The Agents inspector tab.
-    pub fn view(&self, app: &AppState, filter: AgentFilter) -> AgentsView {
-        // stub: a08 (rows, counts, legacy banners)
-        let _ = app;
-        let filters = AgentFilter::ALL
-            .into_iter()
-            .map(|f| AgentFilterView { id: format!("insp.agents.filter:{}", f.as_str()), filter: f, label: f.as_str().into(), count: 0, active: f == filter })
-            .collect();
-        AgentsView {
-            header: "Agents".into(),
-            filter,
-            filters,
-            rows: Vec::new(),
-            legacy: Vec::new(),
-            empty: Some(EmptyView { title: "No agents".into(), detail: String::new(), hints: Vec::new() }),
+        self.now = self.now.max(now);
+        self.focus = Some((pane, key_window));
+        if key_window {
+            if let Some(r) = self.rows.get_mut(&pane.to_string()) {
+                if r.state == AgentState::Done {
+                    r.seen = true;
+                }
+            }
         }
     }
 
-    pub fn session_badge(&self, s: (HostId, SessionId)) -> Option<AgentBadge> {
-        // stub: a08
-        let _ = s;
-        None
+    /// No pane has focus (no window, empty tab).
+    pub fn unfocused(&mut self) { self.focus = None; }
+
+    /// Heuristic confirm and coalesced burst summary.
+    pub fn tick(&mut self, now: u64) -> Vec<Effect> {
+        self.now = self.now.max(now);
+        let mut fx = Vec::new();
+        let confirm = self.alerts.heuristic_confirm_ms;
+        let due: Vec<(String, AgentState)> = self
+            .book
+            .pending
+            .iter()
+            .filter(|(k, s)| self.rows.get(*k).is_some_and(|r| r.state == **s && now.saturating_sub(r.since_ms) >= confirm))
+            .map(|(k, s)| (k.clone(), *s))
+            .collect();
+        self.book.pending.retain(|k, s| self.rows.get(k).is_some_and(|r| r.state == *s) && !due.iter().any(|(d, _)| d == k));
+        fx.extend(self.roll_window(now));
+        for (k, s) in due {
+            fx.extend(self.fire(&k, s, now));
+        }
+        fx.extend(self.roll_window(now));
+        fx.extend(self.dock_fx());
+        fx
     }
 
+    /// Every row: blocked, done (unseen), working, idle; then longest in state; then key.
+    /// THE source for herdr, ctl and the CLI.
+    pub fn rows(&self) -> Vec<&AgentRow> {
+        let mut v: Vec<&AgentRow> = self.rows.values().collect();
+        v.sort_by(|a, b| (a.rank(), a.since_ms, &a.key).cmp(&(b.rank(), b.since_ms, &b.key)));
+        v
+    }
+
+    /// The Agents inspector tab.
+    pub fn view(&self, app: &AppState, filter: AgentFilter) -> AgentsView {
+        let now = app.now_ms.max(self.now);
+        let rows = self.rows();
+        let pass = |f: AgentFilter, r: &AgentRow| match f {
+            AgentFilter::All => true,
+            AgentFilter::Needs => r.shown() == AgentState::Blocked,
+            AgentFilter::Working => r.shown() == AgentState::Working,
+            AgentFilter::Done => r.shown() == AgentState::Done,
+            AgentFilter::Idle => r.shown() == AgentState::Idle,
+        };
+        let filters = AgentFilter::ALL
+            .into_iter()
+            .map(|f| {
+                let count = rows.iter().filter(|r| pass(f, r)).count() as u32;
+                let name = match f {
+                    AgentFilter::All => "All",
+                    AgentFilter::Needs => "Needs you",
+                    AgentFilter::Working => "Working",
+                    AgentFilter::Done => "Done",
+                    AgentFilter::Idle => "Idle",
+                };
+                AgentFilterView { id: format!("insp.agents.filter:{}", f.as_str()), filter: f, label: format!("{name} {count}"), count, active: f == filter }
+            })
+            .collect();
+        let machines: BTreeSet<HostId> = rows.iter().map(|r| r.host_id).collect();
+        let header = if rows.is_empty() {
+            "Agents".to_string()
+        } else {
+            let m = machines.len();
+            format!("Agents · {} on {m} machine{}", rows.len(), if m == 1 { "" } else { "s" })
+        };
+        let host = |r: &AgentRow| if r.host.is_empty() { app.host_name(r.host_id) } else { r.host.clone() };
+        let out: Vec<AgentRowView> = rows
+            .iter()
+            .filter(|r| pass(filter, r))
+            .map(|r| {
+                let shown = r.shown();
+                let machine = host(r);
+                let info = app.panes.get(&r.pane);
+                let session = if !r.session_name.is_empty() {
+                    r.session_name.clone()
+                } else {
+                    info.and_then(|i| i.session_name.clone()).unwrap_or_default()
+                };
+                let place = r
+                    .branch
+                    .clone()
+                    .or_else(|| info.and_then(|i| i.branch.clone()))
+                    .or_else(|| r.cwd.clone())
+                    .or_else(|| info.map(|i| i.cwd.clone()).filter(|c| !c.is_empty()))
+                    .unwrap_or_default();
+                let when = age(now.saturating_sub(r.since_ms));
+                let detail = [session.as_str(), machine.as_str(), place.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                AgentRowView {
+                    id: format!("insp.agents.row:{}", r.key),
+                    key: r.key.clone(),
+                    pane: r.pane,
+                    host: machine.clone(),
+                    label: r.label.clone(),
+                    state: shown,
+                    status: format!("{} · {when}", word(shown)),
+                    detail,
+                    seen: r.seen,
+                    heuristic: r.source == AgentSource::Screen,
+                    legacy: r.legacy,
+                    glyph: glyph(shown).into(),
+                    session,
+                    machine,
+                    place,
+                    age: when,
+                    note: r.detail.clone(),
+                }
+            })
+            .collect();
+        let legacy = self
+            .support
+            .iter()
+            .filter(|(_, s)| **s == Support::Legacy)
+            .map(|(h, _)| {
+                let n = self.names.hosts.get(h).cloned().unwrap_or_else(|| app.host_name(*h));
+                AgentLegacyView { id: format!("insp.agents.legacy:{n}"), text: format!("{n}: limited detection · update mmuxd"), host: n }
+            })
+            .collect();
+        let empty = if rows.is_empty() {
+            Some(EmptyView { title: "No agents yet".into(), detail: "run claude in any pane".into(), hints: Vec::new() })
+        } else if out.is_empty() {
+            Some(EmptyView { title: format!("No {} agents", filter.as_str()), detail: String::new(), hints: Vec::new() })
+        } else {
+            None
+        };
+        AgentsView { header, filter, filters, rows: out, legacy, empty }
+    }
+
+    pub fn session_badge(&self, s: (HostId, SessionId)) -> Option<AgentBadge> {
+        badge(self.rows.values().filter(|r| r.host_id == s.0 && r.session == Some(s.1)))
+    }
+
+    /// Pane header chip; its text is `claude · needs you · 1m`.
     pub fn pane_badge(&self, p: PaneRef) -> Option<AgentBadge> {
-        // stub: a08
-        let _ = p;
-        None
+        let r = self.rows.get(&p.to_string())?;
+        let mut b = badge(std::iter::once(r))?;
+        b.text = format!("{} · {} · {}", r.app, word(r.shown()), age(self.now.saturating_sub(r.since_ms)));
+        Some(b)
     }
 
     /// Status item: `◆ 1 needs you · ● 3 working`; None when there are no agents.
     pub fn status(&self) -> Option<String> {
-        // stub: a08
-        None
+        let b = badge(self.rows.values())?;
+        let parts: Vec<String> = [(AgentState::Blocked, b.blocked), (AgentState::Working, b.working), (AgentState::Done, b.done)]
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(s, n)| format!("{} {n} {}", glyph(s), word(s)))
+            .collect();
+        Some(if parts.is_empty() { format!("○ {} idle", b.idle) } else { parts.join(" · ") })
     }
 
-    /// Dock badge text; None clears it.
+    /// Dock badge text per `alerts.dock_badge` (`needs` | `needs+done` | `off`); None clears it.
     pub fn dock_badge(&self) -> Option<String> {
-        // stub: a08
-        None
+        let n = match self.alerts.dock_badge.as_str() {
+            "off" => 0,
+            "needs+done" => self.rows.values().filter(|r| matches!(r.shown(), AgentState::Blocked | AgentState::Done)).count(),
+            _ => self.rows.values().filter(|r| r.state == AgentState::Blocked).count(),
+        };
+        (n > 0).then(|| n.to_string())
     }
+
+    /// `Effect::DockBadge` when the badge changed since the last one sent.
+    pub fn dock_fx(&mut self) -> Option<Effect> {
+        let d = self.dock_badge();
+        (d != self.book.dock).then(|| {
+            self.book.dock.clone_from(&d);
+            Effect::DockBadge { text: d }
+        })
+    }
+
+    /// A notification was clicked: mark its row seen; the pane to focus
+    /// (the summary focuses the most urgent row).
+    pub fn alert_clicked(&mut self, key: &str) -> Option<PaneRef> {
+        let key = if key == SUMMARY_KEY { self.rows().first()?.key.clone() } else { key.to_string() };
+        let r = self.rows.get_mut(&key)?;
+        if r.state == AgentState::Done {
+            r.seen = true;
+        }
+        Some(r.pane)
+    }
+
+    /// `agents next`: the blocked agent after `current`, then unseen done ones (wraps).
+    pub fn next_target(&self, current: Option<PaneRef>) -> Option<PaneRef> {
+        let c: Vec<PaneRef> = self.rows().into_iter().filter(|r| matches!(r.shown(), AgentState::Blocked | AgentState::Done)).map(|r| r.pane).collect();
+        let i = current.and_then(|p| c.iter().position(|x| *x == p));
+        match i {
+            Some(i) => c.get((i + 1) % c.len()).copied(),
+            None => c.first().copied(),
+        }
+    }
+
+    // ------------------------------------------------------------ alerts (§7)
+
+    /// A row's state changed away from what it was alerted for.
+    fn forget_left(&mut self, key: &str, state: AgentState) {
+        if self.book.alerted.get(key).is_some_and(|s| *s != state) {
+            self.book.alerted.remove(key);
+        }
+    }
+
+    fn forget(&mut self, key: &str) {
+        self.book.alerted.remove(key);
+        self.book.pending.remove(key);
+    }
+
+    /// Rule 1 + the Screen hold of rule 2.
+    fn consider(&mut self, key: &str, prev: Option<AgentState>, state: AgentState, screen: bool, now: u64) -> Vec<Effect> {
+        if !self.alerts_enabled() || !self.alerts.on.contains(&state) {
+            return Vec::new();
+        }
+        let transition = match state {
+            AgentState::Done => prev == Some(AgentState::Working),
+            s => prev != Some(s),
+        };
+        if !transition {
+            return Vec::new();
+        }
+        if screen && self.alerts.heuristic_confirm_ms > 0 {
+            self.book.pending.insert(key.to_string(), state);
+            return Vec::new();
+        }
+        self.fire(key, state, now)
+    }
+
+    /// Rule 2 suppressions, rule 3 burst, rule 4 content.
+    fn fire(&mut self, key: &str, state: AgentState, now: u64) -> Vec<Effect> {
+        let Some(r) = self.rows.get(key) else { return Vec::new() };
+        if !self.alerts_enabled() {
+            return Vec::new();
+        }
+        if !self.alerts.when_focused && self.focus == Some((r.pane, true)) {
+            return Vec::new();
+        }
+        if self.book.alerted.get(key) == Some(&state) {
+            return Vec::new();
+        }
+        if self.book.last.get(key).is_some_and(|t| now.saturating_sub(*t) < self.alerts.per_pane_ms) {
+            return Vec::new();
+        }
+        self.book.alerted.insert(key.to_string(), state);
+        self.book.last.insert(key.to_string(), now);
+        let (_, sent) = self.book.window.get_or_insert((now, 0));
+        if *sent >= self.alerts.burst {
+            self.book.overflow.push(key.to_string());
+            return Vec::new();
+        }
+        *sent += 1;
+        let title = match state {
+            AgentState::Done => format!("{} finished", r.label),
+            _ => format!("{} needs you", r.label),
+        };
+        let place = r.detail.clone().or_else(|| r.cwd.clone()).unwrap_or_default();
+        let body = [r.session_name.as_str(), r.host.as_str(), place.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let pane = r.pane;
+        vec![self.alert(key.to_string(), pane, title, body, state)]
+    }
+
+    fn alert(&mut self, key: String, pane: PaneRef, title: String, body: String, state: AgentState) -> Effect {
+        self.book.next_id += 1;
+        let sound = match self.alerts.sound.as_str() {
+            "all" => true,
+            "blocked" => state == AgentState::Blocked,
+            _ => false,
+        };
+        Effect::AgentAlert { id: self.book.next_id, key, pane, title, body, state, sound }
+    }
+
+    /// The burst window ended: one summary for what it held back (rows still in
+    /// the state they would have alerted for).
+    fn roll_window(&mut self, now: u64) -> Vec<Effect> {
+        let Some((start, _)) = self.book.window else { return Vec::new() };
+        if now.saturating_sub(start) < BURST_WINDOW_MS {
+            return Vec::new();
+        }
+        self.book.window = None;
+        let keys = std::mem::take(&mut self.book.overflow);
+        let still: Vec<&AgentRow> = keys.iter().filter_map(|k| self.rows.get(k).filter(|r| self.book.alerted.get(k) == Some(&r.state))).collect();
+        let Some(first) = still.first() else { return Vec::new() };
+        let n = still.len();
+        let blocked = still.iter().any(|r| r.state == AgentState::Blocked);
+        let all_done = still.iter().all(|r| r.state == AgentState::Done);
+        let agents = if n == 1 { "agent" } else { "agents" };
+        let title = if all_done {
+            format!("{n} {agents} finished")
+        } else if still.iter().all(|r| r.state == AgentState::Blocked) {
+            format!("{n} {agents} need{} you", if n == 1 { "s" } else { "" })
+        } else {
+            format!("{n} {agents} need attention")
+        };
+        let body = still.iter().map(|r| if r.host.is_empty() { r.label.clone() } else { format!("{} · {}", r.label, r.host) }).collect::<Vec<_>>().join(", ");
+        let pane = first.pane;
+        let state = if blocked { AgentState::Blocked } else { AgentState::Done };
+        vec![self.alert(SUMMARY_KEY.into(), pane, title, body, state)]
+    }
+}
+
+/// Store glue, run at the end of every reduce / key event (`AppState::finish`):
+/// alert config, names, focus/"seen", the derived `PaneInfo.agent` / `status`
+/// (so `focus agent next` and the sidebar see agents live), dock badge changes.
+pub fn sync(app: &mut AppState, fx: &mut Vec<Effect>) {
+    let now = app.now_ms;
+    let m = &mut app.agents;
+    if m.alerts != app.active.config.agents.alerts {
+        m.alerts = app.active.config.agents.alerts.clone();
+    }
+    // names
+    m.names.hosts = app.hosts.iter().map(|(id, h)| (*id, h.name.clone())).collect();
+    m.names.sessions = app.sessions.iter().map(|s| ((s.host_id, s.id), s.name.clone())).collect();
+    // focus → seen
+    let key_window = m.app_active;
+    let focused = if app.windows.is_empty() { None } else { app.focused_pane() };
+    match focused {
+        Some(p) => app.agents.focused(p, key_window, now),
+        None => app.agents.unfocused(),
+    }
+    derive_pane_info(app);
+    fx.extend(app.agents.dock_fx());
+}
+
+/// `PaneInfo.agent` / `PaneInfo.status` from the rows (blocked → Waiting, working →
+/// Running, unseen done → Done, else Idle); also fills each row's names, branch, title.
+pub fn derive_pane_info(app: &mut AppState) {
+    let m = &mut app.agents;
+    let mut now_set = BTreeSet::new();
+    for r in m.rows.values_mut() {
+        if let Some(h) = m.names.hosts.get(&r.host_id) {
+            if r.host != *h {
+                r.host.clone_from(h);
+            }
+        }
+        let info = app.panes.get_mut(&r.pane);
+        let sname = r.session.and_then(|s| m.names.sessions.get(&(r.host_id, s)).cloned()).or_else(|| info.as_ref().and_then(|i| i.session_name.clone()));
+        if let Some(n) = sname {
+            if r.session_name != n {
+                r.session_name = n;
+            }
+        }
+        let Some(info) = info else { continue };
+        if r.branch != info.branch {
+            r.branch.clone_from(&info.branch);
+        }
+        if r.title != info.title {
+            r.title.clone_from(&info.title);
+        }
+        info.agent = true;
+        info.status = match r.shown() {
+            AgentState::Blocked => Status::Waiting,
+            AgentState::Working => Status::Running,
+            AgentState::Done => Status::Done,
+            AgentState::Idle => Status::Idle,
+        };
+        now_set.insert(r.pane);
+    }
+    for p in m.derived.difference(&now_set) {
+        if let Some(i) = app.panes.get_mut(p) {
+            i.agent = false;
+            i.status = Status::Idle;
+        }
+    }
+    m.derived = now_set;
 }
 
 #[cfg(test)]
