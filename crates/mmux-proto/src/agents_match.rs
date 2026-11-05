@@ -13,19 +13,30 @@ pub const GENERIC_BLOCKED: &[&str] = &["(y/n)", "[Y/n]", "Do you want to", "Allo
 const BUILTINS: &[(&str, &[&str], &str)] = &[
     ("aider", &["aider"], "Aider"),
     ("amp", &["amp"], "Amp"),
+    ("antigravity", &["agy"], "Antigravity"),
     ("claude", &["claude"], "Claude Code"),
     ("codex", &["codex"], "Codex"),
+    ("copilot", &["copilot", "github-copilot"], "Copilot"),
+    ("crush", &["crush"], "Crush"),
     ("cursor-agent", &["cursor-agent"], "Cursor Agent"),
+    ("dsh-tui", &["dsh-tui"], "DeepSeek Harness"),
     ("gemini", &["gemini"], "Gemini CLI"),
     ("goose", &["goose"], "Goose"),
+    ("grok", &["grok", "grok-build"], "Grok"),
     ("hermes", &["hermes"], "Hermes"),
+    ("kimi", &["kimi", "kimi-code", "kimicodecli"], "Kimi"),
+    ("kiro", &["kiro-cli"], "Kiro"),
+    ("omp", &["omp", "oh-my-pi"], "oh-my-pi"),
     ("opencode", &["opencode"], "OpenCode"),
+    ("pi", &["pi"], "Pi"),
+    ("pig", &["pig"], "PiG"),
+    ("qoder", &["qodercli"], "Qoder"),
 ];
 
 fn strings(s: &[&str]) -> Vec<String> { s.iter().map(|x| (*x).to_owned()).collect() }
 
-/// The built-in table: `claude`, `codex`, `gemini`, `aider`, `opencode`,
-/// `cursor-agent`, `amp`, `goose`, `hermes`, each with the generic blocked
+/// The built-in table: every entry of [`BUILTINS`] (the agents herdr's
+/// programs.json lists, plus aider and hermes), each with the generic blocked
 /// screen patterns.
 pub fn default_table() -> AgentTable {
     let programs = BUILTINS

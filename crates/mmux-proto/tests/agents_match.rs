@@ -16,13 +16,15 @@ fn table(rules: &[(&str, ProgramRule)]) -> AgentTable {
 fn builtins_have_every_app_a_label_and_the_generic_patterns() {
     let t = default_table();
     let keys: Vec<&str> = t.programs.keys().map(String::as_str).collect();
-    assert_eq!(keys, ["aider", "amp", "claude", "codex", "cursor-agent", "gemini", "goose", "hermes", "opencode"]);
+    assert_eq!(keys, ["aider", "amp", "antigravity", "claude", "codex", "copilot", "crush", "cursor-agent", "dsh-tui", "gemini", "goose", "grok", "hermes", "kimi", "kiro", "omp", "opencode", "pi", "pig", "qoder"]);
     assert_eq!(t.programs["claude"].label.as_deref(), Some("Claude Code"));
     assert_eq!(t.programs["codex"].label.as_deref(), Some("Codex"));
     for (k, r) in &t.programs {
         assert!(r.enabled && r.label.is_some(), "{k}");
         assert_eq!(r.blocked, v(GENERIC_BLOCKED), "{k}");
-        assert_eq!(match_app(&t, &v(&[k])).as_deref(), Some(k.as_str()), "{k} matches its own name");
+        for name in &r.r#match {
+            assert_eq!(match_app(&t, &v(&[name])).as_deref(), Some(k.as_str()), "{k} matches its program {name}");
+        }
     }
     assert!(t.enabled && t.heuristics);
     validate(&t).unwrap();
@@ -113,7 +115,7 @@ fn user_rule_overrides_one_field_and_keeps_the_rest() {
     assert!(c.enabled);
     assert_eq!(t.programs["codex"], default_table().programs["codex"], "untouched app");
     assert_eq!(match_app(&t, &v(&["my-agent"])).as_deref(), Some("my-agent"));
-    assert_eq!(t.programs.len(), 10);
+    assert_eq!(t.programs.len(), 21);
 
     // three layers: builtin < daemon.toml < configure, still field by field
     let top = table(&[("claude", ProgramRule { label: Some("CC".into()), ..ProgramRule::default() })]);
@@ -146,9 +148,9 @@ fn limits_are_enforced_naming_the_key() {
     let mut ok = over.clone();
     ok.programs.remove("p64");
     assert_eq!(try_merge(&AgentTable::default(), &ok).unwrap().programs.len(), 64);
-    // the built-ins + 56 new = 65
+    // the 20 built-ins + 45 new = 65
     let mut ok2 = ok.clone();
-    ok2.programs.retain(|k, _| k.as_str() < "p56");
+    ok2.programs.retain(|k, _| k.as_str() < "p45");
     let err = try_merge(&default_table(), &ok2).unwrap_err();
     assert!(err.contains("65"), "{err}");
 
