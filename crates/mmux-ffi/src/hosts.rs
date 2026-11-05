@@ -325,7 +325,7 @@ pub fn connect_host_with(
                 if live {
                     crate::autoconnect::on_state(&i, &name, local, ConnState::Connected);
                 }
-                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string(), mmux_proto::files::TOPICS[0].to_string()]).await;
+                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string(), mmux_proto::files::TOPICS[0].to_string(), mmux_proto::agents::TOPICS[0].to_string()]).await;
                 watch_host(&i, h.clone(), latency_ms);
                 crate::agents::on_connect(&i, &h);
                 attach_restored(&i, &h).await;
