@@ -1,0 +1,7 @@
+# loop: a deliberately broken hook for the hop-limit demo (scripts/relay-demo.sh step 9).
+# On atlas it republishes loop.* to forge, on forge back to atlas; the relay
+# drops the message once it has made more than MAX_HOPS = 4 deliveries.
+name = "loop"
+on = ["loop.*"]
+run = ["/bin/sh", "run.sh"]
+timeout_ms = 20000
