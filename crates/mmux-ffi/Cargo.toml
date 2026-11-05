@@ -18,6 +18,7 @@ path = "src/bin/mmux-ctl.rs"
 [dependencies]
 mmux-relay = { path = "../mmux-relay" }
 mmux-model = { path = "../mmux-model" }
+mmux-herdr = { path = "../mmux-herdr" }
 mmux-proto = { path = "../mmux-proto" }
 mmux-vt = { path = "../mmux-vt" }
 # `fake` = in-process fake daemon + connector, used by Fixture mode (Z7).

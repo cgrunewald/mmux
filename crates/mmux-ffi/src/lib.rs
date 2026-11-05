@@ -19,6 +19,7 @@ pub mod ctl;
 pub mod ctl_cli;
 pub mod ctl_client;
 pub mod fixture;
+pub mod herdr;
 pub mod hosts;
 pub mod install;
 pub mod journal;

@@ -197,6 +197,8 @@ pub enum Command {
     ReloadConfig,
     /// R-SINGLE: copy the bundled `mmux` to ~/.local/bin (+ `mmuxd` link).
     InstallCli,
+    /// herdr-app layouts and themes: `herdr layout <name>|off`, `herdr theme <name>`, `herdr reload`.
+    Herdr(Vec<String>),
     ExecAndForget(String),
     /// R-AUTOCONNECT: `system wake|network`, posted by the app on NSWorkspace
     /// didWake / an NWPathMonitor change: retry offline hosts now.
@@ -647,6 +649,10 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             }
             Command::ExecAndForget(rest.join(" "))
         }
+        "herdr" => match rest.iter().map(|s| s.as_str()).collect::<Vec<_>>().as_slice() {
+            ["layout", _] | ["theme", _] | ["reload"] => Command::Herdr(rest.to_vec()),
+            _ => return cerr("usage: herdr layout <name>|off | herdr theme <name> | herdr reload"),
+        },
         "system" => match rest.first().map(|s| s.as_str()) {
             Some(e @ ("wake" | "network")) if rest.len() == 1 => Command::System(e.into()),
             _ => return cerr("usage: system wake|network"),
@@ -896,6 +902,7 @@ impl fmt::Display for Command {
             Repeat => f.write_str("repeat"),
             Talk => f.write_str("talk"),
             Cancel => f.write_str("cancel"),
+            Herdr(a) => write!(f, "herdr {}", a.iter().map(|s| quote(s)).collect::<Vec<_>>().join(" ")),
         }
     }
 }
@@ -952,6 +959,7 @@ impl Command {
             Repeat => "repeat",
             Talk => "talk",
             Cancel => "cancel",
+            Herdr(_) => "herdr",
         }
     }
 
@@ -1049,6 +1057,7 @@ impl Command {
             Repeat => "Repeat last command".into(),
             Talk => "Message the assistant".into(),
             Cancel => "Cancel".into(),
+            Herdr(a) => format!("herdr {}", a.join(" ")),
         }
     }
 }
@@ -1146,6 +1155,7 @@ static REGISTRY: &[CommandSpec] = &[
     spec!("repeat", "repeat", Other, "Repeat the last command", ["repeat"]),
     spec!("talk", "talk", Other, "Send a message to a connected assistant", ["talk"]),
     spec!("cancel", "cancel", Other, "Close popovers / take back control", ["cancel"]),
+    spec!("herdr", "herdr layout <name>|off · herdr theme <name> · herdr reload", Other, "herdr-app layouts, themes and mods (layout off = mmux's own UI)", ["herdr layout pixel-hq", "herdr layout off", "herdr theme graphite", "herdr reload"]),
 ];
 
 pub fn registry() -> &'static [CommandSpec] {

@@ -27,6 +27,8 @@ public final class RootView: NSView {
     public let connect = ConnectOverlay()
     public let toasts = ToastOverlay()
     public let ghost = GhostOverlay()
+    /// h14: the herdr layout canvas (HerdrCanvasView.install); covers the chrome while a herdr layout is active.
+    public internal(set) var herdrCanvas: HerdrCanvasView?
 
     /// Offscreen: no system title bar, no animation.
     public var offscreen = false { didSet { sidebar.drawsTrafficLights = offscreen; ghost.animates = !offscreen && !reduceMotion } }
@@ -63,12 +65,7 @@ public final class RootView: NSView {
         if themeChanged || old?.terminal != vm.terminal {
             let op = CGFloat(vm.terminal?.background_opacity ?? 1)
             layer?.backgroundColor = theme["term"].withAlphaComponent(min(1, max(0, op))).cgColor
-            let (font, lh) = RootView.terminalFont(theme: theme, settings: vm.terminal)
-            if font != renderer.cache.base || lh != renderer.lineHeight {
-                renderer = GridRenderer(font: font, scale: window?.backingScaleFactor ?? 2, lineHeight: lh)
-                panes.values.forEach { $0.renderer = renderer; $0.needsDisplay = true }
-                reportViewport()
-            }
+            applyTerminalFont()
             panes.values.forEach { applyTerminal(to: $0) }
             if op < 1, let w = window { w.isOpaque = false; w.backgroundColor = .clear }
         }
@@ -92,6 +89,26 @@ public final class RootView: NSView {
         updatePulse()
         needsLayout = true
         layoutSubtreeIfNeeded()
+        herdrCanvas?.rootModelChanged()
+    }
+
+    /// h16: terminal font size steps from herdr's app.zoom_in/out/reset (points added to the configured size).
+    public private(set) var fontZoom: CGFloat = 0
+
+    public func setFontZoom(_ z: CGFloat) {
+        fontZoom = min(24, max(-8, z))
+        applyTerminalFont()
+    }
+
+    func applyTerminalFont() {
+        var (font, lh) = RootView.terminalFont(theme: theme, settings: model?.terminal)
+        if fontZoom != 0 { font = NSFont(descriptor: font.fontDescriptor, size: max(6, font.pointSize + fontZoom)) ?? font }
+        if font != renderer.cache.base || lh != renderer.lineHeight {
+            renderer = GridRenderer(font: font, scale: window?.backingScaleFactor ?? 2, lineHeight: lh)
+            panes.values.forEach { $0.renderer = renderer; $0.needsDisplay = true }
+            reportViewport()
+            herdrCanvas?.rootModelChanged()
+        }
     }
 
     /// Y3: terminal font from Ghostty settings (family fallback list, size, adjust-cell-height),
@@ -121,7 +138,8 @@ public final class RootView: NSView {
         for p in ps {
             keep.insert(p.id)
             if let v = panes[p.id] { v.update(p) } else {
-                let v = PaneView(model: p, renderer: renderer, source: frameSource)
+                // a herdr layout's canvas owns the pane frame subscriptions while it is active
+                let v = PaneView(model: p, renderer: renderer, source: herdrCanvas?.active == true ? nil : frameSource)
                 v.theme = theme
                 applyTerminal(to: v)
                 panes[p.id] = v
@@ -133,6 +151,7 @@ public final class RootView: NSView {
 
     public override func layout() {
         super.layout()
+        defer { herdrCanvas?.rootDidLayout() }
         guard let w = win else { return }
         sidebar.isHidden = w.sidebar_rect == nil || model?.sidebar.visible == false
         if let r = w.sidebar_rect { sidebar.frame = r.cg }
@@ -335,6 +354,7 @@ public final class RootView: NSView {
     /// The Swift text field that owns plain keys right now: a plugin form field or the connect-sheet code.
     var focusedFieldId: String? {
         if model?.connect?.prompt != nil { return "sheet.connect.otp" }
+        if herdrCanvas?.keysToHerdr == true { return "herdr.input" }   // h14: a focused herdr input
         // any focused form control (text or choice) owns plain keys → core gets text_field_focus (QA-r2 N5)
         if let key = inspector.content.formFocus,
            let f = model?.inspector.content?.pmodel?.body.fields?.first(where: { $0.key == key }) { return f.id }
@@ -493,6 +513,7 @@ public final class RootView: NSView {
 
     public override func keyDown(with e: NSEvent) {
         if editText(e) { return }
+        if activeField == nil, herdrCanvas?.key(e) == true { return }   // a focused herdr input
         // ⌘-edits also arrive here (ctl-synthesized keys go through NSWindow.sendEvent, not performKeyEquivalent)
         if activeField == nil, editFormCommand(e) { return }
         if activeField == nil, editForm(e) { return }
@@ -507,6 +528,7 @@ public final class RootView: NSView {
     /// Every key goes to core first — including ⌘-keys (§13 "nothing is hardcoded in Swift").
     public override func performKeyEquivalent(with e: NSEvent) -> Bool {
         guard window?.firstResponder === self, e.type == .keyDown else { return false }
+        if activeField == nil, herdrCanvas?.key(e) == true { return true }
         if activeField == nil, editFormCommand(e) { return true }
         sendKey(e, release: false)
         return true

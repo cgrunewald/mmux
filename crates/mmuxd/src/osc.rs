@@ -1,11 +1,13 @@
 //! Incremental OSC scanner for the shell-integration marks the emulator
-//! doesn't surface: OSC 133 (A/B/C/D;exit) and OSC 1337;MmuxCmd=<base64>.
+//! doesn't surface: OSC 133 (A/B/C/D;exit), OSC 1337;MmuxCmd=<base64>, and
+//! the herdr agent status OSC `7501;state=<s>:app=<name>` (h10).
 //! Title (OSC 0/2) and cwd (OSC 7) come from mmux-vt directly.
 //!
 //! Sequences may be split across reads; the scanner keeps state between
 //! [`OscScanner::feed`] calls. Terminators: BEL or ST (`ESC \`).
 
 use base64::Engine;
+use mmux_proto::labels::AgentState;
 
 /// Cap on a captured OSC payload; longer ones are dropped.
 const MAX_OSC: usize = 64 * 1024;
@@ -24,7 +26,13 @@ pub enum Mark {
     CommandLine(String),
     /// OSC 1337;MmuxOpen=<path|url> (R-OPEN): open it in the client's inspector.
     Open(String),
+    /// OSC 7501;k=v(:k=v)*: `state` (working|blocked|idle|done), `app`.
+    /// Unknown keys are ignored; a missing or unknown `state` drops the sequence.
+    AgentStatus { state: AgentState, app: Option<String> },
 }
+
+/// Longest `app=` value kept (longer ones are cut at a char boundary).
+const MAX_APP: usize = 64;
 
 #[derive(Debug, Default)]
 enum St {
@@ -128,7 +136,33 @@ fn parse(p: &[u8]) -> Option<Mark> {
         }
         return Some(Mark::Open(uri.to_owned()));
     }
+    if let Some(kv) = p.strip_prefix(b"7501;") {
+        return agent_status(std::str::from_utf8(kv).ok()?);
+    }
     None
+}
+
+/// `state=working:app=claude` (`;` also separates pairs).
+fn agent_status(kv: &str) -> Option<Mark> {
+    let (mut state, mut app) = (None, None);
+    for pair in kv.split([':', ';']) {
+        let Some((k, v)) = pair.split_once('=') else { continue };
+        match k.trim() {
+            "state" => state = Some(AgentState::parse(v.trim())?),
+            "app" => {
+                let v = v.trim();
+                if !v.is_empty() && !v.chars().any(char::is_control) {
+                    let mut end = v.len().min(MAX_APP);
+                    while !v.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    app = Some(v[..end].to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(Mark::AgentStatus { state: state?, app })
 }
 
 /// `file://host/path%20x` → `/path x`. Plain paths pass through.
@@ -202,6 +236,23 @@ mod tests {
         let s = b"a\x1b]1337;MmuxOpen=out/report.html\x07b\x1b]1337;MmuxOpen=http://localhost:5173/\x1b\\\x1b]1337;MmuxOpen=\x07";
         let chunks: Vec<&[u8]> = s.chunks(3).collect();
         assert_eq!(scan_chunks(&chunks), vec![Mark::Open("out/report.html".into()), Mark::Open("http://localhost:5173/".into())]);
+    }
+
+    fn agent(state: AgentState, app: Option<&str>) -> Mark { Mark::AgentStatus { state, app: app.map(str::to_owned) } }
+
+    #[test]
+    fn agent_status_bel_and_st() {
+        let s = b"\x1b]7501;state=working:app=claude\x07x\x1b]7501;state=done:app=codex\x1b\\";
+        assert_eq!(scan_chunks(&[s]), vec![agent(AgentState::Working, Some("claude")), agent(AgentState::Done, Some("codex"))]);
+    }
+
+    #[test]
+    fn agent_status_split_and_unknown_keys() {
+        let s = b"\x1b]7501;turn=3:state=blocked:foo=bar:app=hermes\x1b\\\x1b]7501;app=x\x07\x1b]7501;state=busy:app=y\x07\x1b]7501;state=idle\x07";
+        for n in [1, 2, 5, 7] {
+            let chunks: Vec<&[u8]> = s.chunks(n).collect();
+            assert_eq!(scan_chunks(&chunks), vec![agent(AgentState::Blocked, Some("hermes")), agent(AgentState::Idle, None)], "chunk {n}");
+        }
     }
 
     #[test]

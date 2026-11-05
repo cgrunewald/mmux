@@ -393,3 +393,44 @@ Slot order in every theme: 0 blue (local Mac) · 1 amber/orange (atlas) · 2 gre
 | paper | `#055987 #9b4004 #0594a3 #d95ba7 #6c4776 #897cdb` | `warn` `#a86f00` → `#7f6b00` (ochre, 5.1:1) |
 
 Rule (crates/mmux-model/tests/theme.rs `machine_colors_never_collide_with_meaning_colors`): ΔE2000 ≥ 20 from ok/warn/err/addfg/delfg, amber ≥ 25 from warn, ≥ 20 between slots, C* ≥ 30, L*/C* bounds, ≥ 3:1 on term/insp/side. Swift: sync `Theme.swift` and test JSON.
+
+## 8. herdr layouts (h13 engine, h14 canvas)
+
+One herdr engine per core (`crates/mmux-ffi/src/herdr.rs`, thread "herdr"). Swift: `MmuxCore.herdr*` in
+`swift/Sources/MmuxCore/Herdr.swift`; the app starts it at launch (`app/Sources/mmux/HerdrBridge.swift`) and installs
+`HerdrCanvasView` (MmuxUI), which stays hidden until a frame carries a `layout`.
+
+| C | Swift | Notes |
+|---|---|---|
+| `mmux_herdr_start(core, options_json, measure, ctx, &err)` | `herdrStart(options:measure:)` | options `{home, layout, theme, clock_ms, seed}`; home default `$MMUX_HERDR_HOME`, else `<config>/herdr` (app) |
+| `mmux_herdr_stop` | `herdrStop()` | joins the engine thread |
+| `mmux_herdr_set_layout(core, name\|NULL\|"off", &err)` | `herdrSetLayout(_:)` | also the palette command `herdr layout <name>\|off` |
+| `mmux_herdr_set_theme`, `mmux_herdr_reload` | `herdrSetTheme(_:)`, `herdrReload()` | `herdr theme <name>`, `herdr reload` |
+| `mmux_herdr_input(core, json) → effects` | `herdrInput(_:)` | blocks until the engine ran it: call off main |
+| `mmux_herdr_frame(core, now_ms) → frame` | `herdrFrame(nowMs:)` | ≤ 50 ms wait, NULL = missed (late frame's effects/diags come next call) |
+| `mmux_herdr_state` | `herdrState()` | `{running, home, layout, theme, diags}` |
+| `mmux_herdr_resend_svgs` | `herdrResendSvgs()` | next frame re-sends every svg's paths |
+
+Return codes: `0` ok, `-1` bad argument / engine error (`err_out` set), `-2` shut down, `-3` engine not running, `-4`
+internal. Measure callback `MmuxHerdrMeasureFn(ctx, text, family, size, weight, italic, max_w /* <0 none */, &w, &h)`
+runs on the herdr thread; the app's is `HerdrText.measure` (CoreText, same line breaking as drawing).
+
+Frame JSON `{layout, items, svgs, drag_regions, cursor, traffic_lights, next_wake_ms, effects, diags, focus}`:
+- `items`: `DisplayItem` serde (`t`: `rect|text|image|svg|push_clip|pop_clip|slot`), back to front, window points.
+  `svg` items carry `svg_id`; that id's `SvgPaths` arrive once in `svgs` (cache them). `slot.kind`: `pane`
+  (`pane` = `<host>/<pane>`, `padding` = `[vertical, horizontal]`) or `native` (`mmux.sidebar|inspector|status|palette`).
+- `effects`: `{t, v}`: `play_sound, set_badge, set_title, open_url, focus_pane, pick_folder, pick_files,
+  start_window_drag, log, clipboard, maximize`. `diags`: new `{file, line, msg, level}` since the last frame.
+- `focus`: the herdr focus handle holding the keyboard (null = none). While set (and the user has not clicked a
+  terminal since), the canvas sends keys to herdr and reports `text_field_focus("herdr.input")` so ctl keys
+  reach Swift too; otherwise keys go to core → the focused pane.
+
+Input JSON `{t, v}`: `resize{w,h,scale}`, `mouse_move{x,y,mods}`, `mouse_down{x,y,button 0|1|2,clicks,mods}`,
+`mouse_up`, `scroll{x,y,dx,dy,lines,phase}`, `key{key (GPUI name), chars, mods, held}` (⌘V = key `paste` with the
+clipboard text in `chars`), `drop{x,y,paths}`, `window_active`. `mods = {shift,ctrl,alt,cmd,function}`.
+
+Canvas (Swift) rules: z order = display order (a transparent layer view per run of items between slots, so
+overlays sit above panes); `Slot::Pane` hosts a `PaneView` (no mmux header / focus line; grid inset by padding);
+`Slot::Native` reparents RootView's sidebar / inspector / status into the slot (palette stays a root popover);
+next frame at `next_wake_ms`, else a 250 ms poll; animated GIF/WebP/APNG frames advance on a timer only while
+the window is visible; UI tests (`MMUX_HERDR_CLOCK_MS`) freeze both.

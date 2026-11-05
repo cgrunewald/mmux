@@ -104,6 +104,8 @@ pub enum PaneNote {
     Dirty(PaneId),
     /// OSC 1337;MmuxOpen=<target> from the pane's output (R-OPEN).
     Open(PaneId, String),
+    /// OSC 7501 agent status from the pane's output (h10).
+    AgentStatus(PaneId, mmux_proto::labels::AgentState, Option<String>),
 }
 
 /// Mutable pane metadata shared between the actor and the daemon.
@@ -692,6 +694,9 @@ impl Actor {
                     Mark::PromptEnd => {}
                     Mark::Open(t) => {
                         let _ = self.notes.send(PaneNote::Open(self.id, t));
+                    }
+                    Mark::AgentStatus { state, app } => {
+                        let _ = self.notes.send(PaneNote::AgentStatus(self.id, state, app));
                     }
                 }
             }

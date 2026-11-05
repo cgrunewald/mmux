@@ -217,6 +217,8 @@ public enum EventSynth {
 
 extension RootView {
     func scrollWheelSynth(_ e: NSEvent, at p: CGPoint) {
+        // h16: a herdr layout owns the window: the canvas routes the scroll (hosted pane, native block or herdr)
+        if let c = herdrCanvas, c.active { c.scroll(e, at: p); return }
         if !inspector.isHidden, inspector.frame.contains(p) {
             inspector.scroll.scrollWheel(with: e)
             return

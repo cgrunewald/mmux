@@ -30,6 +30,10 @@ proptest = "1"
 tempfile = "3"
 rmpv = { version = "1", features = ["with-serde"] }
 serde_bytes = "0.11"
+# herdr compatibility (crates/mmux-herdr): JS engine + flexbox layout
+boa_engine = "0.22"
+boa_gc = "0.22"
+taffy = "0.16"
 
 # Shipped mmuxd binaries (scripts/dist.sh): size-optimised release. panic stays unwind (the default) —
 # tokio relies on it to isolate a panicking task. MMUX_DIST_OPT=<level> in dist.sh overrides opt-level.
@@ -40,3 +44,8 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 debug = false
+
+# Vendored boa_ast 0.22.0 with a fix for `this` in an arrow nested in an arrow (third_party/boa/PATCHES.md).
+# Drop when a Boa release includes boa-dev/boa#5691.
+[patch.crates-io]
+boa_ast = { path = "third_party/boa/boa_ast" }

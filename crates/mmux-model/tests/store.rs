@@ -743,3 +743,38 @@ fn inspector_shows_only_with_tabs_and_collapses_to_a_rail() {
     assert!(insp(&h).is_none());
     assert!(!h.s.view().inspector.visible);
 }
+
+/// h16: a herdr layout hosts panes at its own slot rects: their terminal areas (minus padding) set cols/rows,
+/// mmux's own layout no longer does; clearing the list gives the layout's sizes back.
+#[test]
+fn hosted_panes_size_the_pty_from_the_host_rect() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    let a = h.focused();
+    h.cmd("split right");
+    let b = h.focused();
+    let own = h.s.sizes[&a];
+    assert_ne!(own, (75, 17));
+    // a 600×300 pt terminal area at 8×17 pt cells = 75×17; the other pane keeps mmux's layout size
+    let hp = HostedPane { pane: a, x: 300.0, y: 100.0, w: 600.0, h: 300.0 };
+    let fx = reduce(&mut h.s, Intent::HostedPanes { window: 1, panes: vec![hp] });
+    let rs: Vec<_> = fx.iter().filter_map(|e| if let Effect::Resize { pane, cols, rows } = e { Some((*pane, *cols, *rows)) } else { None }).collect();
+    assert_eq!(rs, vec![(a, 75, 17)], "only the hosted pane resizes, to its host area");
+    assert_eq!(h.s.sizes[&a], (75, 17));
+    assert_eq!(hosted_grid(&hp, &Viewport { w: 0.0, h: 0.0, cell_w: 8.0, cell_h: 17.0 }), (75, 17));
+    // its mouse goes by the hosted rect
+    assert_eq!(h.s.hosted_at(1, 310.0, 110.0).map(|x| x.pane), Some(a));
+    assert_eq!(h.s.hosted_at(1, 10.0, 10.0), None);
+    // the same list again: no Resize; layout changes don't override a hosted pane
+    let fx = reduce(&mut h.s, Intent::HostedPanes { window: 1, panes: vec![hp] });
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Resize { .. })), "{fx:?}");
+    let fx = reduce(&mut h.s, Intent::Viewport { window: 1, w: 1000.0, h: 700.0, cell_w: 10.0, cell_h: 20.0 });
+    assert!(fx.iter().any(|e| matches!(e, Effect::Resize { pane, cols: 60, rows: 15 } if *pane == a)), "cell size change: {fx:?}");
+    assert_eq!(h.s.sizes[&a], (60, 15));
+    assert_ne!(h.s.sizes[&b], (60, 15), "the other pane still follows mmux's layout");
+    // cleared: mmux's layout size again
+    reduce(&mut h.s, Intent::Viewport { window: 1, w: 1440.0, h: 900.0, cell_w: 8.0, cell_h: 17.0 });
+    let fx = reduce(&mut h.s, Intent::HostedPanes { window: 1, panes: vec![] });
+    assert!(fx.iter().any(|e| matches!(e, Effect::Resize { pane, .. } if *pane == a)), "{fx:?}");
+    assert_eq!(h.s.sizes[&a], own);
+}
