@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         root.frameSource = bridge
         root.fetcher = bridge
+        bridge.startHerdr(root: root, configDir: config)   // h14: herdr layouts (canvas hidden until one is active)
         root.reportViewport()
         if let vm = bridge.core.viewModel(), let d = try? JSONEncoder().encode(vm), let m = try? ViewModelUI.decode(d), bridge.merger.model == nil {
             root.apply(m)

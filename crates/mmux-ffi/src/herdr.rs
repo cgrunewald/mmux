@@ -38,10 +38,11 @@
 //! void    mmux_herdr_resend_svgs(MmuxCore *core);                   // next frame re-sends every svg
 //! ```
 //! Frame JSON: `{layout, items: [DisplayItem], svgs: {"<id>": SvgPaths}, drag_regions, cursor,
-//! traffic_lights: [x,y]|null, next_wake_ms, effects: [Effect], diags: [Diag]}`. DisplayItems are the
-//! mmux-herdr serde shapes (`t` tag) except `svg`, which carries `svg_id` instead of `paths`; an id's paths
-//! arrive once in `svgs` (the first frame that uses it; again after `mmux_herdr_resend_svgs`). `diags` = new
-//! diagnostics since the last frame.
+//! traffic_lights: [x,y]|null, next_wake_ms, effects: [Effect], diags: [Diag], focus: u64|null}`.
+//! `focus` = the herdr focus handle holding the keyboard (an input or `track_focus` element), null = none
+//! (the app's key routing, h14). DisplayItems are the mmux-herdr serde shapes (`t` tag) except `svg`, which
+//! carries `svg_id` instead of `paths`; an id's paths arrive once in `svgs` (the first frame that uses it; again
+//! after `mmux_herdr_resend_svgs`). `diags` = new diagnostics since the last frame.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -113,7 +114,13 @@ pub struct Running {
     late: Arc<Mutex<Vec<Drawn>>>,
 }
 
-type Drawn = (Frame, Option<String>, Vec<mmux_herdr::Effect>, Vec<Diag>);
+type Drawn = (
+    Frame,
+    Option<String>,
+    Vec<mmux_herdr::Effect>,
+    Vec<Diag>,
+    Option<u64>,
+);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -1216,6 +1223,7 @@ impl Running {
                 e.layout_name().map(str::to_string),
                 e.take_effects(),
                 e.take_new_diags(),
+                e.focused_handle(),
             );
             late.lock().unwrap().push(d);
             let _ = tx.send(());
@@ -1225,14 +1233,16 @@ impl Running {
         let mut fx = Vec::new();
         let mut diags = Vec::new();
         let mut last = None;
-        for (f, l, e, d) in drawn {
+        for (f, l, e, d, focus) in drawn {
             fx.extend(e);
             diags.extend(d);
-            last = Some((f, l));
+            last = Some((f, l, focus));
         }
-        let (frame, layout) = last?;
+        let (frame, layout, focus) = last?;
         let mut t = self.svgs.lock().unwrap();
-        Some(frame_value(&frame, &mut t, layout.as_deref(), &fx, &diags).to_string())
+        let mut v = frame_value(&frame, &mut t, layout.as_deref(), &fx, &diags);
+        v["focus"] = json!(focus);
+        Some(v.to_string())
     }
 
     /// One input (`Input` JSON, `{t, v}`) → effects JSON array.

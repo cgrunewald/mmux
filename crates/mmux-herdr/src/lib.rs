@@ -286,6 +286,12 @@ impl Engine {
         std::mem::take(&mut self.fresh)
     }
 
+    /// The focus handle holding keyboard focus (an `Input` or `track_focus` element), if any. The app sends
+    /// keys to herdr while this is set (and the user has not clicked a terminal since it was set).
+    pub fn focused_handle(&self) -> Option<u64> {
+        self.events.ui.focused
+    }
+
     /// Effects queued outside `input` (badge, title, sound, clipboard from timers or renders).
     pub fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)

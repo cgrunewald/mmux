@@ -20,6 +20,10 @@ mkdir -p "$OUT" "$APPROVED"
 j() { printf '{"cmd":"%s","args":%s}\n' "$1" "$2"; }
 # The fixture starts with prod-box's connect sheet open; close it with the intent the Cancel button sends.
 CANCEL_SHEET='@intent {"intent":"connect_cancel"}'
+# h14 herdr states: the app's herdr home is a fresh copy of the Pixel HQ fixture home, the engine clock is fixed.
+HERDR_HOME_FIX="$ROOT/crates/mmux-herdr/tests/fixtures/px-home"
+HERDR_CLOCK=1767225600000
+herdr_layout() { echo "@intent {\"intent\":\"command\",\"text\":\"herdr layout $1\"}"; echo "SLEEP 2.5"; }
 
 steps_for() {
   case "$1" in
@@ -57,7 +61,51 @@ steps_for() {
     reconnecting) echo "$CANCEL_SHEET"; j fixture '{"switch":"reconnecting"}' ;;
     # theme coverage (§12 all four themes): <theme>-<state> = that state under paper / dracula
     paper-*|dracula-*|nightfall-*) steps_for "${1#*-}" ;;
+    # h14 herdr layouts (HerdrCanvasView): Pixel HQ, and mmux's own panels as native blocks (layouts/mmux.json)
+    herdr-pixel-hq) echo "$CANCEL_SHEET"; herdr_layout pixel-hq ;;
+    herdr-main)     echo "$CANCEL_SHEET"; herdr_layout mmux ;;
+    # click the second space row in company-spaces → mmux focuses that session (ctl state before/after in the log)
+    herdr-click-space)
+      echo "$CANCEL_SHEET"; herdr_layout pixel-hq
+      echo "panes"
+      j click "{\"x\":${HERDR_SPACE2_X:-135},\"y\":${HERDR_SPACE2_Y:-200}}"; echo "SLEEP 1.5"
+      echo "panes" ;;
+    # keys typed with no herdr input focused reach the focused terminal pane (fake shell echoes them)
+    herdr-type)
+      echo "$CANCEL_SHEET"; herdr_layout pixel-hq
+      j keys '{"keys":"echo herdr-typed-ok<CR>"}'; echo "SLEEP 1"
+      echo "read-pane focused" ;;
+    # a focused herdr input (company-agents "Find staff") takes the keys; the terminal does not see them
+    herdr-type-input)
+      echo "$CANCEL_SHEET"; herdr_layout pixel-hq
+      j click '{"x":80,"y":497}'; echo "SLEEP 1"
+      j keys '{"keys":"zq-herdr-input"}'; echo "SLEEP 1"
+      echo "read-pane focused" ;;
   esac
+}
+
+# Extra assertions for herdr states (on top of the golden image). $1 = name, $2 = log.
+herdr_assert() {
+  case "$1" in
+    herdr-*)
+      if grep -q 'herdr:.*error' "$2"; then echo "    herdr diagnostics (errors):"; grep 'herdr:.*error' "$2" | head -5 | sed 's/^/      /'; fi ;;
+  esac
+  case "$1" in
+    herdr-click-space)
+      # the focused pane's session from the two `panes` replies (before / after the click)
+      local ss; ss="$(perl -ne 'next unless /^\[\{"attached"/; for (split /\},\{/) { print "$1\n" if /"focused":true/ && /"session":"([^"]*)"/ }' "$2" | tr ' ' '_' | tr '\n' ' ')"
+      set -- "$1" "$2" $ss
+      [[ $# -ge 4 && "$3" != "$4" ]] || { echo "FAIL $1: focused session did not change (sessions: ${ss:-none})"; return 1; }
+      echo "    herdr-click-space: focused session $3 -> $4" ;;
+    herdr-type)
+      # the prompt line and the shell's echo: twice in the focused pane's text
+      local n; n="$(grep 'read-pane\|"cursor"' "$2" | grep -o 'herdr-typed-ok' | wc -l | tr -d ' ')"
+      [[ "$n" -ge 2 ]] || { echo "FAIL $1: typed text not echoed by the focused pane (seen $n×)"; return 1; } ;;
+    herdr-type-input)
+      grep -q '"cursor"' "$2" || { echo "FAIL $1: no read-pane reply"; return 1; }
+      ! grep '"cursor"' "$2" | grep -q 'zq-herdr-input' || { echo "FAIL $1: keys for the herdr input reached the terminal"; grep 'herdr' "$2" | grep -v '^{' | head -30; return 1; } ;;
+  esac
+  return 0
 }
 
 run_one() {
@@ -67,6 +115,8 @@ run_one() {
     paper-*|dracula-*|nightfall-*) printf '[theme]\nname = "%s"\n' "${name%%-*}" > "$cfg/config.toml" ;;
   esac
   local png="$OUT/$name.png"; rm -f "$png"
+  local hh="$cfg/herdr" hclock=""
+  if [[ "$name" == herdr-* ]]; then hh="$WORK/herdr-$name"; cp -R "$HERDR_HOME_FIX" "$hh"; hclock="$HERDR_CLOCK"; fi
   {
     sleep 1.5
     steps_for "$name" | while IFS= read -r l; do
@@ -78,9 +128,10 @@ run_one() {
     j shot "{\"out\":\"$png\",\"scale\":2}"
     sleep 1.5
     echo quit
-  } | MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$FIX" --drive --config "$cfg" --data "$WORK/data-$name" \
+  } | MMUX_DEBUG_HERDR="${MMUX_DEBUG_HERDR:-}" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$FIX" --drive --config "$cfg" --data "$WORK/data-$name" \
       > "$WORK/$name.log" 2>&1
   if [[ ! -f "$png" ]]; then echo "FAIL $name: no shot"; sed 's/^/    /' "$WORK/$name.log" | tail -5; return 1; fi
+  herdr_assert "$name" "$WORK/$name.log" || { sed 's/^/    /' "$WORK/$name.log" | tail -8; return 1; }
   if grep -q '"ok":false' "$WORK/$name.log"; then echo "WARN $name: a ctl step failed:"; grep '"ok":false' "$WORK/$name.log" | sed 's/^/    /'; fi
   if [[ "${APPROVE:-0}" == 1 ]]; then cp "$png" "$APPROVED/$name.png"; echo "APPROVED $name"; return 0; fi
   if [[ ! -f "$APPROVED/$name.png" ]]; then echo "NEW  $name (no approved image; review $png, then APPROVE=1)"; return 1; fi
@@ -92,8 +143,9 @@ run_one() {
 ALL="default palette picker resize prefix whichkey focus connect agent theme-graphite theme-dracula theme-nightfall theme-paper"
 WAVE7="diff-split diff-cursor plugin-tree plugin-table plugin-form plugin-md plugin-invalid page terminal selection"
 A6="pane-stale pane-dead pane-exited reconnecting"
+HERDR="herdr-pixel-hq herdr-main herdr-click-space herdr-type herdr-type-input"
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
-[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED"
+[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $HERDR"
 fail=0; n=0
 for s in ${ONLY:-$ALL}; do n=$((n+1)); run_one "$s" || fail=$((fail+1)); done
 echo "ui-test: $((n-fail))/$n passed"
