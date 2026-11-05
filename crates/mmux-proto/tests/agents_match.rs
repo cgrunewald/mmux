@@ -1,0 +1,209 @@
+//! The detection table (CONTRACTS §4): built-ins, argv naming, matching,
+//! merging with limits, and screen patterns.
+
+use mmux_proto::{
+    agents::{AgentState, AgentTable, ProgramRule, MAX_PATTERNS, MAX_PROGRAMS},
+    agents_match::{default_table, match_app, merge, name_of, screen_match, try_merge, unwrap_argv, validate, GENERIC_BLOCKED},
+};
+
+fn v(s: &[&str]) -> Vec<String> { s.iter().map(|x| (*x).to_owned()).collect() }
+
+fn table(rules: &[(&str, ProgramRule)]) -> AgentTable {
+    AgentTable { programs: rules.iter().map(|(k, r)| ((*k).to_owned(), r.clone())).collect(), ..AgentTable::default() }
+}
+
+#[test]
+fn builtins_have_every_app_a_label_and_the_generic_patterns() {
+    let t = default_table();
+    let keys: Vec<&str> = t.programs.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["aider", "amp", "claude", "codex", "cursor-agent", "gemini", "goose", "hermes", "opencode"]);
+    assert_eq!(t.programs["claude"].label.as_deref(), Some("Claude Code"));
+    assert_eq!(t.programs["codex"].label.as_deref(), Some("Codex"));
+    for (k, r) in &t.programs {
+        assert!(r.enabled && r.label.is_some(), "{k}");
+        assert_eq!(r.blocked, v(GENERIC_BLOCKED), "{k}");
+        assert_eq!(match_app(&t, &v(&[k])).as_deref(), Some(k.as_str()), "{k} matches its own name");
+    }
+    assert!(t.enabled && t.heuristics);
+    validate(&t).unwrap();
+}
+
+// ported from mmux-cli hc::proc tests (same behavior)
+#[test]
+fn names() {
+    assert_eq!(name_of(&v(&["/usr/bin/vim", "x"])), "vim");
+    assert_eq!(name_of(&v(&["-zsh"])), "zsh");
+    assert_eq!(name_of(&v(&["/usr/bin/python3", "-u", "/home/u/.local/bin/hermes", "--tui"])), "hermes");
+    assert_eq!(name_of(&v(&["python3.12", "agent.py"])), "agent");
+    assert_eq!(name_of(&v(&["node", "/x/cli.mjs"])), "cli");
+    assert_eq!(name_of(&v(&["nodemon", "a.js"])), "nodemon");
+    assert_eq!(name_of(&v(&["python3"])), "python3");
+    assert_eq!(name_of(&v(&["/Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python", "/x/hermes"])), "hermes");
+    assert_eq!(name_of(&[]), "");
+}
+
+#[test]
+fn wrappers_are_skipped() {
+    assert_eq!(unwrap_argv(&v(&["/usr/bin/env", "python3", "/x/bin/hermes"])), v(&["python3", "/x/bin/hermes"]));
+    assert_eq!(unwrap_argv(&v(&["env", "-i", "-u", "X", "A=1", "--", "nohup", "--", "claude", "-c"])), v(&["claude", "-c"]));
+    assert_eq!(unwrap_argv(&v(&["env", "-C", "/tmp", "vim"])), v(&["vim"]));
+    assert_eq!(unwrap_argv(&v(&["env"])), v(&["env"]));
+    assert_eq!(unwrap_argv(&v(&["env", "A=1"])), v(&["env", "A=1"]));
+    assert_eq!(unwrap_argv(&v(&["vim", "env"])), v(&["vim", "env"]));
+}
+
+#[test]
+fn match_app_names_interpreters_wrappers_and_argv_rules() {
+    let t = default_table();
+    assert_eq!(match_app(&t, &v(&["node", "/x/bin/claude"])).as_deref(), Some("claude"));
+    assert_eq!(match_app(&t, &v(&["env", "-i", "A=1", "codex"])).as_deref(), Some("codex"));
+    assert_eq!(match_app(&t, &v(&["/usr/bin/env", "python3", "/x/bin/hermes"])).as_deref(), Some("hermes"));
+    assert_eq!(match_app(&t, &v(&["vim", "claude.md"])), None);
+    assert_eq!(match_app(&t, &v(&["-zsh"])), None);
+    assert_eq!(match_app(&t, &[]), None);
+
+    // `python3 -m aider`: name_of skips `-m` and names it `aider`, so the built-in matches
+    assert_eq!(match_app(&t, &v(&["python3", "-m", "aider"])).as_deref(), Some("aider"));
+    // a rule with only argv substrings: all must occur in the joined argv
+    let t = table(&[("aider", ProgramRule { argv: v(&["-m aider"]), ..ProgramRule::default() })]);
+    assert_eq!(match_app(&t, &v(&["python3", "-m", "aider", "--model", "x"])).as_deref(), Some("aider"));
+    assert_eq!(match_app(&t, &v(&["python3", "-m", "http.server"])), None, "argv substring required");
+    // match names and argv together
+    let t = table(&[("aider", ProgramRule { r#match: v(&["aider"]), argv: v(&["-m aider", "--model"]), ..ProgramRule::default() })]);
+    assert_eq!(match_app(&t, &v(&["python3", "-m", "aider", "--model", "x"])).as_deref(), Some("aider"));
+    assert_eq!(match_app(&t, &v(&["python3", "-m", "aider"])), None, "every argv substring required");
+    assert_eq!(match_app(&t, &v(&["ruby", "-m aider --model"])), None, "match name required (name_of = ruby)");
+    // a rule with neither never matches
+    assert_eq!(match_app(&table(&[("y", ProgramRule::default())]), &v(&["tool"])), None);
+}
+
+#[test]
+fn first_enabled_rule_in_key_order_wins() {
+    let r = || ProgramRule { r#match: v(&["agent"]), ..ProgramRule::default() };
+    let t = table(&[("b", r()), ("a", ProgramRule { enabled: false, ..r() }), ("c", r())]);
+    assert_eq!(match_app(&t, &v(&["agent"])).as_deref(), Some("b"));
+    let off = AgentTable { enabled: false, ..t };
+    assert_eq!(match_app(&off, &v(&["agent"])), None, "disabled table matches nothing");
+}
+
+#[test]
+fn disabled_goose_never_matches() {
+    let over = table(&[("goose", ProgramRule { enabled: false, ..ProgramRule::default() })]);
+    let t = merge(&default_table(), &over);
+    assert!(!t.programs.contains_key("goose"));
+    assert_eq!(match_app(&t, &v(&["goose", "session"])), None);
+    // disabled in place (not merged away) is skipped too
+    let mut t = default_table();
+    t.programs.get_mut("goose").unwrap().enabled = false;
+    assert_eq!(match_app(&t, &v(&["/usr/local/bin/goose"])), None);
+    assert_eq!(match_app(&t, &v(&["claude"])).as_deref(), Some("claude"));
+}
+
+#[test]
+fn user_rule_overrides_one_field_and_keeps_the_rest() {
+    let over = table(&[
+        ("claude", ProgramRule { blocked: v(&["Do you want to proceed?"]), ..ProgramRule::default() }),
+        ("my-agent", ProgramRule { r#match: v(&["my-agent"]), label: Some("My Agent".into()), ..ProgramRule::default() }),
+    ]);
+    let t = merge(&default_table(), &over);
+    let c = &t.programs["claude"];
+    assert_eq!(c.blocked, v(&["Do you want to proceed?"]), "overridden field");
+    assert_eq!(c.r#match, v(&["claude"]), "kept field");
+    assert_eq!(c.label.as_deref(), Some("Claude Code"), "kept field");
+    assert!(c.enabled);
+    assert_eq!(t.programs["codex"], default_table().programs["codex"], "untouched app");
+    assert_eq!(match_app(&t, &v(&["my-agent"])).as_deref(), Some("my-agent"));
+    assert_eq!(t.programs.len(), 10);
+
+    // three layers: builtin < daemon.toml < configure, still field by field
+    let top = table(&[("claude", ProgramRule { label: Some("CC".into()), ..ProgramRule::default() })]);
+    let t2 = merge(&t, &top);
+    assert_eq!((t2.programs["claude"].label.as_deref(), &t2.programs["claude"].blocked), (Some("CC"), &v(&["Do you want to proceed?"])));
+}
+
+#[test]
+fn table_scalars_and_timing_merge_field_by_field() {
+    let mut over = AgentTable { heuristics: false, ..AgentTable::default() };
+    over.timing.quiet_ms = 9000;
+    let mut base = default_table();
+    base.timing.appear_ms = 700;
+    let t = merge(&base, &over);
+    assert!(t.enabled && !t.heuristics);
+    assert_eq!((t.timing.quiet_ms, t.timing.appear_ms, t.timing.gone_ms), (9000, 700, 1000));
+    // a later layer that does not mention heuristics keeps it off
+    assert!(!merge(&t, &AgentTable::default()).heuristics);
+}
+
+#[test]
+fn limits_are_enforced_naming_the_key() {
+    let many: Vec<(String, ProgramRule)> =
+        (0..=MAX_PROGRAMS).map(|i| (format!("p{i:02}"), ProgramRule { r#match: vec![format!("p{i}")], ..ProgramRule::default() })).collect();
+    assert_eq!(many.len(), 65);
+    let over = AgentTable { programs: many.into_iter().collect(), ..AgentTable::default() };
+    let err = try_merge(&AgentTable::default(), &over).unwrap_err();
+    assert!(err.contains("65") && err.contains("p64"), "{err}");
+    // 64 is fine
+    let mut ok = over.clone();
+    ok.programs.remove("p64");
+    assert_eq!(try_merge(&AgentTable::default(), &ok).unwrap().programs.len(), 64);
+    // the built-ins + 56 new = 65
+    let mut ok2 = ok.clone();
+    ok2.programs.retain(|k, _| k.as_str() < "p56");
+    let err = try_merge(&default_table(), &ok2).unwrap_err();
+    assert!(err.contains("65"), "{err}");
+
+    let long = table(&[("claude", ProgramRule { blocked: vec!["x".repeat(129)], ..ProgramRule::default() })]);
+    let err = try_merge(&default_table(), &long).unwrap_err();
+    assert!(err.contains("programs.claude.blocked") && err.contains("129"), "{err}");
+    let lots = table(&[("codex", ProgramRule { idle: (0..=MAX_PATTERNS).map(|i| format!("i{i}")).collect(), ..ProgramRule::default() })]);
+    let err = try_merge(&default_table(), &lots).unwrap_err();
+    assert!(err.contains("programs.codex.idle") && err.contains("17"), "{err}");
+    let empty = table(&[("amp", ProgramRule { working: v(&["^$"]), ..ProgramRule::default() })]);
+    assert!(try_merge(&default_table(), &empty).unwrap_err().contains("programs.amp.working"));
+}
+
+#[test]
+fn anchors_match_line_start_and_end_only() {
+    let rule = ProgramRule { blocked: v(&["^Allow"]), idle: v(&["> $"]), ..ProgramRule::default() };
+    assert_eq!(screen_match(&rule, &v(&["Allow Bash(ls)?"])), Some(AgentState::Blocked));
+    assert_eq!(screen_match(&rule, &v(&["  Allow Bash(ls)?"])), None, "not at line start");
+    assert_eq!(screen_match(&rule, &v(&["Do not Allow"])), None);
+    assert_eq!(screen_match(&rule, &v(&["prompt > ", "   "])), Some(AgentState::Idle), "trailing blanks ignored for $");
+    assert_eq!(screen_match(&rule, &v(&["a > b"])), None, "not at line end");
+    let exact = ProgramRule { working: v(&["^esc to interrupt$"]), ..ProgramRule::default() };
+    assert_eq!(screen_match(&exact, &v(&["esc to interrupt"])), Some(AgentState::Working));
+    assert_eq!(screen_match(&exact, &v(&["(esc to interrupt)"])), None);
+    // plain patterns are case-sensitive substrings
+    let plain = ProgramRule { blocked: v(&["(y/n)"]), ..ProgramRule::default() };
+    assert_eq!(screen_match(&plain, &v(&["Continue? (y/n)"])), Some(AgentState::Blocked));
+    assert_eq!(screen_match(&plain, &v(&["Continue? (Y/N)"])), None);
+}
+
+#[test]
+fn blocked_wins_over_idle_wins_over_working() {
+    let rule = ProgramRule { blocked: v(&["Do you want to"]), idle: v(&["^>"]), working: v(&["thinking"]), ..ProgramRule::default() };
+    let tail = v(&["thinking", "Do you want to run ls?", "> "]);
+    assert_eq!(screen_match(&rule, &tail), Some(AgentState::Blocked));
+    assert_eq!(screen_match(&rule, &v(&["thinking", "> "])), Some(AgentState::Idle));
+    assert_eq!(screen_match(&rule, &v(&["thinking"])), Some(AgentState::Working));
+    assert_eq!(screen_match(&rule, &v(&["nothing"])), None);
+    // the built-in generic set
+    let claude = &default_table().programs["claude"];
+    assert_eq!(screen_match(claude, &v(&["Do you want to make this edit?", " 1. Yes"])), Some(AgentState::Blocked));
+}
+
+#[test]
+fn only_the_last_screen_lines_non_blank_lines_count() {
+    let rule = ProgramRule { blocked: v(&["[Y/n]"]), ..ProgramRule::default() };
+    let mut tail = v(&["Proceed? [Y/n]"]);
+    tail.extend((0..8).map(|i| format!("line {i}")));
+    assert_eq!(screen_match(&rule, &tail), None, "9th line back is out of view");
+    // blank lines don't take a slot
+    let mut tail = v(&["Proceed? [Y/n]"]);
+    for i in 0..7 {
+        tail.push(String::new());
+        tail.push(format!("line {i}"));
+    }
+    tail.push("   ".into());
+    assert_eq!(screen_match(&rule, &tail), Some(AgentState::Blocked));
+}

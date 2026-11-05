@@ -3,50 +3,241 @@
 //! Pure functions; the daemon (scan), the app (legacy daemons) and the CLI
 //! share them.
 
-use crate::agents::{AgentState, AgentTable, ProgramRule};
+use crate::agents::{AgentState, AgentTable, AgentTiming, ProgramRule, MAX_PATTERN, MAX_PATTERNS, MAX_PROGRAMS, SCREEN_LINES};
+
+/// Generic "needs you" screen patterns every built-in app gets (CONTRACTS §4.2).
+/// App-specific strings are added only when confirmed from public docs.
+pub const GENERIC_BLOCKED: &[&str] = &["(y/n)", "[Y/n]", "Do you want to", "Allow ", "Press Enter"];
+
+/// Built-in apps: (table key, program names, label).
+const BUILTINS: &[(&str, &[&str], &str)] = &[
+    ("aider", &["aider"], "Aider"),
+    ("amp", &["amp"], "Amp"),
+    ("claude", &["claude"], "Claude Code"),
+    ("codex", &["codex"], "Codex"),
+    ("cursor-agent", &["cursor-agent"], "Cursor Agent"),
+    ("gemini", &["gemini"], "Gemini CLI"),
+    ("goose", &["goose"], "Goose"),
+    ("hermes", &["hermes"], "Hermes"),
+    ("opencode", &["opencode"], "OpenCode"),
+];
+
+fn strings(s: &[&str]) -> Vec<String> { s.iter().map(|x| (*x).to_owned()).collect() }
 
 /// The built-in table: `claude`, `codex`, `gemini`, `aider`, `opencode`,
-/// `cursor-agent`, `amp`, `goose`, `hermes`, plus generic screen patterns.
+/// `cursor-agent`, `amp`, `goose`, `hermes`, each with the generic blocked
+/// screen patterns.
 pub fn default_table() -> AgentTable {
-    // stub: a05
-    AgentTable::default()
+    let programs = BUILTINS
+        .iter()
+        .map(|(key, names, label)| {
+            let rule = ProgramRule { r#match: strings(names), label: Some((*label).to_owned()), blocked: strings(GENERIC_BLOCKED), ..ProgramRule::default() };
+            ((*key).to_owned(), rule)
+        })
+        .collect();
+    AgentTable { programs, ..AgentTable::default() }
 }
 
 /// `over` on top of `base`, per app key, field by field; an app with
 /// `enabled = false` in `over` is removed.
+///
+/// A field counts as set in `over` when it differs from its default: a
+/// non-empty list, a `Some` label, a non-default timing value, `enabled` /
+/// `heuristics` = false (so any layer can turn them off). An app only in
+/// `over` is added as is. Limits are not checked here: see [`try_merge`].
 pub fn merge(base: &AgentTable, over: &AgentTable) -> AgentTable {
-    // stub: a05
-    let _ = over;
-    base.clone()
+    let mut out = base.clone();
+    out.enabled = base.enabled && over.enabled;
+    out.heuristics = base.heuristics && over.heuristics;
+    out.timing = merge_timing(&base.timing, &over.timing);
+    for (key, o) in &over.programs {
+        if !o.enabled {
+            out.programs.remove(key);
+            continue;
+        }
+        match out.programs.get_mut(key) {
+            Some(r) => merge_rule(r, o),
+            None => {
+                out.programs.insert(key.clone(), o.clone());
+            }
+        }
+    }
+    out
 }
+
+/// [`merge`], then [`validate`] the result.
+pub fn try_merge(base: &AgentTable, over: &AgentTable) -> Result<AgentTable, String> {
+    let t = merge(base, over);
+    validate(&t)?;
+    Ok(t)
+}
+
+fn merge_rule(r: &mut ProgramRule, o: &ProgramRule) {
+    r.enabled = true;
+    for (dst, src) in [(&mut r.r#match, &o.r#match), (&mut r.argv, &o.argv), (&mut r.blocked, &o.blocked), (&mut r.idle, &o.idle), (&mut r.working, &o.working)] {
+        if !src.is_empty() {
+            dst.clone_from(src);
+        }
+    }
+    if o.label.is_some() {
+        r.label.clone_from(&o.label);
+    }
+}
+
+fn merge_timing(b: &AgentTiming, o: &AgentTiming) -> AgentTiming {
+    let d = AgentTiming::default();
+    let pick = |b: u64, o: u64, d: u64| if o != d { o } else { b };
+    AgentTiming {
+        appear_ms: pick(b.appear_ms, o.appear_ms, d.appear_ms),
+        gone_ms: pick(b.gone_ms, o.gone_ms, d.gone_ms),
+        scan_ms: pick(b.scan_ms, o.scan_ms, d.scan_ms),
+        active_window_ms: pick(b.active_window_ms, o.active_window_ms, d.active_window_ms),
+        quiet_ms: pick(b.quiet_ms, o.quiet_ms, d.quiet_ms),
+        min_work_ms: pick(b.min_work_ms, o.min_work_ms, d.min_work_ms),
+        coalesce_ms: pick(b.coalesce_ms, o.coalesce_ms, d.coalesce_ms),
+    }
+}
+
+/// Check the §3 limits: ≤ [`MAX_PROGRAMS`] apps, ≤ [`MAX_PATTERNS`] per list,
+/// patterns non-empty (after `^`/`$`) and ≤ [`MAX_PATTERN`] bytes. The error
+/// names the offending key, e.g. `programs.claude.blocked: 17 patterns (max 16)`.
+pub fn validate(t: &AgentTable) -> Result<(), String> {
+    if t.programs.len() > MAX_PROGRAMS {
+        let key = t.programs.keys().nth(MAX_PROGRAMS).map_or("", String::as_str);
+        return Err(format!("programs: {} apps (max {MAX_PROGRAMS}); first over the limit: {key}", t.programs.len()));
+    }
+    for (key, r) in &t.programs {
+        if key.is_empty() {
+            return Err("programs: empty app key".to_owned());
+        }
+        for (field, list) in [("match", &r.r#match), ("argv", &r.argv), ("blocked", &r.blocked), ("idle", &r.idle), ("working", &r.working)] {
+            if list.len() > MAX_PATTERNS {
+                return Err(format!("programs.{key}.{field}: {} patterns (max {MAX_PATTERNS})", list.len()));
+            }
+            for p in list {
+                if p.len() > MAX_PATTERN {
+                    return Err(format!("programs.{key}.{field}: pattern of {} bytes (max {MAX_PATTERN})", p.len()));
+                }
+                if p.trim_start_matches('^').trim_end_matches('$').is_empty() {
+                    return Err(format!("programs.{key}.{field}: empty pattern"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn base(s: &str) -> &str { s.rsplit('/').next().unwrap_or(s) }
 
 /// `argv` with leading wrappers (`env [opts] [VAR=val…]`, `nohup`) dropped:
 /// what the wrapper is about to exec. Port of `mmux-cli` `hc::proc::unwrap_argv`.
-pub fn unwrap_argv(argv: &[String]) -> &[String] {
-    // stub: a05
-    argv
+pub fn unwrap_argv(mut argv: &[String]) -> &[String] {
+    loop {
+        let rest = match argv.first().map(|a| base(a)) {
+            Some("env") => {
+                let mut i = 1;
+                while let Some(a) = argv.get(i) {
+                    match a.as_str() {
+                        "--" => {
+                            i += 1;
+                            break;
+                        }
+                        "-u" | "-C" | "-P" | "--unset" | "--chdir" => i += 2,
+                        a if a.starts_with('-') || a.contains('=') => i += 1,
+                        _ => break,
+                    }
+                }
+                &argv[i.min(argv.len())..]
+            }
+            Some("nohup") => argv[1..].strip_prefix(&["--".to_owned()][..]).unwrap_or(&argv[1..]),
+            _ => return argv,
+        };
+        if rest.is_empty() {
+            // a bare `env` (prints the environment) is itself the program
+            return argv;
+        }
+        argv = rest;
+    }
 }
 
 /// A program's name: basename of argv[0] (login shell `-` dropped); for a
 /// script interpreter, the script's basename without extension. Port of
 /// `mmux-cli` `hc::proc::name_of`.
 pub fn name_of(argv: &[String]) -> String {
-    // stub: a05
-    let _ = argv;
-    String::new()
+    let Some(a0) = argv.first() else { return String::new() };
+    let exe = base(a0.trim_start_matches('-'));
+    let lower = exe.to_ascii_lowercase();
+    let interp = ["python", "node", "bun", "deno", "ruby", "perl"].iter().any(|i| lower.strip_prefix(i).is_some_and(|r| r.chars().all(|c| c.is_ascii_digit() || c == '.')));
+    if interp {
+        if let Some(script) = argv[1..].iter().find(|a| !a.starts_with('-')) {
+            let s = base(script);
+            return s.rsplit_once('.').filter(|(n, e)| !n.is_empty() && matches!(*e, "py" | "js" | "mjs" | "cjs" | "ts" | "rb" | "pl")).map_or(s, |(n, _)| n).to_owned();
+        }
+    }
+    exe.to_owned()
 }
 
-/// The table key of the app `argv` runs, if any.
+fn rule_matches(rule: &ProgramRule, name: &str, joined: &str) -> bool {
+    if !rule.enabled || (rule.r#match.is_empty() && rule.argv.is_empty()) {
+        return false;
+    }
+    (rule.r#match.is_empty() || rule.r#match.iter().any(|m| m == name)) && rule.argv.iter().all(|a| joined.contains(a.as_str()))
+}
+
+/// The table key of the app `argv` runs, if any: a rule matches when one of
+/// its `match` names equals `name_of(unwrap_argv(argv))` (no `match` = any
+/// name) and every `argv` substring occurs in the unwrapped argv joined by
+/// spaces. The first enabled matching rule in key order wins; a disabled
+/// table matches nothing.
 pub fn match_app(table: &AgentTable, argv: &[String]) -> Option<String> {
-    // stub: a05
-    let _ = (table, argv);
-    None
+    if !table.enabled {
+        return None;
+    }
+    let argv = unwrap_argv(argv);
+    let name = name_of(argv);
+    let joined = argv.join(" ");
+    table.programs.iter().find(|(_, r)| rule_matches(r, &name, &joined)).map(|(k, _)| k.clone())
 }
 
-/// The state the screen tail (last [`crate::agents::SCREEN_LINES`] non-blank
-/// lines) shows for `rule`: `blocked` > `working` > `idle` patterns.
+/// A screen pattern against one line: literal, case-sensitive substring; a
+/// leading `^` anchors to the line start, a trailing `$` to the line end
+/// (trailing blanks of line and pattern ignored).
+fn pattern_matches(pat: &str, line: &str) -> bool {
+    let (start, p) = match pat.strip_prefix('^') {
+        Some(p) => (true, p),
+        None => (false, pat),
+    };
+    let (end, p) = match p.strip_suffix('$') {
+        Some(p) => (true, p),
+        None => (false, p),
+    };
+    if p.is_empty() {
+        return false;
+    }
+    // the terminal pads lines with blanks: `$` means "last non-blank"
+    let (line, p) = if end { (line.trim_end(), p.trim_end()) } else { (line, p) };
+    match (start, end) {
+        (true, true) => line == p,
+        (true, false) => line.starts_with(p),
+        (false, true) => line.ends_with(p),
+        (false, false) => line.contains(p),
+    }
+}
+
+/// The state the screen tail (last [`SCREEN_LINES`] non-blank lines) shows
+/// for `rule`: `blocked` patterns are checked first, then `idle`, then
+/// `working`.
 pub fn screen_match(rule: &ProgramRule, tail: &[String]) -> Option<AgentState> {
-    // stub: a05
-    let _ = (rule, tail);
-    None
+    let lines: Vec<&str> = tail.iter().map(String::as_str).filter(|l| !l.trim().is_empty()).collect();
+    let lines = &lines[lines.len().saturating_sub(SCREEN_LINES)..];
+    let hit = |pats: &[String]| pats.iter().any(|p| lines.iter().any(|l| pattern_matches(p, l)));
+    if hit(&rule.blocked) {
+        Some(AgentState::Blocked)
+    } else if hit(&rule.idle) {
+        Some(AgentState::Idle)
+    } else if hit(&rule.working) {
+        Some(AgentState::Working)
+    } else {
+        None
+    }
 }
