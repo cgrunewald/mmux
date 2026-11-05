@@ -442,16 +442,57 @@ public final class ToastOverlay: ChromeView {
         var y = statusRect.minY - 12
         let f = UITheme.sans(12.5)
         for toast in model.reversed() {
-            let w = min(420, Draw.width(toast.text, f) + 44)
-            let r = CGRect(x: statusRect.maxX - 12 - w, y: y - 34, width: w, height: 34)
+            // long toasts wrap (p10: the old-daemon toast ends with the fix, `mmux host test <host>`)
+            let lines = ToastOverlay.wrap(toast.text, font: f, width: ToastOverlay.maxText)
+            let w = min(ToastOverlay.maxText + 44, (lines.map { Draw.width($0, f) }.max() ?? 0) + 44)
+            let h = 34 + CGFloat(lines.count - 1) * ToastOverlay.lineStep
+            let r = CGRect(x: statusRect.maxX - 12 - w, y: y - h, width: w, height: h)
             Draw.popover(r, theme: t, radius: 8)
             let c: NSColor = toast.level == "error" ? t["err"] : toast.level == "warn" ? t["warn"] : t["muted"]
-            Draw.dot(c, center: CGPoint(x: r.minX + 14 + 3.5, y: r.midY))
-            Draw.text(toast.text, x: r.minX + 30, midY: r.midY, font: f, color: t["fg"], maxWidth: w - 40)
+            let top = r.minY + 17
+            Draw.dot(c, center: CGPoint(x: r.minX + 14 + 3.5, y: top))
+            for (i, l) in lines.enumerated() {
+                Draw.text(l, x: r.minX + 30, midY: top + CGFloat(i) * ToastOverlay.lineStep, font: f, color: t["fg"], maxWidth: w - 40)
+            }
             els.append(("toast:\(toast.id)", r))
-            y -= 42
+            y -= h + 8
         }
         elements = els
+    }
+
+    /// Widest text line (the toast is ≤ this + 44 pt wide, 420 pt as before).
+    public static let maxText: CGFloat = 376
+    static let lineStep: CGFloat = 17
+    /// At most this many lines; the last one truncates.
+    static let maxLines = 4
+
+    /// Word-wrap `s` into lines no wider than `width` (a word wider than a line stays on its own line and
+    /// truncates when drawn). Breaks only at spaces, never inside a `` `…` `` or `'…'` span (a command to
+    /// copy, like `` `mmux host test atlas` `` or `mmux relay allow 'atlas -> forge …'`), so it stays on one
+    /// line when it fits. An apostrophe inside a word (can't) opens no span.
+    public static func wrap(_ s: String, font: NSFont, width: CGFloat) -> [String] {
+        var words: [String] = []
+        var open: Character?
+        for w in s.split(separator: " ", omittingEmptySubsequences: false).map(String.init) {
+            if let q = open, let last = words.last {
+                words[words.count - 1] = last + " " + w
+                if w.last == q { open = nil }
+                continue
+            }
+            words.append(w)
+            if let q = w.first, q == "`" || q == "'", w.count == 1 || w.last != q { open = q }
+        }
+        var lines: [String] = []
+        var cur = ""
+        for word in words {
+            let next = cur.isEmpty ? word : cur + " " + word
+            if cur.isEmpty || Draw.width(next, font) <= width { cur = next; continue }
+            lines.append(cur)
+            cur = word
+        }
+        lines.append(cur)
+        if lines.count > maxLines { lines = Array(lines.prefix(maxLines - 1)) + [lines[(maxLines - 1)...].joined(separator: " ")] }
+        return lines
     }
 }
 

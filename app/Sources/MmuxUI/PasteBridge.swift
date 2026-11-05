@@ -211,11 +211,28 @@ public enum PasteBridge {
     }
 
     /// Clipboard-bridge provider answer: `"types"` → MIME types joined by "\n", `"image/png"` → PNG.
-    /// Core calls it off the main thread; the pasteboard is read on the main thread.
+    /// Core calls it off the main thread (a blocking-pool thread, holding no core lock); the pasteboard is
+    /// read on the main thread. p10: never `main.sync`: if the main thread is itself waiting (on core, a
+    /// modal, a long frame), the wait ends after `providerTimeout` with nil ("no image" to the shim, which
+    /// gives up after CLIP_TIMEOUT_MS = 5 s anyway) instead of the two threads waiting on each other forever.
     public static func provide(_ query: String) -> Data? {
-        if Thread.isMainThread { return provide(query, pb: .general, maxEdge: configMaxEdge()) }
-        let edge = configMaxEdge()
-        return DispatchQueue.main.sync { provide(query, pb: .general, maxEdge: edge) }
+        provide(query, timeout: providerTimeout) { provide(query, pb: .general, maxEdge: configMaxEdge()) }
+    }
+
+    /// Below the bridge's 5 s CLIP_TIMEOUT_MS, so a late answer is never needed.
+    public static let providerTimeout: TimeInterval = 3
+
+    /// Run `read` on the main thread and wait at most `timeout` for it (inline when already on main).
+    public static func provide(_ query: String, timeout: TimeInterval, read: @escaping () -> Data?) -> Data? {
+        if Thread.isMainThread { return read() }
+        final class Box: @unchecked Sendable { var v: Data? }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { box.v = read(); done.signal() }
+        guard done.wait(timeout: .now() + timeout) == .success else {
+            if debug { fputs("paste: provider \(query) timed out (main thread busy)\n", stderr) }
+            return nil
+        }
+        return box.v
     }
 
     static func provide(_ query: String, pb: NSPasteboard, maxEdge: Int) -> Data? {
