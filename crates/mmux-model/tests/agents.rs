@@ -537,3 +537,30 @@ const GOLDEN: &str = r#"
   "empty": null
 }
 "#;
+
+/// A link blip (laptop sleep, Wi-Fi) drops a host's rows and its next
+/// `agent.list` brings the same agents back. A `done` the user already looked
+/// at must not come back as unseen (✓ badge, dock badge, `agents next`); a
+/// newer `done` of that pane (a later turn) is unseen again.
+#[test]
+fn seen_done_survives_a_reconnect() {
+    let mut h = H::new();
+    h.s.active.config.agents.alerts.dock_badge = "needs+done".into();
+    h.run(Intent::AppActive { active: true });
+    h.run(Intent::AgentsList { host_id: ATLAS, list: AgentListResult { agents: vec![info(201, Done, AgentSource::Hook, 10_000)], rev: 3 } });
+    let p = PaneRef::new(ATLAS, PaneId::from_u128(201));
+    h.s.agents.focused(p, true, h.now());
+    assert!(h.s.agents.rows[&key(ATLAS, 201)].seen);
+    // the link drops for 20 s and comes back: the same done (20 s older)
+    h.s.agents.host_gone(ATLAS);
+    h.at(T0 + 20_000);
+    h.s.agents.unfocused();
+    h.run(Intent::AgentsList { host_id: ATLAS, list: AgentListResult { agents: vec![info(201, Done, AgentSource::Hook, 30_000)], rev: 1 } });
+    let r = &h.s.agents.rows[&key(ATLAS, 201)];
+    assert!(r.seen, "seen done came back unseen after a reconnect: {r:?}");
+    assert_eq!(h.s.agents.dock_badge(), None);
+    // a later turn's done (it finished 1 s ago) is new
+    h.s.agents.host_gone(ATLAS);
+    h.run(Intent::AgentsList { host_id: ATLAS, list: AgentListResult { agents: vec![info(201, Done, AgentSource::Hook, 1_000)], rev: 1 } });
+    assert!(!h.s.agents.rows[&key(ATLAS, 201)].seen, "a newer done is unseen");
+}

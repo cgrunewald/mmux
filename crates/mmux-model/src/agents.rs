@@ -276,6 +276,10 @@ pub struct AgentsModel {
     /// Panes whose `PaneInfo.agent/status` we set (reset when their row goes).
     #[serde(skip)]
     derived: BTreeSet<PaneRef>,
+    /// Seen `done` rows of disconnected hosts: key → (host, state start). The
+    /// next `agent.list` of that host keeps them seen when the same done comes back.
+    #[serde(skip)]
+    seen_gone: BTreeMap<String, (HostId, i128)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -301,6 +305,9 @@ struct AlertBook {
     /// Last dock badge sent.
     dock: Option<String>,
 }
+
+/// How far apart (ms) two lists' start of the same `done` may be (clock reads, rounding).
+const SEEN_SKEW_MS: i128 = 2_000;
 
 /// Burst window (§7 rule 3).
 pub const BURST_WINDOW_MS: u64 = 60_000;
@@ -459,10 +466,18 @@ impl AgentsModel {
         self.now = self.now.max(now);
         let keys: Vec<String> = self.rows.values().filter(|r| r.host_id == host).map(|r| r.key.clone()).collect();
         let old: BTreeMap<String, AgentRow> = keys.into_iter().filter_map(|k| self.rows.remove_entry(&k)).collect();
+        let gone_seen: BTreeMap<String, i128> = {
+            let keys: Vec<String> = self.seen_gone.iter().filter(|(_, (h, _))| *h == host).map(|(k, _)| k.clone()).collect();
+            keys.into_iter().filter_map(|k| self.seen_gone.remove(&k).map(|(_, s)| (k, s))).collect()
+        };
         for a in l.agents {
             let mut r = self.row_from(host, a, now);
             if let Some(o) = old.get(&r.key) {
                 Self::merge_old(&mut r, o);
+            }
+            // the done the user saw before the link dropped (ages are ms-exact; allow skew)
+            if r.state == AgentState::Done && gone_seen.get(&r.key).is_some_and(|s| (r.start() - s).abs() <= SEEN_SKEW_MS) {
+                r.seen = true;
             }
             self.forget_left(&r.key, r.state);
             self.rows.insert(r.key.clone(), r);
@@ -512,6 +527,9 @@ impl AgentsModel {
     /// The host disconnected: its rows go.
     pub fn host_gone(&mut self, host: HostId) {
         let gone: Vec<String> = self.rows.values().filter(|r| r.host_id == host).map(|r| r.key.clone()).collect();
+        for r in self.rows.values().filter(|r| r.host_id == host && r.state == AgentState::Done && r.seen) {
+            self.seen_gone.insert(r.key.clone(), (host, r.start()));
+        }
         for k in gone {
             self.rows.remove(&k);
             self.forget(&k);

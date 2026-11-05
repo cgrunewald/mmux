@@ -53,9 +53,16 @@ fail() {
   KEEP=${KEEP:-1}
   exit 1
 }
+# A pid and everything under it: `cmd &` on a shell function backgrounds a subshell whose child
+# is the real program, so killing only $! orphans it (a reconnecting `agents watch` ran for days).
+kill_tree() {
+  local c
+  for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
+  kill "$1" 2>/dev/null || true
+}
 cleanup() {
   local rc=$?
-  for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+  for p in "${PIDS[@]}"; do kill_tree "$p"; done
   wait 2>/dev/null || true
   if [ "${KEEP:-0}" = 1 ]; then say "agents-demo: kept $T"; else rm -rf "$T"; fi
   exit $rc

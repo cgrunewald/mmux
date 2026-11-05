@@ -62,6 +62,23 @@ use crate::{
     Daemon,
 };
 
+/// One agent in a re-exec upgrade's handoff manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Handed {
+    pub pane: PaneId,
+    pub app: String,
+    pub state: AgentState,
+    pub source: AgentSource,
+    /// Highest tier that spoke for it (a lower one may not override it).
+    pub top: AgentSource,
+    pub at: u64,
+    pub pid: Option<u32>,
+    pub detail: Option<String>,
+    /// A foreground program matched it (it goes when that program leaves).
+    pub matched: bool,
+}
+
 /// What `agent.list` shows for one pane: the last emitted change.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Entry {
@@ -307,10 +324,13 @@ impl Daemon {
         let now = crate::now_ms();
         let g = self.agents.inner.lock().unwrap();
         let mut agents: Vec<AgentInfo> = g.entries.iter().map(|(p, e)| e.info(*p, now)).collect();
+        // read with the entries: `agent_emit` bumps seq and updates entries under this lock,
+        // and clients drop events with seq <= rev as already in this list
+        let rev = self.agents.seq.load(Ordering::SeqCst);
         drop(g);
         agents.retain(|a| self.agent_pane_live(a.pane));
         agents.sort_by_key(|a| (parse_address(&a.address), a.pane));
-        AgentListResult { agents, rev: self.agents.seq.load(Ordering::SeqCst) }
+        AgentListResult { agents, rev }
     }
 
     fn agent_report(&self, p: AgentReportParams) -> Result<AgentInfo, RpcError> {
@@ -416,6 +436,30 @@ impl Daemon {
         }
     }
 
+    /// Agents to carry over a re-exec upgrade (handoff manifest).
+    pub fn agents_handoff(&self) -> Vec<Handed> {
+        let eng = self.agents.engine.lock().unwrap();
+        eng.handoff()
+            .into_iter()
+            .map(|(pane, a, top, matched)| Handed { pane, app: a.app, state: a.state, source: a.source, top, at: a.at, pid: a.pid, detail: a.detail, matched })
+            .collect()
+    }
+
+    /// The new image after a re-exec upgrade: take over the old image's agents
+    /// (panes that came over only). `agent.list` shows them; nothing is re-alerted.
+    pub fn agents_adopt(&self, handed: Vec<Handed>) {
+        let now = crate::now_ms();
+        let mut eng = self.agents.engine.lock().unwrap();
+        for h in handed {
+            if !self.agent_pane_live(h.pane) {
+                continue;
+            }
+            let agent = engine::Agent { app: h.app, state: h.state, source: h.source, at: h.at, pid: h.pid, detail: h.detail };
+            eng.adopt(h.pane, agent.clone(), h.top, h.matched, now);
+            self.agent_emit(&eng, Change { pane: h.pane, agent, prev: None, gone: false }, now);
+        }
+    }
+
     /// After a handoff adopt the pane actors are new and watch nothing:
     /// re-send the watch to every pane the engine has an agent on.
     pub fn agents_rewatch(&self) {
@@ -458,11 +502,12 @@ impl Daemon {
                     (i.pane.exit_status.is_none() && i.pane.state == PaneState::Running).then_some((h.id, i.pane.pid?))
                 })
                 .collect();
-            let scans: Vec<(PaneId, Option<procscan::Fg>)> = roots.into_iter().map(|(id, pid)| (id, procscan::foreground(pid))).collect();
+            let table = self.agents.engine.lock().unwrap().table().clone();
+            let scans: Vec<(PaneId, Option<Scanned>)> = roots.into_iter().map(|(id, pid)| (id, scan_pane(&table, pid))).collect();
             {
                 let mut g = self.agents.inner.lock().unwrap();
                 for (id, fg) in &scans {
-                    match fg.as_ref().and_then(|f| f.cwd.clone()) {
+                    match fg.as_ref().and_then(|(_, f)| f.cwd.clone()) {
                         Some(c) => g.fg_cwd.insert(*id, c),
                         None => g.fg_cwd.remove(id),
                     };
@@ -471,7 +516,7 @@ impl Daemon {
             let mut eng = self.agents.engine.lock().unwrap();
             for (id, fg) in scans {
                 let obs = match fg {
-                    Some(f) => Obs::Process { app: agents_match::match_app(eng.table(), &f.argv), pid: Some(f.pid) },
+                    Some((app, f)) => Obs::Process { app, pid: Some(f.pid) },
                     None => Obs::Process { app: None, pid: None },
                 };
                 if let Some(c) = eng.observe(id, obs, now_ms) {
@@ -509,6 +554,30 @@ impl Daemon {
             bus::publish_state(self, ev);
         }
     }
+}
+
+/// A pane's scanned program: its table app (`None` = no match) and the program.
+type Scanned = (Option<String>, procscan::Fg);
+
+/// The pane's foreground program and its table app: the foreground program
+/// itself when it matches, else the first matching program it launched in its
+/// process group (`procscan::launched`: `npx` → `sh -c` → `gemini`), else the
+/// foreground program unmatched. `None`: the pane's shell is in front and runs
+/// nothing.
+fn scan_pane(table: &AgentTable, root: u32) -> Option<Scanned> {
+    let fg = procscan::foreground(root);
+    if let Some(f) = &fg {
+        if let Some(app) = agents_match::match_app(table, &f.argv) {
+            return Some((Some(app), f.clone()));
+        }
+    }
+    let from = fg.as_ref().map_or(root, |f| f.pid);
+    for l in procscan::launched(from) {
+        if let Some(app) = agents_match::match_app(table, &l.argv) {
+            return Some((Some(app), l));
+        }
+    }
+    fg.map(|f| (None, f))
 }
 
 #[cfg(test)]

@@ -251,11 +251,12 @@ struct Change {
 }
 
 /// Apply (or print, with `dry`) the changes. Backs each existing file up once.
-fn commit(changes: Vec<Change>, dry: bool) -> Result<(), String> {
+/// `true`: something changed (or would, with `dry`).
+fn commit(changes: Vec<Change>, dry: bool) -> Result<bool, String> {
     let changes: Vec<Change> = changes.into_iter().filter(|c| c.old != c.new).collect();
     if changes.is_empty() {
         println!("no change");
-        return Ok(());
+        return Ok(false);
     }
     for c in &changes {
         if dry {
@@ -270,21 +271,23 @@ fn commit(changes: Vec<Change>, dry: bool) -> Result<(), String> {
         }
         match &c.new {
             Some(new) => {
-                if let Some(dir) = c.path.parent() {
+                // a symlink (dotfile managers): write the file it points to, keep the link
+                let path = std::fs::canonicalize(&c.path).unwrap_or_else(|_| c.path.clone());
+                if let Some(dir) = path.parent() {
                     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 }
-                let tmp = c.path.with_extension("mmux-tmp");
+                let tmp = path.with_extension("mmux-tmp");
                 std::fs::write(&tmp, new).map_err(|e| format!("{}: {e}", tmp.display()))?;
-                if let Ok(meta) = std::fs::metadata(&c.path) {
+                if let Ok(meta) = std::fs::metadata(&path) {
                     let _ = std::fs::set_permissions(&tmp, meta.permissions());
                 }
-                std::fs::rename(&tmp, &c.path).map_err(|e| format!("{}: {e}", c.path.display()))?;
+                std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
             }
             None => std::fs::remove_file(&c.path).map_err(|e| format!("{}: {e}", c.path.display()))?,
         }
         println!("updated {}", c.path.display());
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Minimal line diff (LCS) for `--dry-run`.
@@ -714,7 +717,11 @@ fn install_codex(p: &Paths, dry: bool) -> Result<i32, String> {
     }
     let new = doc.to_string();
     changes.insert(0, Change { path, new: Some(new), old });
-    commit(changes, dry)?;
+    if commit(changes, dry)? && !dry {
+        // public docs (learn.chatgpt.com/docs/hooks): "Non-managed hooks must be reviewed and
+        // trusted before they run"; until then Codex skips them silently (only `notify` runs)
+        println!("codex: open Codex and run /hooks to review and trust the mmux hooks; until then Codex skips them (only `notify` reports, at turn end)");
+    }
     Ok(0)
 }
 

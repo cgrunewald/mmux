@@ -172,3 +172,33 @@ async fn failed_exec_resumes_in_place() {
     assert!(log.contains("resuming in place"), "{log}");
     unsafe { libc::kill(pid, libc::SIGTERM) };
 }
+
+/// Agent states are daemon memory: a re-exec upgrade must carry them (a
+/// blocked Claude Code reported by its hook stays blocked, from the hook, with
+/// its detail), not drop to "idle from the process scan" until the next hook.
+#[tokio::test(flavor = "multi_thread")]
+async fn upgrade_keeps_agent_states() {
+    use mmux_proto::agents::{m as am, AgentReportParams, AgentSource, AgentState};
+    use mmux_proto::labels::AgentState as S;
+    let h = Home::new();
+    assert!(h.cmd(&["serve", "--daemonize"]).status().await.unwrap().success());
+    let pid = h.wait_new_pid(None).await;
+    let _guard = KillOnDrop(pid);
+    let mut c = h.client().await;
+    let s = c.ok::<m::SessionCreate>(&SessionCreateParams { name: "ag".into(), worktree: None, cwd: Some("/tmp".into()) }).await.id;
+    let a = spawn_argv(&mut c, s, PaneKind::Command, vec!["/bin/sleep".into(), "600".into()]).await;
+    let r = c
+        .ok::<am::AgentReport>(&AgentReportParams { pane: a.pane.id, state: Some(S::Blocked), app: Some("claude".into()), detail: Some("permission: Bash".into()), ..Default::default() })
+        .await;
+    assert_eq!((r.state, r.source), (AgentState::Blocked, AgentSource::Hook));
+    let out = h.cmd(&["upgrade"]).output().await.unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    c = h.client().await;
+    tokio::time::sleep(Duration::from_millis(1500)).await; // a process scan or two in the new image
+    let l = c.ok::<am::AgentList>(&Empty {}).await;
+    let got = l.agents.iter().find(|x| x.pane == a.pane.id).map(|x| (x.app.clone(), x.state, x.source, x.detail.clone()));
+    assert_eq!(got, Some(("claude".into(), AgentState::Blocked, AgentSource::Hook, Some("permission: Bash".into()))), "{l:?}");
+    // and the hook tier still outranks the screen: a report keeps working
+    let r = c.ok::<am::AgentReport>(&AgentReportParams { pane: a.pane.id, state: Some(S::Done), ..Default::default() }).await;
+    assert_eq!((r.state, r.source), (AgentState::Done, AgentSource::Hook));
+}

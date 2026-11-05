@@ -424,3 +424,51 @@ fn map_event_table() {
         .unwrap();
     assert!(d.len() <= mmux_proto::agents::MAX_DETAIL && d.chars().all(|c| c == 'é'));
 }
+
+/// Dotfile managers (stow, chezmoi symlink mode, home-manager) keep
+/// `settings.json` / `config.toml` as symlinks into a repo: install and
+/// uninstall edit the file the link points to and keep the link.
+#[test]
+fn symlinked_config_files_are_edited_through_the_link() {
+    let e = Env::new();
+    std::fs::create_dir_all(e.p("dotfiles")).unwrap();
+    let (claude_real, codex_real) = (e.p("dotfiles/settings.json"), e.p("dotfiles/config.toml"));
+    std::fs::write(&claude_real, USER_SETTINGS).unwrap();
+    std::fs::write(&codex_real, "model = \"o3\"\n").unwrap();
+    std::os::unix::fs::symlink(&claude_real, e.settings()).unwrap();
+    std::os::unix::fs::symlink(&codex_real, e.codex()).unwrap();
+    for app in ["claude", "codex"] {
+        let o = e.run(&["install", app]);
+        assert_eq!(o.code, 0, "{}", o.stderr);
+    }
+    for (link, real) in [(e.settings(), &claude_real), (e.codex(), &codex_real)] {
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "{} is no longer a symlink", link.display());
+        assert_eq!(std::fs::read_link(&link).unwrap(), *real);
+    }
+    let v: Value = serde_json::from_str(&read(&claude_real)).unwrap();
+    assert_eq!(json_events_with(&v["hooks"], &claude_cmd()), sorted(hooks::CLAUDE_EVENTS));
+    assert!(read(&codex_real).contains(&codex_cmd()), "{}", read(&codex_real));
+    for app in ["claude", "codex"] {
+        assert_eq!(e.run(&["uninstall", app]).code, 0);
+    }
+    assert!(std::fs::symlink_metadata(e.settings()).unwrap().file_type().is_symlink());
+    assert!(std::fs::symlink_metadata(e.codex()).unwrap().file_type().is_symlink());
+    assert_eq!(read(&claude_real), USER_SETTINGS);
+    assert_eq!(read(&codex_real), "model = \"o3\"\n");
+}
+
+/// Codex runs non-managed hooks only after the user reviews and trusts them
+/// (`/hooks` in the Codex TUI; public docs, observed with codex-cli 0.174: an
+/// untrusted `[[hooks.UserPromptSubmit]]` never runs). A fresh install must
+/// say so, or Codex silently reports nothing but `notify`.
+#[test]
+fn codex_install_says_to_trust_the_hooks() {
+    let e = Env::new();
+    let o = e.run(&["install", "codex"]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let all = format!("{}{}", o.stdout, o.stderr);
+    assert!(all.contains("/hooks") && all.contains("trust"), "no trust step in the install output: {all}");
+    // nothing to say when nothing changed
+    let again = e.run(&["install", "codex"]);
+    assert!(again.stdout.contains("no change"), "{}", again.stdout);
+}

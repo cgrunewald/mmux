@@ -52,6 +52,8 @@ const MAX_DEPTH: usize = 8;
 #[derive(Debug, Clone, Default)]
 struct Proc {
     pid: i32,
+    /// Its process group.
+    pgid: i32,
     /// Foreground process group of its controlling terminal (≤ 0 = none).
     tpgid: i32,
     argv: Vec<String>,
@@ -102,6 +104,25 @@ pub fn foreground(root_pid: u32) -> Option<Fg> {
     })
 }
 
+/// What `pid` started in its own process group, nearest first: its newest
+/// child in that group, that child's, … (≤ [`MAX_DEPTH`]). A launcher in front
+/// (`npm exec` / `npx` → `sh -c` → `claude`, a Python or Node wrapper using
+/// `subprocess`, a pane command `sh -c 'claude; exec $SHELL'`) is not the agent;
+/// what it launched may be. Background jobs of an interactive shell are in
+/// other groups and are not followed. Empty when `pid` is gone or started nothing.
+pub fn launched(pid: u32) -> Vec<Fg> {
+    let Some(mut cur) = i32::try_from(pid).ok().filter(|&p| p > 0).and_then(os::proc) else { return Vec::new() };
+    let mut out = Vec::new();
+    for _ in 0..MAX_DEPTH {
+        let pgid = cur.pgid;
+        let next = os::children(cur.pid).into_iter().filter_map(os::proc).filter(|c| c.pgid == pgid).max_by_key(|c| c.pid);
+        let Some(next) = next else { break };
+        out.push(Fg { pid: next.pid as u32, cwd: os::cwd(next.pid), argv: next.argv.clone() });
+        cur = next;
+    }
+    out
+}
+
 #[cfg(target_os = "macos")]
 mod os {
     use std::{ffi::c_void, mem};
@@ -129,6 +150,7 @@ mod os {
         // mid-exec or just exited: no argv yet; the caller sees an empty one
         Some(Proc {
             pid,
+            pgid: bi.pbi_pgid as i32,
             tpgid: bi.e_tpgid as i32,
             argv: argv(pid).unwrap_or_default(),
         })
@@ -262,14 +284,16 @@ mod os {
         if !mine(pid) {
             return None;
         }
-        let tpgid = stat(pid)?.get(5)?.parse().ok()?;
+        let st = stat(pid)?;
+        let pgid = st.get(2)?.parse().ok()?;
+        let tpgid = st.get(5)?.parse().ok()?;
         let argv = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
         let argv = argv
             .split(|&b| b == 0)
             .filter(|a| !a.is_empty())
             .map(|a| String::from_utf8_lossy(a).into_owned())
             .collect();
-        Some(Proc { pid, tpgid, argv })
+        Some(Proc { pid, pgid, tpgid, argv })
     }
 
     /// The live children of `pid`: `/proc/<pid>/task/*/children` when the kernel has it,

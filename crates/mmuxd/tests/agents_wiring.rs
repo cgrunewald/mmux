@@ -126,3 +126,68 @@ async fn screen_input_and_exit_reach_the_engine() {
     assert_eq!((gone.agent.app.as_str(), gone.agent.address.as_str()), ("claude", b.address.as_str()));
     assert!(agent_of(&mut c, pane).await.is_none(), "gone from agent.list");
 }
+
+/// Agents started by a launcher that stays in front: `npx`/`npm exec` (npm
+/// runs the package bin through `sh -c` as a child in its own process group:
+/// Gemini CLI's documented quick start is `npx @google/gemini-cli`), a Python
+/// or Node wrapper that runs the agent with `subprocess`, and a pane command
+/// `sh -c 'claude …; exec $SHELL'`. The agent is in the pane's foreground
+/// process group, just not its leader: it is still detected.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_started_by_a_launcher_in_front_are_detected() {
+    let env = start().await;
+    let claude = fake_agent(env.dir.path(), "claude");
+    let gemini = fake_agent(env.dir.path(), "gemini");
+    let mut c = env.client().await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    let py = ["python3", "/usr/bin/python3", "/opt/homebrew/bin/python3"].into_iter().find(|p| std::process::Command::new(p).arg("-V").output().is_ok()).unwrap();
+    // (a) python launcher in front, the agent its child (same process group)
+    let launcher = vec![py.to_string(), "-c".into(), "import subprocess, sys; subprocess.run(sys.argv[1:])".into(), claude.to_string_lossy().into_owned(), "--script".into(), "idle".into()];
+    let a = spawn(&mut c, s, launcher, (80, 24)).await.pane.id;
+    // (b) the pane's shell runs the agent and then something else: it can't exec it
+    let b = spawn(&mut c, s, sh(&format!("'{}' --script idle; true", gemini.display())), (80, 24)).await.pane.id;
+    let ga = wait_agent(&mut c, a, "claude under a python launcher", |x| x.app == "claude").await;
+    assert_ne!(ga.pid, None, "{ga:?}");
+    let gb = wait_agent(&mut c, b, "gemini under `sh -c '…; true'`", |x| x.app == "gemini").await;
+    assert_eq!(gb.source, AgentSource::Process, "{gb:?}");
+}
+
+/// A TUI agent redraws its whole screen on SIGWINCH. Resizing the pane (the
+/// app attaching, a split, dragging the window) is not the agent working: an
+/// idle agent tracked by the screen heuristic stays idle.
+#[tokio::test(flavor = "multi_thread")]
+async fn resize_redraw_is_not_work() {
+    let env = start().await;
+    let bin = env.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let agent = bin.join("aider");
+    // prints its prompt once, then a full-screen redraw on every SIGWINCH (at once, like a TUI's event loop)
+    std::fs::write(
+        &agent,
+        "#!/usr/bin/env -S python3 -I\nimport os, signal, sys, time\n\
+         def draw(*_):\n    sys.stdout.write('\\x1b[H\\x1b[2J' + ('~' * 60 + '\\r\\n') * 20 + '> ')\n    sys.stdout.flush()\n\
+         signal.signal(signal.SIGWINCH, draw)\ndraw()\nwhile True:\n    signal.pause()\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut c = env.client().await;
+    subscribe(&mut c, &["agent.state"]).await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    let pane = spawn(&mut c, s, vec![agent.to_string_lossy().into_owned()], (80, 24)).await.pane.id;
+    wait_agent(&mut c, pane, "aider appears", |a| a.app == "aider").await;
+    // past the first draw's quiet spell (quiet_ms 1.5 s)
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let before = trace(&c, pane);
+    for (i, (cols, rows)) in [(100, 30), (90, 28), (120, 40)].into_iter().enumerate() {
+        let _: Empty = c.ok::<m::PaneResize>(&mmux_proto::methods::PaneResizeParams { pane, cols, rows }).await;
+        tokio::time::sleep(Duration::from_millis(300 + 400 * i as u64)).await;
+    }
+    // an activity note comes within active_window_ms (500 ms); give it 2 s
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let a = agent_of(&mut c, pane).await.expect("agent");
+    assert_eq!(a.state, AgentState::Idle, "resizes made it {:?}; events before {before:?}, after {:?}", a.state, trace(&c, pane));
+    assert!(!trace(&c, pane).iter().any(|e| e.contains(":working:")), "{:?}", trace(&c, pane));
+}

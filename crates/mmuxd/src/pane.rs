@@ -618,6 +618,9 @@ impl Actor {
                 if self.alive {
                     let _ = pty::set_winsize(self.master, cols, rows);
                 }
+                if let Some(w) = &mut self.agent {
+                    w.activity.on_resize(crate::now_ms()); // the SIGWINCH redraw is not agent work
+                }
                 self.info.lock().unwrap().pane.size = Size { cols, rows };
                 self.unsaved = true;
                 let _ = self.notes.send(PaneNote::Dirty(self.id));
