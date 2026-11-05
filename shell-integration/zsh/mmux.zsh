@@ -30,3 +30,11 @@ _mmux_mark_prompt() {
   [[ "$PS1" == *$'\e]133;A'* ]] || PS1=$'%{\e]133;A\e\\%}'"$PS1"$'%{\e]133;B\e\\%}'
 }
 add-zsh-hook precmd _mmux_mark_prompt
+# Clipboard shim (xclip / wl-paste, Linux): first on PATH again once every rc file
+# (.zprofile, .zshrc, .zlogin) has run, i.e. at the first prompt.
+_mmux_shim_path() {
+  add-zsh-hook -d precmd _mmux_shim_path
+  [[ -n "${MMUX_SHIM_DIR:-}" ]] && path=("$MMUX_SHIM_DIR" ${path:#$MMUX_SHIM_DIR})
+  return 0
+}
+add-zsh-hook precmd _mmux_shim_path

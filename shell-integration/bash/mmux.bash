@@ -1,5 +1,12 @@
 # mmux bash integration. Used as: bash --rcfile <dir>/bash/mmux.bash
 if [[ -f ~/.bashrc ]]; then source ~/.bashrc; fi
+# Clipboard shim (xclip / wl-paste, Linux): first on PATH again, even if ~/.bashrc reset PATH.
+if [[ "${MMUX_SHELL_INTEGRATION:-1}" != 0 && -n "${MMUX_SHIM_DIR:-}" ]]; then
+  _mmux_p=":$PATH:"
+  while [[ "$_mmux_p" == *":$MMUX_SHIM_DIR:"* ]]; do _mmux_p="${_mmux_p/":$MMUX_SHIM_DIR:"/:}"; done
+  _mmux_p="${_mmux_p#:}"; _mmux_p="${_mmux_p%:}"
+  PATH="$MMUX_SHIM_DIR${_mmux_p:+:$_mmux_p}"; unset _mmux_p
+fi
 if [[ "${MMUX_SHELL_INTEGRATION:-1}" != 0 && -z "${_MMUX_BASH_LOADED:-}" ]]; then
   _MMUX_BASH_LOADED=1
   _mmux_osc() { printf '\e]%s\e\\' "$1"; }

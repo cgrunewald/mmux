@@ -14,6 +14,15 @@ if status is-interactive; and test "$MMUX_SHELL_INTEGRATION" != 0; and not set -
         _mmux_osc "2;"(prompt_pwd)
         _mmux_osc "133;A"
     end
+    # Clipboard shim (xclip / wl-paste, Linux): first on PATH again at the first
+    # prompt, after config.fish and conf.d (which may reset PATH).
+    function _mmux_shim_path --on-event fish_prompt
+        set -q _mmux_shim_done; and return
+        set -g _mmux_shim_done 1
+        if test -n "$MMUX_SHIM_DIR"
+            set -gx PATH $MMUX_SHIM_DIR (string match -v -- $MMUX_SHIM_DIR $PATH)
+        end
+    end
     function _mmux_preexec --on-event fish_preexec
         set -g _mmux_ran 1
         _mmux_osc "2;$argv[1]"
