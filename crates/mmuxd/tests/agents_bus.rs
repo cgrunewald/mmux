@@ -4,8 +4,9 @@
 //! ```text
 //!   fake claude (--osc) ─▶ mmuxd engine ─▶ publish_state ─▶ dispatch_local ─▶ hook (stdin = JSON) + bus.listen
 //!   atlas mmuxd ═══╗
-//!                  ╠══ Relay("mac", `* -> mac topic:agent.*`) ─▶ mac mmuxd bus.listen      (no rule: Denied in the feed)
-//!   mac   mmuxd ═══╝
+//!                  ╠══ Relay("mac", built-in `* -> mac topic:agent.*`) ─▶ mac mmuxd bus.listen
+//!   mac   mmuxd ═══╝      (builtin = { agents = false }: Denied in the feed)
+//!   studio = the Mac's own node by hostname: its agent.state is local once, never echoed back
 //! ```
 //!
 //! Real daemons on temp sockets, real hook processes, the real
@@ -144,12 +145,12 @@ impl Node {
     }
 }
 
-/// atlas + mac (the Mac's own node) behind a Relay with `allow`.
-async fn net(allow: &str) -> (Vec<Node>, Relay) {
+/// atlas + `local` (the Mac's own node) behind a Relay with relay.toml `text`.
+async fn net(local: &str, text: &str) -> (Vec<Node>, Relay) {
     let set = StaticNodes::new();
-    set.set_local("mac");
+    set.set_local(local);
     let mut nodes = Vec::new();
-    for name in ["atlas", "mac"] {
+    for name in ["atlas", local] {
         let dir = tmpdir();
         let cfg = config(dir.path());
         let sock = cfg.socket.clone();
@@ -166,7 +167,7 @@ async fn net(allow: &str) -> (Vec<Node>, Relay) {
         set.insert(name, HostConn::connect(name, c, ui, opts).await.unwrap());
         nodes.push(Node { name: name.into(), _dir: dir, sock, daemon });
     }
-    let relay = Relay::start(Arc::new(set) as Arc<dyn Nodes>, policy::parse(allow).unwrap(), "mac");
+    let relay = Relay::start(Arc::new(set) as Arc<dyn Nodes>, policy::parse(text).unwrap(), "mac");
     for n in &nodes {
         let ok = wait_for(T, || n.daemon.bus.relay_conn().is_some() && n.daemon.bus.node() == n.name).await;
         assert!(ok, "{} never attached", n.name);
@@ -176,7 +177,8 @@ async fn net(allow: &str) -> (Vec<Node>, Relay) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_mac_gets_agent_state_only_with_the_relay_rule() {
-    let (nodes, relay) = net("allow = [\"* -> mac topic:agent.*\", \"* -> mac topic:notify.*\"]\n").await;
+    // no rule in relay.toml: the built-in `* -> mac topic:agent.*, topic:notify.agent` (CONTRACTS §13.2)
+    let (nodes, relay) = net("mac", "").await;
     let (atlas, mac) = (&nodes[0], &nodes[1]);
     let mut on_mac = mac.client().await;
     listen(&mut on_mac, "agent.*").await;
@@ -226,8 +228,8 @@ async fn the_mac_gets_agent_state_only_with_the_relay_rule() {
     notify.wait_until(Duration::from_millis(1), |_| false).await;
     assert_eq!(notified(&notify), 1, "only the live blocked event notifies");
 
-    // without the rule: denied, and the relay feed says so
-    relay.set_config(policy::parse("allow = []\n").unwrap());
+    // built-in turned off: denied, and the relay feed says so
+    relay.set_config(policy::parse("builtin = { agents = false }\n").unwrap());
     publish_state(&atlas.daemon, &ev(pane, AgentState::Done, 2));
     let denied = tokio::time::timeout(T, async {
         loop {
@@ -249,6 +251,42 @@ async fn the_mac_gets_agent_state_only_with_the_relay_rule() {
     assert!(on_atlas.wait_until(T, |c| has(c, 2)).await, "local dispatch needs no rule");
     on_mac.wait_until(Duration::from_millis(300), |_| false).await;
     assert!(!has(&on_mac, 2), "denied copy reached the Mac");
+    relay.stop().await;
+}
+
+/// The Mac's own daemon (node named by hostname, not `mac`) gets each of its
+/// agent.state signals exactly once: dispatched locally, and the relayed
+/// `to: mac` copy is not echoed back to its origin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_macs_own_daemon_gets_exactly_one_copy() {
+    let (nodes, relay) = net("studio", "").await;
+    let (atlas, studio) = (&nodes[0], &nodes[1]);
+    let mut on_studio = studio.client().await;
+    listen(&mut on_studio, "agent.*").await;
+    let mut ev_rx = relay.events();
+
+    let (mine, theirs) = (PaneId::new(), PaneId::new());
+    publish_state(&studio.daemon, &ev(mine, AgentState::Blocked, 1));
+    publish_state(&atlas.daemon, &ev(theirs, AgentState::Blocked, 1));
+    let count = |c: &TestClient, p: PaneId| agent_msgs(c).iter().filter(|(_, e)| e.agent.pane == p).count();
+    assert!(on_studio.wait_until(T, |c| count(c, mine) >= 1 && count(c, theirs) >= 1).await, "studio got {:?}", agent_msgs(&on_studio));
+    // the relay is live (atlas -> studio routed), so studio's `to: mac` copy reached it too
+    let routed_atlas = tokio::time::timeout(T, async {
+        loop {
+            if let Ok(RelayEvent::Routed { from, to, ok: true, .. }) = ev_rx.recv().await {
+                if from == "atlas" && to == "studio" {
+                    return;
+                }
+            }
+        }
+    })
+    .await;
+    assert!(routed_atlas.is_ok(), "atlas -> studio routed");
+    on_studio.wait_until(Duration::from_millis(500), |_| false).await;
+    assert_eq!(count(&on_studio, mine), 1, "own agent.state exactly once: {:?}", agent_msgs(&on_studio));
+    assert_eq!(count(&on_studio, theirs), 1, "atlas's exactly once");
+    let (local, _) = agent_msgs(&on_studio).into_iter().find(|(_, e)| e.agent.pane == mine).unwrap();
+    assert_eq!((local.from.as_str(), local.to.as_deref(), local.hops), ("studio", None, 0), "the local copy, not a relayed one: {local:?}");
     relay.stop().await;
 }
 
