@@ -463,6 +463,7 @@ async fn run(
             .collect::<Vec<_>>())),
         "state" => i.readstate(s(a, "path")),
         "agents" => Ok(crate::agents::ctl_agents(i, a)),
+        "paste-image" => paste_image(i, a).await,
         // test-only (fixture mode): approve a `[ctl] require_approval` group up front, so a
         // run whose approval sheet is off screen (VM journeys) can still be driven
         "approve" => {
@@ -1074,6 +1075,37 @@ fn field_key(k: &KeyInput) -> bool {
         || matches!(k.keycode, 51 | 117 | 123 | 124 | 125 | 126)
 }
 
+/// `paste-image --file F… [--pane K] [--no-input] [--wait false]` (CONTRACTS §11): paste files into a
+/// pane on its machine → `{host, paths, sha256s, bytes}`. `file` is one path or a list (`files` too);
+/// `wait: false` returns `{started: true}` at once (ui-test shoots the progress toast).
+async fn paste_image(i: &Arc<Inner>, a: &Value) -> Result<Value, String> {
+    let truthy = |v: &Value| v.as_bool().unwrap_or_else(|| matches!(v.as_str(), Some("1" | "true" | "yes")));
+    let mut files = vec![];
+    for k in ["file", "files"] {
+        match a.get(k) {
+            Some(Value::String(p)) => files.push(p.clone()),
+            Some(Value::Array(v)) => files.extend(v.iter().filter_map(|x| x.as_str().map(str::to_owned))),
+            _ => {}
+        }
+    }
+    if files.is_empty() {
+        return Err("paste-image --file <path>… [--pane <ref>] [--no-input]".into());
+    }
+    let req = crate::paste::PasteReq {
+        pane: s(a, "pane").map(str::to_owned),
+        files: files.into_iter().map(|path| crate::paste::PasteFile { path, ..Default::default() }).collect(),
+        input: !a.get("no_input").is_some_and(truthy),
+    };
+    if a.get("wait").is_some_and(|v| !truthy(v)) {
+        let i2 = i.clone();
+        i.rt.spawn(async move {
+            let _ = crate::paste::paste_files(&i2, req).await;
+        });
+        return Ok(json!({"started": true}));
+    }
+    crate::paste::paste_files(i, req).await.map(|r| json!(r))
+}
+
 #[cfg(test)]
 mod field_key_tests {
     use super::*;
@@ -1096,3 +1128,4 @@ mod field_key_tests {
         assert!(!field_key(&k("s", 1, 1)), "⌃S is the prefix");
     }
 }
+

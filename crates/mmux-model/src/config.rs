@@ -337,6 +337,9 @@ pub struct Config {
     /// `[agents]` (harness/agents/CONTRACTS.md §4): detection table + alert policy.
     #[serde(default)]
     pub agents: crate::agents_config::AgentsConfig,
+    /// `[paste]` (harness/agents/CONTRACTS.md §11): images/files pasted onto any machine.
+    #[serde(default)]
+    pub paste: crate::paste::PasteConfig,
 }
 
 // ---------------------------------------------------------------- parsing
@@ -615,6 +618,11 @@ pub fn parse_config(file: &str, text: &str) -> (Option<Config>, Vec<Diagnostic>)
             "agents" => {
                 let (a, d) = crate::agents_config::parse(it, &sm);
                 c.agents = a;
+                cx.diags.extend(d);
+            }
+            "paste" => {
+                let (p, d) = crate::paste::parse(it, &sm);
+                c.paste = p;
                 cx.diags.extend(d);
             }
             _ => cx.warn(ks, format!("unknown section `{k}`")),
@@ -1169,6 +1177,7 @@ pub fn merge_settings(defaults: &Config, user: &Config) -> Config {
     }
     m.workspaces.extend(user.workspaces.clone());
     m.agents = user.agents.clone();
+    m.paste = user.paste.clone();
     m
 }
 

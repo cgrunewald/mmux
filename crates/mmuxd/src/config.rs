@@ -21,6 +21,9 @@
 //! [agents]                 # agent detection table (harness/agents/CONTRACTS.md §4); overrides the app's
 //! heuristics = false
 //!
+//! [paste]                  # pasted/dropped files in the paste dir (harness/agents/CONTRACTS.md §10)
+//! keep_days = 7            # older files are deleted (and oldest-first above 512 MiB)
+//!
 //! [git]
 //! watch_budget = 200000    # above this many files a worktree is polled instead (§8)
 //! poll_interval_ms = 5000  # polling period for over-budget worktrees
@@ -46,6 +49,20 @@ pub struct DaemonConfig {
     pub quic: QuicSection,
     /// `[agents]`: the agent detection table on this host; overrides the app's key by key.
     pub agents: Option<mmux_proto::agents::AgentTable>,
+    /// `[paste]`: retention of uploaded paste files.
+    pub paste: PasteDaemonSection,
+}
+
+/// `[paste]` in daemon.toml.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PasteDaemonSection {
+    /// Paste files older than this are deleted (at start + hourly).
+    pub keep_days: u32,
+}
+
+impl Default for PasteDaemonSection {
+    fn default() -> Self { Self { keep_days: 7 } }
 }
 
 /// `[quic]` (H2): QUIC listener address and identity/pin directory.
@@ -421,5 +438,11 @@ mod tests {
         assert_eq!(g.poll_interval, std::time::Duration::from_millis(250));
         assert_eq!(g.worktree_roots.get(std::path::Path::new("/no/such/repo")), Some(&PathBuf::from("/wt")));
         assert_eq!(DaemonConfig::default().git.watch_budget, 200_000);
+    }
+
+    #[test]
+    fn paste_section() {
+        assert_eq!(DaemonConfig::parse("").unwrap().paste.keep_days, 7);
+        assert_eq!(DaemonConfig::parse("[paste]\nkeep_days = 2\n").unwrap().paste.keep_days, 2);
     }
 }

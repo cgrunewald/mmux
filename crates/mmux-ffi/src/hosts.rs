@@ -325,7 +325,7 @@ pub fn connect_host_with(
                 if live {
                     crate::autoconnect::on_state(&i, &name, local, ConnState::Connected);
                 }
-                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string()]).await;
+                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string(), mmux_proto::files::TOPICS[0].to_string()]).await;
                 watch_host(&i, h.clone(), latency_ms);
                 crate::agents::on_connect(&i, &h);
                 attach_restored(&i, &h).await;
@@ -514,6 +514,11 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
                     .any(|w| w.tabs.iter().any(|t| t.layout.contains(p)));
             if shown {
                 i.apply(Intent::Focus { pane: p });
+            }
+        }
+        EventData::Unknown { topic, data } if topic == <mmux_proto::files::t::ClipRequest as mmux_proto::events::Topic>::NAME => {
+            if let Ok(req) = mmux_proto::value::from_value(&data) {
+                crate::clip::on_clip_request(i, h, req);
             }
         }
         other => crate::agents::on_event(i, h, &other),

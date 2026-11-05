@@ -25,6 +25,10 @@ pub mod caps {
     pub const RELAY: &str = "relay";
     /// Agent tracking (`agent.*`, topic `agent.state`; CONTRACTS §3).
     pub const AGENTS: &str = "agents";
+    /// `file.put.*` uploads into the paste dir (CONTRACTS §10).
+    pub const FILES: &str = "files";
+    /// Clipboard bridge (`clip.get`, `clip.reply`, topic `clip.request`; CONTRACTS §12).
+    pub const CLIP: &str = "clip";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

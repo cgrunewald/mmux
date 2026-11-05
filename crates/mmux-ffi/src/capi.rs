@@ -91,6 +91,9 @@ pub const EVENT_SCHEME: &str = "mmux-event";
 pub const EVENT_AGENT_ALERT: &str = "agent_alert";
 /// `{"text": "3" | null}`.
 pub const EVENT_DOCK_BADGE: &str = "dock_badge";
+/// `paste image` (`Effect::PasteImage`): `{"pane": "<host>/<pane>" | null}`; Swift collects the
+/// pasteboard and calls [`mmux_paste`].
+pub const EVENT_PASTE_IMAGE: &str = "paste_image";
 
 /// `mmux-event:<kind>?<json, every byte but [A-Za-z0-9-._~] percent-encoded>`.
 pub fn event_url(kind: &str, json: &str) -> String {
@@ -191,7 +194,10 @@ pub unsafe extern "C" fn mmux_core_new(
     match catch_unwind(AssertUnwindSafe(|| {
         Core::new(cfg.into(), data.into(), mode, obs)
     })) {
-        Ok(Ok(core)) => Box::into_raw(Box::new(MmuxCore { core })),
+        Ok(Ok(core)) => {
+            *CURRENT.lock().unwrap() = Arc::downgrade(&core.inner); // paste: mmux_paste targets the latest core
+            Box::into_raw(Box::new(MmuxCore { core }))
+        }
         Ok(Err(e)) => {
             set_err(error_out, &e);
             ptr::null_mut()
@@ -496,4 +502,67 @@ pub unsafe extern "C" fn mmux_core_ctl_reply(
             MMUX_ERR_NOT_FOUND
         }
     })
+}
+
+// ---------------------------------------------------------------- paste (CONTRACTS §11, §12)
+//
+// Not in include/mmux_core.h / the MmuxCore Swift wrapper yet: the app binds these two with
+// `@_silgen_name` (CoreBridge.swift). Both act on the latest core `mmux_core_new` returned.
+
+static CURRENT: std::sync::Mutex<std::sync::Weak<crate::core::Inner>> = std::sync::Mutex::new(std::sync::Weak::new());
+
+/// Paste files into a pane, on its machine: `json` = `{"pane": "<ref>"|null, "files":
+/// [{"path", "name", "mime"}], "input": true}` ([`crate::paste::PasteReq`]). Returns at once;
+/// progress and errors are toasts. `MMUX_ERR_INVALID_ARG` on bad JSON, `MMUX_ERR_SHUTDOWN` with no core.
+#[no_mangle]
+pub unsafe extern "C" fn mmux_paste(json: *const c_char) -> i32 {
+    let Some(req) = s(json).and_then(|j| serde_json::from_str::<crate::paste::PasteReq>(j).ok()) else {
+        return MMUX_ERR_INVALID_ARG;
+    };
+    guard(MMUX_ERR_INTERNAL, || {
+        let Some(i) = CURRENT.lock().unwrap().upgrade() else { return MMUX_ERR_SHUTDOWN };
+        let i2 = i.clone();
+        i.rt.spawn(async move {
+            if let Err(e) = crate::paste::paste_files(&i2, req).await {
+                let id = i2.next_req.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                i2.apply(mmux_model::store::Intent::PasteProgress { id, text: String::new(), pct: None, done: true, error: Some(e) });
+            }
+        });
+        MMUX_OK
+    })
+}
+
+/// Pasteboard provider (Swift): `query` = `"types"` → MIME types joined by `\n`, `"image/png"` →
+/// PNG bytes. Returns a `malloc`ed buffer (core `free`s it) and its length in `*out_len`, or
+/// NULL for nothing. Called off the main thread.
+pub type MmuxPasteboardFn = extern "C" fn(query: *const c_char, out_len: *mut usize) -> *mut u8;
+
+struct CPasteboard(MmuxPasteboardFn);
+
+impl CPasteboard {
+    fn ask(&self, query: &str) -> Option<Vec<u8>> {
+        let q = cs(query);
+        let mut len = 0usize;
+        let p = (self.0)(q.as_ptr(), &mut len);
+        if p.is_null() {
+            return None;
+        }
+        // SAFETY: the provider returns a malloc'ed buffer of `len` bytes that we own
+        let v = unsafe { std::slice::from_raw_parts(p, len).to_vec() };
+        unsafe { libc::free(p as *mut c_void) };
+        Some(v)
+    }
+}
+
+impl crate::clip::PasteboardSource for CPasteboard {
+    fn image_png(&self) -> Option<Vec<u8>> { self.ask("image/png").filter(|v| !v.is_empty()) }
+    fn types(&self) -> Vec<String> {
+        self.ask("types").map(|v| String::from_utf8_lossy(&v).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
+    }
+}
+
+/// Register (or clear with NULL) the pasteboard provider for the clipboard bridge.
+#[no_mangle]
+pub extern "C" fn mmux_set_pasteboard_provider(cb: Option<MmuxPasteboardFn>) {
+    crate::clip::set_provider(cb.map(|f| Arc::new(CPasteboard(f)) as Arc<dyn crate::clip::PasteboardSource>));
 }
