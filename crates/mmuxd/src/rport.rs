@@ -63,16 +63,22 @@ impl Drop for Listener {
 pub struct RPorts {
     /// listener id → listener.
     listeners: Mutex<HashMap<String, Listener>>,
+    /// Held across a whole `relay.listen` (check, bind, insert): two listens
+    /// for the same id must not both bind, or the loser's `AddrInUse` reports
+    /// a live listener as failed.
+    listening: tokio::sync::Mutex<()>,
 }
 
 impl RPorts {
-    pub fn new() -> Arc<RPorts> { Arc::new(RPorts { listeners: Mutex::new(HashMap::new()) }) }
+    pub fn new() -> Arc<RPorts> { Arc::new(RPorts { listeners: Mutex::new(HashMap::new()), listening: tokio::sync::Mutex::new(()) }) }
 
     fn is_relay(daemon: &Daemon, conn: u64) -> bool { daemon.bus.relay_conn() == Some(conn) }
 
     /// `relay.listen` (only from the relay connection, else `PermissionDenied`).
     /// Idempotent per id: the same id from the same connection with port 0
     /// or the bound port returns the bound port; anything else rebinds.
+    /// Listens are serialized, so a concurrent duplicate sees the first one's
+    /// listener and returns its port.
     pub async fn listen(&self, daemon: &Arc<Daemon>, conn: &Arc<ConnCtx>, p: RelayListenParams) -> Result<RelayListenResult, RpcError> {
         if conn.internal || !Self::is_relay(daemon, conn.id) {
             return Err(RpcError::new(ErrorCode::PermissionDenied, "relay.listen: only the attached relay may listen"));
@@ -80,6 +86,7 @@ impl RPorts {
         if p.id.is_empty() {
             return Err(RpcError::new(ErrorCode::InvalidParams, "relay.listen: empty id"));
         }
+        let _serial = self.listening.lock().await;
         if let Some(l) = self.listeners.lock().unwrap().get(&p.id) {
             if l.conn == conn.id && (p.port == 0 || p.port == l.port) {
                 return Ok(RelayListenResult { port: l.port });
@@ -92,7 +99,6 @@ impl RPorts {
         let port = sock.local_addr().map_err(|e| RpcError::new(ErrorCode::Internal, e.to_string()))?.port();
         let task = tokio::spawn(accept_loop(sock, Arc::downgrade(daemon), Arc::downgrade(conn), p.id.clone(), port));
         let l = Listener { conn: conn.id, port, accept: task.abort_handle() };
-        // A concurrent listen with the same id may have won: last one wins.
         self.listeners.lock().unwrap().insert(p.id.clone(), l);
         tracing::debug!(conn = conn.id, id = %p.id, port, "relay.listen");
         Ok(RelayListenResult { port })

@@ -314,3 +314,87 @@ async fn local_node_change_rechecks_bridges_that_do_not_touch_it() {
     round_trip(p, 2, 1024).await;
     relay.stop().await;
 }
+
+/// alpha → beta, alpha local and the rule names `mac`. The local node then
+/// moves to gamma, which is already attached: no attach/detach follows, so
+/// only the router's `rebuild_policy` → `Bridges::recheck` can notice that
+/// `mac -> beta` no longer covers alpha. Moving it back brings pg up again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_moves_to_an_attached_node_rechecks_bridges() {
+    let q = echo_server().await;
+    let p = free_port();
+    let net = Net::start(&["alpha", "beta", "gamma"]).await;
+    net.set.set_local("alpha");
+    let nodes: Arc<dyn Nodes> = Arc::new(net.set.clone());
+    let relay = Relay::start(nodes, cfg(&[&format!("mac -> beta port:{q}")], p, q), "mac");
+    let mut ev = relay.events();
+    net.wait_attached().await;
+    bridge_up(&mut ev).await;
+    assert!(wait_for(T, || relay.state().nodes.iter().filter(|n| n.attached).count() == 3).await);
+
+    net.set.set_local("gamma"); // gamma is attached already
+    let what = next_event(&mut ev, |e| match e {
+        RelayEvent::Denied { id, what, .. } if id == "pg" => Some(what.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(what, format!("port:{q}"));
+    assert!(wait_for(T, || std::net::TcpStream::connect(("127.0.0.1", p)).is_err()).await, "alpha still listens for a denied bridge");
+
+    net.set.set_local("alpha");
+    bridge_up(&mut ev).await;
+    round_trip(p, 1, 1024).await;
+    relay.stop().await;
+}
+
+/// A bridge endpoint written `mac` is the local node (as in policy): `to =
+/// "mac:Q"` with beta local splices to beta's echo server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mac_endpoint_resolves_to_the_local_node() {
+    let q = echo_server().await;
+    let p = free_port();
+    let net = Net::start(&["alpha", "beta"]).await;
+    net.set.set_local("beta");
+    let nodes: Arc<dyn Nodes> = Arc::new(net.set.clone());
+    let text = format!("allow = [\"alpha -> mac port:{q}\"]\n\n[[bridge]]\nid = \"pg\"\nfrom = \"alpha:{p}\"\nto = \"mac:{q}\"\n");
+    let relay = Relay::start(nodes, policy::parse(&text).unwrap(), "mac");
+    let mut ev = relay.events();
+    net.wait_attached().await;
+    bridge_up(&mut ev).await;
+    assert_eq!(bridge(&relay).to, format!("beta:{q}"));
+    round_trip(p, 1, 64 * 1024).await;
+    relay.stop().await;
+}
+
+/// Both ends attach at start: the to-node's attach re-checks pg while the
+/// from-node's `relay.listen` is still in flight. No second listen may race
+/// it into `AddrInUse` and report the live bridge down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_reports_no_spurious_listen_failure() {
+    for round in 0..10 {
+        let s = start(&["alpha -> beta port:{Q}"]).await;
+        let mut ev = s.ev;
+        bridge_up(&mut ev).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while let Ok(e) = ev.try_recv() {
+            if let RelayEvent::BridgeDown { reason, .. } = e {
+                panic!("round {round}: spurious BridgeDown after up: {reason}");
+            }
+        }
+        let down: Vec<String> = s
+            .relay
+            .state()
+            .feed
+            .iter()
+            .filter_map(|f| match &f.event {
+                RelayEvent::BridgeDown { reason, .. } if reason.contains("listen on") => Some(reason.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(down.is_empty(), "round {round}: {down:?}");
+        assert!(bridge(&s.relay).up, "round {round}: {:?}", bridge(&s.relay));
+        round_trip(s.p, round, 1024).await;
+        s.relay.stop().await;
+        drop(s.net);
+    }
+}

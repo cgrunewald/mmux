@@ -5,16 +5,16 @@
 //! real `bus-echo` example plugin (node).
 //!
 //! ```text
-//!   local mmuxd (policy alias mac; bus-echo plugin) ══╗
+//!   local mmuxd (addressed as mac; bus-echo plugin) ══╗
 //!   atlas mmuxd (db + loop hooks, pushed)           ══╬══ Relay("mac", relay.toml below)
 //!   forge mmuxd (loop hook, pushed; TCP echo on pg) ══╝
 //!
-//!   3 forge deploy.done ─► atlas db hook ─► mmux signal notify.migrated ─► local listener
+//!   3 forge deploy.done ─► atlas db hook ─► mmux signal notify.migrated --to mac ─► local listener
 //!   4 forge db.migrate (request) ─► db hook stdout ─► reply
 //!   5 atlas deploy.done ─► forge: no rule ─► PermissionDenied + Denied{allow_hint}
 //!   6 relay gone ─► forge durable ─► queued ─► new relay ─► atlas gets it once
 //!   7 client ─► atlas:BP ═ PORTFWD ═ relay ═ PORTFWD ═► forge:PG echo, 1 MiB
-//!   8 forge echo.hi "x" (request) ─► bus-echo on local ─► "x"
+//!   8 forge echo.hi "x" (request, to mac) ─► bus-echo on local ─► "x"
 //!   9 loop hook atlas ⇄ forge ─► relay drops it at hop 5: `dropped: more than 4 hops`
 //! ```
 
@@ -257,13 +257,15 @@ async fn relay_demo_journey_in_process() {
     wr.unwrap();
     rd.unwrap();
     assert!(back == data, "the bytes that came back differ");
+    let races: Vec<RelayEvent> = feed(&relay).into_iter().filter(|e| matches!(e, RelayEvent::BridgeDown { reason, .. } if reason.contains("Address already in use"))).collect();
+    assert!(races.is_empty(), "spurious bridge_down (listen race): {races:?}");
 
     // 8. plugin: bus-echo on the Mac serves echo.**
     step(8, "plugin");
     let mut out = None;
     for _ in 0..3 {
         // the first request starts node; give it another chance
-        match f.call::<m::BusPublish>(&request("echo.hi", "local", Value::from("x"))).await.unwrap() {
+        match f.call::<m::BusPublish>(&request("echo.hi", "mac", Value::from("x"))).await.unwrap() {
             Ok(r) => {
                 out = r.reply;
                 break;

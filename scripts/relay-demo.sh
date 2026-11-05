@@ -2,7 +2,8 @@
 # relay-demo.sh: the relay + bus end to end with real binaries (docs/relay.html;
 # bead 17-integration). Three daemons on one machine stand in for three hosts.
 #
-#   mac   = `mmux daemon serve` (the relay's local node: named `local`, policy alias `mac`)
+#   mac   = `mmux daemon serve` (the relay's local node: named `local`; `mac` addresses it
+#           in rules, `--to mac` and bridge endpoints)
 #   atlas = `mmux daemon serve`  ◄─┐ command connector `mmux daemon bridge --socket …`
 #   forge = `mmux daemon serve`  ◄─┤
 #                                  └── `mmux relay run --json` (headless relay, MMUX_SOCKET = mac)
@@ -14,7 +15,7 @@
 #   5 denied      atlas deploy.done --to forge --wait → exit 3 + relay denied line with the hint
 #   6 durable     relay down, forge --durable → queued; relay up → delivered exactly once
 #   7 bridge      TCP echo on forge:<pg>; client → atlas:<p>; 1 MiB round trip
-#   8 plugin      bus-echo on mac serves echo.**; forge echo.hi '"x"' --wait → "x"
+#   8 plugin      bus-echo on mac serves echo.**; forge echo.hi '"x"' --to mac --wait → "x"
 #   9 hop limit   loop hook atlas ⇄ forge dies: relay `dropped: more than 4 hops`
 #
 # Everything lives in a temp dir (sockets, HOMEs, relay.toml, config.toml); the
@@ -111,6 +112,13 @@ wait_event() {
     [ "$SECONDS" -ge "$end" ] && fail "relay never printed $2"
     sleep 0.1
   done
+}
+# No relay log may show a bridge reported down by a listen that lost a race
+# (`relay.listen` twice at attach → AddrInUse while the listener is live).
+no_listen_race() {
+  local d
+  d=$(cat "$T"/relay*.log 2>/dev/null | jq -cR 'fromjson? | select(.type=="bridge_down" and (.reason | test("Address already in use")))' | head -n 3)
+  [ -z "$d" ] || fail "spurious bridge_down (listen race): $d"
 }
 # wait_file <file> <what> [seconds]: until the file is non-empty.
 wait_file() {
@@ -274,16 +282,14 @@ sys.exit(0 if bytes(got) == data else 1)
 EOF
 ) || fail "bridge round trip: $out"
 say "  $out"
-# Known (bead 16b, bridge.rs): two concurrent relay.listen at attach can report the live bridge down.
-d=$(events '.type=="bridge_down" and .id=="pg"' | tail -n 1)
-[ -z "$d" ] || say "  note: relay also printed $d (the listener is live: the round trip above went through it)"
+no_listen_race
 
 # ---------------------------------------------------------------------------
 step 8 "plugin: bus-echo on mac serves echo.**"
 rc=1
 for _ in 1 2 3; do # the first request starts node; give it a second chance
   rc=0
-  out=$(on forge signal echo.hi '"x"' --to local --wait --timeout 20s 2>&1) || rc=$?
+  out=$(on forge signal echo.hi '"x"' --to mac --wait --timeout 20s 2>&1) || rc=$?
   [ "$rc" = 0 ] && break
   sleep 1
 done
@@ -303,5 +309,6 @@ say "  loop.ping routes: $hops"
 [ "$(events '.type=="routed" and .topic=="loop.ping"' | wc -l | tr -d ' ')" = 5 ] || fail "the loop kept going: $hops"
 
 relay_stop
+no_listen_race
 say ""
 say "relay-demo: PASS (9 steps)"

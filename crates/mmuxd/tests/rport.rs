@@ -260,3 +260,45 @@ async fn replaced_relay_loses_its_listeners() {
     // The new relay can take the same id.
     assert_ne!(listen(&mut new, "pg", 0).await.unwrap(), 0);
 }
+
+/// Two `relay.listen` for the same id and port in flight at once (the relay
+/// attaching both ends of a bridge used to send exactly this): both return
+/// the bound port; neither reports `AddrInUse`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_listens_for_one_id_both_succeed() {
+    use mmux_proto::{
+        envelope::{Envelope, Request},
+        methods::Method,
+        value::to_value,
+    };
+    let env = start().await;
+    let mut r = relay_client(&env).await;
+    for round in 0..20u64 {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let id = format!("pg{round}");
+        let ids = [100_000 + round * 2, 100_001 + round * 2];
+        for rid in ids {
+            let params = to_value(&RelayListenParams { id: id.clone(), port }).unwrap();
+            r.send(Frame::ctrl(&Envelope::Request(Request { id: rid, method: m::RelayListen::NAME.into(), params })).unwrap()).await.unwrap();
+        }
+        let mut got = std::collections::HashMap::new();
+        while got.len() < 2 {
+            let f = tokio::time::timeout(T, r.recv()).await.expect("listen replies").unwrap();
+            if f.kind != FrameKind::Ctrl {
+                continue;
+            }
+            if let Ok(Envelope::Response(resp)) = f.envelope() {
+                if ids.contains(&resp.id) {
+                    got.insert(resp.id, resp.result);
+                }
+            }
+        }
+        for (rid, res) in got {
+            let v = res.unwrap_or_else(|e| panic!("round {round}: listen {rid} failed: {e}"));
+            let p: mmux_proto::relay::RelayListenResult = mmux_proto::value::from_params(&v).unwrap();
+            assert_eq!(p.port, port, "round {round}");
+        }
+        assert_eq!(env.daemon.rports.port(&id), Some(port));
+        assert!(TcpStream::connect(("127.0.0.1", port)).await.is_ok(), "round {round}: listener live");
+    }
+}

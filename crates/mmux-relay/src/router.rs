@@ -3,7 +3,7 @@
 //!
 //! ```text
 //!  Nodes ──(each node)──► relay.attach ─► pump conn.events()
-//!    bus.outbound(F) ─► in-flight dedupe ─► from := F, hops+1 (> MAX_HOPS: drop)
+//!    bus.outbound(F) ─► in-flight dedupe ─► from := F, to "mac" := local, hops+1 (> MAX_HOPS: drop)
 //!       signal  ─► targets = [to] | every attached node ≠ F the policy allows
 //!                   └─ per target: Policy ─► bus.deliver(to) ─► Routed   (denied ─► Denied)
 //!                   └─ durable: bus.ack{[id]} to F once every target accepted / refused
@@ -113,6 +113,18 @@ impl Inner {
         // `local` flags follow the local node.
         for (n, s) in self.attached.lock().unwrap().iter_mut() {
             s.local = local.as_deref() == Some(n.as_str());
+        }
+        // The local node may have moved to an already-attached node (no
+        // attach/detach follows): `mac` bridge endpoints and rules re-resolve.
+        self.bridges.recheck();
+    }
+
+    /// `mac` names the local node (as in policy); with no local node it is a
+    /// literal node name.
+    fn resolve(&self, node: &str) -> String {
+        match self.nodes.local() {
+            Some(l) if node == "mac" => l,
+            _ => node.to_owned(),
         }
     }
 
@@ -415,7 +427,10 @@ async fn ack(inner: &Inner, from: &str, id: &str) {
     }
 }
 
-async fn route_msg(inner: &Arc<Inner>, from: &str, received: BusMsg) {
+async fn route_msg(inner: &Arc<Inner>, from: &str, mut received: BusMsg) {
+    // `to: "mac"` = the local node (parked copies keep the resolved name so
+    // `unpark` finds them when that node attaches).
+    received.to = received.to.map(|t| inner.resolve(&t));
     let mut msg = received.clone();
     msg.from = from.to_owned(); // the relay is authoritative for `from`
     msg.hops = msg.hops.saturating_add(1);

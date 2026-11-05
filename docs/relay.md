@@ -49,7 +49,9 @@ atlas = ["~/mmux-hooks/db"]   # bundle dirs (hook.toml or plugin.toml) installed
 
 1. **Rule:** `<src> -> <dst> <cap>[, <cap>...]`
    - node: a name (`[a-z0-9][a-z0-9._-]*`), `mac` (the Mac's own node) or `*`
-     (any node, the Mac included).
+     (any node, the Mac included). `mac` means the Mac's own node everywhere:
+     in rules, in bridge `from` / `to` (`to = "mac:8080"`) and in
+     `mmux signal --to mac`.
    - cap: `topic:<pattern>` | `port:<n>` | `port:*`. Topic caps never grant
      ports and vice versa. Edges are directed.
 2. **Topic patterns:** dotted segments of `[a-z0-9_-]`; `*` = exactly one
@@ -71,6 +73,7 @@ mmux listen <pattern>... [--once] [--json]     # JSON lines: {"id","topic","from
 ```
 
 1. No `--to` = broadcast to every node the policy allows (signals only).
+   `--to mac` = the Mac's own node, whatever the relay names it.
 2. `--wait` sends a **request**: one handler replies; the reply JSON is printed.
 3. Exit codes: `0` ok · `2` usage · `3` denied · `4` relay down · `5` timeout ·
    `6` no handler.
@@ -79,6 +82,7 @@ mmux listen <pattern>... [--once] [--json]     # JSON lines: {"id","topic","from
 mmux signal deploy.done '{"sha":"abc"}' --to atlas         # on forge
 mmux signal db.migrate '{}' --to atlas --wait              # → {"migrated":true}
 mmux listen 'notify.*' --json                              # on the Mac
+mmux signal notify.migrated '{"node":"atlas"}' --to mac    # on atlas → the Mac
 ```
 
 ### On the Mac
@@ -91,7 +95,8 @@ mmux push <dir> --hosts a,b | push rm <dir> --hosts a,b
 ```
 
 1. `relay run`: connects to the `config.toml` hosts (`--hosts` limits them)
-   plus the local daemon (node `local`, alias `mac`); one line per event.
+   plus the local daemon (node `local`; address it as `mac`); one line per
+   event.
 2. `allow` / `deny` / `bridge` / `push` edit `relay.toml` in place: comments
    kept, a broken file is never rewritten, writes are atomic, new files `0600`.
 3. `check` exits `0` allowed / `3` denied and prints the allow command.

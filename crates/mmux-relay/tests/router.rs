@@ -359,3 +359,40 @@ async fn node_removal_and_return_are_reported() {
     assert!(wait_for(T, || relay.state().nodes.iter().any(|n| n.name == "beta" && n.attached)).await);
     relay.stop().await;
 }
+
+/// `to: "mac"` (what `mmux signal … --to mac` sends) names the local node, as
+/// in policy: signals, durable signals and requests addressed to `mac` reach
+/// mac-local, and the feed names the real node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn to_mac_reaches_the_local_node() {
+    let (net, relay) = start(&["* -> mac topic:notify.*", "alpha -> mac topic:db.*"]).await;
+    net.node("mac-local").daemon.bus.set_sinks("test", vec![Arc::new(Db)]);
+    let mut ev = relay.events();
+    let mut on_mac = listener(net.node("mac-local"), &["notify.*"]).await;
+    let mut beta = net.node("beta").client().await;
+
+    let sent = beta.ok::<m::BusPublish>(&signal("notify.ping", Some("mac"))).await;
+    let m = got_one(&mut on_mac).await;
+    assert_eq!((m.id.as_str(), m.from.as_str()), (sent.id.as_str(), "beta"));
+    let r = next_event(&mut ev, |e| match e {
+        RelayEvent::Routed { id, to, ok, .. } if *id == sent.id => Some((to.clone(), *ok)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(r, ("mac-local".into(), true));
+
+    // durable: acked once delivered (no "unknown node mac" parking)
+    let d = beta.ok::<m::BusPublish>(&BusPublishParams { durable: true, ..signal("notify.later", Some("mac")) }).await;
+    assert!(on_mac.wait_until(T, |c| inbound(c).iter().any(|m| m.id == d.id)).await, "durable to mac not delivered");
+    assert!(wait_for(T, || net.node("beta").daemon.bus.queued() == 0).await, "durable to mac never acked");
+
+    // request: served on mac-local, reply comes back to alpha
+    let mut alpha = net.node("alpha").client().await;
+    let r = alpha.ok::<m::BusPublish>(&request("db.query", "mac")).await;
+    let want = Value::Map(vec![(Value::from("from"), Value::from("alpha")), (Value::from("data"), Value::from(7))]);
+    assert_eq!(r.reply, Some(want));
+    // and the alias does not widen the policy: beta may not query mac
+    let e = beta.call::<m::BusPublish>(&request("db.query", "mac")).await.unwrap().unwrap_err();
+    assert_eq!(e.code, ErrorCode::PermissionDenied, "{e:?}");
+    relay.stop().await;
+}

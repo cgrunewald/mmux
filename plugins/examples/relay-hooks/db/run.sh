@@ -7,8 +7,8 @@ request)
   printf '{"migrated":true,"node":"%s","asked_by":"%s"}\n' "$MMUX_NODE" "$MMUX_BUS_FROM"
   ;;
 *)
-  # The headless relay names the Mac's own daemon `local` (policy alias `mac`).
+  # `mac` = the Mac's own daemon (the relay resolves it to its local node).
   # MMUX_BUS_HOPS is inherited, so this republish counts toward MAX_HOPS.
-  exec mmux signal notify.migrated "{\"node\":\"$MMUX_NODE\",\"deploy\":$data}" --to local
+  exec mmux signal notify.migrated "{\"node\":\"$MMUX_NODE\",\"deploy\":$data}" --to mac
   ;;
 esac
