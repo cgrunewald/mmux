@@ -22,8 +22,25 @@ j() { printf '{"cmd":"%s","args":%s}\n' "$1" "$2"; }
 CANCEL_SHEET='@intent {"intent":"connect_cancel"}'
 RELAY_OPEN='@intent {"intent":"command","text":"relay open"}'
 AGENTS_OPEN='@intent {"intent":"command","text":"agents open"}'
-# agents-alert clicks this Agents row (the pane the fixture script flips to blocked); fixtures/agents.json pins it (a09/a11)
-AGENTS_ALERT_ROW="${AGENTS_ALERT_ROW:-}"
+# agents-alert (a12): pane ids are random per run, so steps are built from the drive log's last `ctl agents` reply.
+#   click-done:    the notification click (agent_alert_clicked) on the first unseen done row
+#   block-focused: that row (now seen + focused, app active) flips to blocked: core must not alert (§7 rule 2)
+agents_step() {
+  perl -MJSON::PP -e '
+    my ($mode, $log) = @ARGV; my $last; my $J = JSON::PP->new->canonical;
+    open my $f, "<", $log or exit 1;
+    while (<$f>) { $last = $_ if /^\{.*"result":\{"agents":/ }
+    exit 1 unless $last;
+    my @rows = @{ decode_json($last)->{result}{agents} };
+    if ($mode eq "click-done") {
+      my ($r) = grep { $_->{state} eq "done" && !$_->{seen} } @rows or exit 1;
+      print "\@intent ", $J->encode({intent => "agent_alert_clicked", key => $r->{key}}), "\n";
+    } else {
+      my ($r) = grep { $_->{state} eq "done" && $_->{seen} } @rows or exit 1;
+      print "\@intent ", $J->encode({intent => "agent_event", host_id => $r->{host_id}, ev => {prev => "done",
+        agent => {pane => $r->{pane}{pane_id}, app => $r->{app}, label => $r->{label}, state => "blocked", source => "osc", age_ms => 60000, detail => "focused: no alert"}}}), "\n";
+    }' "$1" "$WORK/$name.log"
+}
 # paste states (CONTRACTS §9, §11): a committed PNG > 512 KiB (so the progress toast shows), pasted with ctl
 PASTE_IMG="${PASTE_IMG:-$ROOT/app/Resources/brand/icon-1024.png}"
 # fixture fake daemon knobs (mmux-core conn/fake.rs, p04): per-chunk delay; MMUX_FAKE_FILES=0 drops the `files` cap
@@ -56,15 +73,40 @@ check_for() {
     paste-old-daemon)
       # the paste is refused (no `files` cap): the ctl reply is an error that names the fix
       grep -q 'mmux host test' "$2" || { echo "no 'mmux host test' error for an old daemon"; return 1; } ;;
+    *agents-badges)
+      # a10: every sidebar agents badge reports its frame (ctl find returns it with a rect), at least 3 sessions
+      local n; n="$(grep 'sidebar\.agents:' "$2" | perl -ne '$n++ while /"id":"sidebar\.agents:[^"]*"[^{}]*"rect":\{/g; END { print $n+0 }')"
+      [[ "$n" -ge 3 ]] || { echo "want >= 3 sidebar.agents ids with frames, got $n"; return 1; } ;;
     agents-alert)
-      # the fixture script flips a pane to blocked: exactly one alert line (MMUX_ALERTS=log), a blocked row,
-      # and after `ctl click` on that row the dock badge drops (two `agents` replies: before / after)
-      local alog="$WORK/$1.alerts" n; n="$(grep -c . "$alog" 2>/dev/null || true)"
-      [[ "$n" == 1 ]] || { echo "want 1 agent alert in $alog, got $n"; return 1; }
+      # a12 (CONTRACTS §7): the fixture script flips ledger to blocked -> exactly one alert line (MMUX_ALERTS=log), for
+      # that pane; the notification click on an unseen done row focuses it and the dock badge (needs+done) drops;
+      # that focused row going blocked while mmux is active -> no line. Three `agents` replies: before/after click/after flip.
       grep -q 'insp.agents.row:' "$2" || { echo "no blocked agents row in the tree"; return 1; }
-      local badges; badges="$(grep -o '"badge":[^,}]*' "$2" || true)"
-      local b1 b2; b1="$(sed -n 1p <<<"$badges")"; b2="$(sed -n 2p <<<"$badges")"
-      [[ -n "$b1" && "$b1" != "$b2" ]] || { echo "dock badge did not drop after the click: ${b1:-none} -> ${b2:-none}"; return 1; } ;;
+      perl -MJSON::PP -e '
+        my ($log, $alog) = @ARGV; my (@ag, $panes, $clicked);
+        open my $f, "<", $log or die "no log\n";
+        while (<$f>) {
+          next unless /^\{/; my $o = eval { decode_json($_) } or next; my $r = $o->{result};
+          if (ref $r eq "HASH" && $r->{agents}) { push @ag, $r }
+          elsif (ref $r eq "ARRAY" && @$r && exists $r->[0]{focused}) { $panes //= $r }
+          elsif (ref $r eq "HASH" && ref $r->{intent} eq "HASH" && ($r->{intent}{intent} // "") eq "agent_alert_clicked") { $clicked = $r->{intent}{key} }
+        }
+        @ag == 3 or die "want 3 ctl agents replies, got " . scalar(@ag) . "\n";
+        defined $clicked or die "no agent_alert_clicked step (no unseen done row?)\n";
+        my ($want) = map { $_->{key} } grep { ($_->{detail} // "") eq "approval: apply patch" && $_->{state} eq "blocked" } @{ $ag[0]{agents} };
+        defined $want or die "the scripted pane is not blocked in ctl agents\n";
+        my @lines = do { open my $af, "<", $alog or die "no alert log $alog\n"; grep { /\S/ } <$af> };
+        my @keys = map { (eval { decode_json($_) } // {})->{key} // "?" } @lines;
+        my ($flip) = grep { $_->{key} eq $clicked } @{ $ag[2]{agents} };
+        ($flip && $flip->{state} eq "blocked") or die "focused flip of $clicked did not reach the model\n";
+        !grep { $_ eq $clicked } @keys or die "focused -> no line: alert posted for the focused pane $clicked while mmux is active\n";
+        (@keys == 1 && $keys[0] eq $want) or die "want 1 agent alert for $want, got " . scalar(@keys) . ": @keys\n";
+        my ($fp) = map { $_->{id} } grep { $_->{focused} } @{ $panes // [] };
+        ($fp // "") eq $clicked or die "the notification click did not focus $clicked (focused: " . ($fp // "none") . ")\n";
+        my ($b1, $b2) = map { $_->{badge} // 0 } @ag[0, 1];
+        $b2 < $b1 or die "dock badge did not drop after the click: $b1 -> $b2\n";
+        print "agents-alert: 1 alert for $want, click focused $clicked, badge $b1 -> $b2, focused flip silent\n";
+      ' "$2" "$WORK/$1.alerts" 2>&1 >/dev/null || return 1 ;;
   esac
 }
 # h14 herdr states: the app's herdr home is a fresh copy of the Pixel HQ fixture home, the engine clock is fixed.
@@ -138,13 +180,14 @@ steps_for() {
                   j click '{"el":"insp.relay.kill:pg"}'; echo "SLEEP 0.6"; j find '{"query":"id:insp.relay.kill:pg"}'
                   j find '{"query":"id:insp.relay.bridge:pg"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 1.4" ;;
     # harness/agents/CONTRACTS.md §9 (a10–a12): badges, the Agents tab, a filter, an alert, a legacy daemon
-    agents-badges) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    agents-badges) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:sidebar.agents:*"}' ;;
     agents-view|agents-legacy) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     agents-view-needs) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 0.4"; j click '{"el":"insp.agents.filter:needs"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     agents-alert) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 1.2"
-                  j find '{"query":"id:insp.agents.row:* state:blocked"}'; j agents '{}'
-                  [[ -n "$AGENTS_ALERT_ROW" ]] && j click "{\"el\":\"$AGENTS_ALERT_ROW\"}"
-                  echo "SLEEP 0.6"; j agents '{}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+                  j find '{"query":"id:insp.agents.row:* state:blocked"}'; j agents '{}'; echo "SLEEP 0.3"
+                  echo "EVAL agents_step click-done"; echo "SLEEP 0.6"; j panes '{}'; j agents '{}'; echo "SLEEP 0.3"
+                  echo '@intent {"intent":"app_active","active":true}'; echo "EVAL agents_step block-focused"; echo "SLEEP 0.6"
+                  j agents '{}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     # harness/agents/CONTRACTS.md §9 (p04/p08): upload progress toast mid-upload (wait:false), and an old daemon
     # without the `files` cap (error toast naming `mmux host test`)
     paste-progress)   echo "$CANCEL_SHEET"; j paste-image "{\"file\":\"$PASTE_IMG\",\"wait\":false}"; echo "SLEEP 1.2" ;;
@@ -232,8 +275,9 @@ run_one() {
   case "$name" in
     theme-*) printf '[theme]\nname = "%s"\n' "${name#theme-}" > "$cfg/config.toml" ;;
     paper-*|dracula-*|nightfall-*) printf '[theme]\nname = "%s"\n' "${name%%-*}" > "$cfg/config.toml" ;;
+    agents-alert) printf '[agents.alerts]\ndock_badge = "needs+done"\n' > "$cfg/config.toml" ;;   # a done row's click drops it
   esac
-  local png="$OUT/$name.png"; rm -f "$png"
+  local png="$OUT/$name.png"; rm -f "$png" "$WORK/$name.alerts"   # fresh MMUX_ALERT_LOG per run
   local hh="$cfg/herdr" hclock="" fix="$(fix_for "$name")" hdbg="${MMUX_DEBUG_HERDR:-}"
   if [[ "$name" == herdr-ex-* ]]; then hh="$WORK/herdr-$name"; cp -R "${HERDR_EX_HOME:-$(ex_home)}" "$hh"; hclock="$HERDR_CLOCK"; fix="$(ex_fixture)"
   elif [[ "$name" == herdr-* ]]; then hh="$WORK/herdr-$name"; cp -R "$HERDR_HOME_FIX" "$hh"; hclock="$HERDR_CLOCK"; fi
@@ -243,6 +287,7 @@ run_one() {
     sleep 1.5
     steps_for "$name" | while IFS= read -r l; do
       if [[ "$l" == SLEEP* ]]; then sleep "${l#SLEEP }"
+      elif [[ "$l" == EVAL\ * ]]; then eval "${l#EVAL }"; sleep 0.4   # a step built from the replies so far
       elif [[ "$l" == @vm\ * ]]; then echo "$l"; sleep 0.3
       elif [[ "$l" == FAST\ * ]]; then echo "${l#FAST }"; sleep 0.1
       else echo "$l"; sleep 0.4; fi
