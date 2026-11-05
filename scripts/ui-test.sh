@@ -44,6 +44,29 @@ check_for() {
 # h14 herdr states: the app's herdr home is a fresh copy of the Pixel HQ fixture home, the engine clock is fixed.
 HERDR_HOME_FIX="${HERDR_HOME_FIX:-$ROOT/crates/mmux-herdr/tests/fixtures/px-home}"
 HERDR_CLOCK=1767225600000
+# herdr-ex-<layout>: the herdr-layout-examples gallery (+ Pixel HQ). Home = px-home + each committed example's
+# layouts/ and mods/ (what `mmux herdr add <ex> --all` writes there; no network, nothing gitignored). Override with
+# HERDR_EX_HOME (e.g. a live home filled by `mmux herdr add herdrdev/herdr-layout-examples --all`).
+EXREF="$ROOT/crates/mmux-herdr/tests/fixtures/ref/ex"
+ex_home() {
+  local d="$WORK/ex-home"
+  if [[ ! -d "$d" ]]; then
+    cp -R "$ROOT/crates/mmux-herdr/tests/fixtures/px-home" "$d"
+    for x in "$EXREF"/*/; do
+      [[ -d "$x/layouts" ]] && cp -R "$x/layouts/." "$d/layouts/"
+      [[ -d "$x/mods" ]] && cp -R "$x/mods/." "$d/mods/"
+    done
+  fi
+  echo "$d"
+}
+# Their fixture: three-hosts with the active space (atlas "pty fan-out") in a committed demo folder, so Code's
+# explorer and CSS view (public/css/site.css, read locally) have something to show.
+ex_fixture() {
+  local f="$WORK/ex-fixture.json"
+  [[ -f "$f" ]] || SITE="$ROOT/crates/mmux-herdr/tests/fixtures/ex-site" perl -0pe \
+    's/("name": "pty fan-out",\n(\s*)"branch": "feat\/fanout",)/$1\n$2"cwd": "$ENV{SITE}",/' "$FIX" > "$f"
+  echo "$f"
+}
 herdr_layout() { echo "@intent {\"intent\":\"command\",\"text\":\"herdr layout $1\"}"; echo "SLEEP 2.5"; }
 
 steps_for() {
@@ -112,7 +135,7 @@ steps_for() {
       echo "read-pane focused" ;;
     # h16: Pixel HQ with two agents at work (fixtures/herdr-office.json: OSC 7501 reports + hc labels on two panes)
     herdr-office) echo "$CANCEL_SHEET"; herdr_layout pixel-hq ;;
-    # live gallery layouts (HERDR_HOME_FIX = a home filled by `mmux herdr add`): herdr-ex-<layout>
+    # gallery layouts (ex_home / HERDR_EX_HOME): herdr-ex-<layout>
     herdr-ex-*) echo "$CANCEL_SHEET"; herdr_layout "${1#herdr-ex-}"; echo "SLEEP 2" ;;
     # h16: a terminal has the keyboard; ctrl-shift-m (keys.json, written by the MusicBox mod) opens the MusicBox,
     # plain keys still reach the terminal
@@ -174,7 +197,8 @@ run_one() {
   esac
   local png="$OUT/$name.png"; rm -f "$png"
   local hh="$cfg/herdr" hclock="" fix="$(fix_for "$name")" hdbg="${MMUX_DEBUG_HERDR:-}"
-  if [[ "$name" == herdr-* ]]; then hh="$WORK/herdr-$name"; cp -R "$HERDR_HOME_FIX" "$hh"; hclock="$HERDR_CLOCK"; fi
+  if [[ "$name" == herdr-ex-* ]]; then hh="$WORK/herdr-$name"; cp -R "${HERDR_EX_HOME:-$(ex_home)}" "$hh"; hclock="$HERDR_CLOCK"; fix="$(ex_fixture)"
+  elif [[ "$name" == herdr-* ]]; then hh="$WORK/herdr-$name"; cp -R "$HERDR_HOME_FIX" "$hh"; hclock="$HERDR_CLOCK"; fi
   [[ "$name" == herdr-office ]] && fix="$ROOT/crates/mmux-ffi/fixtures/herdr-office.json"
   [[ "$name" == herdr-keys || "$name" == herdr-scroll || "$name" == herdr-select ]] && hdbg=1
   {
@@ -188,7 +212,7 @@ run_one() {
     j shot "{\"out\":\"$png\",\"scale\":2}"
     sleep 1.5
     echo quit
-  } | MMUX_DEBUG_HERDR="$hdbg" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$fix" --drive --config "$cfg" --data "$WORK/data-$name" \
+  } | MMUX_HERDR_OFFLINE=1 MMUX_DEBUG_HERDR="$hdbg" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$fix" --drive --config "$cfg" --data "$WORK/data-$name" \
       > "$WORK/$name.log" 2>&1
   if [[ ! -f "$png" ]]; then echo "FAIL $name: no shot"; sed 's/^/    /' "$WORK/$name.log" | tail -5; return 1; fi
   herdr_assert "$name" "$WORK/$name.log" || { sed 's/^/    /' "$WORK/$name.log" | tail -8; return 1; }
@@ -205,9 +229,10 @@ ALL="default palette picker resize prefix whichkey focus connect agent theme-gra
 WAVE7="diff-split diff-cursor plugin-tree plugin-table plugin-form plugin-md plugin-invalid page terminal selection"
 A6="pane-stale pane-dead pane-exited reconnecting"
 HERDR="herdr-pixel-hq herdr-main herdr-click-space herdr-type herdr-type-input herdr-office herdr-keys herdr-select herdr-scroll"
+HERDR_EX="herdr-ex-board herdr-ex-call herdr-ex-chat herdr-ex-code herdr-ex-mission herdr-ex-pasture herdr-ex-threads herdr-ex-pixel-hq"
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
-[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $HERDR"
+[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $HERDR $HERDR_EX"
 fail=0; n=0
 for s in ${ONLY:-$ALL}; do n=$((n+1)); run_one "$s" || fail=$((fail+1)); done
 echo "ui-test: $((n-fail))/$n passed"

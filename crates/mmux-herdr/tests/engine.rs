@@ -169,6 +169,7 @@ impl Fx {
         *data.snap.lock().unwrap() = snapshot(1, "api", 0);
         let mut e = Engine::new(Home::new(dir.path()), data.clone(), Arc::new(MonoMeasure));
         e.runtime().set_watch_interval(0);
+        e.runtime().set_offline(true); // Pixel HQ's update check must not reach GitHub (a toast opens)
         e.input(Input::Resize {
             w: W,
             h: H,

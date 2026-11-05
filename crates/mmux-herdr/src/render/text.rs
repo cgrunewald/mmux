@@ -157,10 +157,15 @@ pub fn min_content(m: &dyn TextMeasure, text: &str, ts: &TextStyle) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// A text fits a box this much narrower than it: taffy rounds both edges of a box to whole px, so a box sized to
+/// its text can come out up to 1 px short (the explorer in herdr-layout-examples' Code showed `c…` for `css`).
+pub const ROUNDING_SLACK: f32 = 1.0;
+
 /// `text` shortened to fit `max_w` on one line, ending in `…`. Unchanged when it already fits.
 pub fn ellipsize(m: &dyn TextMeasure, text: &str, font: &FontSpec, max_w: f32) -> String {
     let line = text.split('\n').next().unwrap_or("");
-    let fits = |s: &str| m.measure(s, font, None).0 <= max_w + 0.01;
+    // layout rounds box edges to whole px, which can shave < 1 px off a box sized to its own text
+    let fits = |s: &str| m.measure(s, font, None).0 <= max_w + ROUNDING_SLACK;
     if line.len() == text.len() && fits(line) {
         return line.to_string();
     }
