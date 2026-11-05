@@ -351,7 +351,7 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
         kids.push(Element::new(&c.id, "sheet", format!("connecting {}", c.host)).at(f(&c.id, None)).kids(items));
     }
     for t in &vm.toasts {
-        let id = format!("toast:{}", t.id);
+        let id = t.key.as_deref().and_then(crate::paste::toast_element_id).unwrap_or_else(|| format!("toast:{}", t.id));
         kids.push(Element::new(&id, "toast", t.text.clone()).at(f(&id, None)).st(true, &t.level));
     }
     root.rect = frames.get(&root.id).copied().or(Some(RectF { x: 0.0, y: 0.0, w: w.status_rect.w, h: w.status_rect.y + w.status_rect.h }));
