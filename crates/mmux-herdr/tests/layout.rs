@@ -16,10 +16,10 @@ use mmux_herdr::{DisplayItem, Home, Paint, Rect, Rgba, Slot};
 // ------------------------------------------------------------------------------------------------ helpers
 
 fn reference() -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harness/ref");
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ref");
     assert!(
         p.join("px/layouts/pixel-hq.json").is_file(),
-        "harness/ref is missing ({})",
+        "tests/fixtures/ref is missing ({})",
         p.display()
     );
     p
