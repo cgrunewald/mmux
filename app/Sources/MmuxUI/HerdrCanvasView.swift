@@ -169,7 +169,7 @@ public final class HerdrCanvasView: NSView {
         guard active else { current = nil; return }
         current = f
         rebuild(f)
-        applyTrafficLights(f.trafficLights)
+        applyTrafficLights(f.trafficLights, hidden: f.trafficLightsHidden)
         if let w = window, w.isKeyWindow, let p = mouseInside() { cursor(for: f.cursor).set(); _ = p }
         wakeTimer?.invalidate(); wakeTimer = nil
         if let ms = f.nextWakeMs, !fixedClock {
@@ -327,7 +327,7 @@ public final class HerdrCanvasView: NSView {
         }
         closeSegment(f.items.count)
         // the top layer also draws offscreen traffic lights (the window buttons of a titlebar-less layout)
-        if root.offscreen, f.trafficLights != nil {
+        if root.offscreen, f.trafficLights != nil, !f.trafficLightsHidden {
             if layerIdx == 0 || !(order.last is HerdrLayerView) {
                 let v: HerdrLayerView
                 if layerIdx < layerViews.count { v = layerViews[layerIdx] } else { v = HerdrLayerView(canvas: self); layerViews.append(v) }
@@ -541,11 +541,12 @@ public final class HerdrCanvasView: NSView {
         root.sink?.dispatch(Intents.enc(["intent": "focus", "pane": ["host_id": parts[0], "pane_id": parts[1]]]))
     }
 
-    func applyTrafficLights(_ o: CGPoint?) {
+    func applyTrafficLights(_ o: CGPoint?, hidden: Bool = false) {
         guard let w = window, !(root?.offscreen ?? true) else { return }
         guard let o else { restoreTrafficLights(); return }
         for (i, t) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
             guard let b = w.standardWindowButton(t), let sv = b.superview else { continue }
+            if b.isHidden != hidden { b.isHidden = hidden }
             if savedButtonOrigins[t] == nil { savedButtonOrigins[t] = b.frame.origin }
             let x = o.x + CGFloat(i) * 20
             let y = sv.isFlipped ? o.y : sv.bounds.height - o.y - b.frame.height
@@ -556,6 +557,7 @@ public final class HerdrCanvasView: NSView {
     func restoreTrafficLights() {
         guard let w = window else { return }
         for (t, p) in savedButtonOrigins { w.standardWindowButton(t)?.setFrameOrigin(p) }
+        for t in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { w.standardWindowButton(t)?.isHidden = false }
         savedButtonOrigins = [:]
     }
 
@@ -699,8 +701,13 @@ public final class HerdrCanvasView: NSView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for a in trackingAreas { removeTrackingArea(a) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
                                        owner: self, userInfo: nil))
+    }
+    /// The pointer left the window: herdr drops its hovers (and hides window buttons the layout did not place).
+    public override func mouseExited(with e: NSEvent) {
+        guard active else { return }
+        sendMove(HerdrInput.move(CGPoint(x: -1, y: -1), e.modifierFlags))
     }
     public override func cursorUpdate(with e: NSEvent) { if let f = current { cursor(for: f.cursor).set() } }
 
@@ -752,7 +759,7 @@ final class HerdrLayerView: NSView {
         var p = HerdrPainter(ctx: ctx, svgs: c.svgs, images: c.images, time: c.animTime)
         p.missingSvg = { [weak c] id in c?.noteMissingSvg(id) }
         p.draw(f.items[r], openClips: openClips)
-        if drawsLights, let o = f.trafficLights { p.trafficLights(at: o) }
+        if drawsLights, let o = f.trafficLights, !f.trafficLightsHidden { p.trafficLights(at: o) }
         c.noteAnimated(p.animatedDelay)
     }
 }

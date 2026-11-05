@@ -723,6 +723,47 @@ fn svg_icons_draw_tinted_and_spin() {
     assert!(fx.assets.take_diags().is_empty(), "reported once");
 }
 
+/// `image("x.svg")` (pasture's meadow and sheep): ImageIO decodes no SVG, so the engine draws it as an untinted
+/// `Svg` item in its own colors; a png stays an `Image`.
+#[test]
+fn image_of_an_svg_file_draws_as_svg_in_its_own_colors() {
+    let mut fx = Fx::new();
+    let meadow = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ref/ex/pasture/mods/pasture/meadow.svg");
+    write(
+        &fx.home,
+        "mods/pasture/meadow.svg",
+        &std::fs::read_to_string(meadow).unwrap(),
+    );
+    let (_, mut s) = fx.scene(
+        "pasture",
+        r##"return div().relative().size_full().text_color("#ff8800")
+             .child(image("mods/pasture/meadow.svg").absolute().size_full())
+             .child(image("mods/pasture/gone.SVG").size(10))
+             .child(image("mods/pasture/photo.png").size(10))"##,
+    );
+    let (items, _) = fx.frame(&mut s, R, 0);
+    let svgs: Vec<_> = items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Svg { rect, paths, tint, .. } => Some((*rect, paths.paths.len(), *tint)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(svgs.len(), 1, "the meadow; an svg that does not load draws nothing (not an Image)");
+    assert_eq!(svgs[0].0, R);
+    assert!(svgs[0].1 > 10, "sky, sun, clouds, hills, fence");
+    assert_eq!(svgs[0].2, None, "own colors, not the text color");
+    let images: Vec<_> = items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Image { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, vec![fx.home.join("mods/pasture/photo.png")]);
+}
+
 // ------------------------------------------------------------------------------------------------ motion
 
 #[test]
@@ -1048,4 +1089,57 @@ fn pixel_hq_office_frame_under_4ms() {
     let avg = total / runs as f64;
     assert!(avg < 4.0, "avg {avg:.3} ms");
     assert!(rebuild < 4.0, "rebuild+frame {rebuild:.3} ms");
+}
+
+/// `Editor` code view tokenizer: CSS selectors / properties / functions / numbers, block comments across lines.
+#[test]
+fn code_view_tokenizes_css() {
+    use mmux_herdr::render::code::{tokenize, LexState, Tok};
+    let mut st = LexState::default();
+    let toks = |v: Vec<(Tok, String)>| -> Vec<(Tok, String)> {
+        v.into_iter().filter(|(_, s)| !s.trim().is_empty()).collect()
+    };
+    let l1 = toks(tokenize("css", ".grid, a:hover {", &mut st));
+    assert_eq!(l1[0], (Tok::Type, ".grid".into()));
+    assert!(l1.contains(&(Tok::Type, "a:hover".into())), "{l1:?}");
+    let l2 = toks(tokenize("css", "  grid-template-columns: repeat(3, 1fr); /* three", &mut st));
+    assert_eq!(l2[0], (Tok::Constant, "grid-template-columns".into()));
+    assert!(l2.contains(&(Tok::Function, "repeat".into())), "{l2:?}");
+    assert!(l2.contains(&(Tok::Number, "1fr".into())), "{l2:?}");
+    assert_eq!(l2.last().unwrap().0, Tok::Comment);
+    let l3 = toks(tokenize("css", "  columns */ color: \"x\";", &mut st));
+    assert_eq!(l3[0], (Tok::Comment, "  columns */".into()));
+    assert!(l3.contains(&(Tok::String, "\"x\"".into())), "{l3:?}");
+    let l4 = toks(tokenize("css", "}", &mut st));
+    assert_eq!(l4, vec![(Tok::Punctuation, "}".into())]);
+    let l5 = toks(tokenize("css", "@media (x) {", &mut st));
+    assert_eq!(l5[0], (Tok::Keyword, "@media".into()));
+    // a slice that starts inside a rule: `prop: value;` before any `{` is a declaration, not a selector
+    let mut st = LexState::default();
+    let l6 = toks(tokenize("css", "  flex-direction: column;", &mut st));
+    assert_eq!(l6[0], (Tok::Constant, "flex-direction".into()), "{l6:?}");
+}
+
+/// Code view spacing: spans advance by their width with spaces counted (measurers may trim them).
+#[test]
+fn code_view_keeps_indent_and_spaces() {
+    use mmux_herdr::render::code::editor_items;
+    use mmux_herdr::{DisplayItem, FontSpec, Rect, Rgba, TextMeasure};
+    struct Trim;
+    impl TextMeasure for Trim {
+        fn measure(&self, s: &str, f: &FontSpec, _: Option<f32>) -> (f32, f32) {
+            (s.trim().chars().count() as f32 * 10.0, f.size)
+        }
+    }
+    let mut out = Vec::new();
+    let opts = serde_json::json!({"language": "css"});
+    editor_items(&mut out, &Trim, Rect::new(0.0, 0.0, 800.0, 100.0), "  a: 1 2;", &FontSpec::new("x", 10.0),
+        Rgba::WHITE, opts.as_object().unwrap(), 1.0);
+    // last match: the gutter's line number `1` comes first
+    let x_of = |t: &str| out.iter().rev().find_map(|i| match i {
+        DisplayItem::Text { text, rect, .. } if text == t => Some(rect.x),
+        _ => None,
+    }).unwrap();
+    assert_eq!(x_of("1") - x_of("a"), 30.0, "`a: ` is 3 cells");
+    assert_eq!(x_of("2") - x_of("1"), 20.0, "the space between 1 and 2 counts");
 }

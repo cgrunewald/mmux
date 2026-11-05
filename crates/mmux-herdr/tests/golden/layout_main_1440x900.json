@@ -805,6 +805,7 @@
     "w": 52.0,
     "h": 14.0
   },
+  "traffic_lights_placed": true,
   "items": [
     {
       "t": "rect",

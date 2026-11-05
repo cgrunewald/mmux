@@ -10,6 +10,7 @@
 //!   svg cache), [`text::TextDefaults`] (theme foreground + font).
 //! - [`svg::parse`] / [`svg::SvgCache`]; [`motion`] easing/loop/frames/spin math.
 
+pub mod code;
 pub mod display;
 pub mod motion;
 pub mod paint;

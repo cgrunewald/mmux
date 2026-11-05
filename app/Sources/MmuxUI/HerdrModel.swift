@@ -107,6 +107,8 @@ public struct HerdrFrame {
     public var dragRegions: [CGRect] = []
     public var cursor: String = "arrow"
     public var trafficLights: CGPoint?
+    /// The layout left the window buttons no room (no `traffic_lights`): hidden until the pointer is over them.
+    public var trafficLightsHidden = false
     public var nextWakeMs: Int?
     public var effects: [HerdrEffect] = []
     public var diags: [HerdrDiag] = []
@@ -265,6 +267,7 @@ public enum HerdrJSON {
         f.dragRegions = (o["drag_regions"] as? [Any] ?? []).map(rect)
         f.cursor = o["cursor"] as? String ?? "arrow"
         if let t = o["traffic_lights"] as? [Any], t.count == 2 { f.trafficLights = CGPoint(x: num(t[0]), y: num(t[1])) }
+        f.trafficLightsHidden = o["traffic_lights_hidden"] as? Bool ?? false
         f.nextWakeMs = (o["next_wake_ms"] as? NSNumber)?.intValue
         f.effects = (o["effects"] as? [J] ?? []).compactMap(effect)
         f.diags = (o["diags"] as? [J] ?? []).map {
