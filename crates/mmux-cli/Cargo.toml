@@ -16,6 +16,7 @@ name = "hc"
 path = "src/bin/hc.rs"
 
 [dependencies]
+toml_edit = { version = "0.22", features = ["parse", "display"] }
 mmux-relay = { path = "../mmux-relay" }
 mmux-core = { path = "../mmux-core" }
 mmux-model = { path = "../mmux-model" }
