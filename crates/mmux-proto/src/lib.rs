@@ -9,6 +9,8 @@
 //!    [`relay`]: bus + relay wire types (docs/relay.html).
 //! 5. [`harness`]: `framed(duplex)` helpers for in-process client/server tests.
 
+pub mod agents;
+pub mod agents_match;
 pub mod channel;
 pub mod envelope;
 pub mod error;

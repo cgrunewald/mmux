@@ -327,6 +327,7 @@ pub fn connect_host_with(
                 }
                 let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string()]).await;
                 watch_host(&i, h.clone(), latency_ms);
+                crate::agents::on_connect(&i, &h);
                 attach_restored(&i, &h).await;
                 crate::services::reload_host(&i, &h);
             }
@@ -515,7 +516,7 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
                 i.apply(Intent::Focus { pane: p });
             }
         }
-        _ => {}
+        other => crate::agents::on_event(i, h, &other),
     }
 }
 

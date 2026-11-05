@@ -165,6 +165,18 @@ pub enum RelayCmd {
     Config,
 }
 
+/// `agents open|next` · `agents alerts on|off|toggle` (harness/agents/CONTRACTS.md §8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentsCmd {
+    /// Open / focus the Agents inspector tab.
+    Open,
+    /// Focus the next agent that needs you, then the next done one.
+    Next,
+    /// Alerts on (`Some(true)`), off (`Some(false)`) or toggle (`None`).
+    Alerts(Option<bool>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "args", rename_all = "snake_case")]
 pub enum Command {
@@ -207,6 +219,7 @@ pub enum Command {
     Plugin { id: String, cmd: String, args: Vec<String> },
     Inspector(InspectorCmd),
     Relay(RelayCmd),
+    Agents(AgentsCmd),
     Repeat,
     Talk,
     Say(String),
@@ -713,6 +726,14 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["kill-bridge", id] => Command::Relay(RelayCmd::KillBridge(id.to_owned())),
             _ => return cerr("usage: relay open|config | relay kill-bridge <id>"),
         },
+        "agents" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["open"] => Command::Agents(AgentsCmd::Open),
+            ["next"] => Command::Agents(AgentsCmd::Next),
+            ["alerts", "on"] => Command::Agents(AgentsCmd::Alerts(Some(true))),
+            ["alerts", "off"] => Command::Agents(AgentsCmd::Alerts(Some(false))),
+            ["alerts", "toggle"] => Command::Agents(AgentsCmd::Alerts(None)),
+            _ => return cerr("usage: agents open|next | agents alerts on|off|toggle"),
+        },
         "repeat" => simple(rest, Command::Repeat)?,
         "talk" => simple(rest, Command::Talk)?,
         "cancel" => simple(rest, Command::Cancel)?,
@@ -899,6 +920,11 @@ impl fmt::Display for Command {
             Relay(RelayCmd::Open) => f.write_str("relay open"),
             Relay(RelayCmd::Config) => f.write_str("relay config"),
             Relay(RelayCmd::KillBridge(id)) => write!(f, "relay kill-bridge {}", quote(id)),
+            Agents(AgentsCmd::Open) => f.write_str("agents open"),
+            Agents(AgentsCmd::Next) => f.write_str("agents next"),
+            Agents(AgentsCmd::Alerts(Some(true))) => f.write_str("agents alerts on"),
+            Agents(AgentsCmd::Alerts(Some(false))) => f.write_str("agents alerts off"),
+            Agents(AgentsCmd::Alerts(None)) => f.write_str("agents alerts toggle"),
             Repeat => f.write_str("repeat"),
             Talk => f.write_str("talk"),
             Cancel => f.write_str("cancel"),
@@ -956,6 +982,7 @@ impl Command {
             Plugin { .. } => "plugin",
             Inspector(_) => "inspector",
             Relay(_) => "relay",
+            Agents(_) => "agents",
             Repeat => "repeat",
             Talk => "talk",
             Cancel => "cancel",
@@ -1054,6 +1081,11 @@ impl Command {
             Relay(RelayCmd::Open) => "Relay: open".into(),
             Relay(RelayCmd::Config) => "Relay: edit relay.toml".into(),
             Relay(RelayCmd::KillBridge(id)) => format!("Relay: kill bridge {id}"),
+            Agents(AgentsCmd::Open) => "Agents: open".into(),
+            Agents(AgentsCmd::Next) => "Agents: next that needs you".into(),
+            Agents(AgentsCmd::Alerts(Some(true))) => "Agents: alerts on".into(),
+            Agents(AgentsCmd::Alerts(Some(false))) => "Agents: alerts off".into(),
+            Agents(AgentsCmd::Alerts(None)) => "Agents: toggle alerts".into(),
             Repeat => "Repeat last command".into(),
             Talk => "Message the assistant".into(),
             Cancel => "Cancel".into(),
@@ -1152,6 +1184,7 @@ static REGISTRY: &[CommandSpec] = &[
     spec!("plugin", "plugin <id>.<cmd> [args]", Other, "Run a plugin command", ["plugin todo.add milk"]),
     spec!("inspector", "inspector toggle|picker|next|prev|pin|close|follow · inspector open <kind> <host>:<uri> · inspector select hunk:<id>|file:<path>|next|prev · inspector layout unified|split|toggle", Inspector, "Inspector tabs and the Changes diff", ["inspector toggle", "inspector picker", "inspector next", "inspector prev", "inspector pin", "inspector close", "inspector follow", "inspector open page forge:~/src/mmux/docs/design.html", "inspector select next", "inspector select file:src/main.rs", "inspector layout split"]),
     spec!("relay", "relay open|config · relay kill-bridge <id>", Inspector, "The relay: its inspector tab, bridges and relay.toml", ["relay open", "relay config"]),
+    spec!("agents", "agents open|next · agents alerts on|off|toggle", Inspector, "Coding agents on every machine: the Agents tab, the next that needs you, notifications", ["agents open", "agents next", "agents alerts on", "agents alerts off", "agents alerts toggle"]),
     spec!("repeat", "repeat", Other, "Repeat the last command", ["repeat"]),
     spec!("talk", "talk", Other, "Send a message to a connected assistant", ["talk"]),
     spec!("cancel", "cancel", Other, "Close popovers / take back control", ["cancel"]),

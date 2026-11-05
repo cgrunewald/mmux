@@ -15,6 +15,7 @@
 //! mmux signal <topic> [json|-] [--to N] …     publish on the bus (docs/relay.html)
 //! mmux listen <pattern>… [--once] [--json]   print bus messages
 //! mmux relay … | bridge … | push …           the Mac-side relay, its rules, bridges and pushes
+//! mmux agents ls|watch|report|hooks …       coding agents on every machine (harness/agents/CONTRACTS.md)
 //! mmux daemon <serve|bridge|upgrade|…>      the per-machine daemon (also run as `mmuxd`, a link to this binary)
 //! mmux ctl <cmd> …                          drive the running app over its ctl socket (macOS)
 //! mmux <command…> [--json]                  run a command in the running app (K3), e.g. `mmux split right`
@@ -23,6 +24,7 @@
 //! Hosts come from `~/.config/mmux/config.toml` (`$MMUX_CONFIG`); unknown
 //! names are plain ssh targets, `local` is this machine.
 
+mod agents;
 mod app;
 mod attach;
 mod herdr;
@@ -180,6 +182,7 @@ fn multi_call(args: &[String]) -> Option<i32> {
         // docs/relay.html: args start at the verb (`relay` | `bridge` | `push`)
         "relay" | "bridge" | "push" => Some(relay::run(&args[1..])),
         "herdr" => Some(herdr::cli(&args[2..])),
+        "agents" => Some(agents::run(&args[2..])),
         // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
         "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,

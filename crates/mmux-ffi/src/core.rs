@@ -36,6 +36,14 @@ pub trait Observer: Send + Sync + 'static {
     fn on_ctl_request(&self, id: u64, req_json: &str);
     fn on_toast(&self, toast_json: &str);
     fn on_open_url(&self, url: &str);
+    /// An agent notification to post (`Effect::AgentAlert` as JSON; harness/agents/CONTRACTS.md §7).
+    fn on_agent_alert(&self, alert_json: &str) {
+        let _ = alert_json;
+    }
+    /// Set (Some) or clear (None) the dock badge.
+    fn on_dock_badge(&self, text: Option<&str>) {
+        let _ = text;
+    }
 }
 
 /// Minimum interval between two frames of one pane (120 Hz).
@@ -47,6 +55,10 @@ pub enum Out {
     Ctl(u64, String),
     Toast(String),
     Url(String),
+    /// `Effect::AgentAlert` as JSON.
+    AgentAlert(String),
+    /// Dock badge text (None clears it).
+    DockBadge(Option<String>),
     Flush(smpsc::Sender<()>),
 }
 
@@ -231,6 +243,8 @@ impl Core {
                         Out::Ctl(id, j) => obs.on_ctl_request(id, &j),
                         Out::Toast(j) => obs.on_toast(&j),
                         Out::Url(u) => obs.on_open_url(&u),
+                        Out::AgentAlert(j) => obs.on_agent_alert(&j),
+                        Out::DockBadge(t) => obs.on_dock_badge(t.as_deref()),
                         Out::Flush(done) => {
                             let _ = done.send(());
                         }
@@ -1168,6 +1182,22 @@ impl Inner {
             Effect::Talk { pane } => self.deliver_message(pane, None),
             Effect::RelayKillBridge { id } => crate::relay::kill_bridge(self, &id),
             Effect::RelayOpenConfig => crate::relay::open_config(self),
+            e @ Effect::AgentAlert { .. } => {
+                let mut v = serde_json::to_value(&e).unwrap_or_default();
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("effect");
+                }
+                self.send(Out::AgentAlert(v.to_string()));
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("type".into(), json!("agent_alert"));
+                }
+                self.emit_event(v);
+            }
+            Effect::DockBadge { text } => self.send(Out::DockBadge(text)),
+            // stub: a09 (agent.configure with the [agents] table from config.toml)
+            Effect::AgentConfigure { host_id } => {
+                let _ = host_id;
+            }
             Effect::StopAgent => {
                 self.drive_epoch.fetch_add(1, Ordering::SeqCst);
                 self.emit_event(json!({"type": "agent_stopped"}));

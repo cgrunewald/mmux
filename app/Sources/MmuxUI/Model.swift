@@ -34,6 +34,8 @@ public struct PaneHeaderModel: Codable, Equatable, Sendable {
     public var title: String
     /// nvim diagnostics badge for the open buffer (absent when clean).
     public var diagnostics: DiagBadge?
+    /// Agent chip (`pane.agent:<host>/<pane>`); absent = no agent (AgentBadges.swift).
+    public var agent: AgentBadgeModel? = nil
 }
 
 public struct DiagBadge: Codable, Equatable, Sendable {
@@ -138,6 +140,8 @@ public struct SessionRowModel: Codable, Equatable, Sendable {
     /// "needs input" (waiting sessions): shown first on the second line, in the status colour (V-r2 N1).
     public var attention: String? = nil
     public var detail: String?
+    /// Agents badge (`sidebar.agents:<host>/<session>`, `◆1 ●2`); absent = no agents.
+    public var agents: AgentBadgeModel? = nil
 }
 
 public struct HostRowModel: Codable, Equatable, Sendable {
@@ -196,6 +200,8 @@ public struct StatusModel: Codable, Equatable, Sendable {
     public var mode_label: String?
     /// Relay status item (`⇄ 2 bridges · 14 msgs`); nil when the relay is idle (docs/relay.html).
     public var relay: String? = nil
+    /// Agents status item (`status.agents`, `◆ 1 needs you · ● 3 working`); nil = no agents.
+    public var agents: String? = nil
 }
 
 public struct WhichKeyGroupModel: Codable, Equatable, Sendable {
@@ -277,7 +283,7 @@ public struct InspectorModel: Codable, Equatable, Sendable {
 
 /// (ext) Active inspector tab content (I4, G6, X4). Rows are computed by core.
 public struct InspectorContent: Codable, Equatable, Sendable {
-    /// diff | page | file | log | pr | url | plugin | relay
+    /// diff | page | file | log | pr | url | plugin | relay | agents
     public var kind: String
     /// Sub-header: dot colour + text, right-side summary and an action button.
     public var sub: SubHeader?
@@ -300,6 +306,8 @@ public struct InspectorContent: Codable, Equatable, Sendable {
     public var pmodel: PluginVM?
     /// Relay tab (docs/relay.html): core `RelayView`, drawn by RelayView.swift.
     public var relay: RelayModel? = nil
+    /// Agents tab: core `AgentsView`, drawn by AgentsView.swift.
+    public var agents: AgentsViewModel? = nil
     /// diff (G8): "unified" | "split", cursor "hunk:<id>" | "file:<path>", staged
     public var layout: String?
     public var cursor: String?

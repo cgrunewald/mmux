@@ -127,6 +127,8 @@ pub struct Daemon {
     open_limits: crate::open::Limits,
     /// Pane labels, agent status, `t<n>` addresses (h10).
     pub(crate) labels: crate::labels::Labels,
+    /// Agent tracking (`agent.*`).
+    pub agents: crate::agents::Agents,
 }
 
 pub(crate) fn rpc(code: ErrorCode, msg: impl Into<String>) -> RpcError { RpcError::new(code, msg) }
@@ -194,6 +196,7 @@ impl Daemon {
         // hooks live next to the plugins dir (`<data_dir>/hooks`, docs/relay.html)
         let data_dir = plugins_dir.parent().map(Path::to_path_buf).unwrap_or_else(crate::paths::data_dir);
         let bus = crate::bus::Bus::new(&cfg.state_dir);
+        let agents = crate::agents::Agents::new(cfg.daemon.agents.clone());
         let hooks = crate::hooks::Hooks::load(&data_dir);
         let _ = std::fs::create_dir_all(&plugins_dir);
         let mut hc = mmux_plugin_host::HostConfig::new(plugins_dir);
@@ -227,6 +230,7 @@ impl Daemon {
             clients: Mutex::new(HashMap::new()),
             open_limits: Default::default(),
             labels: Default::default(),
+            agents,
         });
         d.hooks.bind(&d); // hooks.rs: MMUXD_SOCKET / MMUX_NODE for hook runs (bead 05, one-line exception)
         d.bus.set_sinks("hooks", d.hooks.sinks());
@@ -244,6 +248,7 @@ impl Daemon {
                     PaneNote::Dirty(id) => d.journal_pane(id),
                     PaneNote::Exited(id) => d.on_pane_exit(id),
                     PaneNote::AgentStatus(id, state, app) => d.on_agent_status(id, state, app),
+                    PaneNote::AgentScreen { pane, active, last_output_ms, last_input_ms, tail } => d.agents_on_screen(pane, active, last_output_ms, last_input_ms, tail),
                     PaneNote::Open(id, target) => {
                         let p = PaneOpenParams { pane: id, target, cwd: None, source: "osc".into() };
                         if let Err(e) = d.pane_open(p) {
@@ -253,6 +258,18 @@ impl Daemon {
                 }
             }
         });
+        {
+            // agents: process scan, engine timers, coalesced emission
+            let weak = Arc::downgrade(&d);
+            tokio::spawn(async move {
+                let mut t = tokio::time::interval(Duration::from_millis(250));
+                loop {
+                    t.tick().await;
+                    let Some(d) = weak.upgrade() else { break };
+                    d.agents_tick(crate::now_ms());
+                }
+            });
+        }
         if d.journal.is_some() {
             let weak = Arc::downgrade(&d);
             tokio::spawn(async move {
@@ -315,7 +332,7 @@ impl Daemon {
     fn tick(&self) -> u64 { self.activity.fetch_add(1, Ordering::Relaxed) }
 
     pub fn caps() -> Vec<String> {
-        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY].iter().map(|s| (*s).to_owned()).collect()
+        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY, caps::AGENTS].iter().map(|s| (*s).to_owned()).collect()
     }
 
     pub fn welcome(&self) -> Welcome {
@@ -904,7 +921,7 @@ impl Daemon {
             }
 
             Call::ClientList(_) => ok(&ClientListResult { clients: self.clients() }),
-            other => match self.label_call(&other) {
+            other => match self.agent_call(&other).or_else(|| self.label_call(&other)) {
                 Some(r) => r,
                 None => Err(rpc(ErrorCode::UnknownMethod, format!("{} is not implemented by this mmuxd", other.method()))),
             },

@@ -21,10 +21,15 @@ j() { printf '{"cmd":"%s","args":%s}\n' "$1" "$2"; }
 # The fixture starts with prod-box's connect sheet open; close it with the intent the Cancel button sends.
 CANCEL_SHEET='@intent {"intent":"connect_cancel"}'
 RELAY_OPEN='@intent {"intent":"command","text":"relay open"}'
+AGENTS_OPEN='@intent {"intent":"command","text":"agents open"}'
+# agents-alert clicks this Agents row (the pane the fixture script flips to blocked); fixtures/agents.json pins it (a09/a11)
+AGENTS_ALERT_ROW="${AGENTS_ALERT_ROW:-}"
 # Relay states run on the fixture with a scripted relay; everything else on three-hosts (relay-free on purpose).
 fix_for() {
   case "$1" in
     *relay-empty) echo "$FIX" ;;
+    # harness/agents/CONTRACTS.md §9: agents states on fixtures/agents.json (base three-hosts + agents + script)
+    *agents*) echo "${MMUX_AGENTS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/agents.json}" ;;
     *relay*) echo "${MMUX_RELAY_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/relay-hosts.json}" ;;
     *) echo "$FIX" ;;
   esac
@@ -39,6 +44,15 @@ check_for() {
       [[ "$before" == *'insp.relay.kill:pg'* ]] || { echo "kill button not in the tree before the click: $before"; return 1; }
       [[ "$after" != *'insp.relay.kill:pg'* ]] || { echo "bridge pg still has a kill button after ctl click --el: $after"; return 1; }
       [[ "$row" == *'insp.relay.bridge:pg'* && "$row" != *running* ]] || { echo "bridge pg row still running: $row"; return 1; } ;;
+    agents-alert)
+      # the fixture script flips a pane to blocked: exactly one alert line (MMUX_ALERTS=log), a blocked row,
+      # and after `ctl click` on that row the dock badge drops (two `agents` replies: before / after)
+      local alog="$WORK/$1.alerts" n; n="$(grep -c . "$alog" 2>/dev/null || true)"
+      [[ "$n" == 1 ]] || { echo "want 1 agent alert in $alog, got $n"; return 1; }
+      grep -q 'insp.agents.row:' "$2" || { echo "no blocked agents row in the tree"; return 1; }
+      local badges; badges="$(grep -o '"badge":[^,}]*' "$2" || true)"
+      local b1 b2; b1="$(sed -n 1p <<<"$badges")"; b2="$(sed -n 2p <<<"$badges")"
+      [[ -n "$b1" && "$b1" != "$b2" ]] || { echo "dock badge did not drop after the click: ${b1:-none} -> ${b2:-none}"; return 1; } ;;
   esac
 }
 # h14 herdr states: the app's herdr home is a fresh copy of the Pixel HQ fixture home, the engine clock is fixed.
@@ -88,6 +102,14 @@ steps_for() {
     relay-kill)   echo "$CANCEL_SHEET"; echo "$RELAY_OPEN"; echo "SLEEP 0.6"; j find '{"query":"id:insp.relay.kill:pg"}'
                   j click '{"el":"insp.relay.kill:pg"}'; echo "SLEEP 0.6"; j find '{"query":"id:insp.relay.kill:pg"}'
                   j find '{"query":"id:insp.relay.bridge:pg"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 1.4" ;;
+    # harness/agents/CONTRACTS.md §9 (a10–a12): badges, the Agents tab, a filter, an alert, a legacy daemon
+    agents-badges) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    agents-view|agents-legacy) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    agents-view-needs) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 0.4"; j click '{"el":"insp.agents.filter:needs"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    agents-alert) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 1.2"
+                  j find '{"query":"id:insp.agents.row:* state:blocked"}'; j agents '{}'
+                  [[ -n "$AGENTS_ALERT_ROW" ]] && j click "{\"el\":\"$AGENTS_ALERT_ROW\"}"
+                  echo "SLEEP 0.6"; j agents '{}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     # theme coverage (§12 all four themes): <theme>-<state> = that state under paper / dracula
     paper-*|dracula-*|nightfall-*) steps_for "${1#*-}" ;;
     # h14 herdr layouts (HerdrCanvasView): Pixel HQ, and mmux's own panels as native blocks (layouts/mmux.json)
@@ -188,7 +210,7 @@ run_one() {
     j shot "{\"out\":\"$png\",\"scale\":2}"
     sleep 1.5
     echo quit
-  } | MMUX_DEBUG_HERDR="$hdbg" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$fix" --drive --config "$cfg" --data "$WORK/data-$name" \
+  } | MMUX_ALERTS=log MMUX_ALERT_LOG="$WORK/$name.alerts" MMUX_DEBUG_HERDR="$hdbg" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$fix" --drive --config "$cfg" --data "$WORK/data-$name" \
       > "$WORK/$name.log" 2>&1
   if [[ ! -f "$png" ]]; then echo "FAIL $name: no shot"; sed 's/^/    /' "$WORK/$name.log" | tail -5; return 1; fi
   herdr_assert "$name" "$WORK/$name.log" || { sed 's/^/    /' "$WORK/$name.log" | tail -8; return 1; }
@@ -207,7 +229,9 @@ A6="pane-stale pane-dead pane-exited reconnecting"
 HERDR="herdr-pixel-hq herdr-main herdr-click-space herdr-type herdr-type-input herdr-office herdr-keys herdr-select herdr-scroll"
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
-[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $HERDR"
+# harness/agents/CONTRACTS.md §9: fail until a09–a12 land (fixtures/agents.json, badges, tab, alerts)
+AGENTS="agents-badges agents-view agents-view-needs agents-alert agents-legacy paper-agents-view dracula-agents-badges"
+[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $HERDR"
 fail=0; n=0
 for s in ${ONLY:-$ALL}; do n=$((n+1)); run_one "$s" || fail=$((fail+1)); done
 echo "ui-test: $((n-fail))/$n passed"
