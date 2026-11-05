@@ -1,0 +1,1445 @@
+#![allow(clippy::missing_safety_doc)] // the safety contract is the C ABI section below
+//! herdr in the app (h13): the [`mmux_herdr::EngineHandle`] per core, the mmux → herdr data bridge
+//! ([`Bridge`], a [`HerdrData`]), the `herdr layout|theme|reload` commands, and the C ABI the Swift canvas
+//! (h14) draws from.
+//!
+//! Data mapping (CONTRACTS "The herdr module"):
+//! - space = mmux session (`SessionInfo`): `{id: session id, index (1-based, sessions order), name, named,
+//!   folder: cwd, machine: host name | null (local), branch, active (holds the focused pane), status,
+//!   tabs: [one tab], workspace}`.
+//! - tab = `{id: "<session>:t", index: 1, name: session name, named: false, active: true, status, panes,
+//!   zoomed, settled: false, …, tree}`. `tree` (extra) is the split tree the `{tab:"active"}` block lays out:
+//!   the active space gets mmux's current tab layout, others their synced session tab, else their panes in a row.
+//! - pane `pane` id = mmux pane key `<host ulid>/<pane ulid>` (also `Slot::Pane.pane`); `terminal` address =
+//!   the daemon's `t<n>` (`pane.label.list`), `<machine>/t<n>` for remote hosts (fallback when the daemon has no
+//!   labels: `t<i>` by pane order on that host); `labels` + agent status from mmuxd.
+//! - status: OSC 7501 `state` when the pane reported one, else mmux `Status` (Running→working,
+//!   Waiting→blocked, Done→done, Idle→idle).
+//!
+//! `run` verbs (h09 `Route::Mmux`) map to mmux commands/intents (see [`Bridge::run`]); unmapped ones return
+//! `Err` (the herdr module files a warning).
+//!
+//! C ABI (strings in: UTF-8, borrowed; strings out: free with `mmux_string_free`; status codes as
+//! docs/ffi-api.md §6):
+//! ```c
+//! typedef void (*MmuxHerdrMeasureFn)(void *ctx, const char *text, const char *family, float size,
+//!                                    uint16_t weight, bool italic, float max_w /* <0 = none */,
+//!                                    float *out_w, float *out_h);
+//! int32_t mmux_herdr_start(MmuxCore *core, const char *options_json /* NULL = {} */,
+//!                          MmuxHerdrMeasureFn measure /* NULL = fixed advance */, void *measure_ctx,
+//!                          char **err_out);
+//! int32_t mmux_herdr_stop(MmuxCore *core);
+//! int32_t mmux_herdr_set_layout(MmuxCore *core, const char *name /* NULL or "off" = mmux UI */, char **err_out);
+//! int32_t mmux_herdr_set_theme(MmuxCore *core, const char *name, char **err_out);
+//! int32_t mmux_herdr_reload(MmuxCore *core, char **err_out);
+//! char   *mmux_herdr_input(MmuxCore *core, const char *input_json);  // → effects JSON array; NULL = error
+//! char   *mmux_herdr_frame(MmuxCore *core, uint64_t now_ms);        // → frame JSON; NULL = not running/missed
+//! char   *mmux_herdr_state(MmuxCore *core);                         // → {running, layout, theme, diags}
+//! void    mmux_herdr_resend_svgs(MmuxCore *core);                   // next frame re-sends every svg
+//! ```
+//! Frame JSON: `{layout, items: [DisplayItem], svgs: {"<id>": SvgPaths}, drag_regions, cursor,
+//! traffic_lights: [x,y]|null, next_wake_ms, effects: [Effect], diags: [Diag]}`. DisplayItems are the
+//! mmux-herdr serde shapes (`t` tag) except `svg`, which carries `svg_id` instead of `paths`; an id's paths
+//! arrive once in `svgs` (the first frame that uses it; again after `mmux_herdr_resend_svgs`). `diags` = new
+//! diagnostics since the last frame.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+use mmux_herdr::formats::programs::ProgramsFile;
+use mmux_herdr::layout::{PaneNode, PaneTree, SplitAxis};
+use mmux_herdr::{
+    DataSnapshot, Diag, DisplayItem, EngineHandle, ExecReq, ExecResult, FontSpec, Frame, HerdrData,
+    Home, Input, MonoMeasure, SvgPaths, TextMeasure,
+};
+use mmux_model::layout::{Axis, LayoutNode, PaneRef};
+use mmux_model::store::{AppState, ConnState, Effect, Intent};
+use mmux_model::view::Status;
+use mmux_proto::ids::SessionId;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use tokio::sync::oneshot;
+
+use crate::capi::MmuxCore;
+use crate::core::{pane_key, Core, Inner};
+
+/// The defaults seeded into a new herdr home (`FILES`, `seed`), embedded from `crates/mmux-herdr/defaults/`.
+pub mod defaults {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../mmux-herdr/defaults/seed.rs"
+    ));
+}
+
+/// The per-core engine slot (`Inner::herdr`).
+pub type Slot = Mutex<Option<Arc<Running>>>;
+
+/// How often the bridge re-reads pane labels from every connected daemon (also on `pane.labels` events).
+pub const LABEL_POLL: Duration = Duration::from_millis(1500);
+
+// ------------------------------------------------------------------------------------------------ start
+
+/// `mmux_herdr_start` options.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct StartOptions {
+    /// Home folder; default `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`.
+    pub home: Option<String>,
+    /// Layout to show; default the last `herdr layout` (`<data_dir>/herdr.json`), else `shared.json` `layout`.
+    /// `"off"` = mmux's own UI.
+    pub layout: Option<String>,
+    pub theme: Option<String>,
+    /// Fixed clock (UI tests): every frame runs at this host time, so motion and timers stand still.
+    pub clock_ms: Option<u64>,
+    /// Write the shipped defaults into the home first (never overwrites). Default true.
+    pub seed: Option<bool>,
+}
+
+/// One running engine.
+pub struct Running {
+    pub handle: EngineHandle,
+    pub bridge: Arc<Bridge>,
+    pub home: PathBuf,
+    svgs: Mutex<SvgTable>,
+    clock: Option<u64>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// Frames the engine finished after `frame_json` stopped waiting: the next call returns the newest and
+    /// every effect and diag of all of them, so nothing is lost to a missed frame.
+    late: Arc<Mutex<Vec<Drawn>>>,
+}
+
+type Drawn = (Frame, Option<String>, Vec<mmux_herdr::Effect>, Vec<Diag>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        for t in self.tasks.lock().unwrap().drain(..) {
+            t.abort();
+        }
+    }
+}
+
+fn default_home() -> PathBuf {
+    if let Some(h) = Home::from_env() {
+        return h.root().to_path_buf();
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    home.join(".config/mmux/herdr")
+}
+
+/// `<data_dir>/herdr.json`: the app's last `herdr layout` / `herdr theme`.
+fn prefs_path(i: &Inner) -> PathBuf {
+    i.data_dir.join("herdr.json")
+}
+
+fn read_prefs(i: &Inner) -> Map<String, Value> {
+    std::fs::read_to_string(prefs_path(i))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn write_pref(i: &Inner, key: &str, v: Value) {
+    let mut m = read_prefs(i);
+    m.insert(key.into(), v);
+    let _ = mmux_herdr::api::shared::atomic_write(
+        &prefs_path(i),
+        Value::Object(m).to_string().as_bytes(),
+    );
+}
+
+/// Starts (or restarts) the engine for `core`.
+pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> Result<(), String> {
+    let i = &core.inner;
+    stop_inner(i);
+    let root = opts
+        .home
+        .clone()
+        .map(PathBuf::from)
+        .unwrap_or_else(default_home);
+    std::fs::create_dir_all(&root).map_err(|e| format!("herdr home {}: {e}", root.display()))?;
+    if opts.seed.unwrap_or(true) {
+        defaults::seed(&root).map_err(|e| format!("seed {}: {e}", root.display()))?;
+    }
+    let home = Home::new(&root);
+    let bridge = Arc::new(Bridge::new(i, &home));
+    let handle = EngineHandle::spawn(home.clone(), bridge.clone(), measure)
+        .map_err(|e| format!("herdr thread: {e}"))?;
+    let run = Arc::new(Running {
+        handle,
+        bridge: bridge.clone(),
+        home: root.clone(),
+        svgs: Mutex::default(),
+        clock: opts.clock_ms,
+        tasks: Mutex::default(),
+        late: Arc::default(),
+    });
+    // the first layout: options, else the app's last choice, else the home's shared.json
+    let prefs = read_prefs(i);
+    let layout = opts
+        .layout
+        .clone()
+        .or_else(|| {
+            prefs
+                .get("layout")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            mmux_herdr::api::shared::SharedStore::load(&root)
+                .get("layout")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .filter(|l| l != "off" && !l.is_empty());
+    let theme = opts.theme.clone().or_else(|| {
+        prefs
+            .get("theme")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    });
+    if let Some(l) = layout {
+        if let Err(ds) = run.handle.set_layout(Some(l.clone())) {
+            i.toast_pub(format!("herdr layout {l}: {}", diag_line(&ds)), "error");
+        }
+    }
+    if let Some(t) = theme {
+        if let Err(ds) = run.handle.set_theme(t.clone()) {
+            i.toast_pub(format!("herdr theme {t}: {}", diag_line(&ds)), "warn");
+        }
+    }
+    watch(i, &run);
+    *i.herdr.lock().unwrap() = Some(run);
+    Ok(())
+}
+
+/// Stops the engine (joins its thread). Never call from the herdr thread.
+pub fn stop(core: &Core) {
+    stop_inner(&core.inner);
+}
+
+pub fn stop_inner(i: &Inner) {
+    let r = i.herdr.lock().unwrap().take();
+    drop(r);
+}
+
+/// The running engine of `core`.
+pub fn running(core: &Core) -> Option<Arc<Running>> {
+    core.inner.herdr.lock().unwrap().clone()
+}
+
+fn diag_line(ds: &[Diag]) -> String {
+    ds.first()
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| "failed".into())
+}
+
+/// State changes and daemon label events → `data_changed` (coalesced by the engine); labels polled.
+fn watch(i: &Arc<Inner>, run: &Arc<Running>) {
+    let w = Arc::downgrade(run);
+    let mut seq = i.state_seq.subscribe();
+    let t1 = i.rt.spawn(async move {
+        while seq.changed().await.is_ok() {
+            let Some(r) = w.upgrade() else { return };
+            r.handle.data_changed();
+        }
+    });
+    let (w, wi) = (Arc::downgrade(run), Arc::downgrade(i));
+    let t2 = i.rt.spawn(async move {
+        let mut subs: HashMap<
+            mmux_proto::ids::HostId,
+            tokio::sync::broadcast::Receiver<mmux_proto::Event>,
+        > = HashMap::new();
+        loop {
+            let (Some(r), Some(i)) = (w.upgrade(), wi.upgrade()) else {
+                return;
+            };
+            let hosts: Vec<_> = i.hosts.lock().unwrap().values().cloned().collect();
+            for h in &hosts {
+                subs.entry(h.id).or_insert_with(|| h.conn.events());
+            }
+            if r.bridge.refresh_labels(&hosts).await {
+                r.handle.data_changed();
+            }
+            drop((r, i));
+            // wake early on a label / agent-status event from any host
+            let mut woke = false;
+            let deadline = tokio::time::Instant::now() + LABEL_POLL;
+            while !woke && tokio::time::Instant::now() < deadline {
+                for rx in subs.values_mut() {
+                    while let Ok(e) = rx.try_recv() {
+                        woke |= e.topic == "pane.labels" || e.topic == "pane.agent_status";
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    });
+    run.tasks.lock().unwrap().extend([t1, t2]);
+}
+
+/// `herdr layout <name>|off`, `herdr theme <name>`, `herdr reload` (model `Effect::Herdr`). Runs on the
+/// engine thread (posted), so it is safe from any thread, including the engine's own.
+pub fn on_command(i: &Arc<Inner>, args: Vec<String>) {
+    let Some(run) = i.herdr.lock().unwrap().clone() else {
+        i.toast_pub("herdr: the engine is not running".into(), "error");
+        return;
+    };
+    let wi = Arc::downgrade(i);
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (what, arg) = match a.as_slice() {
+        ["layout", n] => ("layout", Some(n.to_string())),
+        ["theme", n] => ("theme", Some(n.to_string())),
+        ["reload"] => ("reload", None),
+        _ => {
+            i.toast_pub(format!("herdr {}: bad arguments", args.join(" ")), "error");
+            return;
+        }
+    };
+    run.handle.post(move |e| {
+        let r = match (what, arg.as_deref()) {
+            ("layout", Some("off")) => e.set_layout(None),
+            ("layout", Some(n)) => e.set_layout(Some(n)),
+            ("theme", Some(n)) => e.set_theme(n),
+            _ => e.reload(),
+        };
+        let Some(i) = wi.upgrade() else { return };
+        match r {
+            Ok(()) => {
+                if what != "reload" {
+                    write_pref(&i, what, Value::from(arg.clone()));
+                }
+                i.emit_event(json!({"type": "herdr", "what": what, "name": arg, "layout": e.layout_name(), "theme": e.theme_name()}));
+            }
+            Err(ds) => i.toast_pub(format!("herdr {what}: {}", diag_line(&ds)), "error"),
+        }
+    });
+}
+
+// ------------------------------------------------------------------------------------------------ text measure
+
+/// Swift's CoreText measurer (`MmuxHerdrMeasureFn`), called on the herdr thread.
+pub type MeasureFn = extern "C" fn(
+    ctx: *mut c_void,
+    text: *const c_char,
+    family: *const c_char,
+    size: f32,
+    weight: u16,
+    italic: bool,
+    max_w: f32,
+    out_w: *mut f32,
+    out_h: *mut f32,
+);
+
+struct CMeasure {
+    f: MeasureFn,
+    ctx: usize,
+}
+
+impl TextMeasure for CMeasure {
+    fn measure(&self, text: &str, font: &FontSpec, max_w: Option<f32>) -> (f32, f32) {
+        let t = cs(text);
+        let fam = cs(&font.family);
+        let (mut w, mut h) = (0.0f32, 0.0f32);
+        (self.f)(
+            self.ctx as *mut c_void,
+            t.as_ptr(),
+            fam.as_ptr(),
+            font.size,
+            font.weight,
+            font.italic,
+            max_w.unwrap_or(-1.0),
+            &mut w,
+            &mut h,
+        );
+        (w, h)
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ bridge
+
+/// Labels and agent status of one pane, from mmuxd `pane.label.list`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LabelRow {
+    pub address: String,
+    pub labels: BTreeMap<String, String>,
+    /// `working|blocked|idle|done`.
+    pub state: Option<String>,
+    pub app: Option<String>,
+    pub at: Option<u64>,
+    pub pid: Option<u32>,
+}
+
+#[derive(Default)]
+struct Cache {
+    key: Option<(u64, u64)>,
+    snap: DataSnapshot,
+    addr: HashMap<String, PaneRef>,
+}
+
+/// mmux → herdr: the live data of one core.
+pub struct Bridge {
+    inner: Weak<Inner>,
+    programs: ProgramsFile,
+    labels: Mutex<HashMap<PaneRef, LabelRow>>,
+    labels_gen: AtomicU64,
+    cache: Mutex<Cache>,
+}
+
+impl Bridge {
+    pub fn new(i: &Arc<Inner>, home: &Home) -> Self {
+        Bridge {
+            inner: Arc::downgrade(i),
+            programs: home.load_programs().map(|p| p.value).unwrap_or_default(),
+            labels: Mutex::default(),
+            labels_gen: AtomicU64::new(0),
+            cache: Mutex::default(),
+        }
+    }
+
+    /// Replaces the labels of every pane (tests; the app polls the daemons).
+    pub fn set_labels(&self, rows: HashMap<PaneRef, LabelRow>) {
+        let mut l = self.labels.lock().unwrap();
+        if *l != rows {
+            *l = rows;
+            self.labels_gen.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Reads `pane.label.list` from every connected host. True when anything changed.
+    pub async fn refresh_labels(&self, hosts: &[Arc<crate::core::HostHandle>]) -> bool {
+        let mut rows = HashMap::new();
+        for h in hosts {
+            let call = h.conn.call_raw("pane.label.list", mmux_proto::value::nil());
+            let Ok(Ok(v)) = tokio::time::timeout(Duration::from_secs(2), call).await else {
+                continue;
+            };
+            let Ok(list) =
+                mmux_proto::value::from_value::<mmux_proto::labels::PaneLabelListResult>(&v)
+            else {
+                continue;
+            };
+            for p in list.panes {
+                let st = p.agent_status.as_ref().and_then(|s| {
+                    serde_json::to_value(s.state)
+                        .ok()?
+                        .as_str()
+                        .map(str::to_string)
+                });
+                rows.insert(
+                    PaneRef::new(h.id, p.pane),
+                    LabelRow {
+                        address: p.address,
+                        labels: p.labels,
+                        state: st,
+                        app: p.agent_status.as_ref().and_then(|s| s.app.clone()),
+                        at: p.agent_status.as_ref().map(|s| s.at),
+                        pid: p.pid,
+                    },
+                );
+            }
+        }
+        let before = self.labels_gen.load(Ordering::SeqCst);
+        self.set_labels(rows);
+        self.labels_gen.load(Ordering::SeqCst) != before
+    }
+
+    fn inner(&self) -> Result<Arc<Inner>, String> {
+        self.inner
+            .upgrade()
+            .ok_or_else(|| "mmux core is gone".to_string())
+    }
+
+    /// The pane a herdr pane id (`<host>/<pane>` key) or terminal address (`t3`, `atlas/t3`) names.
+    fn pane_of(&self, i: &Inner, v: Option<&str>) -> Option<PaneRef> {
+        let v = v?;
+        if let Some(p) = self.cache.lock().unwrap().addr.get(v).copied() {
+            return Some(p);
+        }
+        i.resolve_pane(v)
+    }
+
+    fn session_of(
+        &self,
+        i: &Inner,
+        args: &Value,
+    ) -> Result<(mmux_proto::ids::HostId, SessionId, String), String> {
+        let st = i.st.lock().unwrap();
+        let app = &st.app;
+        let id = args
+            .get("id")
+            .and_then(Value::as_str)
+            .map(|s| s.trim_end_matches(":t").to_string());
+        let idx = args.get("index").and_then(Value::as_u64);
+        let found = match (id, idx) {
+            (Some(id), _) => app.sessions.iter().find(|s| s.id.to_string() == id),
+            (None, Some(n)) => app.sessions.get((n as usize).saturating_sub(1)),
+            (None, None) => {
+                let f = app.focused_info();
+                app.sessions
+                    .iter()
+                    .find(|s| f.is_some_and(|f| f.session_id == Some(s.id)))
+            }
+        };
+        found
+            .map(|s| (s.host_id, s.id, s.name.clone()))
+            .ok_or_else(|| "no such space".to_string())
+    }
+
+    fn cmd(i: &Arc<Inner>, text: impl Into<String>) -> Result<Value, String> {
+        i.apply(Intent::Command { text: text.into() });
+        Ok(Value::Null)
+    }
+
+    fn focus(&self, i: &Arc<Inner>, args: &Value) {
+        let p = self
+            .pane_of(i, args.get("pane").and_then(Value::as_str))
+            .or_else(|| self.pane_of(i, args.get("terminal").and_then(Value::as_str)));
+        if let Some(pane) = p {
+            if i.focused_pane() != Some(pane) {
+                i.apply(Intent::Focus { pane });
+            }
+        }
+    }
+
+    /// Snapshot of the core's state in herdr shapes (see the module docs).
+    pub fn build(
+        &self,
+        app: &AppState,
+        generation: u64,
+    ) -> (DataSnapshot, HashMap<String, PaneRef>) {
+        let labels = self.labels.lock().unwrap().clone();
+        build_snapshot(app, &labels, &self.programs, generation)
+    }
+}
+
+const QUOTE_OK: &str = "-_./:~@+=,%";
+
+fn q(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || QUOTE_OK.contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+impl HerdrData for Bridge {
+    fn snapshot(&self) -> DataSnapshot {
+        let Ok(i) = self.inner() else {
+            return self.cache.lock().unwrap().snap.clone();
+        };
+        let key = (
+            *i.state_seq.borrow(),
+            self.labels_gen.load(Ordering::SeqCst),
+        );
+        let mut c = self.cache.lock().unwrap();
+        if c.key == Some(key) {
+            return c.snap.clone();
+        }
+        let (mut snap, addr) = {
+            let st = i.st.lock().unwrap();
+            self.build(&st.app, c.snap.generation)
+        };
+        let same = {
+            let a = DataSnapshot {
+                generation: 0,
+                ..snap.clone()
+            };
+            let b = DataSnapshot {
+                generation: 0,
+                ..c.snap.clone()
+            };
+            a == b
+        };
+        if !same {
+            snap.generation = c.snap.generation + 1;
+            c.snap = snap;
+            c.addr = addr;
+        }
+        c.key = Some(key);
+        c.snap.clone()
+    }
+
+    /// h09 `Route::Mmux` verbs → mmux. Mapped:
+    /// `session new|select|rename|next|prev`, `tab new|close|rename|select|next|prev`, `split`, `pane close`,
+    /// `zoom`, `focus pane`, `focus`, `swap`, `pane kill`, `focus agent next|prev`, `herdr layout`,
+    /// `herdr theme`, `palette`. Everything else is `Err` (unmapped).
+    fn run(&self, verb: &str, args: Value) -> Result<Value, String> {
+        let i = self.inner()?;
+        let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+        match verb {
+            "session new" | "tab new" => {
+                let mut t = "session new".to_string();
+                if let Some(n) = s("name").filter(|n| !n.is_empty()) {
+                    t += &format!(" {}", q(&n));
+                }
+                if let Some(h) = s("host").filter(|h| !h.is_empty()) {
+                    t += &format!(" --host {}", q(&h));
+                }
+                Self::cmd(&i, t)
+            }
+            "session select" | "tab select" => {
+                let (host, sid, name) = self.session_of(&i, &args)?;
+                // its last focused pane (names repeat across machines, so not the sidebar's by-name click)
+                let pane = {
+                    let st = i.st.lock().unwrap();
+                    let app = &st.app;
+                    app.session_tabs()
+                        .into_iter()
+                        .find(|(h, s, ..)| *h == host && *s == sid)
+                        .map(|t| t.5)
+                        .filter(|p| app.panes.contains_key(p))
+                        .or_else(|| {
+                            app.all_panes().into_iter().find(|p| {
+                                p.host_id == host
+                                    && app.panes.get(p).is_some_and(|x| x.session_id == Some(sid))
+                            })
+                        })
+                };
+                match pane {
+                    Some(pane) => i.apply(Intent::Focus { pane }),
+                    // not open in mmux yet: the sidebar row attaches it
+                    None => i.click_element(&format!("sidebar.session:{name}")),
+                }
+                Ok(Value::Null)
+            }
+            "session rename" | "tab rename" => {
+                let (host_id, sid, _) = self.session_of(&i, &args)?;
+                let name = s("name").unwrap_or_default();
+                i.run_effects(vec![Effect::SessionRename {
+                    host_id,
+                    session: Some(sid),
+                    name,
+                }]);
+                Ok(Value::Null)
+            }
+            "session next" | "tab next" => Self::cmd(&i, "tab next"),
+            "session prev" | "tab prev" => Self::cmd(&i, "tab prev"),
+            "tab close" => Self::cmd(&i, "tab close"),
+            "split" => {
+                self.focus(&i, &args);
+                let dir = s("direction").unwrap_or_else(|| "right".into());
+                if !["right", "down", "left", "up"].contains(&dir.as_str()) {
+                    return Err(format!("split: bad direction {dir:?}"));
+                }
+                let mut t = format!("split {dir}");
+                if let Some(argv) = args.get("argv").and_then(Value::as_array) {
+                    let words: Vec<String> = argv.iter().filter_map(Value::as_str).map(q).collect();
+                    if !words.is_empty() {
+                        t += &format!(" --cmd {}", q(&words.join(" ")));
+                    }
+                }
+                Self::cmd(&i, t)
+            }
+            "pane close" => {
+                self.focus(&i, &args);
+                Self::cmd(&i, "pane close")
+            }
+            "pane kill" => {
+                self.focus(&i, &args);
+                Self::cmd(&i, "pane kill")
+            }
+            "zoom" => {
+                self.focus(&i, &args);
+                Self::cmd(&i, "zoom")
+            }
+            "focus pane" => {
+                let p = self
+                    .pane_of(&i, s("pane").as_deref())
+                    .or_else(|| self.pane_of(&i, s("terminal").as_deref()))
+                    .ok_or_else(|| "no such pane".to_string())?;
+                i.apply(Intent::Focus { pane: p });
+                Ok(Value::Null)
+            }
+            "focus" | "swap" => match s("direction").as_deref() {
+                Some(d @ ("left" | "right" | "up" | "down")) => {
+                    Self::cmd(&i, format!("{verb} {d}"))
+                }
+                _ => Err(format!("{verb}: needs a direction")),
+            },
+            "focus agent next" | "focus agent prev" | "palette" => Self::cmd(&i, verb),
+            "herdr layout" => {
+                let n = s("name")
+                    .or_else(|| s("layout"))
+                    .ok_or("herdr layout: no name")?;
+                Self::cmd(&i, format!("herdr layout {}", q(&n)))
+            }
+            "herdr theme" => {
+                let n = s("name").ok_or("herdr theme: no name")?;
+                Self::cmd(&i, format!("herdr theme {}", q(&n)))
+            }
+            _ => Err(format!("`{verb}` is not available in mmux yet")),
+        }
+    }
+
+    fn exec(&self, req: ExecReq) -> oneshot::Receiver<ExecResult> {
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(run_exec(&req));
+        });
+        rx
+    }
+
+    fn hc(&self, args: Vec<String>) -> oneshot::Receiver<ExecResult> {
+        let bin = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("hc")))
+            .filter(|p| p.is_file())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "hc".into());
+        self.exec(ExecReq {
+            command: bin,
+            args,
+            cwd: None,
+            on: None,
+            timeout_ms: mmux_herdr::api::HC_TIMEOUT_MS,
+        })
+    }
+}
+
+/// The login shell's environment, captured once (`$SHELL -l -c env`, 5 s cap).
+fn login_env() -> &'static Vec<(String, String)> {
+    static ENV: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let out = run_with_timeout(
+            std::process::Command::new(shell).args(["-l", "-c", "env -0"]),
+            Duration::from_secs(5),
+        );
+        match out {
+            Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .split('\0')
+                .filter_map(|kv| kv.split_once('='))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            _ => std::env::vars().collect(),
+        }
+    })
+}
+
+fn run_with_timeout(cmd: &mut std::process::Command, t: Duration) -> Option<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut so = child.stdout.take()?;
+    let mut se = child.stderr.take()?;
+    let ro = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut so, &mut b);
+        b
+    });
+    let re = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut se, &mut b);
+        b
+    });
+    let end = std::time::Instant::now() + t;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if std::time::Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            _ => {
+                let _ = child.kill();
+                let s = child.wait().ok()?;
+                let _ = (ro.join(), re.join());
+                return Some(std::process::Output {
+                    status: s,
+                    stdout: Vec::new(),
+                    stderr: b"timed out".to_vec(),
+                });
+            }
+        }
+    };
+    Some(std::process::Output {
+        status,
+        stdout: ro.join().unwrap_or_default(),
+        stderr: re.join().unwrap_or_default(),
+    })
+}
+
+fn run_exec(req: &ExecReq) -> ExecResult {
+    if let Some(m) = req.on.as_deref().filter(|m| !m.is_empty() && *m != "local") {
+        return ExecResult {
+            code: 127,
+            stdout: String::new(),
+            stderr: format!("exec on {m}: running on another machine is not supported yet"),
+        };
+    }
+    let mut cmd = std::process::Command::new(&req.command);
+    cmd.args(&req.args)
+        .env_clear()
+        .envs(login_env().iter().cloned());
+    if let Some(c) = req.cwd.as_deref().filter(|c| !c.is_empty()) {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        cmd.current_dir(mmux_herdr::api::data::expand_path(c, &home));
+    }
+    let t = Duration::from_millis(
+        req.timeout_ms
+            .clamp(1, mmux_herdr::api::data::EXEC_MAX_TIMEOUT_MS),
+    );
+    match run_with_timeout(&mut cmd, t) {
+        Some(o) => ExecResult {
+            code: o.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        },
+        None => ExecResult {
+            code: 127,
+            stdout: String::new(),
+            stderr: format!("could not start {}", req.command),
+        },
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ snapshot
+
+/// herdr status word: the agent's own report, else mmux's status.
+pub fn status_word(reported: Option<&str>, s: Status) -> &'static str {
+    match reported {
+        Some("working") => "working",
+        Some("blocked") => "blocked",
+        Some("done") => "done",
+        Some("idle") => "idle",
+        _ => match s {
+            Status::Running => "working",
+            Status::Waiting => "blocked",
+            Status::Done => "done",
+            Status::Idle => "idle",
+        },
+    }
+}
+
+fn urgency(w: &str) -> u8 {
+    match w {
+        "blocked" => 3,
+        "done" => 2,
+        "working" => 1,
+        _ => 0,
+    }
+}
+
+fn tree_of(n: &LayoutNode) -> PaneNode {
+    match n {
+        LayoutNode::Leaf { pane } => PaneNode::leaf(pane_key(pane)),
+        LayoutNode::Split {
+            dir,
+            ratios,
+            children,
+            ..
+        } => PaneNode::Split {
+            axis: match dir {
+                Axis::H => SplitAxis::Row,
+                Axis::V => SplitAxis::Column,
+            },
+            ratios: ratios.iter().map(|r| *r as f32).collect(),
+            children: children.iter().map(tree_of).collect(),
+        },
+    }
+}
+
+fn program_json(t: &ProgramsFile, app: Option<&str>, process: Option<&str>, agent: bool) -> Value {
+    let matches = |key: &str, name: &str| {
+        key == name
+            || t.get(key)
+                .and_then(|p| p.matches.as_ref())
+                .is_some_and(|m| m.iter().any(|x| x == name))
+    };
+    let find = |name: &str| {
+        t.programs
+            .iter()
+            .find(|(k, _)| matches(k, name))
+            .map(|(k, _)| k.clone())
+    };
+    let base = process.map(|p| {
+        p.rsplit('/')
+            .next()
+            .unwrap_or(p)
+            .trim_start_matches('-')
+            .to_string()
+    });
+    let shell = base.as_deref().is_some_and(|b| {
+        t.shells.iter().any(|s| s == b) || ["zsh", "bash", "fish", "sh"].contains(&b)
+    });
+    let key = match (app, &base) {
+        (Some(a), _) => find(a).unwrap_or_else(|| "agent".into()),
+        (None, Some(_)) if shell => "shell".into(),
+        (None, Some(b)) => find(b).unwrap_or_else(|| "program".into()),
+        (None, None) => "shell".into(),
+    };
+    let p = t.get(&key);
+    let name = p
+        .and_then(|p| p.name.clone())
+        .or_else(|| app.map(str::to_string))
+        .or_else(|| base.clone())
+        .unwrap_or_else(|| key.clone());
+    let icon = p
+        .and_then(|p| p.icon.clone())
+        .unwrap_or_else(|| match key.as_str() {
+            "shell" | "agent" | "program" => format!("icons/{key}.svg"),
+            _ => "icons/program.svg".into(),
+        });
+    json!({
+        "key": key,
+        "name": name,
+        "icon": icon,
+        "tint": p.and_then(|p| p.tint).unwrap_or(true),
+        "tile": p.and_then(|p| p.tile).map(|c| c.to_hex()),
+        "color": p.and_then(|p| p.color).map(|c| c.to_hex()),
+        "shell": key == "shell",
+        "agent": agent || app.is_some(),
+    })
+}
+
+/// mmux state → herdr shapes (module docs). Returns the snapshot and `address → pane`.
+pub fn build_snapshot(
+    app: &AppState,
+    labels: &HashMap<PaneRef, LabelRow>,
+    programs: &ProgramsFile,
+    generation: u64,
+) -> (DataSnapshot, HashMap<String, PaneRef>) {
+    let machine_of = |p: &PaneRef| -> Option<String> {
+        app.hosts
+            .get(&p.host_id)
+            .filter(|h| !h.local)
+            .map(|h| h.name.clone())
+    };
+    // panes in layout order, then the rest
+    let mut order = app.all_panes();
+    for p in app.panes.keys() {
+        if !order.contains(p) {
+            order.push(*p);
+        }
+    }
+    order.retain(|p| app.panes.contains_key(p));
+    // fallback addresses: t<i> per host in pane order
+    let mut per_host: HashMap<mmux_proto::ids::HostId, u32> = HashMap::new();
+    let mut addr_of: HashMap<PaneRef, String> = HashMap::new();
+    let mut sorted: Vec<PaneRef> = app.panes.keys().copied().collect();
+    sorted.sort_by_key(|p| (p.host_id.to_string(), p.pane_id.to_string()));
+    for p in &sorted {
+        let n = per_host.entry(p.host_id).or_insert(0);
+        *n += 1;
+        let local = labels
+            .get(p)
+            .map(|l| l.address.clone())
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| format!("t{n}"));
+        let a = match machine_of(p) {
+            Some(m) => format!("{m}/{local}"),
+            None => local,
+        };
+        addr_of.insert(*p, a);
+    }
+    let focused = app.focused_pane();
+    let tab = app.tab();
+    let session_key = |p: &PaneRef| {
+        app.panes
+            .get(p)
+            .and_then(|i| i.session_id)
+            .map(|s| (p.host_id, s))
+    };
+    let focused_session = focused.as_ref().and_then(session_key);
+    let synced = app.session_tabs();
+    let word = |p: &PaneRef| {
+        let info = &app.panes[p];
+        status_word(labels.get(p).and_then(|l| l.state.as_deref()), info.status)
+    };
+
+    let mut spaces = Vec::new();
+    let mut tab_of: HashMap<PaneRef, (String, String, String, String)> = HashMap::new(); // tab id, space id, space name, tab name
+    for (idx, s) in app.sessions.iter().enumerate() {
+        let sid = s.id.to_string();
+        let tid = format!("{sid}:t");
+        let mine: Vec<PaneRef> = order
+            .iter()
+            .copied()
+            .filter(|p| session_key(p) == Some((s.host_id, s.id)))
+            .collect();
+        for p in &mine {
+            tab_of.insert(
+                *p,
+                (tid.clone(), sid.clone(), s.name.clone(), s.name.clone()),
+            );
+        }
+        let active = focused_session == Some((s.host_id, s.id));
+        let status = mine
+            .iter()
+            .map(word)
+            .max_by_key(|w| urgency(w))
+            .unwrap_or_else(|| status_word(None, s.status));
+        let tree = if active {
+            tab.map(|t| PaneTree {
+                root: Some(tree_of(&t.layout)),
+                focused: Some(pane_key(&t.focused)),
+                zoomed: t.zoomed.as_ref().map(pane_key),
+            })
+        } else {
+            synced
+                .iter()
+                .find(|(h, id, ..)| *h == s.host_id && *id == s.id)
+                .map(|(_, _, _, _, layout, f)| PaneTree {
+                    root: Some(tree_of(layout)),
+                    focused: Some(pane_key(f)),
+                    zoomed: None,
+                })
+        }
+        .or_else(|| {
+            (!mine.is_empty()).then(|| {
+                let leaves: Vec<PaneNode> =
+                    mine.iter().map(|p| PaneNode::leaf(pane_key(p))).collect();
+                let root = if leaves.len() == 1 {
+                    leaves.into_iter().next().expect("one")
+                } else {
+                    PaneNode::split(SplitAxis::Row, leaves)
+                };
+                PaneTree {
+                    root: Some(root),
+                    focused: Some(pane_key(&mine[0])),
+                    zoomed: None,
+                }
+            })
+        })
+        .unwrap_or_default();
+        let zoomed = tree.zoomed.is_some();
+        let machine = app
+            .hosts
+            .get(&s.host_id)
+            .filter(|h| !h.local)
+            .map(|h| h.name.clone());
+        let named = !s.name.is_empty() && !s.name.chars().all(|c| c.is_ascii_digit());
+        spaces.push(json!({
+            "id": sid,
+            "index": idx + 1,
+            "name": s.name,
+            "named": named,
+            "folder": s.cwd.clone().unwrap_or_default(),
+            "machine": machine,
+            "branch": s.branch,
+            "active": active,
+            "status": status,
+            "workspace": s.workspace.clone().or_else(|| app.session_workspace(s)),
+            "tabs": [{
+                "id": tid, "index": 1, "name": s.name, "named": false, "active": true, "status": status,
+                "panes": mine.len(), "zoomed": zoomed, "settled": false, "settled_at": null,
+                "changed_at": null, "working_since": null,
+                "tree": serde_json::to_value(&tree).unwrap_or(Value::Null),
+            }],
+        }));
+    }
+
+    let mut panes = Vec::new();
+    let mut terminals = Vec::new();
+    let mut agents = Vec::new();
+    let mut seq = 0u64;
+    for p in &order {
+        let info = &app.panes[p];
+        let key = pane_key(p);
+        let l = labels.get(p);
+        let app_report = l.and_then(|l| l.app.as_deref());
+        let is_agent = info.agent || l.is_some_and(|l| l.state.is_some());
+        let prog = program_json(programs, app_report, info.program.as_deref(), is_agent);
+        let w = word(p);
+        let addr = addr_of.get(p).cloned().unwrap_or_default();
+        let (tid, sid, sname, tname) = tab_of.get(p).cloned().unwrap_or_default();
+        let is_focused = focused == Some(*p);
+        let zoomed = tab.is_some_and(|t| t.zoomed == Some(*p));
+        let movable =
+            tab.is_some_and(|t| t.layout.leaves().len() > 1 && t.layout.contains(*p)) && !zoomed;
+        let cwd = (!info.cwd.is_empty()).then(|| info.cwd.clone());
+        panes.push(json!({
+            "pane": key, "terminal": addr, "tab": tid, "title": info.title, "name": null,
+            "cwd": cwd, "branch": info.branch, "status": w, "app": app_report, "program": prog,
+            "focused": is_focused, "zoomed": zoomed, "movable": movable, "scroll": null,
+            "program_background": null,
+            "machine": machine_of(p), "labels": l.map(|l| l.labels.clone()).unwrap_or_default(),
+        }));
+        terminals.push(json!({
+            "address": addr, "pane": key, "machine": machine_of(p),
+            "state": if info.exited || info.dead.is_some() { "exited" } else { "running" },
+            "status": w, "agent": app_report, "report": l.and_then(|l| l.state.clone()),
+            "status_at": l.and_then(|l| l.at), "session": sid, "session_name": info.session_name,
+            "name": null, "cwd": cwd, "pid": l.and_then(|l| l.pid), "argv": [], "foreground": null,
+            "labels": l.map(|l| l.labels.clone()).unwrap_or_default(), "program": prog, "selection": null,
+        }));
+        if is_agent {
+            seq += 1;
+            agents.push(json!({
+                "address": addr, "pane": key, "space": sid, "space_name": sname, "tab": tid, "tab_index": 1,
+                "tab_name": tname, "status": w, "since": l.and_then(|l| l.at), "app": app_report,
+                "program": prog, "title": info.title, "pane_name": null, "seq": seq, "pinned": false,
+                "focused": is_focused,
+            }));
+        }
+    }
+    let focused_json = focused.filter(|p| app.panes.contains_key(p)).map(|p| {
+        let (tid, sid, ..) = tab_of.get(&p).cloned().unwrap_or_default();
+        let info = &app.panes[&p];
+        let addr = addr_of.get(&p).cloned();
+        let agent = (info.agent || labels.get(&p).is_some_and(|l| l.state.is_some())).then(|| addr.clone());
+        json!({"space": sid, "tab": tid, "pane": pane_key(&p), "terminal": addr, "shown": null,
+               "agent": agent.flatten(), "cwd": (!info.cwd.is_empty()).then(|| info.cwd.clone()), "selection": null})
+    });
+    let machines = app
+        .hosts_in_order()
+        .into_iter()
+        .map(|h| {
+            json!({
+                "name": if h.local { Value::Null } else { Value::from(h.name.clone()) },
+                "layout": match h.state {
+                    ConnState::Connected => "ready",
+                    ConnState::Connecting => "loading",
+                    _ => "unavailable",
+                },
+            })
+        })
+        .collect();
+    let snap = DataSnapshot {
+        generation,
+        machines,
+        spaces,
+        agents,
+        panes,
+        terminals,
+        focused: focused_json,
+        keys: Vec::new(),
+        settings: Map::new(),
+        window: json!({"platform": "macos", "titlebar": "none", "buttons": false, "maximized": false,
+                       "fullscreen": false, "active": true, "visible": true}),
+        updates: mmux_herdr::api::data::default_updates(),
+    };
+    let addr = addr_of.into_iter().map(|(p, a)| (a, p)).collect();
+    (snap, addr)
+}
+
+// ------------------------------------------------------------------------------------------------ frame JSON
+
+/// Svg ids: each distinct `SvgPaths` gets one; its paths are sent once.
+#[derive(Default)]
+struct SvgTable {
+    by_ptr: HashMap<usize, (Weak<SvgPaths>, u64)>,
+    by_json: HashMap<String, u64>,
+    sent: HashSet<u64>,
+    next: u64,
+}
+
+impl SvgTable {
+    /// `(id, paths JSON if not sent yet)`.
+    fn id(&mut self, p: &Arc<SvgPaths>) -> (u64, Option<Value>) {
+        let ptr = Arc::as_ptr(p) as usize;
+        let id = match self.by_ptr.get(&ptr) {
+            Some((w, id)) if w.upgrade().is_some_and(|x| Arc::ptr_eq(&x, p)) => *id,
+            _ => {
+                let j = serde_json::to_string(&**p).unwrap_or_default();
+                let id = match self.by_json.get(&j) {
+                    Some(id) => *id,
+                    None => {
+                        self.next += 1;
+                        self.by_json.insert(j, self.next);
+                        self.next
+                    }
+                };
+                self.by_ptr.insert(ptr, (Arc::downgrade(p), id));
+                id
+            }
+        };
+        let paths = self
+            .sent
+            .insert(id)
+            .then(|| serde_json::to_value(&**p).unwrap_or(Value::Null));
+        (id, paths)
+    }
+}
+
+fn frame_value(
+    f: &Frame,
+    svgs: &mut SvgTable,
+    layout: Option<&str>,
+    effects: &[mmux_herdr::Effect],
+    diags: &[Diag],
+) -> Value {
+    let mut table = Map::new();
+    let items: Vec<Value> = f
+        .items
+        .iter()
+        .map(|it| match it {
+            DisplayItem::Svg { rect, paths, tint, rotate_deg, opacity } => {
+                let (id, fresh) = svgs.id(paths);
+                if let Some(p) = fresh {
+                    table.insert(id.to_string(), p);
+                }
+                json!({"t": "svg", "rect": rect, "svg_id": id, "tint": tint, "rotate_deg": rotate_deg, "opacity": opacity})
+            }
+            other => serde_json::to_value(other).unwrap_or(Value::Null),
+        })
+        .collect();
+    json!({
+        "layout": layout,
+        "items": items,
+        "svgs": table,
+        "drag_regions": f.drag_regions,
+        "cursor": f.cursor,
+        "traffic_lights": f.traffic_lights,
+        "next_wake_ms": f.next_wake_ms,
+        "effects": effects,
+        "diags": diags,
+    })
+}
+
+impl Running {
+    /// One frame as JSON (see the module docs). `None` = the engine missed the frame.
+    pub fn frame_json(&self, now_ms: u64) -> Option<String> {
+        let now = self.clock.unwrap_or(now_ms);
+        let late = self.late.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        self.handle.post(move |e| {
+            let f = e.frame(now);
+            let d = (
+                f,
+                e.layout_name().map(str::to_string),
+                e.take_effects(),
+                e.take_new_diags(),
+            );
+            late.lock().unwrap().push(d);
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(mmux_herdr::FRAME_TIMEOUT);
+        let drawn: Vec<Drawn> = std::mem::take(&mut *self.late.lock().unwrap());
+        let mut fx = Vec::new();
+        let mut diags = Vec::new();
+        let mut last = None;
+        for (f, l, e, d) in drawn {
+            fx.extend(e);
+            diags.extend(d);
+            last = Some((f, l));
+        }
+        let (frame, layout) = last?;
+        let mut t = self.svgs.lock().unwrap();
+        Some(frame_value(&frame, &mut t, layout.as_deref(), &fx, &diags).to_string())
+    }
+
+    /// One input (`Input` JSON, `{t, v}`) → effects JSON array.
+    pub fn input_json(&self, j: &str) -> Result<String, String> {
+        let ev: Input = serde_json::from_str(j).map_err(|e| format!("bad input: {e}"))?;
+        let fx = self.handle.input(ev);
+        Ok(serde_json::to_string(&fx).unwrap_or_else(|_| "[]".into()))
+    }
+
+    /// `{running, layout, theme, diags}`.
+    pub fn state_json(&self) -> String {
+        let (layout, theme, diags) = self
+            .handle
+            .call(
+                |e| {
+                    (
+                        e.layout_name().map(str::to_string),
+                        e.theme_name().map(str::to_string),
+                        e.diags(),
+                    )
+                },
+                Some(Duration::from_secs(2)),
+            )
+            .unwrap_or_default();
+        json!({"running": true, "home": self.home, "layout": layout, "theme": theme, "diags": diags}).to_string()
+    }
+
+    pub fn resend_svgs(&self) {
+        self.svgs.lock().unwrap().sent.clear();
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ C ABI
+
+fn cs(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+unsafe fn arg<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() {
+        None
+    } else {
+        CStr::from_ptr(p).to_str().ok()
+    }
+}
+
+unsafe fn set_err(err_out: *mut *mut c_char, msg: &str) {
+    if !err_out.is_null() {
+        *err_out = cs(msg).into_raw();
+    }
+}
+
+fn guard<T>(dflt: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(dflt)
+}
+
+unsafe fn core_of<'a>(p: *mut MmuxCore) -> Option<&'a Core> {
+    p.as_ref().map(|c| &c.core)
+}
+
+unsafe fn with_running(p: *mut MmuxCore) -> Option<Arc<Running>> {
+    core_of(p).and_then(running)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_herdr_start(
+    p: *mut MmuxCore,
+    options_json: *const c_char,
+    measure: Option<MeasureFn>,
+    measure_ctx: *mut c_void,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    let Some(core) = core_of(p) else {
+        return crate::capi::MMUX_ERR_INVALID_ARG;
+    };
+    if core.is_shutdown() {
+        return crate::capi::MMUX_ERR_SHUTDOWN;
+    }
+    let opts = match arg(options_json).filter(|s| !s.trim().is_empty()) {
+        None => StartOptions::default(),
+        Some(j) => match serde_json::from_str::<StartOptions>(j) {
+            Ok(o) => o,
+            Err(e) => {
+                set_err(err_out, &format!("bad options_json: {e}"));
+                return crate::capi::MMUX_ERR_INVALID_ARG;
+            }
+        },
+    };
+    let m: Arc<dyn TextMeasure> = match measure {
+        Some(f) => Arc::new(CMeasure {
+            f,
+            ctx: measure_ctx as usize,
+        }),
+        None => Arc::new(MonoMeasure),
+    };
+    guard(crate::capi::MMUX_ERR_INTERNAL, || {
+        match start(core, opts, m) {
+            Ok(()) => crate::capi::MMUX_OK,
+            Err(e) => {
+                set_err(err_out, &e);
+                crate::capi::MMUX_ERR_INTERNAL
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_herdr_stop(p: *mut MmuxCore) -> i32 {
+    let Some(core) = core_of(p) else {
+        return crate::capi::MMUX_ERR_INVALID_ARG;
+    };
+    guard(crate::capi::MMUX_ERR_INTERNAL, || {
+        stop(core);
+        crate::capi::MMUX_OK
+    })
+}
+
+unsafe fn engine_result(r: Option<Result<(), Vec<Diag>>>, err_out: *mut *mut c_char) -> i32 {
+    match r {
+        None => crate::capi::MMUX_ERR_NOT_FOUND,
+        Some(Ok(())) => crate::capi::MMUX_OK,
+        Some(Err(ds)) => {
+            set_err(err_out, &diag_line(&ds));
+            crate::capi::MMUX_ERR_INVALID_ARG
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_herdr_set_layout(
+    p: *mut MmuxCore,
+    name: *const c_char,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    let name = arg(name)
+        .filter(|n| *n != "off" && !n.is_empty())
+        .map(str::to_string);
+    let r = guard(None, || with_running(p).map(|r| r.handle.set_layout(name)));
+    engine_result(r, err_out)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_herdr_set_theme(
+    p: *mut MmuxCore,
+    name: *const c_char,
+    err_out: *mut *mut c_char,
+) -> i32 {
+    let Some(name) = arg(name).map(str::to_string) else {
+        return crate::capi::MMUX_ERR_INVALID_ARG;
+    };
+    let r = guard(None, || with_running(p).map(|r| r.handle.set_theme(name)));
+    engine_result(r, err_out)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_herdr_reload(p: *mut MmuxCore, err_out: *mut *mut c_char) -> i32 {
+    let r = guard(None, || with_running(p).map(|r| r.handle.reload()));
+    engine_result(r, err_out)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_herdr_input(
+    p: *mut MmuxCore,
+    input_json: *const c_char,
+) -> *mut c_char {
+    let Some(j) = arg(input_json) else {
+        return std::ptr::null_mut();
+    };
+    guard(std::ptr::null_mut(), || {
+        match with_running(p).map(|r| r.input_json(j)) {
+            Some(Ok(s)) => cs(&s).into_raw(),
+            _ => std::ptr::null_mut(),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_herdr_frame(p: *mut MmuxCore, now_ms: u64) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        match with_running(p).and_then(|r| r.frame_json(now_ms)) {
+            Some(s) => cs(&s).into_raw(),
+            None => std::ptr::null_mut(),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_herdr_state(p: *mut MmuxCore) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        let s = match with_running(p) {
+            Some(r) => r.state_json(),
+            None => json!({"running": false}).to_string(),
+        };
+        cs(&s).into_raw()
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mmux_herdr_resend_svgs(p: *mut MmuxCore) {
+    guard((), || {
+        if let Some(r) = with_running(p) {
+            r.resend_svgs();
+        }
+    })
+}
+
+/// A path inside the herdr home (tests).
+pub fn home_path(r: &Running, rel: &str) -> PathBuf {
+    Path::new(&r.home).join(rel)
+}
