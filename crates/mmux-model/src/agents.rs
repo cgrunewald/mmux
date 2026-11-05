@@ -61,8 +61,12 @@ pub struct AgentRow {
     pub label: String,
     pub state: AgentState,
     pub source: AgentSource,
-    /// App clock (ms) when the state began.
+    /// App clock (ms) when the state began (clamped at 0: see `before_ms`).
     pub since_ms: u64,
+    /// How long before app clock 0 the state began (a daemon `age_ms` older than the
+    /// app's uptime); the time in state is `now - since_ms + before_ms` ([`AgentRow::age_at`]).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub before_ms: u64,
     pub cwd: Option<String>,
     pub branch: Option<String>,
     pub title: String,
@@ -72,6 +76,8 @@ pub struct AgentRow {
     /// From a legacy daemon (limited detection).
     pub legacy: bool,
 }
+
+fn is_zero(v: &u64) -> bool { *v == 0 }
 
 fn nil_pane() -> PaneRef { PaneRef::new(HostId::default(), PaneId::default()) }
 
@@ -89,6 +95,7 @@ impl Default for AgentRow {
             state: AgentState::default(),
             source: AgentSource::default(),
             since_ms: 0,
+            before_ms: 0,
             cwd: None,
             branch: None,
             title: String::new(),
@@ -327,6 +334,12 @@ pub fn age(ms: u64) -> String {
 }
 
 impl AgentRow {
+    /// Time in state at app clock `now` (daemon `age_ms` at arrival + app time since).
+    pub fn age_at(&self, now: u64) -> u64 { now.saturating_sub(self.since_ms) + self.before_ms }
+
+    /// When the state began, on the app clock (negative: before the app started).
+    fn start(&self) -> i128 { i128::from(self.since_ms) - i128::from(self.before_ms) }
+
     /// The state as shown: seen `done` renders as idle (§7 rule 7).
     pub fn shown(&self) -> AgentState {
         if self.state == AgentState::Done && self.seen {
@@ -411,6 +424,7 @@ impl AgentsModel {
             state: a.state,
             source: a.source,
             since_ms: now.saturating_sub(a.age_ms),
+            before_ms: a.age_ms.saturating_sub(now),
             cwd: a.cwd,
             branch: None,
             title: String::new(),
@@ -424,6 +438,7 @@ impl AgentsModel {
     fn merge_old(new: &mut AgentRow, old: &AgentRow) {
         if new.state == old.state {
             new.since_ms = old.since_ms;
+            new.before_ms = old.before_ms;
             new.seen = old.seen;
         }
         for (n, o) in [(&mut new.host, &old.host), (&mut new.session_name, &old.session_name), (&mut new.title, &old.title)] {
@@ -526,7 +541,7 @@ impl AgentsModel {
             .book
             .pending
             .iter()
-            .filter(|(k, s)| self.rows.get(*k).is_some_and(|r| r.state == **s && now.saturating_sub(r.since_ms) >= confirm))
+            .filter(|(k, s)| self.rows.get(*k).is_some_and(|r| r.state == **s && r.age_at(now) >= confirm))
             .map(|(k, s)| (k.clone(), *s))
             .collect();
         self.book.pending.retain(|k, s| self.rows.get(k).is_some_and(|r| r.state == *s) && !due.iter().any(|(d, _)| d == k));
@@ -543,7 +558,7 @@ impl AgentsModel {
     /// THE source for herdr, ctl and the CLI.
     pub fn rows(&self) -> Vec<&AgentRow> {
         let mut v: Vec<&AgentRow> = self.rows.values().collect();
-        v.sort_by(|a, b| (a.rank(), a.since_ms, &a.key).cmp(&(b.rank(), b.since_ms, &b.key)));
+        v.sort_by(|a, b| (a.rank(), a.start(), &a.key).cmp(&(b.rank(), b.start(), &b.key)));
         v
     }
 
@@ -599,7 +614,7 @@ impl AgentsModel {
                     .or_else(|| r.cwd.clone())
                     .or_else(|| info.map(|i| i.cwd.clone()).filter(|c| !c.is_empty()))
                     .unwrap_or_default();
-                let when = age(now.saturating_sub(r.since_ms));
+                let when = age(r.age_at(now));
                 let detail = [session.as_str(), machine.as_str(), place.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 AgentRowView {
                     id: format!("insp.agents.row:{}", r.key),
@@ -649,7 +664,7 @@ impl AgentsModel {
     pub fn pane_badge(&self, p: PaneRef) -> Option<AgentBadge> {
         let r = self.rows.get(&p.to_string())?;
         let mut b = badge(std::iter::once(r))?;
-        b.text = format!("{} · {} · {}", r.app, word(r.shown()), age(self.now.saturating_sub(r.since_ms)));
+        b.text = format!("{} · {} · {}", r.app, word(r.shown()), age(r.age_at(self.now)));
         Some(b)
     }
 
@@ -928,5 +943,45 @@ mod tests {
         assert_eq!(serde_json::to_value(AgentSource::Osc).unwrap(), "osc");
         let ev: AgentStateEvent = serde_json::from_str(r#"{"agent":{"app":"codex","state":"done"},"newer":1}"#).unwrap();
         assert_eq!((ev.agent.app.as_str(), ev.agent.state, ev.prev, ev.gone), ("codex", AgentState::Done, None, false));
+    }
+
+    /// a11: an agent that has been in its state longer than the app has run shows its real age
+    /// (the app clock starts at 0, so `now - age_ms` alone would clamp to the app's uptime).
+    #[test]
+    fn age_older_than_app_uptime_is_the_daemons() {
+        use crate::agents::{age, AgentsModel};
+        use mmux_proto::ids::HostId;
+        let host = HostId::from_u128(9);
+        let mut m = AgentsModel::default();
+        // app up 2 s; the daemon says blocked for 95 s, working for 1 s
+        let mut working = info();
+        working.pane = PaneId::from_u128(8);
+        working.state = AgentState::Working;
+        working.age_ms = 1_000;
+        m.apply_list(host, AgentListResult { agents: vec![info(), working], rev: 1 }, 2_000);
+        let r = &m.rows[&format!("{}/{}", host, PaneId::from_u128(7))];
+        assert_eq!((r.since_ms, r.age_at(2_000)), (0, 95_000));
+        assert_eq!(age(r.age_at(2_000)), "1m", "not the app's 2s uptime");
+        // a young one is unaffected
+        let w = &m.rows[&format!("{}/{}", host, PaneId::from_u128(8))];
+        assert_eq!((w.since_ms, w.before_ms, w.age_at(2_000)), (1_000, 0, 1_000));
+        // it keeps ticking on the app clock, and survives a relist in the same state
+        assert_eq!(r.age_at(62_000), 155_000);
+        let mut again = info();
+        again.age_ms = 96_000;
+        m.apply_list(host, AgentListResult { agents: vec![again], rev: 2 }, 3_000);
+        assert_eq!(m.rows[&format!("{}/{}", host, PaneId::from_u128(7))].age_at(3_000), 96_000);
+        // rows(): the older (pre-start) state sorts first within a rank
+        let mut old_idle = info();
+        old_idle.pane = PaneId::from_u128(10);
+        old_idle.state = AgentState::Idle;
+        old_idle.age_ms = 500_000;
+        let mut new_idle = info();
+        new_idle.pane = PaneId::from_u128(11);
+        new_idle.state = AgentState::Idle;
+        new_idle.age_ms = 100_000;
+        m.apply_list(host, AgentListResult { agents: vec![new_idle, old_idle], rev: 3 }, 3_000);
+        let order: Vec<String> = m.rows().iter().map(|r| r.key.clone()).collect();
+        assert_eq!(order, vec![format!("{}/{}", host, PaneId::from_u128(10)), format!("{}/{}", host, PaneId::from_u128(11))]);
     }
 }
