@@ -269,3 +269,18 @@ async fn no_real_tool_exits_1() {
         assert!(o.stderr.contains("no clipboard"), "{name}: {}", o.stderr);
     }
 }
+
+/// The bridge says no (off by default, no Ctrl+V, rate limited): a Linux desktop's own clipboard must
+/// still work, so the shim runs the real xclip / wl-paste, args unchanged, instead of exiting 1.
+#[tokio::test(flavor = "multi_thread")]
+async fn denied_reply_with_a_real_tool_forwards_to_it() {
+    let mut r = rig().await;
+    let fake = r.fake_xclip();
+    let args = ["-selection", "clipboard", "-t", "image/png", "-o"];
+    let child = r.cmd("xclip", &args, &[&fake], true).spawn().unwrap();
+    let req = r.request(&[]).await;
+    r.reply(ClipReplyParams { id: req.id, ok: false, error: Some("clipboard bridge is off ([paste] clipboard_bridge)".into()), ..Default::default() }).await;
+    let o = finish(child).await;
+    assert_eq!((o.code, String::from_utf8_lossy(&o.stdout).into_owned()), (0, "real-xclip\n".into()), "{}", o.stderr);
+    assert_eq!(r.fake_log().unwrap().0, args.iter().map(|a| format!("{a}\n")).collect::<String>());
+}

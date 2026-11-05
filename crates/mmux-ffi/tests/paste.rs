@@ -396,7 +396,7 @@ fn live_paste_to_remote_and_local_panes() {
     assert!(Path::new(&path).starts_with(b.paste_dir().canonicalize().unwrap()) || Path::new(&path).starts_with(b.paste_dir()), "{path} under B's HOME");
     assert_eq!(sha_hex(&std::fs::read(&path).unwrap()), sha, "same sha on beta");
     enter(&h, &beta);
-    until_text(&h, &beta, &format!("^[[200~{path}^[[201~"));
+    until_text(&h, &beta, &format!("^[[200~{path} ^[[201~"));
 
     // bracketed off: two files → two raw paths
     until_text(&h, &beta, "READY-OFF");
@@ -425,6 +425,6 @@ fn live_paste_to_remote_and_local_panes() {
     assert_eq!(sha_hex(&std::fs::read(&lpath).unwrap()), lsha);
     assert!(!a.paste_dir().exists(), "local paste never reached mmuxd A");
     enter(&h, &lp);
-    until_text(&h, &lp, &format!("^[[200~'{lpath}'^[[201~"));
+    until_text(&h, &lp, &format!("^[[200~'{lpath}' ^[[201~"));
     h.core.shutdown();
 }

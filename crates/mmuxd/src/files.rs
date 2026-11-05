@@ -400,9 +400,14 @@ impl Daemon {
         let dir = self.files.dir().to_path_buf();
         let dest = dir.join(format!("{}-{}", &sha[..8], safe_name(&p.name, &p.mime)));
         let id = format!("u{}x{:x}", self.files.next.fetch_add(1, Ordering::Relaxed), crate::now_ms() & 0xff_ffff);
+        // every upload re-checks the dir: it may have been deleted (`rm -rf ~/.cache`) or
+        // swapped for a symlink since the daemon's first paste
         let have = {
             let (d, s, n) = (dir.clone(), sha.clone(), p.size);
-            tokio::task::spawn_blocking(move || find_have(&d, &s, n)).await.ok().flatten()
+            tokio::task::spawn_blocking(move || prepare_dir(&d).map(|()| find_have(&d, &s, n)))
+                .await
+                .map_err(|e| rpc(ErrorCode::Internal, format!("paste dir: {e}")))?
+                .map_err(|e| rpc(ErrorCode::Internal, format!("paste dir: {e}")))?
         };
         let (part, file) = match &have {
             Some(_) => (None, None),

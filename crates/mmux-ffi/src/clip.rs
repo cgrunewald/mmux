@@ -209,12 +209,13 @@ async fn upload(_i: &Arc<Inner>, h: &Arc<HostHandle>, png: Vec<u8>) -> Result<St
     let begin = FilePutBeginParams { name: "clipboard.png".into(), size: png.len() as u64, sha256: sha.clone(), mime: PNG.into(), purpose: Purpose::Clip };
     let b = conn.call::<m::FilePutBegin>(&begin).await.map_err(|e| format!("{}: file.put.begin: {e}", h.name))?;
     let upload = b.upload;
+    // in the background: the reply must not wait a second timeout on a stalled host (see paste.rs)
     let abort = |e: String| {
-        let upload = upload.clone();
-        async move {
+        let (conn, upload) = (conn.clone(), upload.clone());
+        tokio::spawn(async move {
             let _ = conn.call::<m::FilePutAbort>(&FilePutAbortParams { upload }).await;
-            e
-        }
+        });
+        std::future::ready(e)
     };
     if b.have.is_none() {
         let chunk = match b.chunk {
