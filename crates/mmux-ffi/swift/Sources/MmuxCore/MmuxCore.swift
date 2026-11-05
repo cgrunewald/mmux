@@ -69,7 +69,7 @@ private func takeString(_ p: UnsafeMutablePointer<CChar>?) -> String? {
 
 /// The one core object (§11 FFI surface).
 public final class MmuxCore {
-    private var raw: OpaquePointer?
+    var raw: OpaquePointer?   // internal: Herdr.swift (same module)
 
     /// - Parameters:
     ///   - configDir: dir holding config.toml (MMUX_CONFIG overrides).

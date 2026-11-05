@@ -185,6 +185,35 @@ int32_t mmux_core_scheme_fetch(MmuxCore *core, const char *url, MmuxBytes *body_
 /* Answer an on_ctl_request. result_json: {"ok":true,...} or {"ok":false,"error":"..."} (ffi-api.md §ctl). */
 int32_t mmux_core_ctl_reply(MmuxCore *core, uint64_t request_id, const char *result_json);
 
+/* ---------------------------------------------------------------- herdr (docs/ffi-api.md §8) */
+/*
+ * herdr-app themes / layouts / JS mods, drawn by the app from a display list. One engine per core, on its own
+ * "herdr" thread. Return codes: MMUX_OK, MMUX_ERR_INVALID_ARG (bad argument or engine error, *err_out set),
+ * MMUX_ERR_SHUTDOWN, MMUX_ERR_NOT_FOUND (engine not running), MMUX_ERR_INTERNAL. Strings out: mmux_string_free.
+ */
+/* Text measurement (CoreText in the app), called on the herdr thread. max_w < 0 = no wrap width. */
+typedef void (*MmuxHerdrMeasureFn)(void *ctx, const char *text, const char *family, float size, uint16_t weight,
+                                   bool italic, float max_w, float *out_w, float *out_h);
+/* options_json (NULL = {}): {"home": dir, "layout": name|"off", "theme": name, "clock_ms": fixed host time for
+ * UI tests, "seed": write shipped defaults first (default true)}. measure NULL = fixed-advance measurer. */
+int32_t mmux_herdr_start(MmuxCore *core, const char *options_json, MmuxHerdrMeasureFn measure, void *measure_ctx,
+                         char **err_out);
+int32_t mmux_herdr_stop(MmuxCore *core);
+/* name NULL or "off" = mmux's own UI. */
+int32_t mmux_herdr_set_layout(MmuxCore *core, const char *name, char **err_out);
+int32_t mmux_herdr_set_theme(MmuxCore *core, const char *name, char **err_out);
+int32_t mmux_herdr_reload(MmuxCore *core, char **err_out);
+/* One Input ({"t":"mouse_down","v":{...}}) → effects JSON array ([{"t":"clipboard","v":"text"}, ...]). Blocks until
+ * the engine ran it. NULL = bad JSON / not running. */
+char *mmux_herdr_input(MmuxCore *core, const char *input_json);
+/* One frame: {layout, items, svgs, drag_regions, cursor, traffic_lights, next_wake_ms, effects, diags, focus}.
+ * Waits ≤ 50 ms; NULL = not running or no frame in time (the late frame's effects/diags come with the next call). */
+char *mmux_herdr_frame(MmuxCore *core, uint64_t now_ms);
+/* {running, home, layout, theme, diags} */
+char *mmux_herdr_state(MmuxCore *core);
+/* The next frame re-sends every svg's paths (the app dropped its svg table). */
+void mmux_herdr_resend_svgs(MmuxCore *core);
+
 #ifdef __cplusplus
 }
 #endif
