@@ -687,6 +687,19 @@ pub enum Intent {
     AgentAlertClicked { key: String },
     /// The app became (`true`) or stopped being the active app.
     AppActive { active: bool },
+    /// Swift: the notification permission (`not-determined` / `denied` / `authorized` / `provisional` / `off`)
+    /// and the Dock badge it set (read back from `NSApp.dockTile`). `alert_dropped`: an agent alert was not
+    /// shown because notifications are off: the first one per launch toasts how to turn them on.
+    NativeStatus {
+        #[serde(default)]
+        notifications: Option<String>,
+        #[serde(default)]
+        dock_badge: Option<String>,
+        #[serde(default)]
+        dock_badge_drawn: bool,
+        #[serde(default)]
+        alert_dropped: bool,
+    },
     /// Paste upload progress (CONTRACTS §11): one toast per paste `id`, replaced in place.
     PasteProgress {
         id: u64,
@@ -724,6 +737,26 @@ impl Default for ActiveConfig {
         let (km, _) = keymap::compile(&c, None);
         ActiveConfig { config: c, keymap: km, theme: theme::builtin("graphite").expect("graphite"), generation: 0 }
     }
+}
+
+/// The toast for an agent alert macOS didn't show (`Intent::NativeStatus { alert_dropped }`), once per launch.
+pub const NOTIFICATIONS_OFF: &str =
+    "Notifications are off for mmux: agents that need you show here and in the Dock only. Turn them on in System Settings › Notifications › mmux.";
+
+/// `Intent::NativeStatus` as last reported (empty until the app reports; `--offscreen` never does).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NativeStatus {
+    #[serde(default)]
+    pub notifications: String,
+    /// `NSApp.dockTile.badgeLabel` after the app set it (None = no badge).
+    #[serde(default)]
+    pub dock_badge: Option<String>,
+    /// The badge is drawn into the Dock tile by the app (notifications off: macOS hides `badgeLabel`).
+    #[serde(default)]
+    pub dock_badge_drawn: bool,
+    /// The notifications-off toast was shown this launch.
+    #[serde(default)]
+    pub warned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -805,6 +838,9 @@ pub struct AppState {
     /// Paste progress toasts and the clipboard-bridge toggle (CONTRACTS §11).
     #[serde(default)]
     pub paste: crate::paste::PasteState,
+    /// What macOS does with the app's notifications and Dock badge (`Intent::NativeStatus`; `ctl state` → `native`).
+    #[serde(default)]
+    pub native: NativeStatus,
     #[serde(skip)]
     pub active: ActiveConfig,
     #[serde(skip)]
@@ -885,6 +921,7 @@ impl AppState {
             relay: Default::default(),
             agents: Default::default(),
             paste: Default::default(),
+            native: Default::default(),
             active: ActiveConfig::default(),
             engine: Engine::new(),
             in_hook: false,
@@ -4098,6 +4135,17 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             }
         }
         Intent::AppActive { active } => s.agents.app_active = active,
+        Intent::NativeStatus { notifications, dock_badge, dock_badge_drawn, alert_dropped } => {
+            if let Some(n) = notifications {
+                s.native.notifications = n;
+            }
+            s.native.dock_badge = dock_badge;
+            s.native.dock_badge_drawn = dock_badge_drawn;
+            if alert_dropped && !s.native.warned {
+                s.native.warned = true;
+                s.toast(NOTIFICATIONS_OFF, "warn");
+            }
+        }
         Intent::PasteProgress { id, text, pct, done, error } => crate::paste::on_progress(s, id, text, pct, done, error),
         Intent::RelayEvent { event } => {
             let now = s.now_ms;

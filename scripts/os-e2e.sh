@@ -8,10 +8,13 @@
 #    PasteBridge); an image → PasteBridge → upload to the pane's (fake) machine → its path typed, same sha.
 #    OS_E2E_ONLY=paste|agents|fields runs only that part.
 # 5. agents: the Agents tab with a real keyboard and wheel. 6. fields: ⌘V into palette / picker / code, drops.
+# 7. notify: the notification permission prompt answered with real clicks (Don't Allow, then Allow), a needs-you
+#    notification delivered and clicked (focuses its pane), the Dock badge read back (NSApp.dockTile via ctl
+#    state .native, the Dock's own AX badge, a Dock screenshot); denied: the in-app toast and the drawn badge.
 set -uo pipefail
 [[ "${MMUX_IN_VM:-0}" == 1 ]] || { echo "refusing: --os posts real input; run it in the VM: scripts/vm-run.sh '$0'" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$ROOT/app/build/mmux.app"
+APP="${OS_E2E_APP:-$ROOT/app/build/mmux.app}"   # OS_E2E_APP=/Applications/mmux.app: the signed DMG build
 CTL="$APP/Contents/MacOS/mmux-ctl"
 FIX="$ROOT/crates/mmux-ffi/fixtures/three-hosts.json"
 W="$(mktemp -d /tmp/osx.XXXX)"; SOCK="$W/c.sock"
@@ -38,14 +41,17 @@ echo "$PW" | sudo -S -p '' sqlite3 "$TCC" "SELECT service,client,auth_value FROM
 nohup caffeinate -u -t 300 >/dev/null 2>&1 &
 osascript -e 'quit app "System Settings"' >/dev/null 2>&1 || true
 START_ENV=()   # extra `--env K=V` for open(1)
+# parts other than 7 never ask for notification permission (its banner would sit over the inspector's tabs)
+ALERT_ENV=(--env MMUX_ALERTS=log --env "MMUX_ALERT_LOG=$W/alerts.log")
 start_app() {  # $1 = config.toml body
   mkdir -p "$W/cfg"; printf '%s\n' "$1" > "$W/cfg/config.toml"; rm -f "$SOCK"
-  open -n "$APP" --stdout "$W/app.log" --stderr "$W/app.log" --env "MMUX_CONFIG=$W/cfg/config.toml" ${START_ENV[@]+"${START_ENV[@]}"} --args --size 900x620 --fixture "$FIX" --config "$W/cfg" --data "$W/data" --ctl-socket "$SOCK"
+  open -n "$APP" --stdout "$W/app.log" --stderr "$W/app.log" --env "MMUX_CONFIG=$W/cfg/config.toml" ${ALERT_ENV[@]+"${ALERT_ENV[@]}"} ${START_ENV[@]+"${START_ENV[@]}"} --args --size 900x620 --fixture "$FIX" --config "$W/cfg" --data "$W/data" --ctl-socket "$SOCK"
   for _ in $(seq 1 100); do [[ -S "$SOCK" ]] && break; sleep 0.1; done
   APPPID="$(pgrep -n -f "$APP/Contents/MacOS/mmux --size")"   # (was `mmux --fixture`: never matched, every app leaked)
   sleep 1.5
 }
-stop_app() { [[ -n "$APPPID" ]] && kill "$APPPID" 2>/dev/null; for _ in $(seq 1 50); do kill -0 "$APPPID" 2>/dev/null || break; sleep 0.1; done; APPPID=""; }
+stop_app() { [[ -n "$APPPID" ]] && kill "$APPPID" 2>/dev/null; for _ in $(seq 1 50); do kill -0 "$APPPID" 2>/dev/null || break; sleep 0.1; done
+  [[ -n "$APPPID" ]] && kill -0 "$APPPID" 2>/dev/null && { echo "  app $APPPID ignored SIGTERM: killed"; kill -9 "$APPPID"; }; APPPID=""; }
 ctl() { MMUX_CTL="$SOCK" "$CTL" --agent os-e2e "$@" 2>&1; }
 # JSON field from a ctl reply (`a.b.c`; the guest has no python): JXA
 jget() { local k="$1" j; j="$(cat)"; osascript -l JavaScript -e 'function run(a){var d;try{d=JSON.parse(a[1])}catch(e){return "null"};var r=(d&&d.result!==undefined)?d.result:d;a[0].split(".").forEach(function(k){r=(r&&typeof r==="object")?r[k]:undefined});return JSON.stringify(r===undefined?null:r)}' "$k" "$j" 2>/dev/null; }
@@ -220,6 +226,131 @@ else
   bad "no app/build/os-e2e-dragsrc.app (scripts/build-app.sh builds it)"
 fi
 stop_app
+fi
+# 7. notifications (VM only: resets the guest's notification record for dev.mmux.app in usernoted's prefs, so
+#    every run starts at "not determined" like a first launch). The banner and the Dock are other processes:
+#    app/build/os-e2e-axprobe reads their AX trees (where to click, the Dock's badge); the clicks are `ctl --os`
+#    (real events; ctl reports "did not receive" because the click lands in Notification Center, not mmux).
+if [[ -z "${OS_E2E_ONLY:-}" || "${OS_E2E_ONLY:-}" == notify ]]; then
+AXP="$ROOT/app/build/os-e2e-axprobe"
+NCUI=com.apple.notificationcenterui
+UNP="$HOME/Library/Group Containers/group.com.apple.usernoted/Library/Preferences/group.com.apple.usernoted.plist"
+SHOTS="$ROOT/docs/img/os-e2e"; mkdir -p "$SHOTS"
+R=/usr/libexec/sshd-keygen-wrapper   # the ssh session's TCC-responsible process: AX reads + screenshots
+for svc in kTCCServiceAccessibility kTCCServiceScreenCapture; do
+  echo "$PW" | sudo -S -p '' sqlite3 "$TCC" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$R',1,2,4,1,'UNUSED',0,CAST(strftime('%s','now') AS INTEGER));"
+  echo "$PW" | sudo -S -p '' sqlite3 "$TCC" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','com.apple.sshd-session',0,2,4,1,'UNUSED',0,CAST(strftime('%s','now') AS INTEGER));"
+done
+echo "$PW" | sudo -S -p '' killall tccd 2>/dev/null; killall tccd 2>/dev/null; sleep 1
+nc_forget() {  # drop usernoted's record of dev.mmux.app: the next request is a first-launch prompt. Written through
+  # cfprefsd (NSUserDefaults on the plist's path), never the file: cfprefsd's cache would put the old record back
+  killall usernoted 2>/dev/null; sleep 0.5
+  osascript -l JavaScript -e 'function run(a){var u=$.NSUserDefaults.alloc.initWithSuiteName(a[0]);var apps=u.arrayForKey("apps");if(!apps.js)return "no apps";var keep=$.NSMutableArray.array;for(var i=0;i<apps.count;i++){var x=apps.objectAtIndex(i);if(x.objectForKey("bundle-id").js!="dev.mmux.app")keep.addObject(x)};u.setObjectForKey(keep,"apps");u.synchronize;return apps.count+" -> "+keep.count}' "${UNP%.plist}"
+  killall usernoted 2>/dev/null; sleep 2
+}
+ax_wait() { local r=""; for _ in $(seq 1 "${3:-40}"); do r="$("$AXP" find "$1" "$2" 2>/dev/null)" && break; sleep 0.25; done; printf '%s' "$r"; }
+osclick() {  # <x y w h> global AX rect: a real click at its center (window coordinates for ctl)
+  local wx wy _w _h; read -r wx wy _w _h <<<"$("$AXP" window "$APPPID")"
+  ctl --os click $(( $1 + $3 / 2 - wx )) $(( $2 + $4 / 2 - wy )) >/dev/null
+}
+oshover() {  # <x y w h>: the pointer glides in from the left (one jump into a banner doesn't always show its buttons)
+  local wx wy _w _h i; read -r wx wy _w _h <<<"$("$AXP" window "$APPPID")"
+  for i in 0 1 2 3 4 5 6; do ctl --os move $(( $1 - 120 + i * ($3 / 2 + 120) / 6 - wx )) $(( $2 + $4 / 2 - wy )) >/dev/null; sleep 0.05; done
+}
+answer() {  # Allow | Don’t Allow [shot]: the permission banner's Options menu, with real clicks
+  local b o m; b="$(ax_wait $NCUI 'Notifications may include' 60)"
+  [[ -n "$b" ]] || { echo "  no permission banner"; return 1; }
+  sleep 1.5   # it slides in from the right edge: read its rect again once it's still
+  [[ -n "${2:-}" ]] && screencapture -x "$SHOTS/$2.png" 2>/dev/null
+  for _ in 1 2 3; do   # Options shows while the pointer is over the banner
+    b="$("$AXP" find $NCUI 'Notifications may include')" || { echo "  the permission banner went away"; return 1; }
+    oshover $b; sleep 0.8
+    o="$(ax_wait $NCUI Options 8)"; [[ -n "$o" ]] && break
+    ctl --os move 20 300 >/dev/null; sleep 0.3
+  done
+  [[ -n "$o" ]] || { echo "  no Options button"; "$AXP" tree $NCUI | sed -n 1,12p; return 1; }
+  osclick $o; sleep 0.8
+  m="$("$AXP" find $NCUI "$1" AXMenuItem)"; [[ -n "$m" ]] || { echo "  no menu item $1"; return 1; }
+  osclick $m; sleep 1.5
+}
+native() { ctl state --path "native.$1" | tr -d '"'; }
+dock_shot() {  # <name>: the Dock's right end, where the running mmux sits
+  screencapture -x "$W/full.png" 2>/dev/null && sips -c 120 520 --cropOffset 1320 1400 "$W/full.png" --out "$SHOTS/$1.png" >/dev/null 2>&1
+}
+alert_key() { perl -MJSON::PP -ne 'print decode_json($1)->{key}, "\n" if /agent alert (\{.*\})$/' "$W/app.log" | tail -1; }
+[[ -x "$AXP" ]] || bad "no $AXP (scripts/build-app.sh builds it)"
+ALERT_ENV=(); START_ENV=(--env MMUX_DEBUG_AGENTS=1)
+FIX_SAVE="$FIX"; FIX="$ROOT/crates/mmux-ffi/fixtures/agents.json"   # its script flips ledger (atlas) to blocked at 0.8 s
+# other copies of dev.mmux.app (the DMG install, the dev build): a notification click opens the bundle id, and
+# LaunchServices may pick (and launch) one of them instead of activating this one. Unregistered for part 7.
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+OTHERS=(); for p in /Applications/mmux.app "$ROOT/app/build/mmux.app"; do [[ -d "$p" && "$p" != "$APP" ]] && OTHERS+=("$p"); done
+for p in ${OTHERS[@]+"${OTHERS[@]}"}; do "$LSREG" -u "$p" 2>/dev/null; done
+"$LSREG" -f "$APP"
+
+# 7a. first launch, Don't Allow: no banner for needs-you; the toast says how to turn them on; the Dock still badges
+pkill -x mmux 2>/dev/null; sleep 0.5   # a leftover mmux would share the bundle's notifications and Dock tile
+nc_forget
+start_app $'[ctl]\nos_input = true'
+ax_wait $NCUI 'Notifications may include' 60 >/dev/null   # (the first settings read can take seconds after usernoted restarts)
+for _ in $(seq 1 40); do [[ "$(native notifications)" != off && -n "$(native notifications)" ]] && break; sleep 0.25; done
+[[ "$(native notifications)" == not-determined ]] && ok "first launch asks: native.notifications = not-determined" || { bad "first launch: native $(ctl state --path native)"; grep 'notifications:' "$W/app.log"; }
+answer 'Don’t Allow' || bad "could not answer the permission banner (Don’t Allow)"
+for _ in $(seq 1 20); do [[ "$(native notifications)" == denied ]] && break; sleep 0.25; done
+[[ "$(native notifications)" == denied ]] && ok "Don’t Allow (real clicks) → native.notifications = denied" || bad "after Don’t Allow: $(ctl state --path native)"
+grep -q 'alert not shown' "$W/app.log" && ok "the needs-you alert waiting on the prompt was dropped, and logged" || bad "no dropped-alert log line"
+ctl state --path toasts | grep -q 'Notifications are off for mmux' && ok "denied: the in-app toast says notifications are off and where to turn them on" || bad "denied: no toast: $(ctl state --path toasts)"
+want="$(ctl agents | grep -o '"badge":"[^"]*"' | cut -d'"' -f4)"
+[[ -n "$want" && "$(native dock_badge)" == "$want" && "$(native dock_badge_drawn)" == true ]] \
+  && ok "denied: the Dock badge \"$want\" (= ctl agents .badge) is drawn into the tile (native.dock_badge_drawn)" || bad "denied badge: want $want, native $(ctl state --path native)"
+sleep 1; dock_shot notify-dock-denied
+"$AXP" find $NCUI 'needs you' >/dev/null && bad "denied: a needs-you banner was shown" || ok "denied: no notification banner"
+stop_app
+
+# 7b. Allow: the alert that waited on the prompt is delivered; the Dock badge is macOS's own
+nc_forget
+start_app $'[ctl]\nos_input = true'
+answer Allow notify-prompt || bad "could not answer the permission banner (Allow)"
+for _ in $(seq 1 20); do [[ "$(native notifications)" == authorized ]] && break; sleep 0.25; done
+[[ "$(native notifications)" == authorized ]] && ok "Allow (real clicks) → native.notifications = authorized" || bad "after Allow: $(ctl state --path native)"
+n="$(ax_wait $NCUI 'Codex needs you' 40)"
+[[ -n "$n" ]] && ok "the needs-you notification was delivered (banner \"Codex needs you\" at $n)" || bad "no needs-you banner after Allow"
+t="$("$AXP" tree $NCUI)"   # (not piped into grep -q: pipefail + SIGPIPE)
+[[ "$t" == *'main · atlas · approval: apply patch'* ]] && ok "its body names session · machine · detail" || bad "banner body: $(grep -i 'needs you' <<<"$t" | head -2)"
+screencapture -x "$SHOTS/notify-banner.png" 2>/dev/null
+want="$(ctl agents | grep -o '"badge":"[^"]*"' | cut -d'"' -f4)"
+for _ in $(seq 1 20); do got="$("$AXP" dock mmux)"; [[ -n "$got" ]] && break; sleep 0.25; done
+[[ -n "$want" && "$(native dock_badge)" == "$want" && "$(native dock_badge_drawn)" == false ]] && ok "NSApp.dockTile.badgeLabel = \"$want\" = ctl agents .badge (not drawn)" || bad "badgeLabel: want $want, native $(ctl state --path native)"
+[[ "$got" == "$want" ]] && ok "the Dock shows badge \"$got\" on mmux (Dock AX)" || bad "Dock AX badge \"$got\", want \"$want\""
+dock_shot notify-dock
+stop_app
+
+# 7c. click: a fresh launch (permission kept) posts the needs-you again; a real click on the banner focuses the
+#     pane (ledger, on atlas, in workspace 2 while 1 is shown) and brings mmux forward
+start_app $'[ctl]\nos_input = true'
+n="$(ax_wait $NCUI 'Codex needs you' 60)"
+key="$(alert_key)"
+before="$(ctl state --path focused_pane | tr -d '"')"
+if [[ -n "$n" && -n "$key" ]]; then
+  sleep 1   # sliding in
+  for _ in 1 2; do   # one retry when the banner moved under the click
+    n="$("$AXP" find $NCUI 'Codex needs you')" || break
+    osclick $n; sleep 1.5
+    grep -q 'notifications: clicked' "$W/app.log" && break
+  done
+  fp="$(ctl state --path focused_pane | tr -d '"')"
+  [[ "${fp##*/}" == "${key##*/}" && "$fp" == atlas/* && "$before" != "$fp" ]] && ok "clicking the notification focused its pane ($fp, was $before)" || bad "click focused $fp (was $before), want pane ${key##*/} on atlas"
+  [[ "$(ctl state --path current_workspace | tr -d '"')" == 2 ]] && ok "…in its workspace (2)" || bad "workspace $(ctl state --path current_workspace)"
+  grep -q 'notifications: clicked' "$W/app.log" && ok "the click reached mmux's notification delegate" || bad "no delegate click in app.log"
+  [[ "$(pgrep -x mmux | wc -l | tr -d ' ')" == 1 ]] && ok "the click activated this mmux (no second instance)" || bad "the click launched another mmux: $(pgrep -fl 'MacOS/mmux( |$)')"
+  screencapture -x "$SHOTS/notify-clicked.png" 2>/dev/null
+else
+  bad "7c: no banner ($n) or no alert key ($key)"
+fi
+stop_app
+pkill -x mmux 2>/dev/null
+for p in ${OTHERS[@]+"${OTHERS[@]}"}; do "$LSREG" -f "$p"; done
+FIX="$FIX_SAVE"; ALERT_ENV=(--env MMUX_ALERTS=log --env "MMUX_ALERT_LOG=$W/alerts.log"); START_ENV=()
 fi
 echo "os-e2e: $pass passed, $fail failed"
 exit $(( fail > 0 ))

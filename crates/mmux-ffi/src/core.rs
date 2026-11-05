@@ -2326,6 +2326,7 @@ impl Inner {
             "config_diagnostics": tv(&app.config_diagnostics),
             "config_generation": app.active.generation,
             "theme": app.theme().name,
+            "native": tv(&app.native),
             "view": tv(&app.view()),
         });
         drop(s);

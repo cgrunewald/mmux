@@ -159,9 +159,11 @@ public final class InspectorView: ChromeView {
         let fit = InspectorView.fitTabs(natural, active: m.tabs.firstIndex { $0.active } ?? 0, avail: add.minX - 7 - 4)
         var x: CGFloat = 7
         var closeRect: CGRect?
+        removeAllToolTips()
         for (i, tw) in fit.visible {
             let tab = m.tabs[i]
             let r = CGRect(x: x, y: 0, width: tw, height: InspectorView.tabsH - 1)
+            if tw < natural[i] { addToolTip(r, owner: title(tab) as NSString, userData: nil) }   // cut title: the whole one
             let c = CSSColor.parse(tab.color)
             Draw.dot(c, center: CGPoint(x: x + 8 + 3.5, y: mid))
             let tx = Draw.text(title(tab), x: x + 8 + 7 + 6, midY: mid, font: f, color: tab.active ? t["fg"] : t["muted"],
@@ -193,25 +195,43 @@ public final class InspectorView: ChromeView {
         elements = els
     }
 
-    /// Inspector tab strip that never runs under "+": natural widths when they fit, else every tab shrinks
-    /// (titles truncate) down to `minW`, else a window of tabs around the active one plus a hidden count.
+    /// Inspector tab strip that never runs under "+": natural widths when they fit; else the active tab keeps its
+    /// whole title and the others shrink (titles truncate, full title in a tooltip) down to `minW`; else a window of
+    /// tabs around the active one plus a hidden count, with fewer tabs shown rather than a cut active title (a
+    /// 960 pt window showed the Agents tab as "Ag…").
     public static func fitTabs(_ natural: [CGFloat], active: Int, avail: CGFloat, minW: CGFloat = 64)
         -> (visible: [(Int, CGFloat)], hidden: Int) {
         let n = natural.count
         guard n > 0 else { return ([], 0) }
         if natural.reduce(0, +) <= avail { return (natural.enumerated().map { ($0.offset, $0.element) }, 0) }
-        // equal cap c with Σ min(w, c) = avail
-        let sorted = natural.sorted()
-        var rest = avail, left = n
-        var cap = avail / CGFloat(n)
-        for w in sorted {
-            if w <= rest / CGFloat(left) { rest -= w; left -= 1 } else { cap = rest / CGFloat(left); break }
+        let a = min(max(0, active), n - 1)
+        // equal cap c with Σ min(w, c) = room
+        func cap(_ ws: [CGFloat], _ room: CGFloat) -> CGFloat {
+            guard !ws.isEmpty else { return .infinity }
+            var rest = room, left = ws.count
+            for w in ws.sorted() {
+                if w <= rest / CGFloat(left) { rest -= w; left -= 1 } else { return rest / CGFloat(left) }
+            }
+            return .infinity
         }
-        if cap >= minW { return (natural.enumerated().map { ($0.offset, min($0.element, cap.rounded(.down))) }, 0) }
-        let k = min(n, max(1, Int((avail - 30) / minW)))
-        let start = min(max(0, active - k / 2), n - k)
-        let w = ((avail - 30) / CGFloat(k)).rounded(.down)
-        return ((start..<(start + k)).map { ($0, min(natural[$0], w)) }, n - k)
+        // tabs i..<j around the active one, the active one first
+        func lay(_ idx: [Int], _ room: CGFloat) -> [(Int, CGFloat)]? {
+            let others = idx.filter { $0 != a }
+            let aw = min(natural[a], room - CGFloat(others.count) * minW)
+            guard aw >= natural[a] || others.isEmpty else { return nil }
+            let c = cap(others.map { natural[$0] }, room - aw)
+            guard c >= minW || others.isEmpty else { return nil }
+            return idx.map { ($0, $0 == a ? max(0, aw) : min(natural[$0], c.rounded(.down))) }
+        }
+        if let all = lay(Array(0..<n), avail) { return (all, 0) }
+        let room = avail - 30
+        var k = min(n, max(1, Int(room / minW)))
+        while k >= 1 {
+            let start = min(max(0, a - k / 2), n - k)
+            if let v = lay(Array(start..<(start + k)), room) { return (v, n - k) }
+            k -= 1
+        }
+        return ([(a, max(0, room))], n - 1)
     }
 
     /// Visible content elements (hunks, files, buttons…) in this view's coordinates.

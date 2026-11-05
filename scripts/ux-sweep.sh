@@ -9,7 +9,9 @@
 #
 # A click "works" when the app state (focus, mode, palette, workspace, tabs, inspector, sessions,
 # toasts…) or the element tree differs afterwards. Exit 1 when any element is dead.
+# VM only (it launches the app): scripts/vm-run.sh 'scripts/ux-sweep.sh'. Needs only bash + the system perl.
 set -uo pipefail
+[[ "${MMUX_IN_VM:-0}" == 1 ]] || { echo "refusing: ux-sweep launches the app; run it in the VM: scripts/vm-run.sh '$0 $*'" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="${1:-$ROOT/app/build/mmux.app}"
 BIN="$APP/Contents/MacOS/mmux"; CTL="$APP/Contents/MacOS/mmux-ctl"
@@ -36,30 +38,26 @@ start() {
 }
 stop() { kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
 c() { "$CTL" --socket "$SOCK" "$@"; }
+# JSON with the system perl (JSON::PP): the VM has no python3 (and no developer tools to install it)
 snap() {
   # state minus volatile fields, plus the element ids
-  c state | python3 -c 'import json,sys
-d=json.load(sys.stdin)
-for k in ("say","config_generation"): d.pop(k,None)
-v=d.get("view",{}); [v.pop(k,None) for k in ("status",)]
-print(json.dumps(d,sort_keys=True))'
-  c tree | python3 -c 'import json,sys
-def ids(e, out):
-    out.append(e["id"])
-    for k in e.get("children", []): ids(k, out)
-    return out
-t=json.load(sys.stdin); t=t.get("tree",t)
-print(" ".join(sorted(ids(t, []))))'
+  c state | perl -MJSON::PP -0777 -CO -ne '
+    my $d = decode_json($_); delete @$d{qw(say config_generation native)};
+    delete $d->{view}{status} if ref $d->{view} eq "HASH";
+    print JSON::PP->new->canonical->encode($d), "\n"'
+  c tree | perl -MJSON::PP -0777 -CO -ne '
+    my $t = decode_json($_); $t = $t->{tree} if exists $t->{tree}; my @ids;
+    my $w; $w = sub { push @ids, $_[0]{id}; $w->($_) for @{ $_[0]{children} || [] } }; $w->($t);
+    print join(" ", sort @ids), "\n"'
 }
 
 # clickable ids in tree order, one per line (pane ids are new ULIDs each launch, so each run
 # picks its element by position, not by id)
 clickables() {
-  c tree | python3 -c "import json,sys,re
-def walk(e):
-    if e.get('rect') and not re.match(r'$SKIP_ROLES', e.get('role','')): print(e['id'])
-    for k in e.get('children',[]): walk(k)
-t=json.load(sys.stdin); walk(t.get('tree',t))"
+  c tree | SKIP="$SKIP_ROLES" perl -MJSON::PP -0777 -CO -ne '
+    my $t = decode_json($_); $t = $t->{tree} if exists $t->{tree}; my $skip = qr/$ENV{SKIP}/;
+    my $w; $w = sub { my $e = shift; print "$e->{id}\n" if $e->{rect} && ($e->{role} // "") !~ $skip; $w->($_) for @{ $e->{children} || [] } };
+    $w->($t)'
 }
 
 mkdir -p "$WORK/cfg"

@@ -40,4 +40,6 @@ if xcrun swiftc -O app/Tests/os-e2e/dragsrc.swift -o "$DRAG/Contents/MacOS/drags
 else
   rm -rf "$DRAG"
 fi
+# os-e2e notification parts: reads the banner's / Dock's AX tree (where to click, the Dock badge)
+xcrun swiftc -O app/Tests/os-e2e/axprobe.swift -o app/build/os-e2e-axprobe 2>/dev/null || rm -f app/build/os-e2e-axprobe
 echo "built $APP"

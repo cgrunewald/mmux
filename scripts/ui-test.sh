@@ -91,6 +91,16 @@ check_for() {
       # the blocked pane (atlas, `claude · needs you · 1m`) keeps a drawn chip (a frame) in a narrow header
       local n; n="$(grep -o '"id":"pane\.agent:[^"]*","label":"[^"]*needs you[^"]*","rect":{' "$2" | wc -l | tr -d ' ')"
       [[ "$n" -ge 1 ]] || { echo "no needs-you pane chip in a 960 pt window: $(grep -o '"id":"pane\.agent:[^"]*","label":"[^"]*"' "$2" | head -3)"; return 1; } ;;
+    agents-narrow-tab)
+      # 960 pt with the Agents tab open: its tab keeps the whole title ("Ag…" before): a frame >= its natural width
+      perl -MJSON::PP -e '
+        my ($log) = @ARGV; my $tabs; open my $f, "<", $log or die "no log\n";
+        while (<$f>) { next unless /^\{.*"insp\.tab:/; my $o = eval { decode_json($_) } or next; $tabs = $o->{result} if ref $o->{result} eq "ARRAY" }
+        $tabs or die "no ctl find reply with insp.tab ids\n";
+        my ($a) = grep { ($_->{id} // "") eq "insp.tab:agents" } @$tabs or die "no Agents tab in " . join(" ", map { $_->{id} } @$tabs) . "\n";
+        $a->{rect} && $a->{rect}{w} >= 80 or die "Agents tab is " . ($a->{rect} ? $a->{rect}{w} : "not drawn") . " pt wide (< 80: title cut)\n";
+        print "agents-narrow-tab: Agents tab $a->{rect}{w} pt\n";
+      ' "$2" 2>&1 >/dev/null || return 1 ;;
     agents-focus)
       # a17: the clicked blocked row (not focused before) is the focused pane after, in ctl panes and the tree
       perl -MJSON::PP -e '
@@ -220,6 +230,8 @@ steps_for() {
     agents-view|agents-legacy) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     # a 960×634 window (size_for): three narrow panes; the needs-you chip shortens instead of vanishing
     agents-narrow) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:pane.agent:*"}' ;;
+    # 960 pt, Agents tab open next to Changes / design.html / PR: the active tab's title is whole (was "Ag…")
+    agents-narrow-tab) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 1.2"; j find '{"query":"id:insp.tab:*"}' ;;
     agents-view-needs) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 0.4"; j click '{"el":"insp.agents.filter:needs"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     # a17: ctl click --el insp.agents.row:<blocked, unfocused> focuses that pane (a11's focus check)
     agents-focus) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 1.2"
@@ -346,7 +358,7 @@ run_one() {
   elif [[ "$name" == herdr-* ]]; then hh="$WORK/herdr-$name"; cp -R "$HERDR_HOME_FIX" "$hh"; hclock="$HERDR_CLOCK"; fi
   [[ "$name" == herdr-office ]] && fix="$ROOT/crates/mmux-ffi/fixtures/herdr-office.json"
   [[ "$name" == herdr-keys || "$name" == herdr-scroll || "$name" == herdr-select || "$name" == herdr-pane-frames ]] && hdbg=1
-  local size=(); [[ "$name" == agents-narrow ]] && size=(--size 960x634)
+  local size=(); [[ "$name" == agents-narrow* ]] && size=(--size 960x634)
   {
     sleep 1.5
     steps_for "$name" | while IFS= read -r l; do
@@ -380,7 +392,7 @@ HERDR_EX="herdr-ex-board herdr-ex-call herdr-ex-chat herdr-ex-code herdr-ex-miss
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
 # harness/agents/CONTRACTS.md §9: fail until a09–a12 land (fixtures/agents.json, badges, tab, alerts)
-AGENTS="agents-badges agents-narrow agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges"
+AGENTS="agents-badges agents-narrow agents-narrow-tab agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges"
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
 [[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $HERDR $HERDR_EX"

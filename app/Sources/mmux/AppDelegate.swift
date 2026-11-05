@@ -120,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.activate(ignoringOtherApps: true)
             self.window.makeKeyAndOrderFront(nil)
         }
+        AgentAlerts.shared.report = { [weak self] j in self?.bridge.dispatch(j) }
         AgentAlerts.shared.install()
         let nc = NotificationCenter.default
         for n in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
