@@ -299,29 +299,40 @@ impl Runtime {
         render: bool,
         f: impl FnOnce(&mut Context, &JsObject) -> JsResult<R>,
     ) -> Result<R, Diag> {
-        let saved = {
+        let (saved, module) = {
             let mut h = self.host.borrow_mut();
             let module = h.copies.get(&copy).map(|c| c.mod_name.clone());
             h.next_call += 1;
             let saved = (h.call_id, h.origin.clone(), h.in_render);
             h.call_id = h.next_call;
-            h.origin = Origin { copy, module };
+            h.origin = Origin {
+                copy,
+                module: module.clone(),
+            };
             h.in_render = render;
-            saved
+            (saved, module)
         };
         let r = f(&mut self.ctx, &self.rt);
         {
             let mut h = self.host.borrow_mut();
             (h.call_id, h.origin, h.in_render) = saved;
         }
-        let r = r.map_err(|e| self.file_error(&e));
+        let r = r.map_err(|e| self.file_error_in(&e, module.as_deref()));
         self.pump();
         r
     }
 
     fn file_error(&mut self, e: &JsError) -> Diag {
-        let d = host::diag_from_error(&mut self.ctx, e)
+        let module = self.host.borrow().origin.module.clone();
+        self.file_error_in(e, module.as_deref())
+    }
+
+    /// An error thrown on behalf of mod `module`: a throw with no location in it (e.g. `view has no render()`,
+    /// a parse error Boa reports without a position) is filed under the mod's folder, not under "herdr".
+    fn file_error_in(&mut self, e: &JsError, module: Option<&str>) -> Diag {
+        let mut d = host::diag_from_error(&mut self.ctx, e)
             .unwrap_or_else(|| Diag::warn("herdr", "stale context"));
+        attribute(&mut d, module);
         self.host.borrow_mut().diags.push(d.clone());
         d
     }
@@ -377,8 +388,9 @@ impl Runtime {
                 boa_engine::builtins::promise::PromiseState::Fulfilled(_) => {}
                 boa_engine::builtins::promise::PromiseState::Rejected(e) => {
                     let home = self.home();
-                    let d = host::diag_from_value(&mut self.ctx, &e, Some(&home), "")
+                    let mut d = host::diag_from_value(&mut self.ctx, &e, Some(&home), "")
                         .unwrap_or_else(|| Diag::error(entry.display().to_string(), "load failed"));
+                    attribute(&mut d, Some(name));
                     self.host.borrow_mut().diags.push(d.clone());
                     return Err(d);
                 }
@@ -790,6 +802,13 @@ impl Runtime {
     /// Pending timers (all copies).
     pub fn timer_count(&self) -> usize {
         self.host.borrow().timers.len()
+    }
+}
+
+/// A diag with no location (file "herdr", no line) raised for mod `module` → `mods/<module>`.
+fn attribute(d: &mut Diag, module: Option<&str>) {
+    if let (Some(m), true) = (module, d.file == "herdr" && d.line.is_none()) {
+        d.file = format!("mods/{m}");
     }
 }
 

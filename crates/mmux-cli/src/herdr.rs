@@ -5,8 +5,11 @@
 //! mmux herdr use <layout|off>             pick the layout the app shows (shared.json "layout")
 //! mmux herdr theme <name>                 pick the theme (settings.json "theme"): a themes/ file or a built-in
 //! mmux herdr import [--force] [--from D]  copy a herdr-app home in (default $HERDR_APP_HOME or ~/.config/herdr-app)
-//! mmux herdr add <git-url|owner/repo|dir> [--force]   install a shared layout (owner/repo = GitHub)
-//! mmux herdr check [mod folder…]          parse every file (and every mod's JS) headless; exit 1 on errors
+//! mmux herdr add <source> [--path P] [--all] [--force]  install a shared layout: owner/repo[/folder], a GitHub
+//!                                         tree URL, a herdr.dev gallery page, a git URL or a folder; --all
+//!                                         installs every layout of a repo that keeps them in subfolders
+//! mmux herdr check [--strict] [layout|mod folder…]  parse every file, then load every layout and mod headless
+//!                                         (init, 60 frames, checking() true); exit 1 on errors (--strict: warnings)
 //! mmux herdr seed                         write the shipped defaults (every command but check does this first)
 //! ```
 //!
@@ -16,15 +19,17 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Parser, Subcommand};
+use mmux_herdr::check::{load_check, CheckPlan};
 use mmux_herdr::formats::json::{self, Member, J, JV};
 use mmux_herdr::formats::layout::{Content, Layout};
 use mmux_herdr::formats::{modjson, ParseResult, Parsed};
 use mmux_herdr::home::HomeError;
 use mmux_herdr::layout::builtin::BUILTIN_BLOCKS;
-use mmux_herdr::{Diag, Home};
+use mmux_herdr::{Diag, Home, MonoMeasure};
 
 /// The shipped defaults (`FILES`, `seed`), embedded from `crates/mmux-herdr/defaults/`.
 pub mod defaults {
@@ -61,17 +66,28 @@ enum HerdrCmd {
         #[arg(long)]
         from: Option<PathBuf>,
     },
-    /// Install a shared layout: a git URL, owner/repo (GitHub) or a local folder.
+    /// Install a shared layout: owner/repo[/folder], a GitHub (…/tree/<ref>/<folder>) or herdr.dev gallery
+    /// link, a git URL or a local folder.
     Add {
         source: String,
+        /// A folder inside the source that is laid out like a herdr home.
+        #[arg(long)]
+        path: Option<String>,
+        /// The source holds several layouts in subfolders: install every one.
+        #[arg(long)]
+        all: bool,
         /// Replace files (and key bindings) that differ.
         #[arg(long)]
         force: bool,
     },
-    /// Parse every layout, theme, mod, settings, keys and programs file; exit 1 on errors.
+    /// Parse every layout, theme, mod, settings, keys and programs file, then load every layout and mod headless
+    /// (init + 60 frames, `checking()` true); exit 1 on errors.
     Check {
-        /// Only these mod folders (default: the whole home).
-        mods: Vec<PathBuf>,
+        /// Only these layouts (by name) or mod folders (default: the whole home).
+        targets: Vec<PathBuf>,
+        /// Warnings fail the check too.
+        #[arg(long)]
+        strict: bool,
     },
     /// Write the shipped defaults (never overwrites).
     Seed,
@@ -103,7 +119,7 @@ fn home() -> Result<Home> {
 fn run(cmd: HerdrCmd) -> Result<i32> {
     let home = home()?;
     match cmd {
-        HerdrCmd::Check { mods } => return Ok(check(&home, &mods)),
+        HerdrCmd::Check { targets, strict } => return Ok(check(&home, &targets, strict)),
         HerdrCmd::Import { force, from } => return import(&home, force, from),
         _ => {}
     }
@@ -121,7 +137,12 @@ fn run(cmd: HerdrCmd) -> Result<i32> {
         HerdrCmd::List => list(&home),
         HerdrCmd::Use { layout } => use_layout(&home, &layout),
         HerdrCmd::Theme { name } => theme(&home, &name),
-        HerdrCmd::Add { source, force } => add(&home, &source, force),
+        HerdrCmd::Add {
+            source,
+            path,
+            all,
+            force,
+        } => add(&home, &source, path.as_deref(), all, force),
         HerdrCmd::Check { .. } | HerdrCmd::Import { .. } => unreachable!("handled above"),
     }
 }
@@ -311,22 +332,173 @@ fn import(home: &Home, force: bool, from: Option<PathBuf>) -> Result<i32> {
     Ok(code)
 }
 
-/// `owner/repo` → the GitHub URL; a URL (or `user@host:path`) stays as it is.
-pub fn git_url(source: &str) -> String {
-    let parts: Vec<&str> = source.split('/').collect();
-    let plain = |s: &str| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+/// Where `add` gets files from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fetch {
+    /// A folder on this Mac.
+    Local(PathBuf),
+    /// A git repo, at `rev` (a branch, tag or commit) when given.
+    Git { url: String, rev: Option<String> },
+    /// A herdr.dev gallery page (`https://herdr.dev/layouts/<owner>/<slug>/`): its GitHub link says where.
+    Gallery {
+        page: String,
+        owner: String,
+        slug: String,
+    },
+}
+
+/// A parsed `add` source: where, plus the folder inside it that is laid out like a herdr home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub fetch: Fetch,
+    pub sub: Option<String>,
+}
+
+fn plain(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// `a/b/c` from path segments (`None` when empty).
+fn join_sub(parts: &[&str]) -> Option<String> {
+    let parts: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// `github.com/owner/repo[.git][/tree|blob/<ref>[/<sub…>]]` (scheme already stripped) → a GitHub source.
+fn github_path(rest: &str) -> Option<Source> {
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let parts: Vec<&str> = rest.split('/').collect();
+    let (owner, repo) = (parts.first()?, parts.get(1)?);
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if !plain(owner) || !plain(repo) {
+        return None;
+    }
+    let url = format!("https://github.com/{owner}/{repo}");
+    let (rev, sub) = match parts.get(2).copied() {
+        Some("tree" | "blob") if parts.len() > 3 => (
+            Some(parts[3].to_string()).filter(|r| !r.is_empty()),
+            join_sub(&parts[4..]),
+        ),
+        _ => (None, join_sub(&parts[2..])),
     };
-    if parts.len() == 2
+    Some(Source {
+        fetch: Fetch::Git { url, rev },
+        sub,
+    })
+}
+
+/// Parses an `add` source (see [`add`]). `exists` says whether a local path is there (a folder wins over every
+/// other reading).
+pub fn parse_source(source: &str, exists: impl Fn(&Path) -> bool) -> Source {
+    if exists(Path::new(source)) {
+        return Source {
+            fetch: Fetch::Local(PathBuf::from(source)),
+            sub: None,
+        };
+    }
+    let bare = source
+        .strip_prefix("https://")
+        .or_else(|| source.strip_prefix("http://"))
+        .unwrap_or(source);
+    let bare = bare.strip_prefix("www.").unwrap_or(bare);
+    if let Some(rest) = bare.strip_prefix("herdr.dev/") {
+        let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+        if let [kind, owner, slug, ..] = parts.as_slice() {
+            if ["layouts", "mods", "themes"].contains(kind) && plain(owner) && plain(slug) {
+                return Source {
+                    fetch: Fetch::Gallery {
+                        page: format!("https://herdr.dev/{kind}/{owner}/{slug}/"),
+                        owner: owner.to_string(),
+                        slug: slug.to_string(),
+                    },
+                    sub: None,
+                };
+            }
+        }
+    }
+    if let Some(rest) = bare.strip_prefix("github.com/") {
+        if let Some(s) = github_path(rest) {
+            return s;
+        }
+    }
+    // owner/repo[/sub…]: GitHub shorthand
+    let parts: Vec<&str> = source.split('/').collect();
+    if parts.len() >= 2
         && !source.contains(':')
-        && parts.iter().all(|p| plain(p))
         && !source.starts_with('.')
+        && !source.starts_with('/')
+        && parts.iter().all(|p| plain(p))
     {
-        format!("https://github.com/{source}")
-    } else {
-        source.to_string()
+        return Source {
+            fetch: Fetch::Git {
+                url: format!("https://github.com/{}/{}", parts[0], parts[1]),
+                rev: None,
+            },
+            sub: join_sub(&parts[2..]),
+        };
+    }
+    Source {
+        fetch: Fetch::Git {
+            url: source.to_string(),
+            rev: None,
+        },
+        sub: None,
+    }
+}
+
+/// The GitHub source a herdr.dev gallery page links to: its first `github.com/<owner>/<repo>/tree/<ref>/<sub>`
+/// link (the page owner's first), else a plain repo link of the owner.
+pub fn gallery_source(html: &str, owner: &str) -> Option<Source> {
+    let mut trees = Vec::new();
+    let mut repos = Vec::new();
+    for (i, _) in html.match_indices("github.com/") {
+        let rest = &html[i + "github.com/".len()..];
+        let end = rest
+            .find(|c: char| c == '"' || c == '\'' || c == '<' || c == '>' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let link = &rest[..end];
+        if link.contains(".png") || link.split('/').count() < 2 {
+            continue;
+        }
+        let Some(src) = github_path(link) else {
+            continue;
+        };
+        let same = link
+            .split('/')
+            .next()
+            .is_some_and(|o| o.eq_ignore_ascii_case(owner));
+        if link.split('/').nth(2) == Some("tree") {
+            trees.push((same, src));
+        } else if same {
+            repos.push(src);
+        }
+    }
+    let first_owned = trees.iter().position(|(same, _)| *same);
+    match first_owned {
+        Some(i) => Some(trees.swap_remove(i).1),
+        None => trees
+            .into_iter()
+            .map(|t| t.1)
+            .next()
+            .or_else(|| repos.into_iter().next()),
+    }
+}
+
+/// Without the page: a gallery slug is `<repo>` or `<repo>--<sub>--<sub>` (e.g. `herdr-blackx--release--blackx`).
+pub fn gallery_slug_source(owner: &str, slug: &str) -> Source {
+    let mut parts = slug.split("--");
+    let repo = parts.next().unwrap_or(slug);
+    let sub: Vec<&str> = parts.collect();
+    Source {
+        fetch: Fetch::Git {
+            url: format!("https://github.com/{owner}/{repo}"),
+            rev: None,
+        },
+        sub: join_sub(&sub),
     }
 }
 
@@ -338,34 +510,210 @@ impl Drop for TempDir {
     }
 }
 
-fn add(home: &Home, source: &str, force: bool) -> Result<i32> {
-    let local = Path::new(source);
-    if local.is_dir() {
-        return copy_result(&format!("add {source}"), home.add(local, force));
-    }
-    let url = git_url(source);
+fn temp_dir(what: &str) -> Result<TempDir> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = TempDir(
-        std::env::temp_dir().join(format!("mmux-herdr-add-{}-{nanos}", std::process::id())),
+        std::env::temp_dir().join(format!("mmux-herdr-{what}-{}-{nanos}", std::process::id())),
     );
     std::fs::create_dir_all(&tmp.0).with_context(|| format!("creating {}", tmp.0.display()))?;
-    let dest = tmp.0.join("repo");
-    let out = Command::new("git")
-        .args(["clone", "--depth", "1", "--quiet", "--", &url])
-        .arg(&dest)
+    Ok(tmp)
+}
+
+fn git_cmd(args: &[&str], dir: Option<&Path>) -> Result<std::process::Output> {
+    let mut c = Command::new("git");
+    if let Some(d) = dir {
+        c.current_dir(d);
+    }
+    c.args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
-        .context("running git (is it installed?)")?;
+        .context("running git (is it installed?)")
+}
+
+/// Shallow clone of `url` (at `rev`) into `dest`. A commit id that is not a branch or tag is fetched by id.
+fn clone(url: &str, rev: Option<&str>, dest: &Path) -> Result<()> {
+    let d = dest.to_string_lossy();
+    let mut args = vec!["clone", "--depth", "1", "--quiet"];
+    if let Some(r) = rev {
+        args.extend(["--branch", r]);
+    }
+    args.extend(["--", url, &d]);
+    let out = git_cmd(&args, None)?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let first = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let is_commit = rev.is_some_and(|r| r.len() >= 7 && r.chars().all(|c| c.is_ascii_hexdigit()));
+    if let (true, Some(r)) = (is_commit, rev) {
+        let _ = std::fs::remove_dir_all(dest);
+        std::fs::create_dir_all(dest)?;
+        let steps: [&[&str]; 4] = [
+            &["init", "--quiet"],
+            &["remote", "add", "origin", url],
+            &["fetch", "--depth", "1", "--quiet", "origin", r],
+            &["checkout", "--quiet", "FETCH_HEAD"],
+        ];
+        for s in steps {
+            let o = git_cmd(s, Some(dest))?;
+            if !o.status.success() {
+                bail!(
+                    "git clone {url} at {r} failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                );
+            }
+        }
+        return Ok(());
+    }
+    bail!("git clone {url} failed: {first}")
+}
+
+/// `curl` a gallery page (≤ 20 s).
+fn fetch_page(url: &str) -> Result<String> {
+    let out = Command::new("curl")
+        .args(["-fsSL", "--max-time", "20", "--", url])
+        .output()
+        .context("running curl")?;
     if !out.status.success() {
         bail!(
-            "git clone {url} failed: {}",
+            "fetching {url} failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let code = copy_result(&format!("add {url}"), home.add(&dest, force))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Something `Home::add` takes: `layouts/`, `mods/`, `themes/` or a `keys.json`.
+fn installable(dir: &Path) -> bool {
+    mmux_herdr::home::ADD_ENTRIES
+        .iter()
+        .any(|e| dir.join(e).is_dir())
+        || dir.join("keys.json").is_file()
+}
+
+/// Immediate subfolders of `dir` that are installable, sorted.
+fn installable_children(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+                .filter(|n| !n.starts_with('.') && installable(&dir.join(n)))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// `mmux herdr add <source> [--path <sub>] [--all] [--force]`.
+///
+/// 1. Source: a local folder; `owner/repo[/<sub>]` (GitHub); `https://github.com/owner/repo[/tree/<ref>/<sub>]`;
+///    a herdr.dev gallery page (`https://herdr.dev/layouts/<owner>/<slug>/`, resolved through the GitHub link
+///    on the page, else the slug); any other git URL. `--path` names a folder inside the source.
+/// 2. That folder is laid out like a herdr home: installed. Otherwise, when its immediate subfolders are (a repo
+///    of several layouts, like herdr-layout-examples): `--all` installs each one; without it the choices print
+///    and the exit code is 2.
+fn add(home: &Home, source: &str, path: Option<&str>, all: bool, force: bool) -> Result<i32> {
+    let mut src = parse_source(source, |p| p.is_dir());
+    if let Fetch::Gallery { page, owner, slug } = src.fetch.clone() {
+        let resolved = match fetch_page(&page) {
+            Ok(html) => gallery_source(&html, &owner),
+            Err(e) => {
+                eprintln!("{e:#}; guessing the repo from the address");
+                None
+            }
+        };
+        src = resolved.unwrap_or_else(|| gallery_slug_source(&owner, &slug));
+        if let Fetch::Git { url, rev } = &src.fetch {
+            eprintln!(
+                "{page} → {url}{}{}",
+                rev.as_deref()
+                    .map(|r| format!(" at {r}"))
+                    .unwrap_or_default(),
+                src.sub
+                    .as_deref()
+                    .map(|s| format!(", folder {s}"))
+                    .unwrap_or_default()
+            );
+        }
+    }
+    if let Some(p) = path.map(|p| p.trim_matches('/')).filter(|p| !p.is_empty()) {
+        src.sub = Some(match src.sub.take() {
+            Some(s) => format!("{s}/{p}"),
+            None => p.to_string(),
+        });
+    }
+    if let Some(sub) = &src.sub {
+        if Path::new(sub)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            bail!("folder {sub:?} must be a plain path inside the source");
+        }
+    }
+    let _tmp;
+    let (root, shown) = match &src.fetch {
+        Fetch::Local(p) => (p.clone(), p.display().to_string()),
+        Fetch::Git { url, rev } => {
+            let tmp = temp_dir("add")?;
+            let dest = tmp.0.join("repo");
+            clone(url, rev.as_deref(), &dest)?;
+            _tmp = tmp;
+            (dest, url.clone())
+        }
+        Fetch::Gallery { .. } => unreachable!("resolved above"),
+    };
+    let (root, shown) = match &src.sub {
+        Some(sub) => {
+            let d = root.join(sub);
+            if !d.is_dir() {
+                let have = installable_children(&root);
+                bail!(
+                    "{shown}: no folder {sub:?}{}",
+                    if have.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (installable: {})", have.join(", "))
+                    }
+                );
+            }
+            (d, format!("{shown} {sub}"))
+        }
+        None => (root, shown),
+    };
+    let targets: Vec<(PathBuf, String)> = if installable(&root) {
+        vec![(root.clone(), shown.clone())]
+    } else {
+        let kids = installable_children(&root);
+        if kids.is_empty() {
+            // Home::add says "nothing to install"
+            vec![(root.clone(), shown.clone())]
+        } else if !all {
+            eprintln!(
+                "{shown} keeps its layouts in {} subfolders; pick one or pass --all:",
+                kids.len()
+            );
+            for k in &kids {
+                let pick = match &src.fetch {
+                    Fetch::Local(p) => p.join(k).display().to_string(),
+                    _ => format!("{source} --path {k}"),
+                };
+                eprintln!("  {k:<16} mmux herdr add {pick}");
+            }
+            return Ok(2);
+        } else {
+            kids.into_iter()
+                .map(|k| (root.join(&k), format!("{shown} {k}")))
+                .collect()
+        }
+    };
+    let mut code = 0;
+    for (dir, label) in targets {
+        code = code.max(copy_result(&format!("add {label}"), home.add(&dir, force))?);
+    }
     if code == 0 {
         println!("layouts now: {}", home.layouts().join(", "));
     }
@@ -382,6 +730,8 @@ struct Checked {
     themes: usize,
     mods: usize,
     js: usize,
+    /// Mods a layout names that the home does not have (already reported; the load's errors about them are not).
+    missing: Vec<String>,
 }
 
 impl Checked {
@@ -399,8 +749,51 @@ impl Checked {
     }
 }
 
-/// `mmux herdr check`: exit 1 when any error was found. Diags print as `file:line: level: msg`.
-fn check(home: &Home, mods: &[PathBuf]) -> i32 {
+/// A `check` argument: a layout of the home, or a mod folder (`dir` on disk, `name` its folder name, `shown` how
+/// its paths print).
+enum Target {
+    Layout(String),
+    Mod {
+        dir: PathBuf,
+        name: String,
+        shown: PathBuf,
+    },
+}
+
+fn resolve_target(home: &Home, arg: &Path) -> Option<Target> {
+    let s = arg.to_string_lossy();
+    if !s.contains('/') && home.layout_path(&s).is_file() && !home.mod_dir(&s).is_dir() {
+        return Some(Target::Layout(s.into_owned()));
+    }
+    if let Some(l) = s
+        .strip_prefix("layouts/")
+        .and_then(|l| l.strip_suffix(".json"))
+    {
+        if home.layout_path(l).is_file() {
+            return Some(Target::Layout(l.to_string()));
+        }
+    }
+    // a folder (from here or from the home), or the name of a mod in the home
+    let dir = [arg.to_path_buf(), home.root().join(arg), home.mod_dir(&s)]
+        .into_iter()
+        .find(|d| d.is_dir())?;
+    let dir = dir.canonicalize().unwrap_or(dir);
+    let root = home
+        .root()
+        .canonicalize()
+        .unwrap_or_else(|_| home.root().to_path_buf());
+    let shown = dir
+        .strip_prefix(&root)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|_| arg.to_path_buf());
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    Some(Target::Mod { dir, name, shown })
+}
+
+/// `mmux herdr check`: the files' syntax and formats, then a real headless load of every layout and mod
+/// (`mmux_herdr::check`). Exit 1 when any error was found (or any warning, with `strict`). Diags print as
+/// `file:line: level: msg`.
+fn check(home: &Home, args: &[PathBuf], strict: bool) -> i32 {
     let mut c = Checked::default();
     let loader = Rc::new(mmux_herdr::js::loader::MemLoader::new());
     let mut ctx = match mmux_herdr::js::runtime::new_context(loader.clone()) {
@@ -415,41 +808,95 @@ fn check(home: &Home, mods: &[PathBuf]) -> i32 {
         loader.load(path, &mut ctx).err().map(|e| e.to_string())
     };
     let js: &mut JsParse<'_> = &mut parse;
-    if mods.is_empty() {
+    let home_mods = home.mods();
+    let mut plan = CheckPlan::default();
+    let mut outside: Vec<PathBuf> = Vec::new();
+    // `mods/<name>` in the check's copy of the home → how it prints (a folder outside the home)
+    let mut renames: Vec<(String, String)> = Vec::new();
+    if args.is_empty() {
         check_home(home, &mut c, js);
+        plan.layouts = home.layouts();
+        plan.mods = home_mods.clone();
     } else {
-        for m in mods {
-            // a folder (from here or from the home), or the name of a mod in the home
-            let dir = [
-                m.clone(),
-                home.root().join(m),
-                home.mod_dir(&m.to_string_lossy()),
-            ]
-            .into_iter()
-            .find(|d| d.is_dir())
-            .unwrap_or_else(|| m.clone());
-            if !dir.is_dir() {
-                c.diags
-                    .push(Diag::error(m.display().to_string(), "not a mod folder"));
-                continue;
+        for a in args {
+            match resolve_target(home, a) {
+                Some(Target::Layout(name)) => {
+                    let refs = check_layout(home, &name, &home_mods, &mut c);
+                    plan.mods
+                        .extend(refs.into_iter().filter(|m| home_mods.contains(m)));
+                    plan.layouts.push(name);
+                }
+                Some(Target::Mod { dir, name, shown }) => {
+                    check_mod(&dir, &shown, &mut c, js);
+                    let in_home = shown == Path::new("mods").join(&name);
+                    if !in_home {
+                        outside.push(dir.clone());
+                        renames.push((format!("mods/{name}"), shown.display().to_string()));
+                    }
+                    plan.mods.push(name);
+                }
+                None => c.diags.push(Diag::error(
+                    a.display().to_string(),
+                    "not a layout or a mod folder",
+                )),
             }
-            let shown = dir
-                .strip_prefix(home.root())
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|_| dir.clone());
-            check_mod(&dir, &shown, &mut c, js);
         }
     }
+    plan.mods.sort();
+    plan.mods.dedup();
+
+    // the real load; a file the syntax pass already failed is not reported twice
+    let bad_files: std::collections::HashSet<String> = c
+        .diags
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.file.clone())
+        .collect();
+    let r = load_check(home, &outside, &plan, Arc::new(MonoMeasure));
+    for mut d in r.diags {
+        for (from, to) in &renames {
+            if let Some(rest) = d.file.strip_prefix(from.as_str()) {
+                d.file = format!("{to}{rest}");
+            }
+        }
+        let about_missing = c.missing.iter().any(|m| {
+            d.msg.contains(&format!("mods/{m}/")) || d.file.starts_with(&format!("mods/{m}"))
+        });
+        // a parse error the syntax pass already reported (with its file and line)
+        let reparsed = d.msg.starts_with("SyntaxError")
+            && c.diags
+                .iter()
+                .any(|s| s.is_error() && d.msg.ends_with(&s.msg));
+        if bad_files.contains(&d.file) || about_missing || reparsed || c.diags.contains(&d) {
+            continue;
+        }
+        c.diags.push(d);
+    }
+
     for d in &c.diags {
         println!("{d}");
     }
     let errors = c.diags.iter().filter(|d| d.is_error()).count();
     let warnings = c.diags.len() - errors;
+    let failed: Vec<&String> = r
+        .failed_mods
+        .iter()
+        .filter(|m| !c.missing.contains(m))
+        .collect();
+    if !failed.is_empty() {
+        let names: Vec<&str> = failed.iter().map(|s| s.as_str()).collect();
+        eprintln!("failed to load: {}", names.join(", "));
+    }
     eprintln!(
-        "check: {errors} error(s), {warnings} warning(s) ({} layouts, {} themes, {} mods, {} JS files)",
-        c.layouts, c.themes, c.mods, c.js
+        "check: {errors} error(s), {warnings} warning(s) ({} layouts, {} themes, {} mods, {} JS files; loaded {} mods, {} frames)",
+        c.layouts,
+        c.themes,
+        c.mods,
+        c.js,
+        r.loaded_mods.len(),
+        r.frames
     );
-    i32::from(errors > 0)
+    i32::from(errors > 0 || (strict && warnings > 0))
 }
 
 fn check_home(home: &Home, c: &mut Checked, js: &mut JsParse<'_>) {
@@ -458,16 +905,7 @@ fn check_home(home: &Home, c: &mut Checked, js: &mut JsParse<'_>) {
     c.take(home.load_keys(true));
     let mods = home.mods();
     for name in home.layouts() {
-        c.layouts += 1;
-        if let Some(l) = c.take(home.load_layout(&name)) {
-            let file = format!("layouts/{name}.json");
-            for (m, line) in mod_refs(&l) {
-                if !mods.contains(&m) && !BUILTIN_BLOCKS.contains(&m.as_str()) {
-                    c.diags
-                        .push(Diag::error(&file, format!("mod {m:?} not found in mods/")).at(line));
-                }
-            }
-        }
+        check_layout(home, &name, &mods, c);
     }
     for name in home.themes() {
         c.themes += 1;
@@ -477,6 +915,24 @@ fn check_home(home: &Home, c: &mut Checked, js: &mut JsParse<'_>) {
         let rel = PathBuf::from("mods").join(name);
         check_mod(&home.mod_dir(name), &rel, c, js);
     }
+}
+
+/// One layout's format and mod references; returns the mods it names.
+fn check_layout(home: &Home, name: &str, mods: &[String], c: &mut Checked) -> Vec<String> {
+    c.layouts += 1;
+    let Some(l) = c.take(home.load_layout(name)) else {
+        return Vec::new();
+    };
+    let file = format!("layouts/{name}.json");
+    let refs = mod_refs(&l);
+    for (m, line) in &refs {
+        if !mods.contains(m) && !BUILTIN_BLOCKS.contains(&m.as_str()) {
+            c.diags
+                .push(Diag::error(&file, format!("mod {m:?} not found in mods/")).at(*line));
+            c.missing.push(m.clone());
+        }
+    }
+    refs.into_iter().map(|(m, _)| m).collect()
 }
 
 /// Every mod a layout names, with the line it is named on (0 when the parser kept no line).
@@ -505,7 +961,7 @@ fn mod_refs(l: &Layout) -> Vec<(String, u32)> {
     out
 }
 
-/// One mod folder: `mod.json` (if any) and every `.js` file under it.
+/// One mod folder's syntax: `mod.json` (if any) and every `.js` file under it (the load comes later).
 fn check_mod(dir: &Path, shown: &Path, c: &mut Checked, js: &mut JsParse<'_>) {
     c.mods += 1;
     let mj = dir.join("mod.json");
@@ -528,9 +984,6 @@ fn check_mod(dir: &Path, shown: &Path, c: &mut Checked, js: &mut JsParse<'_>) {
             c.diags.push(d);
         }
     }
-    // TODO(h05/h06/h09): a full load, like herdr-app check — `mmux_herdr::js::runtime::Runtime::new(home)` +
-    // `load_mod(name)` + `open` + one `render` with `checking() === true` — once the `gpui-kit`, `gpui-base` and
-    // `herdr` native modules are registered (today a real mod's imports cannot resolve). Until then: syntax only.
 }
 
 fn js_files(dir: &Path, out: &mut Vec<PathBuf>) {

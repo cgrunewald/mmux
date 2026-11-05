@@ -109,7 +109,7 @@ fn seeded_path(rel: &Path) -> PathBuf {
 fn seed_writes_every_default_byte_exact() {
     let t = T::new();
     let out = t.ok(&["seed"], 0);
-    assert!(out.contains("seeded 159 default file(s)"), "{out}");
+    assert!(out.contains("seeded 198 default file(s)"), "{out}");
     let defaults = herdr_crate().join("defaults");
     let mut expected: Vec<PathBuf> = tree(&defaults)
         .into_iter()
@@ -177,7 +177,7 @@ fn seed_never_overwrites_and_never_resurrects() {
 fn list_use_and_theme() {
     let t = T::new();
     let out = t.ok(&["list"], 0);
-    assert!(out.contains("seeded 159"), "first command seeds: {out}");
+    assert!(out.contains("seeded 198"), "first command seeds: {out}");
     assert!(out.contains("    mmux\n"), "{out}");
     assert!(out.contains("(none in use"), "{out}");
     assert!(out.contains("graphite (built-in)"), "{out}");
@@ -308,11 +308,14 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+const DEMO_MAIN: &str =
+    "import { View, div } from \"gpui-kit\";\nexport default class extends View { render() { return div(); } }\n";
+
 /// A git repo shaped like a shared layout.
 fn layout_repo(dir: &Path, name: &str) {
     write(&dir.join(format!("layouts/{name}.json")), "{\"type\": \"row\", \"children\": [{\"type\": \"block\", \"content\": {\"mod\": \"demo\"}}]}\n");
     write(&dir.join("mods/demo/mod.json"), "{\"place\": \"none\"}\n");
-    write(&dir.join("mods/demo/main.js"), "export default class {}\n");
+    write(&dir.join("mods/demo/main.js"), DEMO_MAIN);
     write(&dir.join("README.md"), "# demo\n");
     git(dir, &["init", "-q"]);
     git(dir, &["add", "."]);
@@ -348,7 +351,7 @@ fn add_from_local_git_repos() {
         "export default class Mine {}\n"
     );
     assert!(t.ok(&["add", "--force", &url], 0).contains("1 replaced"));
-    assert_eq!(read(&t.p("mods/demo/main.js")), "export default class {}\n");
+    assert_eq!(read(&t.p("mods/demo/main.js")), DEMO_MAIN);
 }
 
 #[test]
@@ -422,7 +425,7 @@ fn check_passes_on_the_px_fixture() {
     let before = tree(&t.home());
     let out = t.ok(&["check"], 0);
     assert!(
-        out.contains("check: 0 error(s), 0 warning(s) (2 layouts, 1 themes, 20 mods, 29 JS files)"),
+        out.contains("check: 0 error(s), 0 warning(s) (2 layouts, 1 themes, 21 mods, 30 JS files; loaded 21 mods"),
         "{out}"
     );
     assert_eq!(tree(&t.home()), before, "check writes nothing");
@@ -491,7 +494,7 @@ fn check_fails_with_file_and_line() {
     assert!(t.ok(&["check", "company-pane"], 0).contains("0 error(s)"));
     assert!(t
         .ok(&["check", "nope"], 1)
-        .contains("nope: error: not a mod folder"));
+        .contains("nope: error: not a layout or a mod folder"));
 }
 
 #[test]
@@ -503,4 +506,296 @@ fn usage_errors() {
     assert_eq!(o.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&o.stdout).contains("import"));
     assert!(!t.home().exists(), "usage errors write nothing");
+}
+
+// ---------------------------------------------------------------- add: repos with layouts in subfolders
+
+/// A repo like herdr-layout-examples: no layouts/ at the top, one home-shaped folder per layout.
+fn multi_repo(dir: &Path) {
+    for name in ["alpha", "beta"] {
+        write(
+            &dir.join(format!("{name}/layouts/{name}.json")),
+            &format!("{{\"type\": \"row\", \"children\": [{{\"type\": \"block\", \"content\": {{\"mod\": \"{name}\"}}}}]}}\n"),
+        );
+        write(
+            &dir.join(format!("{name}/mods/{name}/main.js")),
+            &format!("import {{ View, div }} from \"gpui-kit\";\nexport default class extends View {{ render() {{ return div().child(\"{name}\"); }} }}\n"),
+        );
+        write(&dir.join(format!("{name}/RECIPE.md")), "# r\n");
+    }
+    write(&dir.join("docs/README.md"), "not a layout\n");
+    write(&dir.join("README.md"), "# examples\n");
+    git(dir, &["init", "-q"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "init"]);
+}
+
+/// `https://github.com/` → the local `base` folder (git's insteadOf): GitHub sources without the network.
+fn github_to(base: &Path) -> Vec<(&'static str, String)> {
+    vec![
+        ("GIT_CONFIG_COUNT", "1".to_string()),
+        (
+            "GIT_CONFIG_KEY_0",
+            format!("url.file://{}/.insteadOf", base.display()),
+        ),
+        ("GIT_CONFIG_VALUE_0", "https://github.com/".to_string()),
+    ]
+}
+
+#[test]
+fn add_a_subfolder_of_a_repo() {
+    let t = T::new();
+    let base = t.dir.path().join("remote");
+    multi_repo(&base.join("acme/examples"));
+    let env = github_to(&base);
+    // owner/repo/<folder>
+    let out = t.ok_env(&["add", "acme/examples/alpha"], &env, 0);
+    assert!(
+        out.contains("add https://github.com/acme/examples alpha: 2 new"),
+        "{out}"
+    );
+    assert!(t.p("layouts/alpha.json").is_file() && t.p("mods/alpha/main.js").is_file());
+    assert!(!t.p("RECIPE.md").exists() && !t.p("layouts/beta.json").exists());
+    // a GitHub tree URL: the ref is cloned, the folder installed
+    let out = t.ok_env(
+        &["add", "https://github.com/acme/examples/tree/main/beta"],
+        &env,
+        0,
+    );
+    assert!(
+        out.contains("add https://github.com/acme/examples beta: 2 new"),
+        "{out}"
+    );
+    assert!(out.contains("layouts now: alpha, beta, mmux"), "{out}");
+    // a ref that is not there
+    let out = t.ok_env(
+        &["add", "https://github.com/acme/examples/tree/nope/beta"],
+        &env,
+        1,
+    );
+    assert!(out.contains("git clone") && out.contains("failed"), "{out}");
+    // a folder that is not there: the installable ones are named
+    let out = t.ok_env(&["add", "acme/examples/gamma"], &env, 1);
+    assert!(
+        out.contains("no folder \"gamma\" (installable: alpha, beta)"),
+        "{out}"
+    );
+    // a local folder with --path; `..` is refused
+    let local = t.dir.path().join("local");
+    multi_repo(&local);
+    let t2 = T::new();
+    let out = t2.ok(&["add", local.to_str().unwrap(), "--path", "beta"], 0);
+    assert!(out.contains("beta: 2 new"), "{out}");
+    assert!(t2.p("layouts/beta.json").is_file() && !t2.p("layouts/alpha.json").exists());
+    let out = t2.ok(&["add", local.to_str().unwrap(), "--path", "../x"], 1);
+    assert!(out.contains("plain path"), "{out}");
+}
+
+#[test]
+fn add_all_layouts_of_a_repo() {
+    let t = T::new();
+    let base = t.dir.path().join("remote");
+    multi_repo(&base.join("acme/examples"));
+    let env = github_to(&base);
+    // without --all: the choices, exit 2, nothing installed
+    let out = t.ok_env(&["add", "acme/examples"], &env, 2);
+    assert!(out.contains("keeps its layouts in 2 subfolders"), "{out}");
+    assert!(
+        out.contains("alpha            mmux herdr add acme/examples --path alpha"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("docs"),
+        "folders without layouts/mods/themes are not offered: {out}"
+    );
+    assert!(!t.p("layouts/alpha.json").exists());
+    // --all installs each one
+    let out = t.ok_env(&["add", "acme/examples", "--all"], &env, 0);
+    assert!(
+        out.contains("examples alpha: 2 new") && out.contains("examples beta: 2 new"),
+        "{out}"
+    );
+    assert!(out.contains("layouts now: alpha, beta, mmux"), "{out}");
+    assert!(t.ok(&["check"], 0).contains("check: 0 error(s)"));
+    // a local folder: same rule
+    let out = t.ok(&["add", base.join("acme/examples").to_str().unwrap()], 2);
+    assert!(out.contains("examples/alpha"), "{out}");
+}
+
+#[test]
+fn add_a_herdr_dev_gallery_page() {
+    let t = T::new();
+    let base = t.dir.path().join("remote");
+    multi_repo(&base.join("acme/examples"));
+    let mut env = github_to(&base);
+    // a fake curl serving a gallery page shaped like herdr.dev's (an avatar link, the repo tree link)
+    let bin = t.dir.path().join("bin");
+    let page = t.dir.path().join("page.html");
+    write(
+        &page,
+        "<a href=\"https://github.com/acme\"><img src=\"https://github.com/acme.png?size=48\"></a>\n\
+         <a href=\"https://github.com/acme/examples/tree/main/beta\">Source</a>\n",
+    );
+    write(
+        &bin.join("curl"),
+        &format!(
+            "#!/bin/sh\necho \"$@\" >> {log}\ncat {page}\n",
+            log = t.dir.path().join("curl.log").display(),
+            page = page.display()
+        ),
+    );
+    std::fs::set_permissions(
+        bin.join("curl"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    env.push((
+        "PATH",
+        format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+    ));
+    let out = t.ok_env(&["add", "https://herdr.dev/layouts/acme/beta/"], &env, 0);
+    assert!(
+        out.contains("https://herdr.dev/layouts/acme/beta/ → https://github.com/acme/examples at main, folder beta"),
+        "{out}"
+    );
+    assert!(t.p("layouts/beta.json").is_file() && !t.p("layouts/alpha.json").exists());
+    assert!(read(&t.dir.path().join("curl.log")).contains("https://herdr.dev/layouts/acme/beta/"));
+    // the page has no GitHub link: the slug names the repo (`<repo>--<folder>`)
+    write(&page, "<html>nothing here</html>\n");
+    let out = t.ok_env(&["add", "herdr.dev/layouts/acme/examples--alpha"], &env, 0);
+    assert!(out.contains("examples alpha: 2 new"), "{out}");
+}
+
+// ---------------------------------------------------------------- check: a real load
+
+/// A home with one layout showing mod `m` (its main.js given).
+fn one_mod_home(t: &T, main: &str) {
+    t.ok(&["seed"], 0);
+    write(
+        &t.p("layouts/one.json"),
+        "{\n  \"type\": \"row\",\n  \"children\": [\n    { \"type\": \"block\", \"content\": { \"mod\": \"m\" } }\n  ]\n}\n",
+    );
+    write(&t.p("mods/m/main.js"), main);
+}
+
+#[test]
+fn check_catches_a_mod_that_throws_in_render() {
+    let t = T::new();
+    one_mod_home(
+        &t,
+        "import { View, div } from \"gpui-kit\";\nimport { checking } from \"herdr\";\n\
+         export default class M extends View {\n  init() { this.n = checking() ? 1 : 0; }\n  render() {\n\
+         \x20   const s = null;\n    return div().child(s.name);\n  }\n}\n",
+    );
+    let out = t.ok(&["check"], 1);
+    assert!(
+        out.contains("mods/m/main.js:7: error: TypeError"),
+        "render's throw, at its line: {out}"
+    );
+    // by layout name and by mod name
+    assert!(t
+        .ok(&["check", "one"], 1)
+        .contains("mods/m/main.js:7: error"));
+    assert!(t.ok(&["check", "m"], 1).contains("mods/m/main.js:7: error"));
+    assert!(t.ok(&["check", "mmux"], 0).contains("0 error(s)"));
+    // a throw that only happens later (a timer 200 ms in): the frames run it
+    write(
+        &t.p("mods/m/main.js"),
+        "import { View, div } from \"gpui-kit\";\n\
+         export default class M extends View {\n  init(_p, cx) { cx.spawn(async (cx) => { await cx.sleep(200); this.late = true; cx.notify(); }); }\n\
+         \x20 render() {\n    if (this.late) throw new Error(\"late boom\");\n    return div();\n  }\n}\n",
+    );
+    let out = t.ok(&["check"], 1);
+    assert!(
+        out.contains("mods/m/main.js:5: error: Error: late boom"),
+        "{out}"
+    );
+}
+
+#[test]
+fn check_catches_a_missing_import_and_unused_broken_mods() {
+    let t = T::new();
+    one_mod_home(
+        &t,
+        "import { View, div } from \"gpui-kit\";\nimport { helper } from \"./helper.js\";\n\
+         export default class M extends View { render() { return div().child(helper()); } }\n",
+    );
+    let out = t.ok(&["check"], 1);
+    assert!(
+        out.contains("mods/m/helper.js"),
+        "the missing file is named: {out}"
+    );
+    assert!(out.contains("failed to load: m"), "{out}");
+    // a named import the module does not export
+    write(&t.p("mods/m/helper.js"), "export const other = 1;\n");
+    let out = t.ok(&["check"], 1);
+    assert!(out.contains("helper"), "{out}");
+    assert!(out.contains("failed to load: m"), "{out}");
+    // fixed: passes
+    write(
+        &t.p("mods/m/helper.js"),
+        "export const helper = () => \"ok\";\n",
+    );
+    assert!(t.ok(&["check"], 0).contains("0 error(s)"));
+    // a mod no layout shows is still loaded and rendered once
+    write(
+        &t.p("mods/unused/main.js"),
+        "import { View } from \"gpui-kit\";\nexport default class U extends View {\n  render() { return undefined.x; }\n}\n",
+    );
+    let out = t.ok(&["check"], 1);
+    assert!(
+        out.contains("mods/unused/main.js:3: error: TypeError"),
+        "{out}"
+    );
+}
+
+#[test]
+fn check_strict_fails_on_warnings() {
+    let t = T::new();
+    one_mod_home(
+        &t,
+        "import { View, div } from \"gpui-kit\";\n\
+         export default class M extends View { render() { return div().text_size(undefined); } }\n",
+    );
+    let out = t.ok(&["check"], 0);
+    assert!(out.contains("0 error(s), 1 warning(s)"), "{out}");
+    assert!(out.contains("text_size(undefined)"), "{out}");
+    t.ok(&["check", "--strict"], 1);
+}
+
+#[test]
+fn check_writes_nothing_and_mods_see_checking() {
+    let t = T::new();
+    // a mod that writes shared state and a file unless it is checking
+    one_mod_home(
+        &t,
+        "import { View, div } from \"gpui-kit\";\nimport { checking, setShared, writeTextFile, home } from \"herdr\";\n\
+         export default class M extends View {\n  init() {\n    setShared(\"x\", 1);\n\
+         \x20   if (!checking()) throw new Error(\"not checking\");\n  }\n  render() { return div(); }\n}\n",
+    );
+    let before = tree(&t.home());
+    assert!(t.ok(&["check"], 0).contains("0 error(s)"));
+    assert_eq!(tree(&t.home()), before, "shared.json stays untouched");
+}
+
+#[test]
+fn check_passes_on_every_layout_example() {
+    let t = T::new();
+    let ex = fixtures().join("ref/ex");
+    let out = t.ok(&["add", ex.to_str().unwrap(), "--all"], 0);
+    assert!(
+        out.contains("layouts now: board, call, chat, code, mission, mmux, pasture, threads"),
+        "{out}"
+    );
+    let out = t.ok(&["check"], 0);
+    assert!(
+        out.contains("check: 0 error(s), 0 warning(s) (8 layouts, 0 themes, 26 mods"),
+        "{out}"
+    );
+    for l in [
+        "board", "call", "chat", "code", "mission", "pasture", "threads",
+    ] {
+        assert!(t.ok(&["check", l], 0).contains("0 error(s)"), "{l}");
+    }
+    assert!(t.ok(&["check", "tmux-prefix"], 0).contains("0 error(s)"));
 }
