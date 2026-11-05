@@ -6,6 +6,8 @@
 #   3 cargo test   --workspace                       (a failed test gets one rerun alone, reported)
 #   4 scripts/agents-demo.sh                          must PASS
 #   5 MMUX_AGENTS_NEGATIVE=flat agents-demo.sh        must FAIL, at step 4 (source precedence)
+#   6 scripts/paste-demo.sh (PASTE_DEMO_VM=0)          must PASS (p10; its VM step 5 runs via vm-run, not here)
+#   7 MMUX_PASTE_NEGATIVE=corrupt paste-demo.sh        must FAIL, at step 1, with `sha256 mismatch`
 #
 # Exit 0 only if every stage holds. Logs: $CHECK_LOGS (default a temp dir).
 set -uo pipefail
@@ -76,6 +78,26 @@ case "$line" in
 *)
   tail -n 25 "$LOGS/negative.log"
   die "negative control failed somewhere other than step 4: ${line:-<no FAIL line>}"
+  ;;
+esac
+
+if PASTE_DEMO_VM=0 run paste.log scripts/paste-demo.sh; then
+  ok "scripts/paste-demo.sh: $(tail -n 1 "$LOGS/paste.log")$(grep -q '^== step 3: SKIP' "$LOGS/paste.log" && echo ' (step 3 skipped: no docker)')"
+else
+  tail -n 25 "$LOGS/paste.log"
+  die "scripts/paste-demo.sh"
+fi
+
+if PASTE_DEMO_VM=0 MMUX_PASTE_NEGATIVE=corrupt run paste-negative.log scripts/paste-demo.sh; then
+  tail -n 25 "$LOGS/paste-negative.log"
+  die "paste negative control: the demo PASSED with a corrupted chunk (step 1's sha check proves nothing)"
+fi
+line=$(grep -E '^paste-demo: FAIL step' "$LOGS/paste-negative.log" | tail -n 1)
+case "$line" in
+"paste-demo: FAIL step 1 ("*"sha256 mismatch"*"nothing typed: true"*) ok "paste negative control failed as it must: $line" ;;
+*)
+  tail -n 25 "$LOGS/paste-negative.log"
+  die "paste negative control failed for another reason: ${line:-<no FAIL line>}"
   ;;
 esac
 
