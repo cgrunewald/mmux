@@ -518,7 +518,16 @@ public final class RootView: NSView {
         if activeField == nil, editFormCommand(e) { return }
         if activeField == nil, editForm(e) { return }
         if activeField == nil, AgentsView.key(e, model: model, sink: sink) { return }   // a11: ↑/↓/Enter in the Agents tab
+        if pasteFiles(e) { return }
         sendKey(e, release: false)
+    }
+
+    /// p08 (CONTRACTS §11): ⌘V with an image or files on the pasteboard uploads them to the focused pane's
+    /// machine and types the paths (PasteBridge → core `mmux_paste`). Text-only ⌘V returns false: unchanged.
+    func pasteFiles(_ e: NSEvent) -> Bool {
+        guard activeField == nil, model?.palette == nil, model?.picker == nil, model?.connect == nil,
+              RootView.mods(e.modifierFlags) == .cmd, (e.charactersIgnoringModifiers ?? "").lowercased() == "v" else { return false }
+        return PasteBridge.paste(.general, pane: nil)
     }
     public override func keyUp(with e: NSEvent) { sendKey(e, release: true) }
     public override func flagsChanged(with e: NSEvent) {
@@ -531,6 +540,7 @@ public final class RootView: NSView {
         guard window?.firstResponder === self, e.type == .keyDown else { return false }
         if activeField == nil, herdrCanvas?.key(e) == true { return true }
         if activeField == nil, editFormCommand(e) { return true }
+        if pasteFiles(e) { return true }
         sendKey(e, release: false)
         return true
     }
