@@ -26,7 +26,10 @@ public final class StatusBarView: ChromeView {
         let relayText = s.relay.flatMap { $0.isEmpty ? nil : $0 }
         let ctxW = ctxText.isEmpty ? 0 : Draw.width(ctxText, UITheme.mono(11)) + 13
         let relayW = relayText.map { Draw.width($0, UITheme.mono(11)) + 18 } ?? 0
-        let leftLimit = bounds.width - 12 - ctxW - relayW - 24
+        // agents item (harness/agents/CONTRACTS.md §8 `status.agents`, click = `agents open`): left of relay + context
+        let agentsText = s.agents.flatMap { $0.isEmpty ? nil : $0 }
+        let agentsW = agentsText.map { Draw.width($0, UITheme.mono(11)) + 18 } ?? 0
+        let leftLimit = bounds.width - 12 - ctxW - relayW - agentsW - 24
         if let d = s.driving {
             let fnc = t.agent
             Draw.dot(fnc, center: CGPoint(x: x + 3.5, y: mid))
@@ -80,6 +83,7 @@ public final class StatusBarView: ChromeView {
             if let m = s.machine { Draw.dot(CSSColor.parse(m.color), center: CGPoint(x: start - 6 - 3.5, y: mid)) }
             ctxStart = start - (s.machine != nil ? 13 : 0)
         }
+        var agentsEnd = ctxStart - (ctxText.isEmpty ? 0 : 18)
         if let rt = relayText {
             let f = UITheme.mono(11)
             let bang = rt.hasSuffix(" !")
@@ -89,6 +93,11 @@ public final class StatusBarView: ChromeView {
             if bang { r = Draw.textRight(" !", right: r, midY: mid, font: f, color: t["err"]) }
             let start = Draw.textRight(body, right: r, midY: mid, font: f, color: t["muted"])
             hintEls.append(("status.relay", CGRect(x: start - 4, y: 0, width: end - start + 8, height: bounds.height)))
+            agentsEnd = start - 18
+        }
+        if let start = AgentBadges.drawStatus(agentsText, right: agentsEnd, midY: mid, theme: t) {
+            let end = agentsEnd
+            hintEls.append(("status.agents", CGRect(x: start - 4, y: 0, width: end - start + 8, height: bounds.height)))
         }
         elements = [("status", bounds)] + hintEls
     }
