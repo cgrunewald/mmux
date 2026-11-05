@@ -118,6 +118,9 @@ pub struct AgentBadge {
     pub top: AgentState,
     /// `◆1 ●2`.
     pub text: String,
+    /// Pane header chip only: the source of the agent's state; `screen` = a heuristic guess (drawn dimmer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<AgentSource>,
 }
 
 /// Agents tab filter.
@@ -665,6 +668,7 @@ impl AgentsModel {
         let r = self.rows.get(&p.to_string())?;
         let mut b = badge(std::iter::once(r))?;
         b.text = format!("{} · {} · {}", r.app, word(r.shown()), age(r.age_at(self.now)));
+        b.source = Some(r.source);
         Some(b)
     }
 

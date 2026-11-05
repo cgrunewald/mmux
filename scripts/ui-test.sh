@@ -28,6 +28,16 @@ AGENTS_OPEN='@intent {"intent":"command","text":"agents open"}'
 agents_step() {
   perl -MJSON::PP -e '
     my ($mode, $log) = @ARGV; my $last; my $J = JSON::PP->new->canonical;
+    if ($mode eq "click-blocked") {
+      # a17 agents-focus: ctl click on the first blocked row (from the last find reply) that is not the focused pane
+      my ($fl, $pl); open my $g, "<", $log or exit 1;
+      while (<$g>) { $fl = $_ if /^\{.*"result":\[.*insp\.agents\.row:/; $pl = $_ if /^\{.*"result":\[\{.*"focused":/ }
+      exit 1 unless $fl && $pl;
+      my ($foc) = map { $_->{id} } grep { $_->{focused} } @{ decode_json($pl)->{result} };
+      my ($r) = grep { $_ ne "insp.agents.row:" . ($foc // "") } map { $_->{id} } @{ decode_json($fl)->{result} } or exit 1;
+      print $J->encode({cmd => "click", args => {el => $r}}), "\n";
+      exit 0;
+    }
     open my $f, "<", $log or exit 1;
     while (<$f>) { $last = $_ if /^\{.*"result":\{"agents":/ }
     exit 1 unless $last;
@@ -77,6 +87,28 @@ check_for() {
       # a10: every sidebar agents badge reports its frame (ctl find returns it with a rect), at least 3 sessions
       local n; n="$(grep 'sidebar\.agents:' "$2" | perl -ne '$n++ while /"id":"sidebar\.agents:[^"]*"[^{}]*"rect":\{/g; END { print $n+0 }')"
       [[ "$n" -ge 3 ]] || { echo "want >= 3 sidebar.agents ids with frames, got $n"; return 1; } ;;
+    agents-focus)
+      # a17: the clicked blocked row (not focused before) is the focused pane after, in ctl panes and the tree
+      perl -MJSON::PP -e '
+        my ($log) = @ARGV; my (@panes, $row, $tree);
+        open my $f, "<", $log or die "no log\n";
+        while (<$f>) {
+          next unless /^\{/; my $o = eval { decode_json($_) } or next; my $r = $o->{result};
+          next unless ref $r eq "ARRAY";
+          if (@$r && exists $r->[0]{focused}) { push @panes, $r }
+          elsif (grep { ($_->{id} // "") =~ /^insp\.agents\.row:/ } @$r) { $row //= $r }
+          elsif (grep { ($_->{id} // "") =~ /^pane:/ } @$r) { $tree = $r }
+        }
+        @panes == 2 or die "want 2 ctl panes replies, got " . scalar(@panes) . "\n";
+        $row or die "no blocked insp.agents.row in ctl find\n";
+        my ($before) = map { $_->{id} } grep { $_->{focused} } @{ $panes[0] };
+        my ($want) = grep { $_ ne ($before // "") } map { $_->{id} =~ s/^insp\.agents\.row://r } @$row or die "every blocked row is focused already\n";
+        my ($after) = map { $_->{id} } grep { $_->{focused} } @{ $panes[1] };
+        ($after // "") eq $want or die "ctl click --el insp.agents.row:$want focused " . ($after // "none") . " (before: " . ($before // "none") . ")\n";
+        my ($pid) = $want =~ m{/([^/]+)$};
+        ($tree && grep { ($_->{id} // "") =~ /\Q$pid\E/ } @$tree) or die "tree: pane $pid is not state:focused\n";
+        print "agents-focus: $before -> $want\n";
+      ' "$2" 2>&1 >/dev/null || return 1 ;;
     agents-alert)
       # a12 (CONTRACTS §7): the fixture script flips ledger to blocked -> exactly one alert line (MMUX_ALERTS=log), for
       # that pane; the notification click on an unseen done row focuses it and the dock badge (needs+done) drops;
@@ -183,6 +215,11 @@ steps_for() {
     agents-badges) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:sidebar.agents:*"}' ;;
     agents-view|agents-legacy) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     agents-view-needs) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 0.4"; j click '{"el":"insp.agents.filter:needs"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    # a17: ctl click --el insp.agents.row:<blocked, unfocused> focuses that pane (a11's focus check)
+    agents-focus) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 1.2"
+                  j find '{"query":"id:insp.agents.row:* state:blocked"}'; j panes '{}'; echo "SLEEP 0.3"
+                  echo "EVAL agents_step click-blocked"; echo "SLEEP 0.8"; j panes '{}'; j find '{"query":"id:pane:* state:focused"}'
+                  echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     agents-alert) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 1.2"
                   j find '{"query":"id:insp.agents.row:* state:blocked"}'; j agents '{}'; echo "SLEEP 0.3"
                   echo "EVAL agents_step click-done"; echo "SLEEP 0.6"; j panes '{}'; j agents '{}'; echo "SLEEP 0.3"
@@ -316,7 +353,7 @@ HERDR_EX="herdr-ex-board herdr-ex-call herdr-ex-chat herdr-ex-code herdr-ex-miss
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
 # harness/agents/CONTRACTS.md §9: fail until a09–a12 land (fixtures/agents.json, badges, tab, alerts)
-AGENTS="agents-badges agents-view agents-view-needs agents-alert agents-legacy paper-agents-view dracula-agents-badges"
+AGENTS="agents-badges agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges"
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
 [[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $HERDR $HERDR_EX"
