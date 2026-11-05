@@ -1,6 +1,23 @@
 //! A pane's foreground program from the OS (CONTRACTS §2, a04): macOS libproc,
 //! Linux `/proc`. Port of `mmux-cli` `hc::proc` (tty foreground process group,
-//! then down through wrappers).
+//! then down through wrappers), without the pty master fd and without a full
+//! process-table walk:
+//!
+//! ```text
+//! root (the pane's shell) ─ tpgid ─▶ group leader ─ wrapper? ─▶ its newest child ─ … (≤ 8)
+//! ```
+//!
+//! 1. The root's tty foreground process group (macOS `proc_bsdinfo.e_tpgid`,
+//!    Linux `/proc/<pid>/stat` field 8); its leader is the foreground job.
+//!    No group, or the leader is gone: the root itself.
+//! 2. While that process is a wrapper (`env`, `nohup`, `time`, …) that runs its
+//!    program as a child, go to its newest child. A wrapper caught before it
+//!    execs (`/usr/bin/env python3 …/claude`) stays: its argv already names the
+//!    program, and `agents_match::unwrap_argv` (a05) strips the wrapper.
+//! 3. Only this user's processes. The root shell in front → `None`.
+//!
+//! The argv is what the OS reports (`KERN_PROCARGS2` / `/proc/<pid>/cmdline`);
+//! naming it is `agents_match`'s job. Elsewhere than macOS/Linux: always `None`.
 
 /// The program in front of a pane's terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -10,9 +27,328 @@ pub struct Fg {
     pub cwd: Option<String>,
 }
 
+/// Programs that only start another program (by exec or as a child).
+/// Same list as `mmux-cli` `hc::proc::WRAPPERS`.
+const WRAPPERS: [&str; 8] = [
+    "env",
+    "nohup",
+    "nice",
+    "time",
+    "timeout",
+    "caffeinate",
+    "stdbuf",
+    "setsid",
+];
+
+/// Shells: when the root is still one of these and is in front, the pane is at its prompt.
+const SHELLS: [&str; 12] = [
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "xonsh", "elvish",
+];
+
+/// Wrapper levels followed at most (`env nohup time nice …`).
+const MAX_DEPTH: usize = 8;
+
+/// One process, as much as the scan needs.
+#[derive(Debug, Clone, Default)]
+struct Proc {
+    pid: i32,
+    /// Foreground process group of its controlling terminal (≤ 0 = none).
+    tpgid: i32,
+    argv: Vec<String>,
+}
+
+fn base(s: &str) -> &str {
+    s.rsplit('/').next().unwrap_or(s)
+}
+
+fn is_wrapper(argv: &[String]) -> bool {
+    WRAPPERS.contains(&base(argv.first().map_or("", String::as_str)))
+}
+
+fn is_shell(argv: &[String]) -> bool {
+    SHELLS.contains(&base(
+        argv.first()
+            .map_or("", String::as_str)
+            .trim_start_matches('-'),
+    ))
+}
+
 /// The foreground program of the pane whose root (shell) process is `root_pid`.
+/// `None`: the root is gone or not this user's, or the shell itself is in front.
 pub fn foreground(root_pid: u32) -> Option<Fg> {
-    // stub: a04
-    let _ = root_pid;
-    None
+    let root_pid = i32::try_from(root_pid).ok().filter(|&p| p > 0)?;
+    let root = os::proc(root_pid)?;
+    let mut fg = match root.tpgid {
+        t if t > 0 && t != root.pid => os::proc(t).unwrap_or_else(|| root.clone()),
+        _ => root.clone(),
+    };
+    for _ in 0..MAX_DEPTH {
+        if !is_wrapper(&fg.argv) {
+            break;
+        }
+        // the newest child: a wrapper runs one program
+        match os::children(fg.pid).into_iter().max().and_then(os::proc) {
+            Some(c) => fg = c,
+            None => break, // not forked yet, or about to exec: its argv says what it runs
+        }
+    }
+    if fg.pid == root.pid && is_shell(&fg.argv) {
+        return None;
+    }
+    Some(Fg {
+        pid: fg.pid as u32,
+        cwd: os::cwd(fg.pid),
+        argv: fg.argv,
+    })
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    use std::{ffi::c_void, mem};
+
+    use super::Proc;
+
+    /// `pid` if it is this user's: its tty foreground group and argv.
+    pub fn proc(pid: i32) -> Option<Proc> {
+        let mut bi: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+        let sz = mem::size_of::<libc::proc_bsdinfo>() as i32;
+        // SAFETY: `bi` is a properly sized, writable proc_bsdinfo.
+        let r = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut bi as *mut libc::proc_bsdinfo).cast::<c_void>(),
+                sz,
+            )
+        };
+        // SAFETY: geteuid has no preconditions.
+        if r != sz || bi.pbi_uid != unsafe { libc::geteuid() } {
+            return None;
+        }
+        // mid-exec or just exited: no argv yet; the caller sees an empty one
+        Some(Proc {
+            pid,
+            tpgid: bi.e_tpgid as i32,
+            argv: argv(pid).unwrap_or_default(),
+        })
+    }
+
+    /// The live children of `pid`.
+    pub fn children(pid: i32) -> Vec<i32> {
+        let mut pids = vec![0i32; 256];
+        // SAFETY: the buffer is `pids.len()` i32s, and its byte size is passed.
+        let n = unsafe {
+            libc::proc_listchildpids(
+                pid,
+                pids.as_mut_ptr().cast::<c_void>(),
+                (pids.len() * mem::size_of::<i32>()) as i32,
+            )
+        };
+        if n <= 0 {
+            return Vec::new();
+        }
+        // returns a count of pids (not bytes) on current macOS; clamp either way
+        pids.truncate((n as usize).min(pids.len()));
+        pids.retain(|&p| p > 0);
+        pids
+    }
+
+    /// argv from `KERN_PROCARGS2`: argc, exec path, NUL padding, argv…, env….
+    fn argv(pid: i32) -> Option<Vec<String>> {
+        let mut argmax: libc::c_int = 0;
+        let mut size = mem::size_of::<libc::c_int>();
+        let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        // SAFETY: `argmax` is a c_int and `size` its size.
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                2,
+                (&mut argmax as *mut libc::c_int).cast::<c_void>(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; argmax.max(4096) as usize];
+        let mut size = buf.len();
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        // SAFETY: `buf` is writable for `size` bytes.
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast::<c_void>(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || size < 4
+        {
+            return None;
+        }
+        buf.truncate(size);
+        let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?) as usize;
+        let mut rest = &buf[4..];
+        let end = rest.iter().position(|&b| b == 0)?;
+        rest = &rest[end..];
+        let start = rest.iter().position(|&b| b != 0).unwrap_or(rest.len());
+        rest = &rest[start..];
+        Some(
+            rest.split(|&b| b == 0)
+                .take(argc)
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect(),
+        )
+    }
+
+    pub fn cwd(pid: i32) -> Option<String> {
+        let mut vi: libc::proc_vnodepathinfo = unsafe { mem::zeroed() };
+        let sz = mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+        // SAFETY: `vi` is a properly sized, writable proc_vnodepathinfo.
+        let r = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                (&mut vi as *mut libc::proc_vnodepathinfo).cast::<c_void>(),
+                sz,
+            )
+        };
+        if r != sz {
+            return None;
+        }
+        let bytes: Vec<u8> = vi
+            .pvi_cdir
+            .vip_path
+            .iter()
+            .flatten()
+            .map(|&c| c as u8)
+            .take_while(|&b| b != 0)
+            .collect();
+        (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    use std::os::unix::fs::MetadataExt;
+
+    use super::Proc;
+
+    fn mine(pid: i32) -> bool {
+        // SAFETY: geteuid has no preconditions.
+        std::fs::metadata(format!("/proc/{pid}"))
+            .is_ok_and(|m| m.uid() == unsafe { libc::geteuid() })
+    }
+
+    /// Fields after "(comm)": state ppid pgrp session tty_nr tpgid …
+    fn stat(pid: i32) -> Option<Vec<String>> {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        Some(
+            s.rsplit_once(')')?
+                .1
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    pub fn proc(pid: i32) -> Option<Proc> {
+        if !mine(pid) {
+            return None;
+        }
+        let tpgid = stat(pid)?.get(5)?.parse().ok()?;
+        let argv = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let argv = argv
+            .split(|&b| b == 0)
+            .filter(|a| !a.is_empty())
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect();
+        Some(Proc { pid, tpgid, argv })
+    }
+
+    /// The live children of `pid`: `/proc/<pid>/task/*/children` when the kernel has it,
+    /// else a walk of `/proc` (only when descending a wrapper).
+    pub fn children(pid: i32) -> Vec<i32> {
+        let tasks = format!("/proc/{pid}/task");
+        if std::fs::metadata(format!("{tasks}/{pid}/children")).is_ok() {
+            let Ok(dir) = std::fs::read_dir(&tasks) else {
+                return Vec::new();
+            };
+            return dir
+                .filter_map(Result::ok)
+                .filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok())
+                .flat_map(|s| {
+                    s.split_whitespace()
+                        .filter_map(|p| p.parse().ok())
+                        .collect::<Vec<i32>>()
+                })
+                .collect();
+        }
+        let Ok(dir) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        dir.filter_map(Result::ok)
+            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|&c| stat(c).and_then(|f| f.get(1)?.parse::<i32>().ok()) == Some(pid))
+            .collect()
+    }
+
+    pub fn cwd(pid: i32) -> Option<String> {
+        std::fs::read_link(format!("/proc/{pid}/cwd"))
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod os {
+    use super::Proc;
+    pub fn proc(_: i32) -> Option<Proc> {
+        None
+    }
+    pub fn children(_: i32) -> Vec<i32> {
+        Vec::new()
+    }
+    pub fn cwd(_: i32) -> Option<String> {
+        None
+    }
+}
+
+/// Whether [`foreground`] can see processes on this OS.
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| (*x).to_owned()).collect()
+    }
+
+    #[test]
+    fn wrappers_and_shells() {
+        assert!(
+            is_wrapper(&v(&["/usr/bin/env", "A=1", "x"]))
+                && is_wrapper(&v(&["nohup", "x"]))
+                && is_wrapper(&v(&["/usr/bin/time", "x"]))
+        );
+        assert!(!is_wrapper(&v(&["vim", "env"])) && !is_wrapper(&[]));
+        assert!(
+            is_shell(&v(&["-zsh"]))
+                && is_shell(&v(&["/bin/sh"]))
+                && !is_shell(&v(&["python3", "sh"]))
+        );
+    }
+
+    #[test]
+    fn bad_roots_are_none() {
+        assert_eq!(foreground(0), None);
+        assert_eq!(foreground(u32::MAX), None);
+    }
 }
