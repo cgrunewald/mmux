@@ -945,6 +945,8 @@ impl Daemon {
         }
     }
 
+    pub(crate) fn subscribers(&self, topic: &str) -> Vec<Arc<ConnCtx>> { self.clients.lock().unwrap().values().filter_map(|w| w.upgrade()).filter(|c| !c.out.is_closed() && c.subs.lock().unwrap().matches(topic)).collect() } // p05: live client conns subscribed to `topic` (clip.request)
+
     /// Attached clients (§4 `Client`): name and id from `hello`, the panes
     /// attached on the connection, the pane it was last active in.
     pub fn clients(&self) -> Vec<mmux_proto::model::Client> {
