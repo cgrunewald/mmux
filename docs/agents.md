@@ -1,0 +1,183 @@
+# mmux agents: user guide
+
+mmux tracks every coding agent (Claude Code, Codex, Gemini CLI, aider, …) in
+every pane on every connected machine and tells you which ones need you.
+Design and bead board: `docs/agents.html`; seams: `harness/agents/CONTRACTS.md`.
+
+## 1. The picture
+
+```text
+ atlas: mmuxd ── pty, process table, screen ─► engine ─► agent.state ─┐  (control connection)
+ forge: mmuxd ── …                                                     ├─► app: AgentsModel
+ mac:   mmuxd ── …                                                     ┘     │
+                                                                             ├─ sidebar / pane chips / status item
+        each daemon decides its own panes' states;                           ├─ Agents tab, notifications, dock badge
+        the Mac only adds "seen" and alerts                                  └─ `mmux agents ls`, herdr's agent API
+```
+
+States: **working** · **needs you** (`blocked`) · **done** · **idle**.
+
+## 2. What is detected, and how sure
+
+| Source | How | Confidence | Gives |
+| --- | --- | --- | --- |
+| `osc` | the agent (or its hook) prints `ESC ] 7501 ; state=<s>:app=<app> BEL` | exact | state; wins over everything |
+| `hook` | Claude Code / Codex hooks run `mmux agents report` (§4) | exact | state + detail (`permission: Bash`) |
+| `screen` | output activity, then the last 8 screen lines after a quiet spell | a guess (drawn dimmer, `~`) | state |
+| `process` | the pane's foreground program matches the table | sure it's there | presence only (idle) |
+
+Rules:
+
+1. **Precedence**: `osc` > `hook` > `screen`. Once a tier has spoken for an
+   agent, a lower one never overrides it (until the program is restarted).
+2. **Screen heuristic**: ≥ 16 bytes of output in 2 s = working; quiet for
+   `quiet_ms` (4 s) → the screen tail decides: a blocked pattern → needs you,
+   an idle pattern after ≥ `min_work_ms` of work → done, otherwise it stays
+   working. Typing echo (output within 300 ms of input) is ignored.
+3. **Typing** in a `done` pane turns it idle.
+4. **Gone**: the program left the pane for `gone_ms`, the pane closed, or a
+   hook reported the session ended.
+
+Built-in programs: aider, amp, antigravity (`agy`), claude, codex, copilot,
+crush, cursor-agent, dsh-tui, gemini, goose, grok, hermes, kimi, kiro
+(`kiro-cli`), omp, opencode, pi, pig, qoder (`qodercli`). Interpreter scripts
+count by script name (`node …/claude` is `claude`). Built-in screen patterns
+are generic only: `(y/n)`, `[Y/n]`, `Do you want to`, `Allow `, `Press Enter`.
+
+## 3. Config
+
+`~/.config/mmux/config.toml` on the Mac (pushed to every daemon on connect);
+`daemon.toml [agents]` on a host overrides it key by key (the host owner has
+the last word).
+
+```toml
+[agents]
+enabled = true
+heuristics = true                 # false: only process / OSC / hooks
+
+[agents.alerts]
+enabled = true
+on = ["blocked", "done"]          # done alerts only after working
+sound = "blocked"                 # none | blocked | all
+dock_badge = "needs"              # needs | needs+done | off
+per_pane_ms = 30000               # min gap between alerts of one pane
+burst = 3                         # per minute; the rest become one summary
+when_focused = false              # alert even for the focused pane of the active app
+heuristic_confirm_ms = 5000       # screen-sourced states alert only once held this long
+
+[agents.timing]                   # appear_ms gone_ms scan_ms active_window_ms quiet_ms min_work_ms coalesce_ms
+quiet_ms = 4000
+
+[agents.programs.claude]          # override or extend the table, field by field
+blocked = ["Do you want to proceed?"]
+[agents.programs.my-agent]
+match = ["my-agent"]              # program names; `argv = ["-m my_agent"]` = substrings of the command line
+label = "My Agent"
+[agents.programs.goose]
+enabled = false                   # remove a built-in
+```
+
+Patterns are literal, case-sensitive substrings of the last 8 non-blank
+screen lines; a leading `^` / trailing `$` anchors to a line's start / end.
+Limits: 64 programs, 16 patterns per list, 128 B per pattern. Mistakes show as
+config diagnostics with line and column, like the rest of config.toml.
+
+## 4. Hooks (exact states for Claude Code and Codex)
+
+Run on the machine where the agent runs (inside or outside mmux):
+
+```sh
+mmux agents hooks install claude     # $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json
+mmux agents hooks install codex      # $CODEX_HOME/config.toml, else ~/.codex/config.toml
+mmux agents hooks status  [claude|codex]
+mmux agents hooks uninstall [claude|codex]
+#   --dry-run on install/uninstall prints the diff and writes nothing
+```
+
+1. Only the `hooks` entries (and Codex `notify`) are touched; everything else in
+   the file stays byte for byte. A backup is kept as `<file>.mmux-bak`;
+   uninstall restores it when nothing else changed.
+2. The command is the absolute path of the `mmux` that installed it. It does
+   nothing outside an mmux pane, prints nothing and always exits 0, so it
+   never slows or breaks the agent.
+3. Claude Code: SessionStart → idle; UserPromptSubmit / tool use → working;
+   PermissionRequest and permission/elicitation notifications → needs you;
+   Stop → done; SessionEnd → gone.
+4. Codex: `notify` (turn complete → done) plus its lifecycle hooks. If
+   `notify` is already set to another program, mmux changes nothing and exits 3
+   with the line to chain (`mmux agents report --from codex "$JSON"`).
+
+## 5. In the app
+
+1. **Sidebar**: a badge per session (`◆1 ●2 ✓1`); **pane headers**: a chip
+   (`claude · needs you · 1m`, dimmer with `~` when it's a screen guess);
+   **status bar**: `◆ 1 needs you · ● 2 working` (click = Agents tab).
+2. **Agents tab** (`agents open`): every agent on every machine, needs-you
+   first; filters all / needs / working / done / idle. ↑/↓ and Enter (or a
+   click) focus the pane. `agents open` puts the keyboard there.
+3. **Notifications**: `<label> needs you` / `<label> finished`, body
+   `<session> · <machine> · <detail>`; click focuses the pane. None for the
+   focused pane while mmux is the active app; screen guesses wait
+   `heuristic_confirm_ms`. **Dock badge** = agents that need you.
+4. Commands: `agents open`, `agents next` (next needs-you, then done),
+   `agents alerts on|off|toggle`. `focus agent next` uses the same rows.
+5. herdr layouts read the same rows (one model for both).
+
+## 6. CLI
+
+```sh
+mmux agents ls [--json] [--host H]… [--direct]   # blocked first; the app's view when it runs, --direct asks each host
+mmux agents json                                 # = ls --json
+mmux agents watch [--json] [--host H]…           # one line per change, every machine, reconnects
+mmux agents report --from claude|codex [--state S] [--ended] [--event E] [--detail D] [JSON]
+```
+
+`report` is what hooks call: it reads `$MMUX_PANE` / `$MMUXD_SOCKET`, takes
+the hook JSON from stdin (Codex `notify`: the last argument) and never fails.
+
+## 7. Bus and relay
+
+1. Every change is also a bus signal `agent.state` (data = the agent + `prev`
+   + `gone`) on its own node: hooks and plugins there get it with no rule. At
+   most 10 per second per node; working/idle flips coalesce, needs-you / done /
+   gone never wait.
+2. With a relay running, a **built-in rule** `* -> mac topic:agent.*,
+   topic:notify.agent` copies them to the Mac's bus. Opt out in relay.toml:
+   `builtin = { agents = false }` (docs/relay.md §2.5). The app does not need
+   the rule: agent state reaches it on the control connection.
+3. Example hook `plugins/examples/agent-notify`: sends `notify.agent` to the
+   Mac when an agent on that node needs you. Push it to the **remote** nodes
+   (`mmux push plugins/examples/agent-notify --hosts atlas,forge`): on the Mac's
+   own node it also receives the other nodes' `agent.state` copies and would
+   signal each one a second time.
+
+## 8. Old daemons
+
+| Daemon has | Agents tab shows |
+| --- | --- |
+| `agents` | everything above |
+| labels only (older mmuxd) | OSC 7501 states + program-name matches (idle), banner `atlas: limited detection · update mmuxd` |
+| neither | program names only, same banner |
+
+Update with `mmux host test atlas` (installs the current mmuxd).
+
+## 9. Limits
+
+1. Screen states are guesses: an agent that prints nothing while it thinks
+   looks idle-then-working; a prompt that isn't in the patterns stays working.
+   Use hooks or OSC for exact states.
+2. Agents in a nested `ssh` inside a pane are invisible (the pane's program is
+   `ssh`); run mmuxd on that machine instead.
+3. Codex has no permission-request hook in `notify`; needs-you for Codex comes
+   from its lifecycle hooks, OSC or the screen.
+4. Detail text is cut to 256 B; `agent.report` is limited to 20 per second per
+   pane. Pane output is never logged above `trace`.
+5. Process detection needs macOS or Linux (`/proc`); elsewhere only OSC and
+   hooks work.
+
+## 10. Proof
+
+`scripts/agents-demo.sh` runs the whole thing with real binaries and fake
+agents (two daemons, a relay, `agents watch`); `harness/agents/check` is the
+gate (build, clippy, tests, the demo, and the demo's negative control
+`MMUX_AGENTS_NEGATIVE=flat`, which must fail at its precedence step).

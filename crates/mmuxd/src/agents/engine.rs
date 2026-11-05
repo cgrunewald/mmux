@@ -69,6 +69,9 @@ pub struct Change {
 
 /// State precedence: a lower rank never overrides a higher one that spoke.
 fn rank(s: AgentSource) -> u8 {
+    // Negative control, test-only (scripts/agents-demo.sh): MMUX_AGENTS_NEGATIVE=flat makes Osc, Hook and Screen equal (latest wins).
+    static FLAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if s != AgentSource::Process && *FLAT.get_or_init(|| std::env::var("MMUX_AGENTS_NEGATIVE").is_ok_and(|v| v == "flat")) { return 1; }
     match s {
         AgentSource::Osc => 3,
         AgentSource::Hook => 2,
