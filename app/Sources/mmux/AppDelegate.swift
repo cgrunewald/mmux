@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             exit(2)
         }
         root.sink = bridge
+        installAgentAlerts()
         if args.fixture == nil {
             systemWatch = SystemWatch { [weak self] event in
                 self?.bridge.dispatch(#"{"intent":"command","text":"system \#(event)"}"#)
@@ -108,6 +109,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         window = w
     }
+
+    // MARK: agents (CONTRACTS §7, a12): notification clicks, Intent::AppActive
+
+    func installAgentAlerts() {
+        AgentAlerts.shared.offscreen = args.offscreen
+        AgentAlerts.shared.onClick = { [weak self] key in
+            guard let self, let k = try? JSONEncoder().encode(key) else { return }
+            self.bridge.dispatch(#"{"intent":"agent_alert_clicked","key":\#(String(decoding: k, as: UTF8.self))}"#)
+            NSApp.activate(ignoringOtherApps: true)
+            self.window.makeKeyAndOrderFront(nil)
+        }
+        AgentAlerts.shared.install()
+        let nc = NotificationCenter.default
+        for n in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.syncAppActive() }
+        }
+        syncAppActive()
+    }
+
+    /// Core's focus suppression needs "mmux is the active app and the pane's window is key" (§7 rule 2).
+    private var appActive = false
+    func syncAppActive() {
+        guard bridge.core != nil else { return }   // window can turn key in makeWindow, before the core exists
+        let active = NSApp.isActive && (window?.isKeyWindow ?? false)
+        guard active != appActive else { return }
+        appActive = active
+        bridge.dispatch(#"{"intent":"app_active","active":\#(active)}"#)
+    }
+
+    func windowDidBecomeKey(_ n: Notification) { syncAppActive() }
+    func windowDidResignKey(_ n: Notification) { syncAppActive() }
 
     func handleCtl(_ id: UInt64, _ r: CtlUIRequest) {
         if case .approve(_, let agent, let what) = r {
