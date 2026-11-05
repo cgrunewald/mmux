@@ -14,10 +14,15 @@
 //!   the active space gets mmux's current tab layout, others their synced session tab, else their panes in a row.
 //! - pane `pane` id = mmux pane key `<host ulid>/<pane ulid>` (also `Slot::Pane.pane`); `terminal` address =
 //!   the daemon's `t<n>` (`pane.label.list`), `<machine>/t<n>` for remote hosts (fallback when the daemon has no
-//!   labels: `t<i>` by pane order on that host); `labels` + agent status from mmuxd.
-//! - status: OSC 7501 `state` when the pane reported one, else mmux `Status` (Running→working,
-//!   Waiting→blocked, Done→done, Idle→idle). Only agents have one (`agents()`; [`is_agent_pane`]): a pane's
-//!   `status` is null otherwise, as herdr's for a program that reports none.
+//!   labels: `t<i>` by pane order on that host); `labels` and `name` (`herdr.name`) from the daemon's labels.
+//! - agents (a16, harness/agents/CONTRACTS.md §6): [`AgentsModel::rows`](mmux_model::agents::AgentsModel::rows)
+//!   is the only source. A pane is an agent iff it has a row (process table, OSC 7501, hooks or screen, all
+//!   decided by its mmuxd); its `status` / the agent's `status` = the row's state (`working|blocked|done|idle`),
+//!   `since` = the row's `since_ms` (wall clock ms), `app` = the row's app. Panes without a row have `status`
+//!   null, as herdr's for a program that reports none; a space / tab status is its most urgent agent's, else
+//!   null. A label `state` alone (OSC seen by an old path, no row) does not make an agent.
+//! - fixture mode: the fake daemons have no agent engine, so a fixture without an `agents` list gets the rows
+//!   its panes would report ([`fixture_agent_rows`]); one with `agents` is fed by `crate::agents` only.
 //! - space `folder`: the session cwd, else its first pane's; a local `~/…` is expanded.
 //!
 //! `run` verbs (h09 `Route::Mmux`) map to mmux commands/intents (see [`Bridge::run`]); unmapped ones return
@@ -65,7 +70,9 @@ use mmux_herdr::{
 use mmux_model::layout::{Axis, LayoutNode, PaneRef};
 use mmux_model::store::{AppState, ConnState, Effect, Intent};
 use mmux_model::view::Status;
+use mmux_proto::agents::{AgentInfo, AgentListResult, AgentSource};
 use mmux_proto::ids::SessionId;
+use mmux_proto::labels::AgentState;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::sync::oneshot;
@@ -220,6 +227,8 @@ pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> 
     }
     let home = Home::new(&root);
     let bridge = Arc::new(Bridge::new(i, &home));
+    // fixture rows before the engine's first snapshot
+    bridge.fixture_agents();
     let handle = EngineHandle::spawn(home.clone(), bridge.clone(), measure)
         .map_err(|e| format!("herdr thread: {e}"))?;
     let run = Arc::new(Running {
@@ -454,12 +463,14 @@ impl TextMeasure for CMeasure {
 
 // ------------------------------------------------------------------------------------------------ bridge
 
-/// Labels and agent status of one pane, from mmuxd `pane.label.list`.
+/// Labels of one pane, from mmuxd `pane.label.list`. Only `address` and `labels` reach herdr; the OSC
+/// fields (`state`, `app`, `at`) are kept as reported but never make an agent (agents come from
+/// [`AgentsModel`](mmux_model::agents::AgentsModel) rows only).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LabelRow {
     pub address: String,
     pub labels: BTreeMap<String, String>,
-    /// `working|blocked|idle|done`.
+    /// `working|blocked|idle|done` (informational).
     pub state: Option<String>,
     pub app: Option<String>,
     pub at: Option<u64>,
@@ -485,6 +496,10 @@ pub struct Bridge {
     app_fx: Mutex<Vec<mmux_herdr::Effect>>,
     diag_gate: Mutex<DiagGate>,
     tab_nums: Mutex<TabNums>,
+    /// Fixture mode: the rows last fed for fixture panes ([`Bridge::fixture_agents`]).
+    fx_agents: Mutex<Option<BTreeMap<mmux_proto::ids::HostId, Vec<AgentInfo>>>>,
+    /// Wall clock (epoch ms) at app clock 0: `since` = row `since_ms` + this.
+    wall_base: u64,
 }
 
 /// Tab ids `tab<n>`: each session gets the next number the first time a snapshot sees it.
@@ -537,6 +552,42 @@ impl Bridge {
             app_fx: Mutex::default(),
             diag_gate: Mutex::default(),
             tab_nums: Mutex::default(),
+            fx_agents: Mutex::default(),
+            wall_base: epoch_ms().saturating_sub(i.now_ms()),
+        }
+    }
+
+    /// Fixture mode, fixture without an `agents` list: feed the model the rows the fixture's panes would get
+    /// from a real mmuxd ([`fixture_agent_rows`]) through the same `AgentsList` intent the live feed uses.
+    /// Applied when they change. No-op outside fixture mode (live hosts feed themselves, `crate::agents`).
+    pub fn fixture_agents(&self) {
+        let Ok(i) = self.inner() else { return };
+        let rows = {
+            let f = i.fixture.lock().unwrap();
+            let Some(f) = f.as_ref() else { return };
+            if f.fx.agents.is_some() {
+                return;
+            }
+            let st = i.st.lock().unwrap();
+            fixture_agent_rows(&f.fx, &f.panes, &st.app)
+        };
+        let mut last = self.fx_agents.lock().unwrap();
+        if last.as_ref() == Some(&rows) {
+            return;
+        }
+        let gone: Vec<_> = last
+            .as_ref()
+            .map(|l| l.keys().filter(|h| !rows.contains_key(h)).copied().collect())
+            .unwrap_or_default();
+        *last = Some(rows.clone());
+        drop(last);
+        i.apply(Intent::Tick { now_ms: i.now_ms() });
+        for h in gone {
+            i.apply(Intent::AgentsList { host_id: h, list: AgentListResult::default() });
+        }
+        for (h, agents) in rows {
+            let rev = agents.len() as u64;
+            i.apply(Intent::AgentsList { host_id: h, list: AgentListResult { agents, rev } });
         }
     }
 
@@ -650,6 +701,7 @@ impl Bridge {
                 }
             }
         }
+        self.fixture_agents();
         let before = self.labels_gen.load(Ordering::SeqCst);
         self.set_labels(rows);
         self.labels_gen.load(Ordering::SeqCst) != before
@@ -724,7 +776,7 @@ impl Bridge {
             t.see(app);
             t.clone()
         };
-        build_snapshot(app, &labels, &self.programs, &tabs, generation)
+        build_snapshot(app, &labels, &self.programs, &tabs, generation, self.wall_base)
     }
 }
 
@@ -1128,20 +1180,62 @@ fn run_exec_env(req: &ExecReq, extra: &[(String, String)]) -> ExecResult {
 
 // ------------------------------------------------------------------------------------------------ snapshot
 
-/// herdr status word: the agent's own report, else mmux's status.
-pub fn status_word(reported: Option<&str>, s: Status) -> &'static str {
-    match reported {
-        Some("working") => "working",
-        Some("blocked") => "blocked",
-        Some("done") => "done",
-        Some("idle") => "idle",
-        _ => match s {
-            Status::Running => "working",
-            Status::Waiting => "blocked",
-            Status::Done => "done",
-            Status::Idle => "idle",
-        },
+/// herdr status word of an agent state.
+pub fn state_word(s: AgentState) -> &'static str {
+    match s {
+        AgentState::Working => "working",
+        AgentState::Blocked => "blocked",
+        AgentState::Done => "done",
+        AgentState::Idle => "idle",
     }
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The agent rows a real mmuxd would report for a fixture's panes (fixture mode, no `agents` list): a pane
+/// whose OSC 7501 `report` is set (source osc, its `app`), or one the fixture marks `agent` / `waiting`
+/// (source process, state from its status: running→working, waiting→blocked, done→done, idle→idle).
+pub fn fixture_agent_rows(
+    fx: &crate::fixture::Fixture,
+    panes: &BTreeMap<String, PaneRef>,
+    app: &AppState,
+) -> BTreeMap<mmux_proto::ids::HostId, Vec<AgentInfo>> {
+    let mut out: BTreeMap<mmux_proto::ids::HostId, Vec<AgentInfo>> = BTreeMap::new();
+    for (key, fp) in &fx.panes {
+        let Some(p) = panes.get(key) else { continue };
+        let report = fp.report.as_deref().and_then(|r| {
+            serde_json::from_value::<AgentState>(Value::from(r)).ok()
+        });
+        if report.is_none() && !fp.agent && fp.status != Status::Waiting {
+            continue;
+        }
+        let state = report.unwrap_or(match fp.status {
+            Status::Running => AgentState::Working,
+            Status::Waiting => AgentState::Blocked,
+            Status::Done => AgentState::Done,
+            Status::Idle => AgentState::Idle,
+        });
+        let info = app.panes.get(p);
+        let rows = out.entry(p.host_id).or_default();
+        rows.push(AgentInfo {
+            pane: p.pane_id,
+            address: String::new(),
+            session: info.and_then(|x| x.session_id).unwrap_or_default(),
+            app: fp.app.clone().unwrap_or_default(),
+            label: fp.app.clone().unwrap_or_default(),
+            state,
+            source: if report.is_some() { AgentSource::Osc } else { AgentSource::Process },
+            cwd: fp.cwd.clone(),
+            seq: rows.len() as u64 + 1,
+            ..AgentInfo::default()
+        });
+    }
+    out
 }
 
 /// A space's `folder`: the session's cwd, else its first pane's (a session made around existing panes has
@@ -1176,22 +1270,12 @@ pub fn expand_home(path: &str) -> String {
     }
 }
 
-/// A pane is an agent (`agents()`, a non-null `status`) when its program reports a status: an OSC 7501 report,
-/// mmux's agent flag, mmux `Waiting` (only an agent waits for you), or a foreground program that programs.json
-/// launches as an agent harness (an entry with `run`, matched by key or `match`). A shell's command status
-/// (Running/Done from shell integration) alone does not make it one.
-fn is_agent_pane(info: &mmux_model::store::PaneInfo, l: Option<&LabelRow>, programs: &ProgramsFile) -> bool {
-    info.agent
-        || l.is_some_and(|l| l.state.is_some())
-        || info.status == Status::Waiting
-        || info.program.as_deref().is_some_and(|p| agent_harness(programs, p))
-}
-
-fn agent_harness(t: &ProgramsFile, process: &str) -> bool {
-    let base = process.rsplit('/').next().unwrap_or(process).trim_start_matches('-');
-    t.programs.iter().any(|(k, p)| {
-        p.run.is_some() && (k == base || p.matches.as_ref().is_some_and(|m| m.iter().any(|x| x == base)))
-    })
+/// `(space id, space name, tab id)` of a row's session ("" when the store doesn't know it).
+fn tabs_space(app: &AppState, tabs: &TabNums, r: &mmux_model::agents::AgentRow) -> (String, String, String) {
+    r.session
+        .and_then(|sid| app.sessions.iter().find(|s| s.host_id == r.host_id && s.id == sid))
+        .map(|s| (s.id.to_string(), s.name.clone(), tabs.id(s.host_id, s.id)))
+        .unwrap_or_else(|| (String::new(), r.session_name.clone(), String::new()))
 }
 
 fn urgency(w: &str) -> u8 {
@@ -1282,7 +1366,11 @@ pub fn build_snapshot(
     programs: &ProgramsFile,
     tabs: &TabNums,
     generation: u64,
+    wall_base: u64,
 ) -> (DataSnapshot, HashMap<String, PaneRef>) {
+    // THE agent source (CONTRACTS §6): one row per agent pane
+    let rows: HashMap<PaneRef, &mmux_model::agents::AgentRow> =
+        app.agents.rows().into_iter().map(|r| (r.pane, r)).collect();
     let machine_of = |p: &PaneRef| -> Option<String> {
         app.hosts
             .get(&p.host_id)
@@ -1297,10 +1385,11 @@ pub fn build_snapshot(
         }
     }
     order.retain(|p| app.panes.contains_key(p));
-    // fallback addresses: t<i> per host in pane order
+    // fallback addresses: t<i> per host in pane order (agent panes the store has no pane for count too)
     let mut per_host: HashMap<mmux_proto::ids::HostId, u32> = HashMap::new();
     let mut addr_of: HashMap<PaneRef, String> = HashMap::new();
     let mut sorted: Vec<PaneRef> = app.panes.keys().copied().collect();
+    sorted.extend(rows.keys().filter(|p| !app.panes.contains_key(p)).copied());
     sorted.sort_by_key(|p| (p.host_id.to_string(), p.pane_id.to_string()));
     for p in &sorted {
         let n = per_host.entry(p.host_id).or_insert(0);
@@ -1326,10 +1415,7 @@ pub fn build_snapshot(
     };
     let focused_session = focused.as_ref().and_then(session_key);
     let synced = app.session_tabs();
-    let word = |p: &PaneRef| {
-        let info = &app.panes[p];
-        status_word(labels.get(p).and_then(|l| l.state.as_deref()), info.status)
-    };
+    let word = |p: &PaneRef| rows.get(p).map(|r| state_word(r.state));
 
     let mut spaces = Vec::new();
     let mut tab_of: HashMap<PaneRef, (String, String, String, String)> = HashMap::new(); // tab id, space id, space name, tab name
@@ -1348,11 +1434,17 @@ pub fn build_snapshot(
             );
         }
         let active = focused_session == Some((s.host_id, s.id));
+        // the most urgent agent of the space; null without agents (herdr TabInfo.status)
         let status = mine
             .iter()
-            .map(word)
-            .max_by_key(|w| urgency(w))
-            .unwrap_or_else(|| status_word(None, s.status));
+            .filter_map(word)
+            .chain(
+                rows.values()
+                    .filter(|r| !app.panes.contains_key(&r.pane))
+                    .filter(|r| r.host_id == s.host_id && r.session == Some(s.id))
+                    .map(|r| state_word(r.state)),
+            )
+            .max_by_key(|w| urgency(w));
         let tree = if active {
             tab.map(|t| PaneTree {
                 root: Some(tree_of(&t.layout)),
@@ -1417,16 +1509,17 @@ pub fn build_snapshot(
     let mut terminals = Vec::new();
     let mut agents = Vec::new();
     let mut seq = 0u64;
+    let since = |r: &mmux_model::agents::AgentRow| r.since_ms.saturating_add(wall_base);
+    let app_of = |r: &mmux_model::agents::AgentRow| (!r.app.is_empty()).then(|| r.app.clone());
     for p in &order {
         let info = &app.panes[p];
         let key = pane_key(p);
         let l = labels.get(p);
-        let app_report = l.and_then(|l| l.app.as_deref());
-        let is_agent = is_agent_pane(info, l, programs);
-        let prog = program_json(programs, app_report, info.program.as_deref(), is_agent);
+        let row = rows.get(p).copied();
+        let app_name = row.and_then(app_of);
+        let prog = program_json(programs, app_name.as_deref(), info.program.as_deref(), row.is_some());
         // herdr: `status` is the agent's, null for a terminal whose program reports none (d.ts PaneInfo)
-        let w = word(p);
-        let pstatus = is_agent.then_some(w);
+        let w = row.map(|r| state_word(r.state));
         let addr = addr_of.get(p).cloned().unwrap_or_default();
         let (tid, sid, sname, tname) = tab_of.get(p).cloned().unwrap_or_default();
         let is_focused = focused == Some(*p);
@@ -1437,34 +1530,56 @@ pub fn build_snapshot(
         let pname = l.and_then(|l| l.labels.get(PANE_NAME_LABEL).cloned());
         panes.push(json!({
             "pane": key, "terminal": addr, "tab": tid, "title": info.title, "name": pname,
-            "cwd": cwd, "branch": info.branch, "status": pstatus, "app": app_report, "program": prog,
+            "cwd": cwd, "branch": info.branch, "status": w, "app": app_name, "program": prog,
             "focused": is_focused, "zoomed": zoomed, "movable": movable, "scroll": null,
             "program_background": null,
             "machine": machine_of(p), "labels": l.map(|l| l.labels.clone()).unwrap_or_default(),
         }));
+        // `report`: the agent's own report (OSC 7501 / hook), null when mmux inferred the state
+        let report = row
+            .filter(|r| matches!(r.source, AgentSource::Osc | AgentSource::Hook))
+            .map(|r| state_word(r.state));
         terminals.push(json!({
             "address": addr, "pane": key, "machine": machine_of(p),
             "state": if info.exited || info.dead.is_some() { "exited" } else { "running" },
-            "status": w, "agent": app_report, "report": l.and_then(|l| l.state.clone()),
-            "status_at": l.and_then(|l| l.at), "session": sid, "session_name": info.session_name,
+            "status": w, "agent": app_name, "report": report,
+            "status_at": row.map(since), "session": sid, "session_name": info.session_name,
             "name": pname, "cwd": cwd, "pid": l.and_then(|l| l.pid), "argv": [], "foreground": null,
             "labels": l.map(|l| l.labels.clone()).unwrap_or_default(), "program": prog, "selection": null,
         }));
-        if is_agent {
+        if let Some(r) = row {
             seq += 1;
             agents.push(json!({
                 "address": addr, "pane": key, "space": sid, "space_name": sname, "tab": tid, "tab_index": 1,
-                "tab_name": tname, "status": w, "since": l.and_then(|l| l.at), "app": app_report,
+                "tab_name": tname, "status": state_word(r.state), "since": since(r), "app": app_name,
                 "program": prog, "title": info.title, "pane_name": pname, "seq": seq, "pinned": false,
                 "focused": is_focused,
             }));
         }
     }
+    // rows whose pane the store doesn't list (yet): still agents, from the row alone
+    for r in app.agents.rows().into_iter().filter(|r| !app.panes.contains_key(&r.pane)) {
+        let p = r.pane;
+        let key = pane_key(&p);
+        let l = labels.get(&p);
+        let app_name = app_of(r);
+        let prog = program_json(programs, app_name.as_deref(), None, true);
+        let addr = addr_of.get(&p).cloned().unwrap_or_default();
+        let space = tabs_space(app, tabs, r);
+        let pname = l.and_then(|l| l.labels.get(PANE_NAME_LABEL).cloned());
+        seq += 1;
+        agents.push(json!({
+            "address": addr, "pane": key, "space": space.0, "space_name": space.1, "tab": space.2,
+            "tab_index": 1, "tab_name": space.1, "status": state_word(r.state), "since": since(r),
+            "app": app_name, "program": prog, "title": r.title, "pane_name": pname, "seq": seq,
+            "pinned": false, "focused": false,
+        }));
+    }
     let focused_json = focused.filter(|p| app.panes.contains_key(p)).map(|p| {
         let (tid, sid, ..) = tab_of.get(&p).cloned().unwrap_or_default();
         let info = &app.panes[&p];
         let addr = addr_of.get(&p).cloned();
-        let agent = is_agent_pane(info, labels.get(&p), programs).then(|| addr.clone());
+        let agent = rows.contains_key(&p).then(|| addr.clone());
         json!({"space": sid, "tab": tid, "pane": pane_key(&p), "terminal": addr, "shown": null,
                "agent": agent.flatten(), "cwd": (!info.cwd.is_empty()).then(|| info.cwd.clone()), "selection": null})
     });
