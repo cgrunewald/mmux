@@ -8,6 +8,7 @@
 //! resize          → vt.resize + TIOCSWINSZ
 //! EOF/EIO         → waitpid → pane.exited{status}, CLOSE every subscriber
 //! tick (100 ms)   → pane.program, child reaping, screen save (2 s idle / ≤ every 30 s)
+//!                 → agent-watched panes only: activity / screen-tail notes (agents::screen)
 //! ```
 //!
 //! Attach is handled inside the actor so `(snapshot | replay, seq,
@@ -94,6 +95,9 @@ pub enum PaneCmd {
     /// Re-exec handoff (H1): stop without hanging up; hand back the master
     /// (CLOEXEC cleared), pid, seq and the full emulator state.
     Handoff(oneshot::Sender<crate::handoff::Frozen>),
+    /// The agent registry marks (`Some`) or unmarks (`None`) this pane as an
+    /// agent: only marked panes send `PaneNote::AgentScreen` (a06).
+    AgentWatch(Option<crate::agents::screen::Watch>),
 }
 
 /// Notes from actors to the daemon.
@@ -179,6 +183,10 @@ impl PaneHandle {
     }
     pub fn snapshot_info(&self) -> PaneInfo { self.info.lock().unwrap().clone() }
 
+    /// Start (`Some`, or retime) / stop (`None`) agent activity + screen-tail
+    /// notes for this pane. `false`: the pane is gone. Not kept across handoff.
+    pub fn agent_watch(&self, w: Option<crate::agents::screen::Watch>) -> bool { self.send(PaneCmd::AgentWatch(w)) }
+
     /// Queue `Resize(want)` unless `want` is already the last size queued.
     /// Compared against what was *sent*, not `info.pane.size`: the actor
     /// updates that only when it handles the command, so A→B→A with B still
@@ -259,6 +267,7 @@ pub fn start(
         last_input: Instant::now(),
         last_save: Instant::now(),
         unsaved: !opts.banner.is_empty(),
+        agent: None,
         startup_input: opts.startup_input.map(|b| (b, Instant::now() + STARTUP_INPUT_TIMEOUT)),
     };
     info.lock().unwrap().seq = opts.seq_base;
@@ -303,6 +312,8 @@ struct Actor {
     last_save: Instant,
     /// Output since the last screen save.
     unsaved: bool,
+    /// Set only for panes the agent registry watches (zero cost otherwise).
+    agent: Option<crate::agents::screen::Watcher>,
     startup_input: Option<(Vec<u8>, Instant)>,
 }
 
@@ -347,6 +358,7 @@ impl Actor {
                     last_poll = Instant::now();
                     if self.alive {
                         self.poll_program();
+                        self.poll_agent();
                         self.check_exit(true);
                         if let Some((_, deadline)) = &self.startup_input {
                             if Instant::now() >= *deadline {
@@ -452,6 +464,9 @@ impl Actor {
         if self.unsaved && self.info.lock().unwrap().saving() {
             t = t.min((self.last_output + SAVE_IDLE).min(self.last_save + SAVE_MAX_INTERVAL));
         }
+        if let Some(due) = self.agent.as_ref().filter(|_| self.alive).and_then(|w| w.next_due()) {
+            t = t.min(now + Duration::from_millis(due.saturating_sub(crate::now_ms())));
+        }
         // never spin on a deadline that is already past
         t.max(now + Duration::from_millis(5))
     }
@@ -554,6 +569,9 @@ impl Actor {
         match c {
             PaneCmd::Input(b) => {
                 self.last_input = Instant::now();
+                if let Some(w) = &mut self.agent {
+                    w.activity.on_input(crate::now_ms());
+                }
                 // counted by try_input; moves from in-flight to pending
                 if self.alive {
                     self.pending.extend_from_slice(&b);
@@ -616,6 +634,16 @@ impl Actor {
                 self.maybe_save(true);
                 let _ = reply.send(());
             }
+            PaneCmd::AgentWatch(w) => match (w, &mut self.agent) {
+                (None, _) => self.agent = None,
+                (Some(w), Some(cur)) => cur.watch = w,
+                (Some(w), None) => {
+                    let now = crate::now_ms();
+                    // last_input is seeded at spawn, not by typing: input starts unknown (0)
+                    let out = now.saturating_sub(self.last_output.elapsed().as_millis() as u64);
+                    self.agent = Some(crate::agents::screen::Watcher::new(w, now, out, 0));
+                }
+            },
             PaneCmd::Shutdown | PaneCmd::Handoff(_) => {}
         }
     }
@@ -653,6 +681,9 @@ impl Actor {
     fn on_output(&mut self, bytes: &[u8]) {
         self.vt.feed(bytes);
         self.last_output = Instant::now();
+        if let Some(w) = &mut self.agent {
+            w.activity.on_output(bytes.len(), crate::now_ms());
+        }
         self.unsaved = true;
         // Terminal query answers (DA1, CPR, DECRQM…) go straight back to the
         // program: fish 4 blocks until DA1 is answered.
@@ -763,6 +794,21 @@ impl Actor {
         if changed {
             emit(&self.bus, EventData::PaneProgram(events::PaneProgram { pane: self.id, program }));
             let _ = self.notes.send(PaneNote::Dirty(self.id));
+        }
+    }
+
+    /// Agent-watched panes: activity / screen-tail note when due (never logged).
+    fn poll_agent(&mut self) {
+        let Some(w) = &mut self.agent else { return };
+        let vt = &self.vt;
+        if let Some(n) = w.poll(crate::now_ms(), || vt.text(mmux_vt::TextRange::Viewport)) {
+            let _ = self.notes.send(PaneNote::AgentScreen {
+                pane: self.id,
+                active: n.active,
+                last_output_ms: n.last_output_ms,
+                last_input_ms: n.last_input_ms,
+                tail: n.tail,
+            });
         }
     }
 
