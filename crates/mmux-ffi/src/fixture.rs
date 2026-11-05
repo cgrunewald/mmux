@@ -12,7 +12,8 @@
 //!              connect?: {connector, steps:[{name,state}], prompt?, secret?, answer_steps?:[..]}}],
 //!   "sessions": [{host, name, branch?, status?, workspace?: "<index or name>", attention?, cwd?}],
 //!   "panes": {"<key>": {host, session?, cwd?, branch?, worktree?, program?, title?, status?, agent?,
-//!                       kind?, ahead?, behind?, output?: "<text, \n → \r\n>", script?: [{after_ms, text}]}},
+//!                       kind?, ahead?, behind?, output?: "<text, \n → \r\n>", script?: [{after_ms, text}],
+//!                       report?: "working|blocked|idle|done", app?, labels?: {k: v}}},
 //!   "resources": [{host, kind, uri, branch?, staged?,
 //!                  diff?: [{path, status?, added?, deleted?, hunks: [{header, lines: ["<+|-| ><new no?>|<text>"]}]}],
 //!                  text?, mime?, url?, html?: "<page served at url>", view?: <plugin SDK view JSON>}],
@@ -263,6 +264,14 @@ pub struct FPane {
     pub output: Option<String>,
     #[serde(default)]
     pub script: Vec<FScript>,
+    /// h16: what the pane's daemon would report for herdr (the fake daemon has no `pane.label.*`): OSC 7501
+    /// `state` (`working|blocked|idle|done`), its `app`, and `hc label` labels (`agent.context`, …).
+    #[serde(default)]
+    pub report: Option<String>,
+    #[serde(default)]
+    pub app: Option<String>,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -90,6 +90,9 @@ public enum HerdrEffect: Equatable {
     case log(level: Int, msg: String)
     case clipboard(String)
     case maximize
+    /// h16: an app action from a mapped herdr command (minimize, close_window, quit, hide, hide_others,
+    /// zoom_in, zoom_out, zoom_reset, paste).
+    case app(String)
 }
 
 public struct HerdrDiag: Equatable {
@@ -109,6 +112,8 @@ public struct HerdrFrame {
     public var diags: [HerdrDiag] = []
     /// The herdr focus handle holding the keyboard (nil = none).
     public var focus: UInt64?
+    /// h16: chords herdr takes while a terminal has the keyboard (`ctrl-alt-shift-cmd-fn-key`); nil = unchanged.
+    public var keys: [String]?
 }
 
 // MARK: decoding
@@ -241,6 +246,7 @@ public enum HerdrJSON {
             return .log(level: (d["level"] as? NSNumber)?.intValue ?? 0, msg: d["msg"] as? String ?? "")
         case "clipboard": return (v as? String).map { .clipboard($0) }
         case "maximize": return .maximize
+        case "app": return (v as? String).map { .app($0) }
         default: return nil
         }
     }
@@ -266,6 +272,7 @@ public enum HerdrJSON {
                       level: $0["level"] as? String ?? "info")
         }
         f.focus = (o["focus"] as? NSNumber)?.uint64Value
+        f.keys = o["keys"] as? [String]
         return f
     }
 }
@@ -307,6 +314,16 @@ public enum HerdrInput {
     public static func windowActive(_ on: Bool) -> String { enc("window_active", on) }
 
     /// GPUI key name for an NSEvent ("a", "enter", "escape", "left", "f5", …).
+    /// h16: the chord of a key event the way the engine names bindings (`ctrl-alt-shift-cmd-fn-key`).
+    public static func chordName(_ e: NSEvent) -> String {
+        let m = mods(e.modifierFlags)
+        var s = ""
+        for (k, n) in [("ctrl", "ctrl-"), ("alt", "alt-"), ("shift", "shift-"), ("cmd", "cmd-"), ("function", "fn-")] where m[k] == true {
+            s += n
+        }
+        return s + keyName(e)
+    }
+
     public static func keyName(_ e: NSEvent) -> String {
         switch e.keyCode {
         case 36, 76: return "enter"

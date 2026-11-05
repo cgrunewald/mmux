@@ -80,6 +80,42 @@ pub mod defaults {
 /// The per-core engine slot (`Inner::herdr`).
 pub type Slot = Mutex<Option<Arc<Running>>>;
 
+/// The mmux verbs [`Bridge::run`] implements (h09 `Route::Mmux`); every other verb answers "not available"
+/// (tests/herdr.rs keeps the two in sync).
+pub const MAPPED_VERBS: &[&str] = &[
+    "session new", "session select", "session rename", "session next", "session prev", "session close",
+    "tab new", "tab close", "tab rename", "tab select", "tab next", "tab prev",
+    "split", "pane close", "pane kill", "pane rename", "zoom", "focus pane", "focus", "swap",
+    "focus agent next", "focus agent prev", "palette", "herdr layout", "herdr theme",
+    "terminal copy", "terminal select-all", "terminal paste",
+    "app zoom-in", "app zoom-out", "app zoom-reset", "app quit", "app hide", "app hide-others",
+    "window close", "window minimize", "window maximize",
+];
+
+/// Whether the herdr command `name` does something in mmux (an engine / overlay command, a mod's command,
+/// or a mapped mmux verb).
+pub fn command_supported(name: &str) -> bool {
+    use mmux_herdr::api::commands::{Route, COMMANDS};
+    match COMMANDS.iter().find(|c| c.name == name).map(|c| c.route) {
+        Some(Route::Mmux(v)) => MAPPED_VERBS.contains(&v),
+        _ => true,
+    }
+}
+
+/// The chords herdr takes while a terminal has the keyboard: keys.json bindings (`layout:<name>`,
+/// `global`, `terminal`) whose command mmux can run. Every other key goes to the terminal (frame `keys`).
+pub fn terminal_chords(e: &mut mmux_herdr::Engine) -> Vec<String> {
+    e.bound_chords()
+        .into_iter()
+        .filter(|(_, cmd)| command_supported(cmd))
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// The daemon label that holds a pane's herdr name (`pane.rename`): `name` of panes/terminals, `pane_name` of
+/// agents.
+pub const PANE_NAME_LABEL: &str = "herdr.name";
+
 /// How often the bridge re-reads pane labels from every connected daemon (also on `pane.labels` events).
 pub const LABEL_POLL: Duration = Duration::from_millis(1500);
 
@@ -112,6 +148,8 @@ pub struct Running {
     /// Frames the engine finished after `frame_json` stopped waiting: the next call returns the newest and
     /// every effect and diag of all of them, so nothing is lost to a missed frame.
     late: Arc<Mutex<Vec<Drawn>>>,
+    /// The bound chords last sent in a frame's `keys` (sent again only when they change).
+    sent_keys: Mutex<Option<Vec<String>>>,
 }
 
 type Drawn = (
@@ -120,6 +158,7 @@ type Drawn = (
     Vec<mmux_herdr::Effect>,
     Vec<Diag>,
     Option<u64>,
+    Vec<String>,
 );
 
 impl Drop for Running {
@@ -187,6 +226,7 @@ pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> 
         clock: opts.clock_ms,
         tasks: Mutex::default(),
         late: Arc::default(),
+        sent_keys: Mutex::default(),
     });
     // the first layout: options, else the app's last choice, else the home's shared.json
     let prefs = read_prefs(i);
@@ -235,6 +275,44 @@ pub fn stop(core: &Core) {
 pub fn stop_inner(i: &Inner) {
     let r = i.herdr.lock().unwrap().take();
     drop(r);
+}
+
+impl Running {
+    /// Whether herdr takes `c` while a terminal has the keyboard (a bound chord of the last frame's `keys`).
+    pub fn takes_chord(&self, c: &mmux_model::keys::Chord) -> bool {
+        let n = model_chord_name(c);
+        self.sent_keys.lock().unwrap().as_ref().is_some_and(|k| k.contains(&n))
+    }
+}
+
+/// A model chord as Swift names key events for herdr (`HerdrInput.chordName`: `ctrl-alt-shift-cmd-key`).
+pub fn model_chord_name(c: &mmux_model::keys::Chord) -> String {
+    use mmux_model::keys::Key;
+    let mut s = String::new();
+    for (on, n) in [(c.mods.ctrl(), "ctrl-"), (c.mods.alt(), "alt-"), (c.mods.shift(), "shift-"), (c.mods.cmd(), "cmd-")] {
+        if on {
+            s.push_str(n);
+        }
+    }
+    let k = match c.key {
+        Key::Char(ch) => ch.to_lowercase().to_string(),
+        Key::Space => "space".into(),
+        Key::Enter => "enter".into(),
+        Key::Esc => "escape".into(),
+        Key::Tab => "tab".into(),
+        Key::Backspace => "backspace".into(),
+        Key::Delete => "delete".into(),
+        Key::Up => "up".into(),
+        Key::Down => "down".into(),
+        Key::Left => "left".into(),
+        Key::Right => "right".into(),
+        Key::Home => "home".into(),
+        Key::End => "end".into(),
+        Key::PageUp => "pageup".into(),
+        Key::PageDown => "pagedown".into(),
+        Key::F(n) => format!("f{n}"),
+    };
+    s + &k
 }
 
 /// The running engine of `core`.
@@ -398,7 +476,22 @@ pub struct Bridge {
     labels: Mutex<HashMap<PaneRef, LabelRow>>,
     labels_gen: AtomicU64,
     cache: Mutex<Cache>,
+    /// h16: app-level effects from mapped commands (`window minimize`, `app quit`, `terminal copy` …), handed
+    /// to the app with the next input reply or frame.
+    app_fx: Mutex<Vec<mmux_herdr::Effect>>,
+    diag_gate: Mutex<DiagGate>,
 }
+
+/// h16: herdr diagnostics → mmux toasts, at most one per [`DIAG_TOAST_EVERY`]; the ones in between are
+/// counted into the next toast (`herdr: <first> (+N more)`).
+#[derive(Default)]
+struct DiagGate {
+    last: Option<std::time::Instant>,
+    pending: Vec<Diag>,
+}
+
+/// Minimum time between two diagnostic toasts.
+pub const DIAG_TOAST_EVERY: Duration = Duration::from_secs(4);
 
 impl Bridge {
     pub fn new(i: &Arc<Inner>, home: &Home) -> Self {
@@ -408,7 +501,57 @@ impl Bridge {
             labels: Mutex::default(),
             labels_gen: AtomicU64::new(0),
             cache: Mutex::default(),
+            app_fx: Mutex::default(),
+            diag_gate: Mutex::default(),
         }
+    }
+
+    /// New engine diagnostics (warnings and errors) → a rate-limited mmux toast. Also flushes ones held back
+    /// by the rate limit once it allows (call it every frame, with or without new ones).
+    pub fn toast_diags(&self, ds: &[Diag]) {
+        let mut g = self.diag_gate.lock().unwrap();
+        g.pending
+            .extend(ds.iter().filter(|d| d.level >= mmux_herdr::Level::Warn).cloned());
+        if g.pending.is_empty() || g.last.is_some_and(|t| t.elapsed() < DIAG_TOAST_EVERY) {
+            return;
+        }
+        let Ok(i) = self.inner() else { return };
+        let worst = g.pending.iter().map(|d| d.level).max().unwrap_or(mmux_herdr::Level::Warn);
+        let first = g
+            .pending
+            .iter()
+            .find(|d| d.level == worst)
+            .map(|d| d.to_string())
+            .unwrap_or_default();
+        let more = g.pending.len() - 1;
+        let text = if more > 0 {
+            format!("herdr: {first} (+{more} more)")
+        } else {
+            format!("herdr: {first}")
+        };
+        g.pending.clear();
+        g.last = Some(std::time::Instant::now());
+        drop(g);
+        let level = if worst == mmux_herdr::Level::Error { "error" } else { "warn" };
+        i.toast_pub(text, level);
+    }
+
+    /// App effects queued by mapped commands since the last call.
+    pub fn take_app_effects(&self) -> Vec<mmux_herdr::Effect> {
+        std::mem::take(&mut *self.app_fx.lock().unwrap())
+    }
+
+    fn app(&self, fx: mmux_herdr::Effect) -> Result<Value, String> {
+        self.app_fx.lock().unwrap().push(fx);
+        Ok(Value::Null)
+    }
+
+    /// The pane a command names (`pane` / `terminal` arg), else the focused one.
+    fn target_pane(&self, i: &Arc<Inner>, args: &Value) -> Result<PaneRef, String> {
+        self.pane_of(i, args.get("pane").and_then(Value::as_str))
+            .or_else(|| self.pane_of(i, args.get("terminal").and_then(Value::as_str)))
+            .or_else(|| i.focused_pane())
+            .ok_or_else(|| "no pane".to_string())
     }
 
     /// Replaces the labels of every pane (tests; the app polls the daemons).
@@ -424,7 +567,10 @@ impl Bridge {
     pub async fn refresh_labels(&self, hosts: &[Arc<crate::core::HostHandle>]) -> bool {
         let mut rows = HashMap::new();
         for h in hosts {
-            let call = h.conn.call_raw("pane.label.list", mmux_proto::value::nil());
+            // params `{}` (mmuxd rejects nil: "expected struct Empty")
+            let params = mmux_proto::value::to_value(&BTreeMap::<String, String>::new())
+                .unwrap_or_else(|_| mmux_proto::value::nil());
+            let call = h.conn.call_raw("pane.label.list", params);
             let Ok(Ok(v)) = tokio::time::timeout(Duration::from_secs(2), call).await else {
                 continue;
             };
@@ -451,6 +597,23 @@ impl Bridge {
                         pid: p.pid,
                     },
                 );
+            }
+        }
+        // fixture panes carry their herdr report themselves (the fake daemon has no labels)
+        if let Ok(i) = self.inner() {
+            if let Some(f) = i.fixture.lock().unwrap().as_ref() {
+                for (key, p) in &f.panes {
+                    let Some(fp) = f.fx.panes.get(key) else { continue };
+                    if fp.report.is_none() && fp.app.is_none() && fp.labels.is_empty() {
+                        continue;
+                    }
+                    rows.entry(*p).or_insert_with(|| LabelRow {
+                        labels: fp.labels.clone(),
+                        state: fp.report.clone(),
+                        app: fp.app.clone(),
+                        ..LabelRow::default()
+                    });
+                }
             }
         }
         let before = self.labels_gen.load(Ordering::SeqCst);
@@ -685,6 +848,93 @@ impl HerdrData for Bridge {
                 let n = s("name").ok_or("herdr theme: no name")?;
                 Self::cmd(&i, format!("herdr theme {}", q(&n)))
             }
+            // h16: the rest of the verbs with an mmux equivalent
+            "session close" => {
+                let (host_id, sid, _) = self.session_of(&i, &args)?;
+                let panes: Vec<PaneRef> = {
+                    let st = i.st.lock().unwrap();
+                    st.app
+                        .panes
+                        .iter()
+                        .filter(|(p, x)| p.host_id == host_id && x.session_id == Some(sid))
+                        .map(|(p, _)| *p)
+                        .collect()
+                };
+                i.run_effects(panes.into_iter().map(|pane| Effect::KillPane { pane }).collect());
+                let i2 = i.clone();
+                i.rt.spawn(async move {
+                    if let Some(h) = i2.host(&host_id) {
+                        let _ = h
+                            .conn
+                            .call::<mmux_proto::methods::m::SessionKill>(
+                                &mmux_proto::methods::SessionRef { session: sid },
+                            )
+                            .await;
+                    }
+                    i2.mutate(move |app| {
+                        app.sessions
+                            .retain(|s| !(s.host_id == host_id && s.id == sid))
+                    });
+                });
+                Ok(Value::Null)
+            }
+            "pane rename" => {
+                // a pane's name lives in its daemon labels (`herdr.name`), so every client and `hc` see it
+                let p = self.target_pane(&i, &args)?;
+                let name = s("name").filter(|n| !n.trim().is_empty());
+                let mut set = BTreeMap::new();
+                set.insert(PANE_NAME_LABEL.to_string(), name);
+                let i2 = i.clone();
+                i.rt.spawn(async move {
+                    if let Some(h) = i2.host(&p.host_id) {
+                        let r = h
+                            .conn
+                            .call::<mmux_proto::labels::m::PaneLabelSet>(
+                                &mmux_proto::labels::PaneLabelSetParams {
+                                    pane: p.pane_id,
+                                    address: None,
+                                    set,
+                                },
+                            )
+                            .await;
+                        if let Err(e) = r {
+                            i2.toast_pub(format!("pane rename: {e}"), "error");
+                        }
+                    }
+                });
+                Ok(Value::Null)
+            }
+            "terminal copy" => {
+                let p = self.target_pane(&i, &args)?;
+                let text = i
+                    .pane(&p)
+                    .and_then(|h| h.term.lock().unwrap().selection_text())
+                    .filter(|t| !t.is_empty())
+                    .ok_or("terminal copy: nothing selected")?;
+                self.app(mmux_herdr::Effect::Clipboard(text))
+            }
+            "terminal select-all" => {
+                let p = self.target_pane(&i, &args)?;
+                let h = i.pane(&p).ok_or("terminal select-all: pane not attached")?;
+                {
+                    let mut t = h.term.lock().unwrap();
+                    let (cols, rows) = (t.term.cols().max(1), t.term.rows().max(1));
+                    t.selecting = false;
+                    t.set_selection(Some(((0, 0), (cols - 1, rows - 1))));
+                }
+                i.frame_notify.notify_one();
+                Ok(Value::Null)
+            }
+            "terminal paste" => self.app(mmux_herdr::Effect::App("paste".into())),
+            "app zoom-in" => self.app(mmux_herdr::Effect::App("zoom_in".into())),
+            "app zoom-out" => self.app(mmux_herdr::Effect::App("zoom_out".into())),
+            "app zoom-reset" => self.app(mmux_herdr::Effect::App("zoom_reset".into())),
+            "app quit" => self.app(mmux_herdr::Effect::App("quit".into())),
+            "app hide" => self.app(mmux_herdr::Effect::App("hide".into())),
+            "app hide-others" => self.app(mmux_herdr::Effect::App("hide_others".into())),
+            "window close" => self.app(mmux_herdr::Effect::App("close_window".into())),
+            "window minimize" => self.app(mmux_herdr::Effect::App("minimize".into())),
+            "window maximize" => self.app(mmux_herdr::Effect::Maximize),
             _ => Err(format!("`{verb}` is not available in mmux yet")),
         }
     }
@@ -697,20 +947,36 @@ impl HerdrData for Bridge {
         rx
     }
 
+    /// `hc` = `$MMUX_HC`, else the `hc` beside the app binary, else `hc` on the login PATH. It runs with the
+    /// login env plus this process's `MMUX_*` / `HC_*` variables, so it talks to the daemon and config the app
+    /// uses (`MMUX_SOCKET`, `MMUX_CONFIG`), not whatever the login shell would pick.
     fn hc(&self, args: Vec<String>) -> oneshot::Receiver<ExecResult> {
-        let bin = std::env::current_exe()
+        let bin = std::env::var("MMUX_HC")
             .ok()
-            .and_then(|e| e.parent().map(|d| d.join("hc")))
-            .filter(|p| p.is_file())
-            .map(|p| p.display().to_string())
+            .filter(|p| !p.is_empty())
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(|d| d.join("hc")))
+                    .filter(|p| p.is_file())
+                    .map(|p| p.display().to_string())
+            })
             .unwrap_or_else(|| "hc".into());
-        self.exec(ExecReq {
+        let req = ExecReq {
             command: bin,
             args,
             cwd: None,
             on: None,
             timeout_ms: mmux_herdr::api::HC_TIMEOUT_MS,
-        })
+        };
+        let extra: Vec<(String, String)> = std::env::vars()
+            .filter(|(k, _)| k.starts_with("MMUX_") || k.starts_with("HC_"))
+            .collect();
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(run_exec_env(&req, &extra));
+        });
+        rx
     }
 }
 
@@ -781,6 +1047,11 @@ fn run_with_timeout(cmd: &mut std::process::Command, t: Duration) -> Option<std:
 }
 
 fn run_exec(req: &ExecReq) -> ExecResult {
+    run_exec_env(req, &[])
+}
+
+/// [`run_exec`] with `extra` set over the login env.
+fn run_exec_env(req: &ExecReq, extra: &[(String, String)]) -> ExecResult {
     if let Some(m) = req.on.as_deref().filter(|m| !m.is_empty() && *m != "local") {
         return ExecResult {
             code: 127,
@@ -791,7 +1062,8 @@ fn run_exec(req: &ExecReq) -> ExecResult {
     let mut cmd = std::process::Command::new(&req.command);
     cmd.args(&req.args)
         .env_clear()
-        .envs(login_env().iter().cloned());
+        .envs(login_env().iter().cloned())
+        .envs(extra.iter().cloned());
     if let Some(c) = req.cwd.as_deref().filter(|c| !c.is_empty()) {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -1071,8 +1343,9 @@ pub fn build_snapshot(
         let movable =
             tab.is_some_and(|t| t.layout.leaves().len() > 1 && t.layout.contains(*p)) && !zoomed;
         let cwd = (!info.cwd.is_empty()).then(|| info.cwd.clone());
+        let pname = l.and_then(|l| l.labels.get(PANE_NAME_LABEL).cloned());
         panes.push(json!({
-            "pane": key, "terminal": addr, "tab": tid, "title": info.title, "name": null,
+            "pane": key, "terminal": addr, "tab": tid, "title": info.title, "name": pname,
             "cwd": cwd, "branch": info.branch, "status": w, "app": app_report, "program": prog,
             "focused": is_focused, "zoomed": zoomed, "movable": movable, "scroll": null,
             "program_background": null,
@@ -1083,7 +1356,7 @@ pub fn build_snapshot(
             "state": if info.exited || info.dead.is_some() { "exited" } else { "running" },
             "status": w, "agent": app_report, "report": l.and_then(|l| l.state.clone()),
             "status_at": l.and_then(|l| l.at), "session": sid, "session_name": info.session_name,
-            "name": null, "cwd": cwd, "pid": l.and_then(|l| l.pid), "argv": [], "foreground": null,
+            "name": pname, "cwd": cwd, "pid": l.and_then(|l| l.pid), "argv": [], "foreground": null,
             "labels": l.map(|l| l.labels.clone()).unwrap_or_default(), "program": prog, "selection": null,
         }));
         if is_agent {
@@ -1091,7 +1364,7 @@ pub fn build_snapshot(
             agents.push(json!({
                 "address": addr, "pane": key, "space": sid, "space_name": sname, "tab": tid, "tab_index": 1,
                 "tab_name": tname, "status": w, "since": l.and_then(|l| l.at), "app": app_report,
-                "program": prog, "title": info.title, "pane_name": null, "seq": seq, "pinned": false,
+                "program": prog, "title": info.title, "pane_name": pname, "seq": seq, "pinned": false,
                 "focused": is_focused,
             }));
         }
@@ -1224,6 +1497,7 @@ impl Running {
                 e.take_effects(),
                 e.take_new_diags(),
                 e.focused_handle(),
+                terminal_chords(e),
             );
             late.lock().unwrap().push(d);
             let _ = tx.send(());
@@ -1233,22 +1507,30 @@ impl Running {
         let mut fx = Vec::new();
         let mut diags = Vec::new();
         let mut last = None;
-        for (f, l, e, d, focus) in drawn {
+        for (f, l, e, d, focus, keys) in drawn {
             fx.extend(e);
             diags.extend(d);
-            last = Some((f, l, focus));
+            last = Some((f, l, focus, keys));
         }
-        let (frame, layout, focus) = last?;
+        self.bridge.toast_diags(&diags);
+        let (frame, layout, focus, keys) = last?;
+        fx.extend(self.bridge.take_app_effects());
         let mut t = self.svgs.lock().unwrap();
         let mut v = frame_value(&frame, &mut t, layout.as_deref(), &fx, &diags);
         v["focus"] = json!(focus);
+        let mut sent = self.sent_keys.lock().unwrap();
+        if sent.as_ref() != Some(&keys) {
+            v["keys"] = json!(keys);
+            *sent = Some(keys);
+        }
         Some(v.to_string())
     }
 
     /// One input (`Input` JSON, `{t, v}`) → effects JSON array.
     pub fn input_json(&self, j: &str) -> Result<String, String> {
         let ev: Input = serde_json::from_str(j).map_err(|e| format!("bad input: {e}"))?;
-        let fx = self.handle.input(ev);
+        let mut fx = self.handle.input(ev);
+        fx.extend(self.bridge.take_app_effects());
         Ok(serde_json::to_string(&fx).unwrap_or_else(|_| "[]".into()))
     }
 
@@ -1272,6 +1554,7 @@ impl Running {
 
     pub fn resend_svgs(&self) {
         self.svgs.lock().unwrap().sent.clear();
+        *self.sent_keys.lock().unwrap() = None;
     }
 }
 

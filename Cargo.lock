@@ -2823,6 +2823,10 @@ version = "0.1.0"
 dependencies = [
  "boa_engine",
  "boa_gc",
+ "mmux-ffi",
+ "mmux-model",
+ "mmux-proto",
+ "mmuxd",
  "serde",
  "serde_json",
  "taffy",

@@ -297,8 +297,8 @@ fn unmapped_verbs_err_and_mapped_ones_run() {
         sessions(&h).len() >= 3
     });
     let r = start_px(&h);
-    assert!(r.bridge.run("window minimize", json!({})).is_err());
-    assert!(r.bridge.run("terminal copy", json!({})).is_err());
+    assert!(r.bridge.run("session move", json!({})).is_err());
+    assert!(r.bridge.run("terminal search", json!({})).is_err());
     assert!(r
         .bridge
         .run("split", json!({"direction": "sideways"}))
@@ -408,4 +408,100 @@ fn c_abi_round_trip() {
         mmux_ffi::capi::mmux_core_shutdown(core);
         mmux_ffi::capi::mmux_core_free(core);
     }
+}
+
+/// h16 gap d: every verb in MAPPED_VERBS is implemented (not "not available"), and the verbs with no mmux
+/// equivalent are; app actions come back as `app` effects, copy / select-all use the terminal's selection.
+#[test]
+fn mapped_verbs_cover_run_and_app_actions_come_back_as_effects() {
+    let h = fixture();
+    until("panes", Duration::from_secs(10), || {
+        h.core.with_state(|a| a.focused_pane().is_some())
+    });
+    let r = start_px(&h);
+    for v in herdr::MAPPED_VERBS {
+        // only probe verbs that are safe to run here (no args → most fail on args, never "not available")
+        if matches!(*v, "app quit" | "window close" | "session close" | "pane close" | "pane kill" | "tab close") {
+            continue;
+        }
+        if let Err(e) = r.bridge.run(v, json!({})) {
+            assert!(!e.contains("not available"), "{v}: {e}");
+        }
+    }
+    for v in ["session move", "tab move", "tab settle", "pane pin", "terminal paste-image", "terminal search", "app settings"] {
+        let e = r.bridge.run(v, json!({})).unwrap_err();
+        assert!(e.contains("not available"), "{v}: {e}");
+    }
+    r.bridge.take_app_effects();
+    r.bridge.run("window minimize", json!({})).unwrap();
+    r.bridge.run("app zoom-in", json!({})).unwrap();
+    assert_eq!(
+        r.bridge.take_app_effects(),
+        vec![
+            mmux_herdr::Effect::App("minimize".into()),
+            mmux_herdr::Effect::App("zoom_in".into())
+        ]
+    );
+    // the app path hands them to Swift with the next input / frame
+    r.bridge.run("app hide", json!({})).unwrap();
+    let f = frame(&r, 1000);
+    assert!(
+        f["effects"].as_array().unwrap().iter().any(|e| e["t"] == "app" && e["v"] == "hide"),
+        "{:?}",
+        f["effects"]
+    );
+    // select-all then copy → the whole screen goes to the clipboard
+    let fx = r.bridge.run("terminal select-all", json!({}));
+    assert!(fx.is_ok(), "{fx:?}");
+    r.bridge.run("terminal copy", json!({})).unwrap();
+    let f = frame(&r, 2000);
+    let clip = f["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["t"] == "clipboard")
+        .and_then(|e| e["v"].as_str().map(str::to_string));
+    assert!(clip.is_some_and(|c| !c.trim().is_empty()), "{:?}", f["effects"]);
+}
+
+/// h16 gap c: herdr diags (JS errors, bad files) become mmux toasts, at most one per few seconds.
+#[test]
+fn herdr_diags_toast_rate_limited() {
+    use mmux_herdr::{Diag, Level};
+    let h = fixture();
+    let r = start_px(&h);
+    let herdr_toasts = |h: &H| -> Vec<(String, String)> {
+        h.core.with_state(|a| {
+            a.toasts
+                .iter()
+                .filter(|t| t.text.starts_with("herdr:"))
+                .map(|t| (t.text.clone(), t.level.clone()))
+                .collect()
+        })
+    };
+    r.bridge.toast_diags(&[
+        Diag::new(Level::Info, "mods/x/main.js", "fine"),
+        Diag::new(Level::Warn, "layouts/bad.json", "unknown key"),
+        Diag::new(Level::Error, "mods/x/main.js", "TypeError: boom"),
+    ]);
+    until("a herdr toast", Duration::from_secs(5), || !herdr_toasts(&h).is_empty());
+    let t = herdr_toasts(&h);
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert!(t[0].0.contains("TypeError: boom") && t[0].0.contains("(+1 more)"), "worst first, info skipped: {t:?}");
+    assert_eq!(t[0].1, "error");
+    // a burst right after: held back (rate limit), not one toast per diag
+    for n in 0..20 {
+        r.bridge.toast_diags(&[Diag::new(Level::Error, "mods/x/main.js", format!("again {n}"))]);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(herdr_toasts(&h).len(), 1, "rate limited: {:?}", herdr_toasts(&h));
+    // after the gap, an engine diag (a keys.json command mmux can't run) arrives through the frame path
+    std::thread::sleep(Duration::from_millis(4100));
+    r.handle.call(|e| e.api().run("no.such.command", &json!({})), None).unwrap();
+    let mut now = 500;
+    until("the engine diag toasts", Duration::from_secs(5), || {
+        now += 16;
+        let _ = r.frame_json(now);
+        herdr_toasts(&h).iter().any(|(t, _)| t.contains("no.such.command") || t.contains("again"))
+    });
 }

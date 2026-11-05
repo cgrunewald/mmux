@@ -516,6 +516,10 @@ pub enum Effect {
     Clipboard(String),
     /// Zoom (maximize) the window: a double click on a `window_drag` region.
     Maximize,
+    /// h16: an app-level action only the app can do, from a mapped herdr command: `minimize`, `close_window`,
+    /// `quit`, `hide`, `hide_others`, `zoom_in`, `zoom_out`, `zoom_reset` (terminal font), `paste` (clipboard
+    /// text into the focused terminal).
+    App(String),
 }
 
 // ---------------------------------------------------------------------------------------------- diagnostics

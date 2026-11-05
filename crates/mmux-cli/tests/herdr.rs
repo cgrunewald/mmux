@@ -391,7 +391,7 @@ fn px_home_fixture_is_seed_plus_pixel_hq() {
     t.ok(&["seed"], 0);
     let px = fixtures().join("ref/px");
     let out = t.ok(&["add", px.to_str().unwrap()], 0);
-    assert!(out.contains("78 new"), "{out}");
+    assert!(out.contains("79 new"), "{out}"); // h16: + mods/company-brand/logo.png
     let fixture = fixtures().join("px-home");
     let want: Vec<PathBuf> = tree(&fixture)
         .into_iter()

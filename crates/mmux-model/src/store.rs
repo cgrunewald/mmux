@@ -89,6 +89,31 @@ pub struct Workspace {
     pub inspector: InspectorState,
 }
 
+/// h16: cols/rows of a hosted terminal area at the window's cell size (at least 1×1).
+pub fn hosted_grid(h: &HostedPane, vp: &Viewport) -> (u16, u16) {
+    let (cw, ch) = (vp.cell_w.max(1e-6), vp.cell_h.max(1e-6));
+    let cols = (h.w / cw + 1e-6).floor().clamp(1.0, u16::MAX as f64) as u16;
+    let rows = (h.h / ch + 1e-6).floor().clamp(1.0, u16::MAX as f64) as u16;
+    (cols, rows)
+}
+
+/// h16: a pane shown by another view (a herdr pane slot): its terminal area (grid, minus padding) in window
+/// points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HostedPane {
+    pub pane: PaneRef,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl HostedPane {
+    pub fn rect(&self) -> RectF {
+        RectF { x: self.x, y: self.y, w: self.w, h: self.h }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Viewport {
     pub w: f64,
@@ -598,6 +623,9 @@ pub enum Intent {
     TextFieldFocus { #[serde(default)] id: Option<String> },
     /// Picker: replace the resource catalog.
     PickerCatalog { entries: Vec<PickerEntry> },
+    /// h16: the panes a herdr layout hosts in `window` (replaces the window's list; empty = none). Their
+    /// terminal areas set their cols/rows (`Effect::Resize`) and take their mouse.
+    HostedPanes { window: u64, panes: Vec<HostedPane> },
     PickerQuery { query: String },
     PickerMove { delta: i32 },
     /// Host chip (`None` = all machines).
@@ -712,6 +740,10 @@ pub struct AppState {
     pub theme_sources: BTreeMap<String, String>,
     /// Last sizes sent per pane (for Resize effects).
     pub sizes: BTreeMap<PaneRef, (u16, u16)>,
+    /// h16: panes another view hosts (a herdr layout's pane slots), per window: their terminal areas in window
+    /// points. These size the panes' grids (cols/rows) instead of mmux's own layout, and take their mouse.
+    #[serde(default)]
+    pub hosted: BTreeMap<u64, Vec<HostedPane>>,
     /// Element frames reported by Swift: window → id → rect.
     pub frames: BTreeMap<u64, BTreeMap<String, RectF>>,
     /// Loaded inspector bodies, by [`resource_key`].
@@ -797,6 +829,7 @@ impl AppState {
             config_diagnostics: vec![],
             theme_sources: BTreeMap::new(),
             sizes: BTreeMap::new(),
+            hosted: BTreeMap::new(),
             frames: BTreeMap::new(),
             contents: BTreeMap::new(),
             selection: None,
@@ -3102,7 +3135,22 @@ impl AppState {
             if vp.cell_w <= 0.0 || vp.cell_h <= 0.0 {
                 continue;
             }
+            // h16: hosted panes take their grid from the host's terminal area
+            let hosted = self.hosted.get(&self.windows[wi].id.0).cloned().unwrap_or_default();
+            for h in &hosted {
+                if !self.panes.contains_key(&h.pane) || !seen.insert(h.pane) {
+                    continue;
+                }
+                let size = hosted_grid(h, &vp);
+                if self.sizes.get(&h.pane) != Some(&size) {
+                    self.sizes.insert(h.pane, size);
+                    fx.push(Effect::Resize { pane: h.pane, cols: size.0, rows: size.1 });
+                }
+            }
             for (p, r) in self.tab_rects(wi) {
+                if seen.contains(&p) {
+                    continue;
+                }
                 let g = self.chrome(wi).0;
                 let (_, _, _, c, rr) = self.pane_geom_t(&g, r);
                 let size = (c.max(1), rr.max(1));
@@ -3113,6 +3161,11 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// h16: the hosted pane under window point (x, y), with its terminal area.
+    pub fn hosted_at(&self, window: u64, x: f64, y: f64) -> Option<HostedPane> {
+        self.hosted.get(&window)?.iter().rev().find(|h| h.rect().contains(x, y)).copied()
     }
 
     pub fn persisted(&self) -> Persisted {
@@ -3975,6 +4028,13 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             s.focus = FocusArea::Pane;
         }
         Intent::PickerCatalog { entries } => s.picker_catalog = entries,
+        Intent::HostedPanes { window, panes } => {
+            if panes.is_empty() {
+                s.hosted.remove(&window);
+            } else {
+                s.hosted.insert(window, panes);
+            }
+        }
         Intent::TextFieldFocus { id } => {
             // m13: a plugin form field with the keyboard is `focus == 'plugin:<id>'`
             let plugin = id.as_deref().filter(|f| f.starts_with("plugin.")).and_then(|_| {

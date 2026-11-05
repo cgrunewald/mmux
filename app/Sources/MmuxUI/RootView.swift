@@ -65,12 +65,7 @@ public final class RootView: NSView {
         if themeChanged || old?.terminal != vm.terminal {
             let op = CGFloat(vm.terminal?.background_opacity ?? 1)
             layer?.backgroundColor = theme["term"].withAlphaComponent(min(1, max(0, op))).cgColor
-            let (font, lh) = RootView.terminalFont(theme: theme, settings: vm.terminal)
-            if font != renderer.cache.base || lh != renderer.lineHeight {
-                renderer = GridRenderer(font: font, scale: window?.backingScaleFactor ?? 2, lineHeight: lh)
-                panes.values.forEach { $0.renderer = renderer; $0.needsDisplay = true }
-                reportViewport()
-            }
+            applyTerminalFont()
             panes.values.forEach { applyTerminal(to: $0) }
             if op < 1, let w = window { w.isOpaque = false; w.backgroundColor = .clear }
         }
@@ -95,6 +90,25 @@ public final class RootView: NSView {
         needsLayout = true
         layoutSubtreeIfNeeded()
         herdrCanvas?.rootModelChanged()
+    }
+
+    /// h16: terminal font size steps from herdr's app.zoom_in/out/reset (points added to the configured size).
+    public private(set) var fontZoom: CGFloat = 0
+
+    public func setFontZoom(_ z: CGFloat) {
+        fontZoom = min(24, max(-8, z))
+        applyTerminalFont()
+    }
+
+    func applyTerminalFont() {
+        var (font, lh) = RootView.terminalFont(theme: theme, settings: model?.terminal)
+        if fontZoom != 0 { font = NSFont(descriptor: font.fontDescriptor, size: max(6, font.pointSize + fontZoom)) ?? font }
+        if font != renderer.cache.base || lh != renderer.lineHeight {
+            renderer = GridRenderer(font: font, scale: window?.backingScaleFactor ?? 2, lineHeight: lh)
+            panes.values.forEach { $0.renderer = renderer; $0.needsDisplay = true }
+            reportViewport()
+            herdrCanvas?.rootModelChanged()
+        }
     }
 
     /// Y3: terminal font from Ghostty settings (family fallback list, size, adjust-cell-height),

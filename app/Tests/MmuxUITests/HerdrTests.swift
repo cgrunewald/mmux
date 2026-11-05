@@ -79,4 +79,23 @@ final class HerdrTests: XCTestCase {
         XCTAssertEqual(at(0, 0).3, 0, "rounded corner stays clear")
         XCTAssertEqual(at(30, 30).3, 0, "nothing outside the rect")
     }
+
+    // h16: frame `keys`, app effects, the chord name the engine binds, a slot's terminal area
+    func testKeysAppEffectsChordsAndTermRect() throws {
+        let j = #"{"layout":"x","items":[],"keys":["ctrl-shift-m","cmd-p"],"effects":[{"t":"app","v":"minimize"},{"t":"app","v":"paste"}]}"#
+        let f = try XCTUnwrap(HerdrJSON.frame(j))
+        XCTAssertEqual(f.keys, ["ctrl-shift-m", "cmd-p"])
+        XCTAssertEqual(f.effects, [.app("minimize"), .app("paste")])
+        XCTAssertNil(try XCTUnwrap(HerdrJSON.frame(#"{"layout":"x","items":[]}"#)).keys, "no keys = unchanged")
+        func key(_ chars: String, _ code: UInt16, _ f: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: f, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+        }
+        XCTAssertEqual(HerdrInput.chordName(key("M", 46, [.control, .shift])), "ctrl-shift-m")
+        XCTAssertEqual(HerdrInput.chordName(key("p", 35, [.command])), "cmd-p")
+        XCTAssertEqual(HerdrInput.chordName(key("a", 0, [])), "a")
+        XCTAssertEqual(HerdrInput.chordName(key("\u{1b}", 53, [.option])), "alt-escape")
+        XCTAssertEqual(HerdrCanvasView.termRect(CGRect(x: 100, y: 50, width: 400, height: 300), padding: CGSize(width: 14, height: 16)),
+                       CGRect(x: 114, y: 66, width: 372, height: 268), "slot minus padding [v, h]")
+    }
 }
