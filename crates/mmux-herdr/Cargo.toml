@@ -19,3 +19,9 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# tests/pixel_hq.rs: the app core (mmux-ffi) + a real in-process mmuxd
+mmux-ffi = { path = "../mmux-ffi" }
+mmux-model = { path = "../mmux-model" }
+mmux-proto = { path = "../mmux-proto" }
+mmuxd = { path = "../mmuxd" }
+tokio = { version = "1", default-features = false, features = ["sync", "rt-multi-thread", "net", "time"] }

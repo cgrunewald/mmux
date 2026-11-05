@@ -650,8 +650,15 @@ async fn run(
                     return Ok(json!({"hit": "text_field", "state_after": after(i).await}));
                 }
             }
+            let herdr = i.herdr.lock().unwrap().clone();
             for c in chords {
                 let k = KeyInput::from_model(&MKeyEvent::from_chord(c), true);
+                // h16: a chord a herdr layout binds goes the way a real key does (Swift → herdr canvas)
+                if herdr.as_ref().is_some_and(|h| h.takes_chord(&c)) {
+                    ui(i, CtlUiRequest::Keys { window: w, events: vec![k] }).await?;
+                    results.push(json!({"key": c.notation(), "result": "herdr"}));
+                    continue;
+                }
                 let r = i_key(i, &k);
                 results.push(json!({"key": c.notation(), "result": r}));
             }

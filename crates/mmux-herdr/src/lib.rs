@@ -111,6 +111,9 @@ pub struct Engine {
     text: TextDefaults,
     layout: Option<LayoutEngine>,
     keys: KeysFile,
+    /// keys.json / keys.macos.json (len, mtime) when `keys` was read: a mod or the user editing them takes
+    /// effect on the next key (h16).
+    keys_fp: Vec<Option<(u64, Option<std::time::SystemTime>)>>,
     settings: Settings,
     theme_override: Option<String>,
     theme: Option<String>,
@@ -157,6 +160,7 @@ impl Engine {
             },
             layout: None,
             keys: KeysFile::default(),
+            keys_fp: Vec::new(),
             settings: Settings::default(),
             theme_override: None,
             theme: None,
@@ -349,13 +353,7 @@ impl Engine {
             }
             Err(ds) => self.note_all(ds),
         }
-        match self.home.load_keys(cfg!(target_os = "macos")) {
-            Ok(p) => {
-                self.note_all(p.warnings);
-                self.keys = p.value;
-            }
-            Err(ds) => self.note_all(ds),
-        }
+        self.load_keys();
         self.overlays.set_toast_mod(l.toast.clone());
         let le = LayoutEngine::new(name, l, Some(self.home.clone()));
         self.note_all(le.diags().to_vec());
@@ -1008,8 +1006,77 @@ impl Engine {
         fx
     }
 
-    /// keys.json: `layout:<name>` then `global`. True when a command ran.
+    fn keys_fingerprint(&self) -> Vec<Option<(u64, Option<std::time::SystemTime>)>> {
+        ["keys.json", "keys.macos.json"]
+            .iter()
+            .map(|f| {
+                std::fs::metadata(self.home.root().join(f))
+                    .ok()
+                    .map(|m| (m.len(), m.modified().ok()))
+            })
+            .collect()
+    }
+
+    fn load_keys(&mut self) {
+        self.keys_fp = self.keys_fingerprint();
+        match self.home.load_keys(cfg!(target_os = "macos")) {
+            Ok(p) => {
+                self.note_all(p.warnings);
+                self.keys = p.value;
+            }
+            Err(ds) => self.note_all(ds),
+        }
+    }
+
+    /// Re-reads the keys files when they changed on disk.
+    fn refresh_keys(&mut self) {
+        if self.layout.is_some() && self.keys_fingerprint() != self.keys_fp {
+            self.load_keys();
+        }
+    }
+
+    /// The scopes keys.json is consulted in, first match wins: `layout:<name>`, `global`, and `terminal`
+    /// when a terminal has the keyboard.
+    fn key_scopes(&self, terminal: bool) -> Vec<Scope> {
+        let mut scopes = Vec::new();
+        if let Some(n) = self.layout_name() {
+            scopes.push(Scope::Layout(n.to_string()));
+        }
+        scopes.push(Scope::Global);
+        if terminal {
+            scopes.push(Scope::Terminal);
+        }
+        scopes
+    }
+
+    /// Every chord keys.json binds to a herdr command in the scopes that apply while a terminal has the
+    /// keyboard (`layout:<name>`, `global`, `terminal`), as `mods-key` with mods in `ctrl-alt-shift-cmd-fn`
+    /// order, plus the command it runs. The app sends exactly these chords to herdr while a terminal is focused;
+    /// every other key goes to the terminal (h16). Multi-chord sequences are left out (not dispatched).
+    pub fn bound_chords(&mut self) -> Vec<(String, String)> {
+        self.refresh_keys();
+        let mut out: Vec<(String, String)> = Vec::new();
+        for scope in self.key_scopes(true) {
+            let Some(sec) = self.keys.section(&scope) else { continue };
+            for b in &sec.bindings {
+                let [c] = b.chords.as_slice() else { continue };
+                let name = match &b.action {
+                    Action::Command { name, .. } | Action::CommandArgs { name, .. } => name.clone(),
+                    _ => continue,
+                };
+                let chord = chord_name(c);
+                if !out.iter().any(|(k, _)| *k == chord) {
+                    out.push((chord, name));
+                }
+            }
+        }
+        out
+    }
+
+    /// keys.json: `layout:<name>` then `global` (then `terminal`, for a key the app routed here while a
+    /// terminal had the keyboard). True when a command ran.
     fn run_key(&mut self, key: &str, mods: &Mods) -> bool {
+        self.refresh_keys();
         let chord = Chord {
             mods: KeyMods {
                 ctrl: mods.ctrl,
@@ -1020,10 +1087,7 @@ impl Engine {
             },
             key: key.to_ascii_lowercase(),
         };
-        let mut scopes = vec![Scope::Global];
-        if let Some(n) = self.layout_name() {
-            scopes.insert(0, Scope::Layout(n.to_string()));
-        }
+        let scopes = self.key_scopes(true);
         let action = scopes
             .iter()
             .find_map(|s| self.keys.lookup(s, std::slice::from_ref(&chord)))
@@ -1035,6 +1099,25 @@ impl Engine {
             _ => false,
         }
     }
+}
+
+/// `ctrl-alt-shift-cmd-fn-key`, the order `bound_chords` reports.
+pub fn chord_name(c: &Chord) -> String {
+    let m = &c.mods;
+    let mut s = String::new();
+    for (on, n) in [
+        (m.ctrl, "ctrl-"),
+        (m.alt, "alt-"),
+        (m.shift, "shift-"),
+        (m.cmd, "cmd-"),
+        (m.function, "fn-"),
+    ] {
+        if on {
+            s.push_str(n);
+        }
+    }
+    s.push_str(&c.key.to_ascii_lowercase());
+    s
 }
 
 type Job = Box<dyn FnOnce(&mut Engine) + Send>;

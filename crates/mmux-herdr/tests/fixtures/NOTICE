@@ -7,6 +7,9 @@ ref/        a copy of the reference corpus the tests read (CI has no harness/ref
   px/            Pixel HQ (https://github.com/bnhan2710/pixel-hq), unmodified,
                  MIT: ref/px/LICENSE. Built on Pond Agents (MIT) and herdr's
                  shipped mods (Apache-2.0), per its README.
+                 mods/company-brand/logo.png (the corgi logo, MIT, same holder)
+                 is from upstream commit 10b0e767d0f1916907925b8741ef526d1a80b42c;
+                 the harness reference copy left binary assets out.
   ex/            herdr-layout-examples, unmodified, Apache-2.0: ref/ex/LICENSE.
 px-home/    a herdr home = `mmux herdr seed` (mmux defaults, crates/mmux-herdr/defaults)
             + `mmux herdr add ref/px` (Home::add). Regenerate it the same way;

@@ -47,6 +47,14 @@ public final class HerdrCanvasView: NSView {
     /// The user clicked a terminal while herdr focus handle `claim.id` was focused: keys go to the terminal
     /// until herdr focuses something else (or the user clicks herdr content).
     private var claim: (on: Bool, id: UInt64?) = (false, nil)
+    /// h16: chords herdr takes while a terminal has the keyboard (frame `keys`): keys.json bindings mmux can run.
+    public private(set) var boundChords: Set<String> = []
+    /// h16: (pane id, terminal area) of every hosted pane, back to front: sizes the PTYs (core `hosted_panes`)
+    /// and takes the pane's mouse.
+    public private(set) var hostedTerms: [(String, CGRect)] = []
+    private var sentHosted: [String]?
+    /// A press that started in a hosted pane's terminal area: its drags and release go to core too.
+    private var paneDrag: (id: String, term: CGRect)?
 
     public init() {
         super.init(frame: .zero)
@@ -104,7 +112,7 @@ public final class HerdrCanvasView: NSView {
         guard let host else { return }
         queue.async { [weak self] in
             let r = host.herdrInput(json)
-            if HerdrCanvasView.debug { fputs("herdr-dbg: input \(json.prefix(80)) -> \(r ?? "nil")\n", stderr) }
+            if HerdrCanvasView.debug { fputs("herdr-dbg: input \(json.prefix(200)) -> \(r ?? "nil")\n", stderr) }
             let fx = r.map(HerdrJSON.effects) ?? []
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -150,6 +158,7 @@ public final class HerdrCanvasView: NSView {
         framesApplied += 1
         svgs.merge(f.svgs) { _, new in new }
         perform(f.effects)
+        if let k = f.keys { boundChords = Set(k) }
         if !f.diags.isEmpty {
             diags.append(contentsOf: f.diags)
             if diags.count > 200 { diags.removeFirst(diags.count - 200) }
@@ -222,6 +231,8 @@ public final class HerdrCanvasView: NSView {
         for v in placeholders.values { v.removeFromSuperview() }
         placeholders = [:]
         paneRects = []; nativeRects = []; lastNativeSig = nil
+        hostedTerms = []; paneDrag = nil
+        reportHosted()
         // the native UI's panes take their frame subscriptions back
         for v in root.panes.values { v.attach(root.frameSource) }
         root.paneArea.isHidden = false
@@ -256,7 +267,7 @@ public final class HerdrCanvasView: NSView {
         var clips: [(CGRect, HerdrCorners)] = []
         var segStart = 0, segClips: [(CGRect, HerdrCorners)] = []
         var seenPanes = Set<String>(), seenNatives = Set<String>(), seenHolders = Set<String>()
-        paneRects = []; nativeRects = []
+        paneRects = []; nativeRects = []; hostedTerms = []
 
         func closeSegment(_ end: Int) {
             let range = segStart..<end
@@ -286,6 +297,8 @@ public final class HerdrCanvasView: NSView {
                 v.needsDisplay = true
                 seenPanes.insert(id)
                 paneRects.append((r, id))
+                let tr = HerdrCanvasView.termRect(r, padding: pad)
+                hostedTerms.append((id, tr))
                 order.append(v)
                 segStart = i + 1; segClips = clips
             case .native(let r, let name):
@@ -342,9 +355,47 @@ public final class HerdrCanvasView: NSView {
             v.isHidden = true
         }
         if subviews.count != order.count || zip(subviews, order).contains(where: { $0 !== $1 }) { subviews = order }
+        reportHosted()
         // core hit-tests ctl clicks with the element frames: hidden natives drop out, hosted ones move
         let sig = nativeRects.map { "\(ObjectIdentifier($0.1).hashValue)@\($0.0)" }
         if sig != lastNativeSig { lastNativeSig = sig; root.reportFrames() }
+    }
+
+    /// A herdr pane slot's terminal area: the slot rect minus its padding [v, h].
+    public static func termRect(_ r: CGRect, padding pad: CGSize) -> CGRect {
+        CGRect(x: r.minX + pad.width, y: r.minY + pad.height,
+               width: max(0, r.width - 2 * pad.width), height: max(0, r.height - 2 * pad.height))
+    }
+
+    /// Tells core which panes this canvas hosts and their terminal areas (`hosted_panes`): core sizes their
+    /// PTYs to those areas (h16 gap a) and sends their mouse there (gap f). Sent only when it changes.
+    func reportHosted() {
+        guard let root else { return }
+        let sig = hostedTerms.map { "\($0.0)@\($0.1)" }
+        guard sig != sentHosted else { return }
+        sentHosted = sig
+        let panes: [[String: Any]] = hostedTerms.compactMap { id, r in
+            let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { return nil }
+            return ["pane": ["host_id": parts[0], "pane_id": parts[1]], "x": r.minX, "y": r.minY, "w": r.width, "h": r.height]
+        }
+        if HerdrCanvasView.debug { fputs("herdr-dbg: hosted \(sig)\n", stderr) }
+        root.sink?.dispatch(Intents.enc(["intent": "hosted_panes", "window": root.windowId, "panes": panes]))
+    }
+
+    func hostedAt(_ p: CGPoint) -> (String, CGRect)? { hostedTerms.last { $0.1.contains(p) } }
+
+    /// A raw mouse event to core at window point `p` (hosted panes: selection, mouse reporting, scrollback).
+    func coreMouse(_ e: NSEvent, _ kind: RawMouseKind, at p: CGPoint, button: Int32 = 1) {
+        guard let root else { return }
+        var m = RawMouse(window: root.windowId, x: Double(p.x), y: Double(p.y), kind: kind, button: button,
+                         mods: RootView.mods(e.modifierFlags), clickCount: UInt8(clamping: max(1, e.clickCount)),
+                         synthetic: RootView.synthesizing)
+        if kind == .scroll {
+            m.dx = Double(e.scrollingDeltaX); m.dy = Double(e.scrollingDeltaY); m.precise = e.hasPreciseScrollingDeltas
+            m.clickCount = 1
+        }
+        root.sink?.mouse(m)
     }
 
     func nativeView(_ name: String) -> NSView? {
@@ -456,10 +507,28 @@ public final class HerdrCanvasView: NSView {
             case .clipboard(let s):
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(s, forType: .string)
             case .log(let level, let msg): fputs("herdr[\(level)]: \(msg)\n", stderr)
+            case .app(let a): appAction(a)
             case .pickFolder, .pickFiles:
                 // no FFI to hand the chosen paths back to the engine yet
                 fputs("herdr: file pickers are not supported yet (\(e))\n", stderr)
             }
+        }
+    }
+
+    /// h16: app actions of mapped herdr commands.
+    func appAction(_ a: String) {
+        switch a {
+        case "minimize": window?.miniaturize(nil)
+        case "close_window": window?.performClose(nil)
+        case "quit": NSApp.terminate(nil)
+        case "hide": NSApp.hide(nil)
+        case "hide_others": NSApp.hideOtherApplications(nil)
+        case "zoom_in": root?.setFontZoom((root?.fontZoom ?? 0) + 1)
+        case "zoom_out": root?.setFontZoom((root?.fontZoom ?? 0) - 1)
+        case "zoom_reset": root?.setFontZoom(0)
+        case "paste":
+            if let t = NSPasteboard.general.string(forType: .string), !t.isEmpty { root?.sink?.paste(t) }
+        default: fputs("herdr: unknown app action \(a)\n", stderr)
         }
     }
 
@@ -502,8 +571,15 @@ public final class HerdrCanvasView: NSView {
     /// RootView.keyDown / performKeyEquivalent: returns true when herdr took the key.
     public func key(_ e: NSEvent) -> Bool {
         if HerdrCanvasView.debug { fputs("herdr-dbg: key \(e.keyCode) toHerdr=\(keysToHerdr) focus=\(String(describing: current?.focus))\n", stderr) }
-        guard keysToHerdr, e.type == .keyDown else { return false }
+        guard active, e.type == .keyDown else { return false }
         let f = e.modifierFlags
+        // a terminal has the keyboard: herdr takes only the chords keys.json binds (to a command mmux can run);
+        // everything else goes to the terminal
+        if !keysToHerdr {
+            guard boundChords.contains(HerdrInput.chordName(e)) else { return false }
+            send(HerdrInput.key(HerdrInput.keyName(e), chars: nil, mods: f, held: e.isARepeat))
+            return true
+        }
         if f.contains(.command), !f.contains(.control), (e.charactersIgnoringModifiers ?? "").lowercased() == "v" {
             send(HerdrInput.paste(NSPasteboard.general.string(forType: .string) ?? ""))
             return true
@@ -553,6 +629,10 @@ public final class HerdrCanvasView: NSView {
         if let pane = paneAt(p) {
             claim = (true, current?.focus)
             focusPane(pane)
+            if let h = hostedAt(p) {
+                paneDrag = (h.0, h.1)
+                coreMouse(e, .down, at: p)
+            }
         } else {
             claim = (false, nil)
         }
@@ -563,11 +643,13 @@ public final class HerdrCanvasView: NSView {
 
     public override func mouseUp(with e: NSEvent) {
         if let v = nativeMouse { nativeMouse = nil; (v as? RootView ?? root)?.mouseUp(with: e); return }
+        if let d = paneDrag { paneDrag = nil; coreMouse(e, .up, at: clamp(point(e), d.term)) }
         send(HerdrInput.up(point(e), button: 0, e.modifierFlags))
     }
 
     public override func mouseDragged(with e: NSEvent) {
         if nativeMouse != nil { root?.mouseDragged(with: e); return }
+        if let d = paneDrag { coreMouse(e, .drag, at: clamp(point(e), d.term)) }
         sendMove(HerdrInput.move(point(e), e.modifierFlags))
     }
 
@@ -575,6 +657,11 @@ public final class HerdrCanvasView: NSView {
         guard active else { return }
         sendMove(HerdrInput.move(point(e), e.modifierFlags))
         if let f = current { cursor(for: f.cursor).set() }
+    }
+
+    /// A point kept inside a terminal area (a selection drag that leaves its pane stays in it).
+    func clamp(_ p: CGPoint, _ r: CGRect) -> CGPoint {
+        CGPoint(x: min(max(p.x, r.minX), r.maxX - 0.5), y: min(max(p.y, r.minY), r.maxY - 0.5))
     }
 
     public override func rightMouseDown(with e: NSEvent) {
@@ -585,18 +672,18 @@ public final class HerdrCanvasView: NSView {
     public override func otherMouseDown(with e: NSEvent) { send(HerdrInput.down(point(e), button: 2, clicks: e.clickCount, e.modifierFlags)) }
     public override func otherMouseUp(with e: NSEvent) { send(HerdrInput.up(point(e), button: 2, e.modifierFlags)) }
 
-    public override func scrollWheel(with e: NSEvent) {
+    public override func scrollWheel(with e: NSEvent) { scroll(e, at: point(e)) }
+
+    /// A scroll at window point `p` (real wheel, or ctl `scroll` via RootView.scrollWheelSynth): a hosted pane's
+    /// terminal area scrolls that terminal in core, a native block its view, the rest goes to herdr.
+    public func scroll(_ e: NSEvent, at p: CGPoint) {
         guard let root else { return }
-        let p = point(e)
         if let v = nativeAt(p) {
             if v === root.inspector { root.inspector.scroll.scrollWheel(with: e) }
             return
         }
-        if let id = paneAt(p), let pm = root.win?.panes.first(where: { $0.pane.string == id }) {
-            // core scrolls the pane under its own rect: aim at that pane's centre in core's layout
-            root.sink?.mouse(RawMouse(window: root.windowId, x: pm.rect.x + pm.rect.w / 2, y: pm.rect.y + pm.rect.h / 2, kind: .scroll,
-                                      mods: RootView.mods(e.modifierFlags), dx: Double(e.scrollingDeltaX), dy: Double(e.scrollingDeltaY),
-                                      precise: e.hasPreciseScrollingDeltas, synthetic: RootView.synthesizing, element: pm.id))
+        if let h = hostedAt(p) {
+            coreMouse(e, .scroll, at: clamp(p, h.1), button: 0)
             return
         }
         let phase: Int
