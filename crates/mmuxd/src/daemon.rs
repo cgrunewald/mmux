@@ -254,7 +254,7 @@ impl Daemon {
                     PaneNote::Dirty(id) => d.journal_pane(id),
                     PaneNote::Exited(id) => d.on_pane_exit(id),
                     PaneNote::AgentStatus(id, state, app) => d.on_agent_status(id, state, app),
-                    PaneNote::AgentScreen { pane, active, last_output_ms, last_input_ms, tail } => d.agents_on_screen(pane, active, last_output_ms, last_input_ms, tail),
+                    PaneNote::AgentScreen { pane, output_bytes, last_output_ms, last_input_ms, tail, .. } => d.agents_on_screen(pane, output_bytes, last_output_ms, last_input_ms, tail),
                     PaneNote::Open(id, target) => {
                         let p = PaneOpenParams { pane: id, target, cwd: None, source: "osc".into() };
                         if let Err(e) = d.pane_open(p) {
@@ -428,6 +428,7 @@ impl Daemon {
     }
 
     fn on_pane_exit(&self, id: PaneId) {
+        self.agents_pane_gone(id); // agent gone now, not on the next agents tick
         let Some(h) = self.pane(id) else { return };
         if h.remove_on_exit.load(Ordering::Relaxed) {
             self.remove_pane(id);
@@ -469,6 +470,7 @@ impl Daemon {
         if found {
             self.session_changed(h.session);
         }
+        self.agents_pane_gone(id);
     }
 
     fn kill_session(&self, id: SessionId) -> Result<Session, RpcError> {
@@ -480,6 +482,7 @@ impl Daemon {
             self.nvims.lock().unwrap().remove(pid);
             self.journal(Rec::PaneRemove(*pid));
             self.delete_pane_files(*pid);
+            self.agents_pane_gone(*pid);
         }
         self.session_scrollback.lock().unwrap().remove(&id);
         self.session_changed(id);
@@ -589,6 +592,7 @@ impl Daemon {
         for sid in ids {
             self.journal_session(sid);
         }
+        self.agents_rewatch(); // new actors: agents found before (in place) are watched again
         self.shutting_down.store(false, Ordering::Relaxed);
         tracing::info!(
             "handoff: adopted {adopted} pane(s) in {} session(s) from mmuxd {} (started {}){}",
@@ -647,6 +651,7 @@ impl Daemon {
                 if !h.try_input(p.bytes.into()) {
                     return Err(rpc(ErrorCode::Busy, "pane input queue full"));
                 }
+                self.agents_on_input(p.pane); // typed / pasted: done → idle
                 ok(&Empty {})
             }
             Call::PaneDecorate(p) => {

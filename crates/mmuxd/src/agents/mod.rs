@@ -7,9 +7,15 @@
 //! agent.report (hooks, CLI) ───────────────────────────┤
 //! procscan (every scan_ms) ─▶ Obs::Process ─────────────┼─▶ Engine ─▶ Change ─▶ agent.state event
 //! PaneNote::AgentScreen ─▶ agents_on_screen ────────────┤                    └▶ bus::publish_state
-//! pane input ─▶ agents_on_input ────────────────────────┘
+//! pane.write / INPUT frames ─▶ agents_on_input ─────────┘
 //! 250 ms task ─▶ agents_tick ─▶ Engine::tick  (+ panes that exited / closed ─▶ gone)
+//! pane exit / removal ─▶ agents_pane_gone ─▶ Engine::remove ─▶ gone at once
 //! ```
+//!
+//! Screen watching: a pane is watched (`PaneHandle::agent_watch(Some)`, so its
+//! actor sends `PaneNote::AgentScreen`) exactly while the engine has an agent
+//! there: on the first emitted change of any source, off on `gone`, retimed on
+//! `agent.configure`, and re-sent to the new actors after a handoff adopt.
 //!
 //! Layout: [`engine`] (a03), [`procscan`] (a04), [`screen`] (a06), [`bus`] (a15);
 //! this file is the registry and glue (a02).
@@ -46,7 +52,10 @@ use mmux_proto::{
     Event,
 };
 
-use self::engine::{Change, Engine, Obs};
+use self::{
+    engine::{Change, Engine, Obs},
+    screen::Watch,
+};
 use crate::{
     daemon::{ok, rpc},
     labels::parse_address,
@@ -83,6 +92,8 @@ struct Inner {
     scanned_at: u64,
     /// Foreground cwd from the last scan, per pane.
     fg_cwd: HashMap<PaneId, String>,
+    /// Panes whose actor was told to watch (`PaneHandle::agent_watch`), with what.
+    watched: HashMap<PaneId, Watch>,
 }
 
 /// The daemon's agent registry.
@@ -269,8 +280,21 @@ impl Daemon {
         let ev = AgentStateEvent { agent: e.info(c.pane, now), prev: c.prev, gone: c.gone };
         if c.gone {
             g.entries.remove(&c.pane);
+            if g.watched.remove(&c.pane).is_some() {
+                if let Some(h) = &live {
+                    h.agent_watch(None);
+                }
+            }
         } else {
             g.entries.insert(c.pane, e);
+            let w = Watch::from(&eng.table().timing);
+            if g.watched.get(&c.pane) != Some(&w) {
+                if let Some(h) = &live {
+                    if h.agent_watch(Some(w)) {
+                        g.watched.insert(c.pane, w);
+                    }
+                }
+            }
         }
         tracing::debug!(pane = %c.pane, seq, gone = c.gone, "agent.state {} {} ({})", ev.agent.app, ev.agent.state.as_str(), ev.agent.source.as_str());
         if let Ok(event) = Event::typed::<agents::t::AgentStateChanged>(&ev) {
@@ -323,8 +347,21 @@ impl Daemon {
             None => pushed,
         };
         let apps = table.programs.keys().cloned().collect();
-        self.agents.inner.lock().unwrap().pushed = Some(p.table);
-        self.agents.engine.lock().unwrap().set_table(table);
+        let w = Watch::from(&table.timing);
+        let mut eng = self.agents.engine.lock().unwrap();
+        eng.set_table(table);
+        let mut g = self.agents.inner.lock().unwrap();
+        g.pushed = Some(p.table);
+        // retime every watched pane
+        let stale: Vec<PaneId> = g.watched.iter().filter(|(_, v)| **v != w).map(|(p, _)| *p).collect();
+        for p in stale {
+            match self.pane(p) {
+                Some(h) if h.agent_watch(Some(w)) => g.watched.insert(p, w),
+                _ => g.watched.remove(&p),
+            };
+        }
+        drop(g);
+        drop(eng);
         Ok(AgentConfigureResult { apps })
     }
 
@@ -349,22 +386,48 @@ impl Daemon {
         self.agent_observe(id, Obs::Osc { state, app });
     }
 
-    /// Output activity + screen tail of pane `pane` (`PaneNote::AgentScreen`).
-    pub fn agents_on_screen(&self, pane: PaneId, active: bool, last_output_ms: u64, last_input_ms: u64, tail: Vec<String>) {
+    /// Output activity + screen tail of pane `pane` (`PaneNote::AgentScreen`);
+    /// `output_bytes` = non-echo output bytes in the last `active_window_ms`.
+    pub fn agents_on_screen(&self, pane: PaneId, output_bytes: u64, last_output_ms: u64, last_input_ms: u64, tail: Vec<String>) {
         if !self.agents.engine.lock().unwrap().table().heuristics || !self.agent_pane_live(pane) {
             return;
         }
-        // the note says "active" (≥ 16 bytes in the window, CONTRACTS §4.3); the engine counts bytes
-        let output_bytes = if active { engine::ACTIVE_BYTES } else { 0 };
         self.agent_observe(pane, Obs::Screen { output_bytes, last_output_ms, last_input_ms, tail });
     }
 
-    /// The user typed into pane `id` (`done` → `idle`).
+    /// The user typed (or pasted) into pane `id` (`done` → `idle`): `pane.write`
+    /// and client INPUT frames. A pane without an agent costs one lookup.
     pub fn agents_on_input(&self, id: PaneId) {
         if self.agents.engine.lock().unwrap().get(id).is_none() {
             return;
         }
         self.agent_observe(id, Obs::Input);
+    }
+
+    /// Pane `id` exited or was removed: its agent goes now (not on the next tick).
+    pub fn agents_pane_gone(&self, id: PaneId) {
+        let now = crate::now_ms();
+        let mut eng = self.agents.engine.lock().unwrap();
+        let ev = eng.remove(id).map(|c| self.agent_emit(&eng, c, now));
+        self.agents.inner.lock().unwrap().watched.remove(&id);
+        drop(eng);
+        if let Some(ev) = ev {
+            bus::publish_state(self, &ev);
+        }
+    }
+
+    /// After a handoff adopt the pane actors are new and watch nothing:
+    /// re-send the watch to every pane the engine has an agent on.
+    pub fn agents_rewatch(&self) {
+        let eng = self.agents.engine.lock().unwrap();
+        let w = Watch::from(&eng.table().timing);
+        let mut g = self.agents.inner.lock().unwrap();
+        g.watched.clear();
+        for (p, _) in eng.agents() {
+            if self.pane(p).is_some_and(|h| h.agent_watch(Some(w))) {
+                g.watched.insert(p, w);
+            }
+        }
     }
 
     /// Every 250 ms: process scan when due, engine timers, emit changes;
@@ -431,13 +494,14 @@ impl Daemon {
         {
             // registry state of panes that are gone for good
             let mut g = self.agents.inner.lock().unwrap();
-            let Inner { entries, reports, fg_cwd, .. } = &mut *g;
-            let known: Vec<PaneId> = reports.keys().chain(fg_cwd.keys()).chain(entries.keys()).copied().collect();
+            let Inner { entries, reports, fg_cwd, watched, .. } = &mut *g;
+            let known: Vec<PaneId> = reports.keys().chain(fg_cwd.keys()).chain(entries.keys()).chain(watched.keys()).copied().collect();
             for p in known {
                 if self.pane(p).is_none() {
                     entries.remove(&p);
                     reports.remove(&p);
                     fg_cwd.remove(&p);
+                    watched.remove(&p);
                 }
             }
         }
