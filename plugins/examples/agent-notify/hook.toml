@@ -1,0 +1,8 @@
+# agent-notify: tells the Mac when an agent on this node needs you.
+#   signal agent.state (every agent change on this node, delivered locally) ->
+#   state "blocked" -> mmux signal notify.agent <event> --to mac
+name = "agent-notify"
+on = ["agent.state"]
+# `/bin/sh run.sh`, not `./run.sh`: macOS scans a freshly written executable for 9-22 s on first exec.
+run = ["/bin/sh", "run.sh"]
+timeout_ms = 10000
