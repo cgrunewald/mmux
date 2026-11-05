@@ -223,3 +223,29 @@ fn a_row_going_blocked_flips_the_space_and_bumps_generation() {
     assert_eq!(r.bridge.snapshot().generation, s1.generation);
     herdr::stop(&h.core);
 }
+
+/// a18: rows synthesized for a fixture without an `agents` list all have an app (matched program key, else
+/// the pane's program, else `agent`), so no pane chip reads ` · needs you · 2s`.
+#[test]
+fn fixture_rows_always_have_an_app() {
+    let h = fixture();
+    let app = store(&h);
+    let (atlas, forge) = (pane_on(&app, "atlas"), pane_on(&app, "forge"));
+    let _r = start_px(&h);
+    // three-hosts: `test` (atlas, cargo, waiting) and `bench` (forge, cargo, agent: true)
+    until("fixture rows", Duration::from_secs(5), || h.core.with_state(|s| s.agents.rows().len() >= 2));
+    h.core.with_state(|s| {
+        for r in s.agents.rows() {
+            assert!(!r.app.trim().is_empty(), "row {} has no app: {r:#?}", r.key);
+            assert!(!r.label.trim().is_empty(), "row {} has no label: {r:#?}", r.key);
+            let chip = s.agents.pane_badge(r.pane).expect("chip").text;
+            assert!(!chip.starts_with(" · ") && !chip.starts_with('·'), "chip {chip:?}");
+            assert!(chip.starts_with(&format!("{} · ", r.app)), "chip {chip:?}");
+        }
+        // `cargo` is a px-home programs.json key: the matched key
+        for p in [atlas, forge] {
+            assert_eq!(s.agents.pane_badge(p).expect("chip").text.split(" · ").next(), Some("cargo"));
+        }
+    });
+    herdr::stop(&h.core);
+}
