@@ -522,12 +522,22 @@ public final class RootView: NSView {
         sendKey(e, release: false)
     }
 
-    /// p08 (CONTRACTS §11): ⌘V with an image or files on the pasteboard uploads them to the focused pane's
-    /// machine and types the paths (PasteBridge → core `mmux_paste`). Text-only ⌘V returns false: unchanged.
+    /// ⌘V in the main view (CONTRACTS §11). An image or files on the pasteboard (p08): upload them to the
+    /// focused pane's machine and type the paths (PasteBridge → core `mmux_paste`). Text only (p10): type the
+    /// text into the focused pane (core `paste`: bracketed when the pane turned on mode 2004). Core's keymap
+    /// ignores ⌘V, so before p10 a text ⌘V did nothing. Nothing to paste → false (the key goes to core).
     func pasteFiles(_ e: NSEvent) -> Bool {
         guard activeField == nil, model?.palette == nil, model?.picker == nil, model?.connect == nil,
               RootView.mods(e.modifierFlags) == .cmd, (e.charactersIgnoringModifiers ?? "").lowercased() == "v" else { return false }
-        return PasteBridge.paste(.general, pane: nil)
+        return RootView.pasteboard(.general, sink: sink)
+    }
+
+    /// ⌘V's pasteboard: files/images → PasteBridge; else its text → `sink.paste`. False when it has neither.
+    static func pasteboard(_ pb: NSPasteboard, sink: CoreSink?) -> Bool {
+        if PasteBridge.paste(pb, pane: nil) { return true }
+        guard let t = pb.string(forType: .string), !t.isEmpty, let sink else { return false }
+        sink.paste(t)
+        return true
     }
     public override func keyUp(with e: NSEvent) { sendKey(e, release: true) }
     public override func flagsChanged(with e: NSEvent) {

@@ -79,13 +79,18 @@ The home is `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`. `mmux herdr list` s
 | tab new/close/rename/select/next/prev | same as sessions (one tab per space) |
 | split, pane close/kill/rename, zoom, focus, swap | pane ops; rename sets the `herdr.name` label |
 | focus agent next/prev, palette | agent cycling, mmux palette |
-| terminal copy / select-all / paste | selection → clipboard, whole screen, pasteboard → pane |
+| terminal copy / select-all / paste | selection → clipboard, whole screen, pasteboard → pane (an image or files on the pasteboard upload first: [paste.md](paste.md)) |
+| terminal paste-image | mmux's paste path ([paste.md](paste.md)): the pasteboard's image or files go to the focused pane's machine and their paths are typed; a `{terminal}` argument focuses that pane first |
 | app zoom-in/out/reset | terminal font size ±1 pt / reset |
 | app quit/hide/hide-others, window close/minimize/maximize | the macOS action |
 
 No mmux equivalent yet (answers "not available in mmux", shown as a toast):
-`session move`, `tab move`, `tab settle`, `pane pin`, `terminal paste-image`, `terminal search`,
-`app settings`.
+`session move`, `tab move`, `tab settle`, `pane pin`, `terminal search`, `app settings`.
+
+In herdr layouts **Ctrl+V** is bound to `terminal.paste_image` (keys.json `ctrl-v`): with an image or file
+on the pasteboard it pastes its path (uploaded to the pane's machine); otherwise the pane gets a plain ^V, so
+vim's literal-next and the clipboard bridge's Ctrl+V gate still work. ⌘V (`terminal.paste`) and a drop on a
+hosted pane take the same path for images and files; text stays a text paste.
 
 ## 6. Errors
 
@@ -97,6 +102,6 @@ No mmux equivalent yet (answers "not available in mmux", shown as a toast):
 ## 7. Limits
 
 1. One tab per space: herdr tab moves/settling have no mmux model.
-2. Pane pins and image paste aren't in mmux.
+2. Pane pins aren't in mmux. Image paste is (`terminal paste-image`, Ctrl+V, ⌘V, drop: [paste.md](paste.md)).
 3. Zoom changes the terminal font only, not herdr's own text.
 4. Perf: a Pixel HQ frame with 3 live panes is p95 3.6 ms (release, headless; `tests/pixel_hq.rs`).
