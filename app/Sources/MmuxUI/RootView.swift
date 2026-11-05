@@ -517,6 +517,7 @@ public final class RootView: NSView {
         // ⌘-edits also arrive here (ctl-synthesized keys go through NSWindow.sendEvent, not performKeyEquivalent)
         if activeField == nil, editFormCommand(e) { return }
         if activeField == nil, editForm(e) { return }
+        if activeField == nil, AgentsView.key(e, model: model, sink: sink) { return }   // a11: ↑/↓/Enter in the Agents tab
         sendKey(e, release: false)
     }
     public override func keyUp(with e: NSEvent) { sendKey(e, release: true) }
@@ -567,6 +568,7 @@ public final class RootView: NSView {
         }
         pluginClick(hit)
         if RelayView.click(hit, model: model?.inspector.content?.relay) { inspector.content.needsDisplay = true }   // bead 16: copy a denial's allow command
+        AgentsView.click(hit, model: model?.inspector.content?.agents, sink: sink)   // a11: an Agents row focuses its pane
         // the form submit is Swift's (it carries the values): tell core the hit so it doesn't run it again bare
         let isSubmit = hit != nil && hit == model?.inspector.content?.pmodel?.body.submit
             && model?.inspector.content?.pmodel?.body.kind == "form"
@@ -599,7 +601,7 @@ public final class RootView: NSView {
     // MARK: pulse (running sessions, active connect step). Respects reduced motion.
 
     func updatePulse() {
-        let wants = !offscreen && !reduceMotion && ((model?.sidebar.sessions.contains { $0.pulse } ?? false) || model?.connect != nil)
+        let wants = !offscreen && !reduceMotion && ((model?.sidebar.sessions.contains { $0.pulse || ($0.agents?.working ?? 0) > 0 } ?? false) || model?.connect != nil)
         if wants && pulseTimer == nil {
             pulseStart = Date()
             pulseTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
