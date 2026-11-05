@@ -216,7 +216,7 @@ public enum EventSynth {
 }
 
 extension RootView {
-    func scrollWheelSynth(_ e: NSEvent, at p: CGPoint) {
+    func scrollWheelSynth(_ e: NSEvent, at p: CGPoint, synthetic: Bool = true) {
         // h16: a herdr layout owns the window: the canvas routes the scroll (hosted pane, native block or herdr)
         if let c = herdrCanvas, c.active { c.scroll(e, at: p); return }
         if !inspector.isHidden, inspector.frame.contains(p) {
@@ -224,7 +224,7 @@ extension RootView {
             return
         }
         sink?.mouse(RawMouse(window: windowId, x: Double(p.x), y: Double(p.y), kind: .scroll, dx: Double(e.scrollingDeltaX),
-                             dy: Double(e.scrollingDeltaY), precise: e.hasPreciseScrollingDeltas, synthetic: true,
+                             dy: Double(e.scrollingDeltaY), precise: e.hasPreciseScrollingDeltas, synthetic: synthetic,
                              element: element(at: p)))
     }
 

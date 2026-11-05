@@ -97,16 +97,39 @@ enum AgentBadges {
     static func drawPaneChip(_ b: AgentBadgeModel?, right: CGFloat, minX: CGFloat, midY: CGFloat, theme t: UITheme) -> CGRect? {
         guard let b, let s = text(b) else { return nil }
         let guess = isHeuristic(b)
-        let label = guess ? "~" + s : s
         let f = UITheme.mono(11)
+        // narrow pane: drop the age, then the app, then show the glyph alone — "needs you" must not vanish
+        guard let label = chipLabels(s, top: b.top).map({ guess ? "~" + $0 : $0 }).first(where: { right - (Draw.width($0, f) + 14) >= minX })
+        else { return nil }
         let w = Draw.width(label, f) + 14
-        guard right - w >= minX else { return nil }
         let r = CGRect(x: right - w, y: midY - 9, width: w, height: 18)
         var c = color(b, theme: t)
-        if guess { c = c.withAlphaComponent(0.6) }
+        // a guess is dimmer, but stays readable: on light themes 0.6 alpha fell to ~2:1 contrast (paper)
+        if guess { c = c.withAlphaComponent(t.isLight ? 0.85 : 0.6) }
         Draw.fill(r, c.withAlphaComponent(guess ? 0.08 : 0.14), radius: 9)
         Draw.text(label, x: r.minX + 7, midY: midY, font: f, color: c)
         return r
+    }
+
+    /// The chip's text, longest first: `claude · needs you · 1m` → `claude · needs you` → `needs you` → `◆`.
+    static func chipLabels(_ s: String, top: String?) -> [String] {
+        let parts = s.components(separatedBy: " · ")
+        var out = [s]
+        if parts.count >= 3 { out.append(parts.dropLast().joined(separator: " · ")) }
+        if parts.count >= 2 { out.append(parts[1]) }
+        if let st = top ?? state(word: parts.count >= 2 ? parts[1] : nil) { out.append(AgentsView.glyph(st)) }
+        var seen = Set<String>()
+        return out.filter { seen.insert($0).inserted }
+    }
+
+    static func state(word: String?) -> String? {
+        switch word {
+        case "needs you": return "blocked"
+        case "working": return "working"
+        case "done": return "done"
+        case "idle": return "idle"
+        default: return nil
+        }
     }
 
     /// Status item `◆ 1 needs you · ● 3 working`, right-aligned at `right`; each part in its state colour.

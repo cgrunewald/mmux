@@ -167,7 +167,8 @@ struct AgentsView {
         return true
     }
 
-    /// ↑ / ↓ / Enter while the inspector has focus on the Agents tab. Returns true when it took the key.
+    /// ↑ / ↓ / Enter / Esc while the inspector has focus on the Agents tab. Returns true when it took the key.
+    /// Called from RootView.performKeyEquivalent too: AppKit offers arrow keys (function-key flag) there first.
     static func key(_ e: NSEvent, model vm: ViewModelUI?, sink: CoreSink?) -> Bool {
         guard let vm, vm.focus.hasPrefix("inspector"), vm.inspector.collapsed != true,
               vm.inspector.content?.kind == "agents" else { return false }
@@ -179,10 +180,20 @@ struct AgentsView {
         case 125: selected = rs[min(rs.count - 1, (cur ?? -1) + 1)].id   // ↓
         case 126: selected = rs[max(0, (cur ?? rs.count) - 1)].id        // ↑
         case 36, 76: activate(cur ?? 0, rows: rs, sink: sink)            // Return / Enter
+        case 53: sink?.dispatch(Intents.enc(["intent": "command", "text": "focus panel pane"]))   // Esc: back to the pane
         default: return false
         }
         view?.needsDisplay = true
+        revealSelected()
         return true
+    }
+
+    /// Keep the selected row on screen (↑/↓ past the inspector's bottom scroll it, 30+ agents).
+    static func revealSelected() {
+        guard let v = view, let s = selected else { return }
+        if let c = v as? InspectorContentView, c.elements.isEmpty || c.needsDisplay { c.display() }
+        guard let r = (v as? ChromeView)?.elements.first(where: { $0.0 == s })?.1 else { return }
+        v.scrollToVisible(r.insetBy(dx: 0, dy: -8))
     }
 
     // MARK: drawing
@@ -275,7 +286,7 @@ struct AgentsView {
                 let mid1 = top + 15
                 // state glyph (a guess from the screen is dimmer)
                 let g = r.glyph.flatMap { $0.isEmpty ? nil : $0 } ?? AgentsView.glyph(st)
-                Draw.text(g, x: p, midY: mid1, font: UITheme.sans(12), color: heur ? c.withAlphaComponent(0.55) : c)
+                Draw.text(g, x: p, midY: mid1, font: UITheme.sans(12), color: heur ? c.withAlphaComponent(t.isLight ? 0.8 : 0.55) : c)
                 // right: state word · time in state (ticks here)
                 let word = (r.status ?? "").components(separatedBy: " · ").first ?? st
                 let af = UITheme.mono(11)
