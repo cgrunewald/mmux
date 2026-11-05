@@ -304,6 +304,19 @@ pub struct FrameInfo {
     pub layouts: u32,
 }
 
+fn definite(r: Rect) -> TSize<AvailableSpace> {
+    TSize {
+        width: AvailableSpace::Definite(r.w),
+        height: AvailableSpace::Definite(r.h),
+    }
+}
+
+/// An element `src` naming an SVG file (`.svg`, any case, before any `?query`/`#frag`).
+pub fn is_svg_src(src: &str) -> bool {
+    let path = src.split(['?', '#']).next().unwrap_or(src);
+    path.to_ascii_lowercase().ends_with(".svg")
+}
+
 // ------------------------------------------------------------------------------------------------ scene
 
 /// The retained, laid-out tree of one view copy.
@@ -534,24 +547,47 @@ impl Scene {
         let root_ts = TextStyle::root(cx.text);
         self.prepare(root, &root_ts, false, cx, now, &mut info.next_wake_ms);
         self.motion.end_frame();
-        self.layout(root, region, cx.measure);
+        self.layout(root, definite(region), cx.measure);
         info.layouts = 1;
         // scroll requests + virtual lists need the layout; materializing items needs a second pass.
         let changed = self.scroll_pass(root, cx, &root_ts, now, &mut info.next_wake_ms);
         if changed {
-            self.layout(root, region, cx.measure);
+            self.layout(root, definite(region), cx.measure);
             info.layouts += 1;
         }
         self.paint(root, region.x, region.y, None, 1.0, None, cx, out);
         info
     }
 
-    fn layout(&mut self, root: NodeId, region: Rect, m: &dyn TextMeasure) {
-        let tn = self.n(root).tn;
-        let avail = TSize {
-            width: AvailableSpace::Definite(region.w),
-            height: AvailableSpace::Definite(region.h),
+    /// The size the content takes when nothing constrains it (max-content; a floating block sizes to this),
+    /// at most `max`. A root that draws nothing (`div()`, `display: none`) is 0 × 0.
+    pub fn natural_size(&mut self, max: (f32, f32), cx: &mut RenderCx<'_>) -> (f32, f32) {
+        let Some(root) = self.root else {
+            return (0.0, 0.0);
         };
+        let mut wake = None;
+        self.motion.begin_frame();
+        let root_ts = TextStyle::root(cx.text);
+        self.prepare(root, &root_ts, false, cx, cx.now_ms as f64, &mut wake);
+        self.motion.end_frame();
+        if self.n(root).style().display == Display::None {
+            return (0.0, 0.0);
+        }
+        let avail = TSize {
+            width: AvailableSpace::MaxContent,
+            height: AvailableSpace::MaxContent,
+        };
+        self.layout(root, avail, cx.measure);
+        let size = self
+            .tree
+            .layout(self.n(root).tn)
+            .map(|l| l.size)
+            .unwrap_or_default();
+        (size.width.clamp(0.0, max.0), size.height.clamp(0.0, max.1))
+    }
+
+    fn layout(&mut self, root: NodeId, avail: TSize<AvailableSpace>, m: &dyn TextMeasure) {
+        let tn = self.n(root).tn;
         let _ = self
             .tree
             .compute_layout_with_measure(tn, avail, |inputs, _id, ctx, style| {
@@ -1251,6 +1287,17 @@ impl Scene {
                 let Some(Leaf::Text { text, ts }) = self.tree.get_node_context(n.tn) else {
                     return;
                 };
+                if n.el.attr("editor") == Some("true") {
+                    let data = n
+                        .el
+                        .input
+                        .as_ref()
+                        .and_then(|o| o.downcast_ref::<InputStateData>().map(|d| (d.value.clone(), d.options.clone())));
+                    if let Some((value, options)) = data {
+                        super::code::editor_items(out, cx.measure, rect, &value, &ts.font, ts.color, &options, opacity);
+                        return;
+                    }
+                }
                 let placeholder = n.input_text.as_ref().is_some_and(|(_, p)| *p);
                 let mut ts2;
                 let ts: &TextStyle = if placeholder {
@@ -1278,6 +1325,20 @@ impl Scene {
             }
             ElementKind::Image => {
                 let src = n.el.src.clone().unwrap_or_default();
+                // `image("x.svg")`: the host's image decoder (ImageIO) has no SVG, so draw it with the svg
+                // subset in its own colors (no tint), fitted like `svg()` (xMidYMid meet).
+                if is_svg_src(&src) {
+                    if let Some(p) = cx.assets.svg(&src) {
+                        out.push(DisplayItem::Svg {
+                            rect,
+                            paths: p,
+                            tint: None,
+                            rotate_deg: spin.unwrap_or(0.0),
+                            opacity,
+                        });
+                    }
+                    return;
+                }
                 let fit = match n.el.attr("object_fit").unwrap_or("") {
                     "cover" => ImageFit::Cover,
                     "fill" => ImageFit::Fill,

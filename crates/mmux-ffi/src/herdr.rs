@@ -7,14 +7,18 @@
 //! - space = mmux session (`SessionInfo`): `{id: session id, index (1-based, sessions order), name, named,
 //!   folder: cwd, machine: host name | null (local), branch, active (holds the focused pane), status,
 //!   tabs: [one tab], workspace}`.
-//! - tab = `{id: "<session>:t", index: 1, name: session name, named: false, active: true, status, panes,
-//!   zoomed, settled: false, …, tree}`. `tree` (extra) is the split tree the `{tab:"active"}` block lays out:
+//! - tab = `{id: "tab<n>", index: 1, name: session name, named: false, active: true, status, panes,
+//!   zoomed, settled: false, …, tree}`. `<n>` counts sessions in the order this app first saw them
+//!   ([`TabNums`]): stable while the app runs, larger for newer ones, and free of the session id's digits
+//!   (a mod may order tabs by the number in their id, newest first). `tree` (extra) is the split tree the `{tab:"active"}` block lays out:
 //!   the active space gets mmux's current tab layout, others their synced session tab, else their panes in a row.
 //! - pane `pane` id = mmux pane key `<host ulid>/<pane ulid>` (also `Slot::Pane.pane`); `terminal` address =
 //!   the daemon's `t<n>` (`pane.label.list`), `<machine>/t<n>` for remote hosts (fallback when the daemon has no
 //!   labels: `t<i>` by pane order on that host); `labels` + agent status from mmuxd.
 //! - status: OSC 7501 `state` when the pane reported one, else mmux `Status` (Running→working,
-//!   Waiting→blocked, Done→done, Idle→idle).
+//!   Waiting→blocked, Done→done, Idle→idle). Only agents have one (`agents()`; [`is_agent_pane`]): a pane's
+//!   `status` is null otherwise, as herdr's for a program that reports none.
+//! - space `folder`: the session cwd, else its first pane's; a local `~/…` is expanded.
 //!
 //! `run` verbs (h09 `Route::Mmux`) map to mmux commands/intents (see [`Bridge::run`]); unmapped ones return
 //! `Err` (the herdr module files a warning).
@@ -38,7 +42,7 @@
 //! void    mmux_herdr_resend_svgs(MmuxCore *core);                   // next frame re-sends every svg
 //! ```
 //! Frame JSON: `{layout, items: [DisplayItem], svgs: {"<id>": SvgPaths}, drag_regions, cursor,
-//! traffic_lights: [x,y]|null, next_wake_ms, effects: [Effect], diags: [Diag], focus: u64|null}`.
+//! traffic_lights: [x,y]|null, traffic_lights_hidden: bool (the layout left them no room: hide until hovered), next_wake_ms, effects: [Effect], diags: [Diag], focus: u64|null}`.
 //! `focus` = the herdr focus handle holding the keyboard (an input or `track_focus` element), null = none
 //! (the app's key routing, h14). DisplayItems are the mmux-herdr serde shapes (`t` tag) except `svg`, which
 //! carries `svg_id` instead of `paths`; an id's paths arrive once in `svgs` (the first frame that uses it; again
@@ -480,6 +484,35 @@ pub struct Bridge {
     /// to the app with the next input reply or frame.
     app_fx: Mutex<Vec<mmux_herdr::Effect>>,
     diag_gate: Mutex<DiagGate>,
+    tab_nums: Mutex<TabNums>,
+}
+
+/// Tab ids `tab<n>`: each session gets the next number the first time a snapshot sees it.
+#[derive(Debug, Default, Clone)]
+pub struct TabNums {
+    next: u64,
+    of: HashMap<(mmux_proto::ids::HostId, SessionId), u64>,
+}
+
+impl TabNums {
+    /// Numbers the sessions not seen before, in `app.sessions` order.
+    pub fn see(&mut self, app: &AppState) {
+        for s in &app.sessions {
+            let next = &mut self.next;
+            self.of.entry((s.host_id, s.id)).or_insert_with(|| {
+                *next += 1;
+                *next
+            });
+        }
+    }
+    pub fn id(&self, host: mmux_proto::ids::HostId, sid: SessionId) -> String {
+        format!("tab{}", self.of.get(&(host, sid)).copied().unwrap_or(0))
+    }
+    /// `tab<n>` → its session.
+    pub fn session(&self, id: &str) -> Option<(mmux_proto::ids::HostId, SessionId)> {
+        let n: u64 = id.strip_prefix("tab")?.parse().ok()?;
+        self.of.iter().find(|(_, v)| **v == n).map(|(k, _)| *k)
+    }
 }
 
 /// h16: herdr diagnostics → mmux toasts, at most one per [`DIAG_TOAST_EVERY`]; the ones in between are
@@ -503,6 +536,7 @@ impl Bridge {
             cache: Mutex::default(),
             app_fx: Mutex::default(),
             diag_gate: Mutex::default(),
+            tab_nums: Mutex::default(),
         }
     }
 
@@ -643,12 +677,11 @@ impl Bridge {
     ) -> Result<(mmux_proto::ids::HostId, SessionId, String), String> {
         let st = i.st.lock().unwrap();
         let app = &st.app;
-        let id = args
-            .get("id")
-            .and_then(Value::as_str)
-            .map(|s| s.trim_end_matches(":t").to_string());
+        let id = args.get("id").and_then(Value::as_str).map(str::to_string);
+        let tab = id.as_deref().and_then(|t| self.tab_nums.lock().unwrap().session(t));
         let idx = args.get("index").and_then(Value::as_u64);
         let found = match (id, idx) {
+            (Some(_), _) if tab.is_some() => app.sessions.iter().find(|s| Some((s.host_id, s.id)) == tab),
             (Some(id), _) => app.sessions.iter().find(|s| s.id.to_string() == id),
             (None, Some(n)) => app.sessions.get((n as usize).saturating_sub(1)),
             (None, None) => {
@@ -686,7 +719,12 @@ impl Bridge {
         generation: u64,
     ) -> (DataSnapshot, HashMap<String, PaneRef>) {
         let labels = self.labels.lock().unwrap().clone();
-        build_snapshot(app, &labels, &self.programs, generation)
+        let tabs = {
+            let mut t = self.tab_nums.lock().unwrap();
+            t.see(app);
+            t.clone()
+        };
+        build_snapshot(app, &labels, &self.programs, &tabs, generation)
     }
 }
 
@@ -1106,6 +1144,56 @@ pub fn status_word(reported: Option<&str>, s: Status) -> &'static str {
     }
 }
 
+/// A space's `folder`: the session's cwd, else its first pane's (a session made around existing panes has
+/// none). herdr folders are absolute paths mods hand to `sh`/`readTextFile`, so a local `~/…` is expanded.
+fn space_folder(cwd: Option<&str>, mine: &[PaneRef], app: &AppState, local: bool) -> String {
+    let dir = cwd
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            mine.iter()
+                .filter_map(|p| app.panes.get(p))
+                .map(|i| i.cwd.clone())
+                .find(|c| !c.is_empty())
+        })
+        .unwrap_or_default();
+    if local {
+        expand_home(&dir)
+    } else {
+        dir
+    }
+}
+
+/// `~` / `~/x` → `$HOME` / `$HOME/x` (other paths unchanged).
+pub fn expand_home(path: &str) -> String {
+    let home = || std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    match path {
+        "~" => home().unwrap_or_else(|| path.to_string()),
+        _ => match (path.strip_prefix("~/"), home()) {
+            (Some(rest), Some(h)) => format!("{}/{rest}", h.trim_end_matches('/')),
+            _ => path.to_string(),
+        },
+    }
+}
+
+/// A pane is an agent (`agents()`, a non-null `status`) when its program reports a status: an OSC 7501 report,
+/// mmux's agent flag, mmux `Waiting` (only an agent waits for you), or a foreground program that programs.json
+/// launches as an agent harness (an entry with `run`, matched by key or `match`). A shell's command status
+/// (Running/Done from shell integration) alone does not make it one.
+fn is_agent_pane(info: &mmux_model::store::PaneInfo, l: Option<&LabelRow>, programs: &ProgramsFile) -> bool {
+    info.agent
+        || l.is_some_and(|l| l.state.is_some())
+        || info.status == Status::Waiting
+        || info.program.as_deref().is_some_and(|p| agent_harness(programs, p))
+}
+
+fn agent_harness(t: &ProgramsFile, process: &str) -> bool {
+    let base = process.rsplit('/').next().unwrap_or(process).trim_start_matches('-');
+    t.programs.iter().any(|(k, p)| {
+        p.run.is_some() && (k == base || p.matches.as_ref().is_some_and(|m| m.iter().any(|x| x == base)))
+    })
+}
+
 fn urgency(w: &str) -> u8 {
     match w {
         "blocked" => 3,
@@ -1192,6 +1280,7 @@ pub fn build_snapshot(
     app: &AppState,
     labels: &HashMap<PaneRef, LabelRow>,
     programs: &ProgramsFile,
+    tabs: &TabNums,
     generation: u64,
 ) -> (DataSnapshot, HashMap<String, PaneRef>) {
     let machine_of = |p: &PaneRef| -> Option<String> {
@@ -1246,7 +1335,7 @@ pub fn build_snapshot(
     let mut tab_of: HashMap<PaneRef, (String, String, String, String)> = HashMap::new(); // tab id, space id, space name, tab name
     for (idx, s) in app.sessions.iter().enumerate() {
         let sid = s.id.to_string();
-        let tid = format!("{sid}:t");
+        let tid = tabs.id(s.host_id, s.id);
         let mine: Vec<PaneRef> = order
             .iter()
             .copied()
@@ -1309,7 +1398,7 @@ pub fn build_snapshot(
             "index": idx + 1,
             "name": s.name,
             "named": named,
-            "folder": s.cwd.clone().unwrap_or_default(),
+            "folder": space_folder(s.cwd.as_deref(), &mine, app, machine.is_none()),
             "machine": machine,
             "branch": s.branch,
             "active": active,
@@ -1333,9 +1422,11 @@ pub fn build_snapshot(
         let key = pane_key(p);
         let l = labels.get(p);
         let app_report = l.and_then(|l| l.app.as_deref());
-        let is_agent = info.agent || l.is_some_and(|l| l.state.is_some());
+        let is_agent = is_agent_pane(info, l, programs);
         let prog = program_json(programs, app_report, info.program.as_deref(), is_agent);
+        // herdr: `status` is the agent's, null for a terminal whose program reports none (d.ts PaneInfo)
         let w = word(p);
+        let pstatus = is_agent.then_some(w);
         let addr = addr_of.get(p).cloned().unwrap_or_default();
         let (tid, sid, sname, tname) = tab_of.get(p).cloned().unwrap_or_default();
         let is_focused = focused == Some(*p);
@@ -1346,7 +1437,7 @@ pub fn build_snapshot(
         let pname = l.and_then(|l| l.labels.get(PANE_NAME_LABEL).cloned());
         panes.push(json!({
             "pane": key, "terminal": addr, "tab": tid, "title": info.title, "name": pname,
-            "cwd": cwd, "branch": info.branch, "status": w, "app": app_report, "program": prog,
+            "cwd": cwd, "branch": info.branch, "status": pstatus, "app": app_report, "program": prog,
             "focused": is_focused, "zoomed": zoomed, "movable": movable, "scroll": null,
             "program_background": null,
             "machine": machine_of(p), "labels": l.map(|l| l.labels.clone()).unwrap_or_default(),
@@ -1373,7 +1464,7 @@ pub fn build_snapshot(
         let (tid, sid, ..) = tab_of.get(&p).cloned().unwrap_or_default();
         let info = &app.panes[&p];
         let addr = addr_of.get(&p).cloned();
-        let agent = (info.agent || labels.get(&p).is_some_and(|l| l.state.is_some())).then(|| addr.clone());
+        let agent = is_agent_pane(info, labels.get(&p), programs).then(|| addr.clone());
         json!({"space": sid, "tab": tid, "pane": pane_key(&p), "terminal": addr, "shown": null,
                "agent": agent.flatten(), "cwd": (!info.cwd.is_empty()).then(|| info.cwd.clone()), "selection": null})
     });
@@ -1477,6 +1568,7 @@ fn frame_value(
         "drag_regions": f.drag_regions,
         "cursor": f.cursor,
         "traffic_lights": f.traffic_lights,
+        "traffic_lights_hidden": f.traffic_lights_hidden,
         "next_wake_ms": f.next_wake_ms,
         "effects": effects,
         "diags": diags,

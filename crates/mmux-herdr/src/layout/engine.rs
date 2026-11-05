@@ -11,7 +11,8 @@
 //! - Hidden nodes are left out entirely (no gap). A stack lays out only its active child (saved click, else
 //!   `active`, else the first child); a stack `header` takes a [`STACK_HEADER_H`] px strip above it.
 //! - `titlebar: "none"` → traffic lights at `traffic_lights` (default [12, 16]); they occupy
-//!   [`TRAFFIC_LIGHTS_SIZE`] from there. `window_drag` nodes' rects become drag regions.
+//!   [`TRAFFIC_LIGHTS_SIZE`] from there. Without `traffic_lights` they are hidden until hovered
+//!   (`crate::lights_hidden`). `window_drag` nodes' rects become drag regions.
 //! - Pane frames (`{tab:"active", pane}`): framed when split, or `lone: true`. Unframed = the pane fills the
 //!   block bare (no paint, no header). Framed: `background`, `radius`, `border` (`focus` replaces it while
 //!   the pane has the keyboard, unless `focus_lone: false` and the tab has one pane or is zoomed), `gap` between
@@ -272,6 +273,9 @@ pub struct Frames {
     pub traffic_lights: Option<(f32, f32)>,
     /// Where the window buttons sit (leave room).
     pub traffic_lights_rect: Option<Rect>,
+    /// The layout set `traffic_lights` itself (else the default spot, hidden until hovered).
+    #[serde(default)]
+    pub traffic_lights_placed: bool,
     pub items: Vec<DisplayItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diags: Vec<Diag>,
@@ -299,6 +303,7 @@ impl Frames {
             items: self.items.clone(),
             drag_regions: self.drag_regions.clone(),
             traffic_lights: self.traffic_lights,
+            traffic_lights_hidden: crate::lights_hidden(self, None),
             ..Frame::default()
         }
     }
@@ -382,6 +387,7 @@ pub fn compute(layout: &Layout, state: &LayoutState, env: &Env) -> Frames {
     if layout.titlebar.as_deref() == Some("none") {
         let [x, y] = layout.traffic_lights.unwrap_or(DEFAULT_TRAFFIC_LIGHTS);
         cx.out.traffic_lights = Some((x, y));
+        cx.out.traffic_lights_placed = layout.traffic_lights.is_some();
         cx.out.traffic_lights_rect = Some(Rect::new(
             x,
             y,
@@ -1260,6 +1266,12 @@ impl Ctx<'_> {
         }
         f.rect = Rect::new(x, y, fw, fh);
         f.content_rect = Rect::new(x, y + pad, fw, ch.max(0.0));
+        // "It sizes to its content (render nothing to hide it)" (AG:615): no content, no frame.
+        if cw <= 0.0 || ch <= 0.0 {
+            f.z = self.out.items.len();
+            self.out.floating.push(f);
+            return;
+        }
         let fill = self.token("background").map(Paint::Solid);
         let border = self.token("border").map(|c| (self.z, c));
         self.out.items.push(DisplayItem::Rect {

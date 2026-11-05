@@ -132,11 +132,20 @@ pub type FetchResult = Result<FetchResp, String>;
 pub struct Net {
     next_id: u64,
     pending: Vec<(u64, CopyId, mpsc::Receiver<FetchResult>)>,
+    /// Every request fails at once (no curl): tests and UI goldens must not depend on the network
+    /// (Pixel HQ checks GitHub for updates and toasts when one is out).
+    pub offline: bool,
 }
+
+/// `MMUX_HERDR_OFFLINE=1`: `fetch` fails without touching the network (UI tests, `herdr check`-like runs).
+pub const OFFLINE_ENV: &str = "MMUX_HERDR_OFFLINE";
 
 impl Net {
     pub fn new() -> Self {
-        Self::default()
+        Net {
+            offline: std::env::var(OFFLINE_ENV).is_ok_and(|v| !v.is_empty() && v != "0"),
+            ..Self::default()
+        }
     }
 
     /// Starts `req` on a background thread; returns its id.
@@ -144,6 +153,11 @@ impl Net {
         self.next_id += 1;
         let id = self.next_id;
         let (tx, rx) = mpsc::channel();
+        if self.offline {
+            let _ = tx.send(Err(format!("fetch failed: offline ({OFFLINE_ENV})")));
+            self.pending.push((id, origin, rx));
+            return id;
+        }
         let spawned = std::thread::Builder::new()
             .name("herdr-fetch".into())
             .spawn({

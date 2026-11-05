@@ -1,0 +1,500 @@
+/* site.css: the demo site the herdr-ex-* UI states open in Code (fixture, not a real project). */
+
+:root {
+  --ink: #1d2433;
+  --muted: #5c6577;
+  --paper: #fbfaf7;
+  --line: #e3e1da;
+  --accent: #2f6fde;
+  --accent-ink: #ffffff;
+  --radius: 10px;
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-48: 48px;
+  --font: "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+/* header */
+.header {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-8);
+  padding: var(--space-16) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.header__title {
+  font: 600 18px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.header__body {
+  color: var(--muted);
+  max-width: 560px;
+}
+
+.header:hover {
+  border-color: var(--accent);
+}
+
+/* nav */
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-24) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.nav__title {
+  font: 600 20px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.nav__body {
+  color: var(--muted);
+  max-width: 568px;
+}
+
+.nav:hover {
+  border-color: var(--accent);
+}
+
+/* hero */
+.hero {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-16);
+  padding: var(--space-32) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.hero__title {
+  font: 600 22px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.hero__body {
+  color: var(--muted);
+  max-width: 576px;
+}
+
+.hero:hover {
+  border-color: var(--accent);
+}
+
+/* features */
+.features {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-24);
+  padding: var(--space-48) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.features__title {
+  font: 600 24px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.features__body {
+  color: var(--muted);
+  max-width: 584px;
+}
+
+.features:hover {
+  border-color: var(--accent);
+}
+
+/* pricing */
+.pricing {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-8);
+  padding: var(--space-16) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.pricing__title {
+  font: 600 26px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.pricing__body {
+  color: var(--muted);
+  max-width: 592px;
+}
+
+.pricing:hover {
+  border-color: var(--accent);
+}
+
+/* plan */
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-24) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.plan__title {
+  font: 600 18px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.plan__body {
+  color: var(--muted);
+  max-width: 600px;
+}
+
+.plan:hover {
+  border-color: var(--accent);
+}
+
+/* faq */
+.faq {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-16);
+  padding: var(--space-32) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.faq__title {
+  font: 600 20px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.faq__body {
+  color: var(--muted);
+  max-width: 608px;
+}
+
+.faq:hover {
+  border-color: var(--accent);
+}
+
+/* quote */
+.quote {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-24);
+  padding: var(--space-48) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.quote__title {
+  font: 600 22px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.quote__body {
+  color: var(--muted);
+  max-width: 616px;
+}
+
+.quote:hover {
+  border-color: var(--accent);
+}
+
+/* team */
+.team {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-8);
+  padding: var(--space-16) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.team__title {
+  font: 600 24px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.team__body {
+  color: var(--muted);
+  max-width: 624px;
+}
+
+.team:hover {
+  border-color: var(--accent);
+}
+
+/* footer */
+.footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-24) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.footer__title {
+  font: 600 26px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.footer__body {
+  color: var(--muted);
+  max-width: 632px;
+}
+
+.footer:hover {
+  border-color: var(--accent);
+}
+
+/* banner */
+.banner {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-16);
+  padding: var(--space-32) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.banner__title {
+  font: 600 18px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.banner__body {
+  color: var(--muted);
+  max-width: 640px;
+}
+
+.banner:hover {
+  border-color: var(--accent);
+}
+
+/* card */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-24);
+  padding: var(--space-48) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.card__title {
+  font: 600 20px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.card__body {
+  color: var(--muted);
+  max-width: 648px;
+}
+
+.card:hover {
+  border-color: var(--accent);
+}
+
+/* badge */
+.badge {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-8);
+  padding: var(--space-16) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.badge__title {
+  font: 600 22px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.badge__body {
+  color: var(--muted);
+  max-width: 656px;
+}
+
+.badge:hover {
+  border-color: var(--accent);
+}
+
+/* table */
+.table {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-24) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.table__title {
+  font: 600 24px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.table__body {
+  color: var(--muted);
+  max-width: 664px;
+}
+
+.table:hover {
+  border-color: var(--accent);
+}
+
+/* form */
+.form {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-16);
+  padding: var(--space-32) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.form__title {
+  font: 600 26px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.form__body {
+  color: var(--muted);
+  max-width: 672px;
+}
+
+.form:hover {
+  border-color: var(--accent);
+}
+
+/* field */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-24);
+  padding: var(--space-48) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.field__title {
+  font: 600 18px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.field__body {
+  color: var(--muted);
+  max-width: 680px;
+}
+
+.field:hover {
+  border-color: var(--accent);
+}
+
+/* button */
+.button {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-8);
+  padding: var(--space-16) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.button__title {
+  font: 600 20px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.button__body {
+  color: var(--muted);
+  max-width: 688px;
+}
+
+.button:hover {
+  border-color: var(--accent);
+}
+
+/* toast */
+.toast {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding: var(--space-24) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.toast__title {
+  font: 600 22px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.toast__body {
+  color: var(--muted);
+  max-width: 696px;
+}
+
+.toast:hover {
+  border-color: var(--accent);
+}
+
+/* modal */
+.modal {
+  display: flex;
+  flex-direction: row;
+  gap: var(--space-16);
+  padding: var(--space-32) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.modal__title {
+  font: 600 24px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.modal__body {
+  color: var(--muted);
+  max-width: 704px;
+}
+
+.modal:hover {
+  border-color: var(--accent);
+}
+
+/* tabs */
+.tabs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-24);
+  padding: var(--space-48) var(--space-24);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.tabs__title {
+  font: 600 26px/1.3 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.tabs__body {
+  color: var(--muted);
+  max-width: 712px;
+}
+
+.tabs:hover {
+  border-color: var(--accent);
+}
