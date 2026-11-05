@@ -23,7 +23,14 @@
 //!  removed from config ─► abort splices + relay.unlisten
 //!  local node attached / detached (or `Nodes::local()` changed) ─► re-check every
 //!                bridge (the router rebuilt the policy; `mac` rules re-resolve)
+//!  `Nodes::local()` changed (router `rebuild_policy` ─► recheck) ─► `mac`
+//!                endpoints re-resolve (a moved endpoint = removed + added)
 //! ```
+//!
+//! A bridge endpoint named `mac` is the local node, as in policy (with no
+//! local node it is a node literally named `mac`). At most one `relay.listen`
+//! per bridge and epoch is in flight (`pending`): attaching A then B used to
+//! start two, and the loser's `AddrInUse` reported a live bridge down.
 //!
 //! Every async step (listen, accept) carries the bridge's `epoch`; a result
 //! from an older epoch (the bridge was reconfigured, killed or its node
@@ -76,14 +83,19 @@ struct St {
     attached: HashSet<String>,
     next_conn: u64,
     next_epoch: u64,
-    /// `Nodes::local()` at the last attach/detach (what `mac` meant then).
+    /// `Nodes::local()` when `mac` was last resolved (configure, recheck,
+    /// attach/detach).
     last_local: Option<String>,
+    /// The bridges as configured (`mac` unresolved), for re-resolving.
+    raw: Vec<BridgeSpec>,
 }
 
 struct Bridge {
     spec: BridgeSpec,
     epoch: u64,
     listening: bool,
+    /// Epoch of the `relay.listen` in flight, if any (no second one for it).
+    pending: Option<u64>,
     denied: bool,
     killed: bool,
     /// Last `relay.listen` failure (cleared by a successful listen).
@@ -106,7 +118,7 @@ struct Conn {
 
 impl Bridge {
     fn new(spec: BridgeSpec, epoch: u64) -> Bridge {
-        Bridge { spec, epoch, listening: false, denied: false, killed: false, listen_error: None, up: false, conns: HashMap::new(), total: 0, done_up: 0, done_down: 0 }
+        Bridge { spec, epoch, listening: false, pending: None, denied: false, killed: false, listen_error: None, up: false, conns: HashMap::new(), total: 0, done_up: 0, done_down: 0 }
     }
 
     /// Why the bridge is down (`None` = up).
@@ -143,6 +155,20 @@ impl Bridge {
 
 fn id_of(spec: &BridgeSpec) -> String { if spec.id.is_empty() { spec.default_id() } else { spec.id.clone() } }
 
+/// `mac` = the local node (as in policy); else the name as written.
+fn resolve(node: &str, local: Option<&str>) -> String {
+    match local {
+        Some(l) if node == "mac" => l.to_owned(),
+        _ => node.to_owned(),
+    }
+}
+
+/// `spec` with its id filled in (from the spec as written, so it stays stable)
+/// and `mac` endpoints resolved.
+fn resolved(spec: &BridgeSpec, local: Option<&str>) -> BridgeSpec {
+    BridgeSpec { id: id_of(spec), from_node: resolve(&spec.from_node, local), to_node: resolve(&spec.to_node, local), ..spec.clone() }
+}
+
 impl Bridges {
     pub(crate) fn new(nodes: Arc<dyn Nodes>, policy: Arc<RwLock<Policy>>, events_tx: broadcast::Sender<RelayEvent>) -> Bridges {
         Bridges { inner: Arc::new(Inner { nodes, policy, events_tx, st: Mutex::new(St::default()), attach_gen: watch::channel(0).0 }) }
@@ -152,12 +178,31 @@ impl Bridges {
     /// the port edge), removed → close + unlisten, changed endpoints → both.
     /// Every bridge is re-checked against the current policy; a killed bridge
     /// comes back.
-    pub(crate) fn configure(&self, specs: &[BridgeSpec]) {
+    pub(crate) fn configure(&self, specs: &[BridgeSpec]) { self.apply(Some(specs), true); }
+
+    /// The router rebuilt the policy: if `Nodes::local()` moved since `mac`
+    /// was last resolved, re-resolve every bridge's endpoints and re-check
+    /// each one against the new policy (without reviving a killed bridge).
+    pub(crate) fn recheck(&self) {
+        let moved = self.inner.st.lock().unwrap().last_local != self.inner.nodes.local();
+        if moved {
+            self.apply(None, false);
+        }
+    }
+
+    /// `configure` (`specs` = the new config, `revive` = killed bridges come
+    /// back) or re-resolve the current config (`specs` = `None`).
+    fn apply(&self, specs: Option<&[BridgeSpec]>, revive: bool) {
         let mut unlisten = Vec::new();
         let mut check = Vec::new();
         {
             let mut st = self.inner.st.lock().unwrap();
-            let want: BTreeMap<String, BridgeSpec> = specs.iter().map(|s| (id_of(s), BridgeSpec { id: id_of(s), ..s.clone() })).collect();
+            if let Some(specs) = specs {
+                st.raw = specs.to_vec();
+            }
+            let local = self.inner.nodes.local();
+            let want: BTreeMap<String, BridgeSpec> = st.raw.iter().map(|s| (id_of(s), resolved(s, local.as_deref()))).collect();
+            st.last_local = local;
             let gone: Vec<String> = st.bridges.iter().filter(|(id, b)| want.get(*id) != Some(&b.spec)).map(|(id, _)| id.clone()).collect();
             for id in gone {
                 let mut b = st.bridges.remove(&id).unwrap();
@@ -173,7 +218,7 @@ impl Bridges {
                     st.next_epoch += 1;
                     let e = st.next_epoch;
                     st.bridges.insert(id.clone(), Bridge::new(spec, e));
-                } else {
+                } else if revive {
                     let b = st.bridges.get_mut(&id).unwrap();
                     b.killed = false;
                     b.listen_error = None;
@@ -218,6 +263,7 @@ impl Bridges {
     /// every bridge: the router rebuilt the policy, and `mac` rules may now
     /// allow or deny bridges that do not touch `node`.
     pub(crate) fn on_node_attached(&self, node: &str) {
+        self.recheck();
         let ids: Vec<String> = {
             let mut st = self.inner.st.lock().unwrap();
             st.attached.insert(node.to_owned());
@@ -247,6 +293,7 @@ impl Bridges {
     /// listeners; accepted connections fail with the connection on their own.
     /// The local node (or a changed one) re-checks every bridge, as on attach.
     pub(crate) fn on_node_detached(&self, node: &str) {
+        self.recheck();
         let mut st = self.inner.st.lock().unwrap();
         st.attached.remove(node);
         let recheck: Vec<String> = if self.inner.local_moved(&mut st, node) { st.bridges.keys().cloned().collect() } else { Vec::new() };
@@ -378,8 +425,13 @@ impl Inner {
             return;
         }
         b.denied = false;
-        let want_listen = !b.killed && !b.listening && b.listen_error.is_none() && attached.contains(&s.from_node);
+        // One listen per epoch: a second `check` (e.g. the to-node attaching
+        // while the first listen is in flight) must not race it on the daemon.
+        let want_listen = !b.killed && !b.listening && b.listen_error.is_none() && b.pending != Some(b.epoch) && attached.contains(&s.from_node);
         let epoch = b.epoch;
+        if want_listen {
+            b.pending = Some(epoch);
+        }
         self.update(b, attached);
         drop(st);
         if want_listen {
@@ -420,8 +472,14 @@ impl Inner {
 
 /// `relay.listen{id, port: from_port}` on the from-node.
 async fn listen(inner: Arc<Inner>, spec: BridgeSpec, epoch: u64) {
-    let Some(client) = inner.nodes.get(&spec.from_node).as_ref().and_then(|c| c.client()) else { return };
+    let clear_pending = |inner: &Inner| {
+        if let Some(b) = inner.st.lock().unwrap().bridges.get_mut(&spec.id).filter(|b| b.pending == Some(epoch)) {
+            b.pending = None;
+        }
+    };
+    let Some(client) = inner.nodes.get(&spec.from_node).as_ref().and_then(|c| c.client()) else { return clear_pending(&inner) };
     let r = client.call::<m::RelayListen>(&RelayListenParams { id: spec.id.clone(), port: spec.from_port }).await;
+    clear_pending(&inner);
     let mut st = inner.st.lock().unwrap();
     let St { bridges, attached, .. } = &mut *st;
     let Some(b) = bridges.get_mut(&spec.id).filter(|b| b.epoch == epoch && b.spec == spec) else {
