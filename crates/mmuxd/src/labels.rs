@@ -60,7 +60,7 @@ pub struct Labels {
 
 impl Labels {
     fn view(id: PaneId, e: &Entry) -> PaneLabels {
-        PaneLabels { pane: id, address: format!("t{}", e.n), labels: e.labels.clone(), agent_status: e.agent_status.clone() }
+        PaneLabels { pane: id, address: format!("t{}", e.n), labels: e.labels.clone(), agent_status: e.agent_status.clone(), pid: None }
     }
 }
 
@@ -160,7 +160,14 @@ impl Daemon {
         self.pane(id)?;
         let private = self.private_pane(id);
         self.pane_address(id, private);
-        self.labels.inner.lock().unwrap().panes.get(&id).map(|e| Labels::view(id, e))
+        let v = self.labels.inner.lock().unwrap().panes.get(&id).map(|e| Labels::view(id, e));
+        v.map(|v| self.with_pid(v))
+    }
+
+    /// `v` with its pane's root pid (taken after the label lock is released).
+    fn with_pid(&self, mut v: PaneLabels) -> PaneLabels {
+        v.pid = self.pane(v.pane).and_then(|h| h.info.lock().unwrap().pane.pid);
+        v
     }
 
     /// OSC 7501 from the pane's output.
@@ -179,6 +186,7 @@ impl Daemon {
             e.agent_status = Some(AgentStatus { state, app, at: crate::now_ms() });
             (e.clone(), Labels::view(id, e))
         };
+        let view = self.with_pid(view);
         self.journal_label(id, &e, private);
         if let Ok(ev) = Event::typed::<labels::t::PaneAgentStatus>(&view) {
             let _ = self.bus.send(ev);
@@ -212,6 +220,7 @@ impl Daemon {
             e.labels = next;
             (e.clone(), Labels::view(id, e), changed)
         };
+        let view = self.with_pid(view);
         if changed {
             self.journal_label(id, &e, private);
             if let Ok(ev) = Event::typed::<labels::t::PaneLabelsChanged>(&view) {
@@ -226,8 +235,11 @@ impl Daemon {
         for (id, private) in &ids {
             self.pane_address(*id, *private);
         }
-        let g = self.labels.inner.lock().unwrap();
-        let mut panes: Vec<PaneLabels> = ids.iter().filter_map(|(id, _)| g.panes.get(id).map(|e| Labels::view(*id, e))).collect();
+        let panes: Vec<PaneLabels> = {
+            let g = self.labels.inner.lock().unwrap();
+            ids.iter().filter_map(|(id, _)| g.panes.get(id).map(|e| Labels::view(*id, e))).collect()
+        };
+        let mut panes: Vec<PaneLabels> = panes.into_iter().map(|v| self.with_pid(v)).collect();
         panes.sort_by_key(|p| parse_address(&p.address));
         PaneLabelListResult { panes }
     }

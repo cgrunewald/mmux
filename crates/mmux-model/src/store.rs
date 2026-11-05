@@ -508,6 +508,8 @@ pub enum Effect {
     ReloadConfig,
     /// R-SINGLE: install the bundled `mmux` CLI.
     InstallCli,
+    /// `herdr layout|theme|reload …`: the app's herdr engine (mmux-ffi herdr.rs).
+    Herdr { args: Vec<String> },
     Persist { json: String },
     Git { host_id: HostId, pane: Option<PaneRef>, focus: String, command: String },
     WorktreeNew { host_id: HostId, cwd: String, branch: Option<String>, base: Option<String>, prompt: bool },
@@ -2338,6 +2340,7 @@ impl AppState {
             }
             Command::ReloadConfig => fx.push(Effect::ReloadConfig),
             Command::InstallCli => fx.push(Effect::InstallCli),
+            Command::Herdr(args) => fx.push(Effect::Herdr { args }),
             Command::ExecAndForget(s) => fx.push(Effect::RunShell { command: s }),
             Command::System(e) => fx.push(Effect::SystemEvent { event: e }),
             Command::Notify(t) => match self.active.config.ui.toast {

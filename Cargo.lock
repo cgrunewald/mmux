@@ -2785,6 +2785,7 @@ dependencies = [
  "bytes",
  "libc",
  "mmux-core",
+ "mmux-herdr",
  "mmux-model",
  "mmux-proto",
  "mmux-vt",
