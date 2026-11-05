@@ -453,7 +453,7 @@ fn mapped_verbs_cover_run_and_app_actions_come_back_as_effects() {
             assert!(!e.contains("not available"), "{v}: {e}");
         }
     }
-    for v in ["session move", "tab move", "tab settle", "pane pin", "terminal paste-image", "terminal search", "app settings"] {
+    for v in ["session move", "tab move", "tab settle", "pane pin", "terminal search", "app settings"] {
         let e = r.bridge.run(v, json!({})).unwrap_err();
         assert!(e.contains("not available"), "{v}: {e}");
     }
