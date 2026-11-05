@@ -346,6 +346,9 @@ fn watch(i: &Arc<Inner>, run: &Arc<Running>) {
     let t1 = i.rt.spawn(async move {
         while seq.changed().await.is_ok() {
             let Some(r) = w.upgrade() else { return };
+            // fixture mode: rows as soon as the fixture's panes exist, not at the next label poll (a race
+            // with UI-test shots); a no-op when unchanged, so its own state bump ends here
+            r.bridge.fixture_agents();
             r.handle.data_changed();
         }
     });
@@ -569,7 +572,7 @@ impl Bridge {
                 return;
             }
             let st = i.st.lock().unwrap();
-            fixture_agent_rows(&f.fx, &f.panes, &st.app)
+            fixture_agent_rows(&f.fx, &f.panes, &st.app, &self.programs)
         };
         let mut last = self.fx_agents.lock().unwrap();
         if last.as_ref() == Some(&rows) {
@@ -1207,10 +1210,12 @@ fn epoch_ms() -> u64 {
 /// The agent rows a real mmuxd would report for a fixture's panes (fixture mode, no `agents` list): a pane
 /// whose OSC 7501 `report` is set (source osc, its `app`), or one the fixture marks `agent` / `waiting`
 /// (source process, state from its status: running→working, waiting→blocked, done→done, idle→idle).
+/// Every row has an app ([`fixture_app`]): a pane chip never reads ` · needs you`.
 pub fn fixture_agent_rows(
     fx: &crate::fixture::Fixture,
     panes: &BTreeMap<String, PaneRef>,
     app: &AppState,
+    programs: &ProgramsFile,
 ) -> BTreeMap<mmux_proto::ids::HostId, Vec<AgentInfo>> {
     let mut out: BTreeMap<mmux_proto::ids::HostId, Vec<AgentInfo>> = BTreeMap::new();
     for (key, fp) in &fx.panes {
@@ -1228,13 +1233,14 @@ pub fn fixture_agent_rows(
             Status::Idle => AgentState::Idle,
         });
         let info = app.panes.get(p);
+        let name = fixture_app(programs, fp.app.as_deref().filter(|a| !a.trim().is_empty()).or(fp.program.as_deref()));
         let rows = out.entry(p.host_id).or_default();
         rows.push(AgentInfo {
             pane: p.pane_id,
             address: String::new(),
             session: info.and_then(|x| x.session_id).unwrap_or_default(),
-            app: fp.app.clone().unwrap_or_default(),
-            label: fp.app.clone().unwrap_or_default(),
+            app: name.clone(),
+            label: name,
             state,
             source: if report.is_some() { AgentSource::Osc } else { AgentSource::Process },
             cwd: fp.cwd.clone(),
@@ -1243,6 +1249,23 @@ pub fn fixture_agent_rows(
         });
     }
     out
+}
+
+/// A fixture agent row's app: the programs.json key its app/program matches, else that name, else `agent`.
+fn fixture_app(t: &ProgramsFile, name: Option<&str>) -> String {
+    let base = name
+        .map(|n| n.rsplit('/').next().unwrap_or(n).trim_start_matches('-').trim())
+        .filter(|n| !n.is_empty());
+    let Some(base) = base else { return "agent".into() };
+    program_key(t, base).unwrap_or_else(|| base.to_string())
+}
+
+/// The programs.json key `name` is, or that lists it in `match`.
+fn program_key(t: &ProgramsFile, name: &str) -> Option<String> {
+    t.programs
+        .iter()
+        .find(|(k, p)| k == name || p.matches.as_ref().is_some_and(|m| m.iter().any(|x| x == name)))
+        .map(|(k, _)| k.clone())
 }
 
 /// A space's `folder`: the session's cwd, else its first pane's (a session made around existing panes has
@@ -1314,18 +1337,7 @@ fn tree_of(n: &LayoutNode) -> PaneNode {
 }
 
 fn program_json(t: &ProgramsFile, app: Option<&str>, process: Option<&str>, agent: bool) -> Value {
-    let matches = |key: &str, name: &str| {
-        key == name
-            || t.get(key)
-                .and_then(|p| p.matches.as_ref())
-                .is_some_and(|m| m.iter().any(|x| x == name))
-    };
-    let find = |name: &str| {
-        t.programs
-            .iter()
-            .find(|(k, _)| matches(k, name))
-            .map(|(k, _)| k.clone())
-    };
+    let find = |name: &str| program_key(t, name);
     let base = process.map(|p| {
         p.rsplit('/')
             .next()
