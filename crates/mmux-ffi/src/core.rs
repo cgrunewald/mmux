@@ -142,6 +142,8 @@ pub struct Inner {
     pub auto: crate::autoconnect::Auto,
     /// h13: the herdr engine (layouts, themes, JS mods), when the app started it.
     pub herdr: crate::herdr::Slot,
+    /// p07: clipboard bridge gate (Ctrl+V per pane, image rate limit).
+    pub clip: crate::clip::Gate,
 }
 
 /// The one core object.
@@ -231,6 +233,7 @@ impl Core {
             svc: crate::services::Svc::new(),
             auto: Default::default(),
             herdr: Default::default(),
+            clip: Default::default(),
         });
         // emitter thread
         let th = std::thread::Builder::new()
@@ -2489,7 +2492,13 @@ async fn pane_task(
             op = rx.recv() => {
                 match op {
                     None => break,
-                    Some(PaneOp::Input(b)) => { let _ = ap.input(&b).await; }
+                    Some(PaneOp::Input(b)) => {
+                        // p07: a Ctrl+V opens the clipboard bridge for this pane
+                        if let Some(i) = w.upgrade() {
+                            crate::clip::note_input(&i, h.pref, &b);
+                        }
+                        let _ = ap.input(&b).await;
+                    }
                     Some(PaneOp::Resize(c, r)) => { let _ = ap.resize(c, r).await; }
                     Some(PaneOp::Detach) => { let _ = ap.detach().await; return; }
                 }
