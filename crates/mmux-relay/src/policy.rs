@@ -1,5 +1,7 @@
 //! `relay.toml` → [`RelayConfig`] → [`Policy`] (docs/relay.html "relay.toml").
 //! Deny by default: no rule, no delivery; self-delivery of topics needs no rule.
+//! One built-in rule, [`BUILTIN_AGENTS`], is on unless relay.toml says
+//! `builtin = { agents = false }` (CONTRACTS §13.2).
 //!
 //! ```toml
 //! allow = ["forge -> atlas topic:deploy.**", "atlas -> forge port:5432", "* -> mac topic:notify.*"]
@@ -44,6 +46,34 @@ pub struct RelayConfig {
     pub push: BTreeMap<String, Vec<PathBuf>>,
     /// The file text this was parsed from.
     pub source: String,
+    /// `builtin = { agents = false }` turns built-in rules off.
+    pub builtin: Builtins,
+}
+
+/// The built-in agent rule: agent signals from any node reach the Mac's bus
+/// (`agent.state` and the agent-notify example's `notify.agent`).
+pub const BUILTIN_AGENTS: &str = "* -> mac topic:agent.*, topic:notify.agent";
+
+/// Which built-in rules are on (`builtin = { agents = false }` in relay.toml).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Builtins {
+    /// [`BUILTIN_AGENTS`]; default on.
+    pub agents: bool,
+}
+
+impl Default for Builtins {
+    fn default() -> Self { Builtins { agents: true } }
+}
+
+impl RelayConfig {
+    /// The built-in rules in force (before `mac` resolves); not part of `allow`.
+    pub fn builtin_rules(&self) -> Vec<Rule> {
+        let mut v = vec![];
+        if self.builtin.agents {
+            v.push(parse_rule(BUILTIN_AGENTS).expect("built-in rule parses"));
+        }
+        v
+    }
 }
 
 /// `<src> -> <dst> <cap>[, <cap>...]`.
@@ -106,14 +136,15 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// `local` = the Mac's own node name (what `mac` means).
+    /// `local` = the Mac's own node name (what `mac` means). Built-in rules
+    /// ([`RelayConfig::builtin_rules`]) come first, then `allow`.
     pub fn new(cfg: &RelayConfig, local: Option<&str>) -> Policy {
         let local = local.filter(|l| !l.is_empty());
         let resolve = |p: &NodePat| match (p, local) {
             (NodePat::Name(n), Some(l)) if n == "mac" => NodePat::Name(l.to_owned()),
             _ => p.clone(),
         };
-        let rules = cfg.allow.iter().map(|r| Rule { src: resolve(&r.src), dst: resolve(&r.dst), caps: r.caps.clone(), text: r.text.clone() }).collect();
+        let rules = cfg.builtin_rules().iter().chain(&cfg.allow).map(|r| Rule { src: resolve(&r.src), dst: resolve(&r.dst), caps: r.caps.clone(), text: r.text.clone() }).collect();
         Policy { rules }
     }
 
@@ -289,7 +320,17 @@ pub fn parse(text: &str) -> Result<RelayConfig, PolicyError> {
                     cfg.push.insert(node.to_owned(), dirs);
                 }
             }
-            k => return Err(PolicyError::new(at(kspan), format!("unknown key {k:?} (want allow, bridge or push)"))),
+            "builtin" => {
+                let t = item.as_table_like().ok_or_else(|| PolicyError::new(line, "builtin must be a table, e.g. builtin = { agents = false }"))?;
+                for (k, v) in t.iter() {
+                    let l = at(v.span().or_else(|| t.key(k).and_then(|k| k.span())));
+                    match k {
+                        "agents" => cfg.builtin.agents = v.as_bool().ok_or_else(|| PolicyError::new(l, "builtin.agents must be true or false"))?,
+                        k => return Err(PolicyError::new(l, format!("unknown builtin {k:?} (want agents)"))),
+                    }
+                }
+            }
+            k => return Err(PolicyError::new(at(kspan), format!("unknown key {k:?} (want allow, bridge, builtin or push)"))),
         }
     }
     Ok(cfg)

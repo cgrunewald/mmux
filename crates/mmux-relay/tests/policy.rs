@@ -88,6 +88,49 @@ fn empty_policy_denies_everything_but_self() {
     assert!(p.allows_topic("a", "a", "x"));
 }
 
+/// CONTRACTS §13.2: `* -> mac topic:agent.*, topic:notify.agent` is built in, on by
+/// default, not part of `allow`, and `builtin = { agents = false }` turns it off.
+#[test]
+fn builtin_agent_rule_is_on_by_default_and_can_be_turned_off() {
+    let _g = env_lock();
+    let on = parse("").unwrap();
+    assert!(on.builtin.agents && on.allow.is_empty(), "built-in, not in allow: {on:?}");
+    assert_eq!(on.builtin_rules().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), [policy::BUILTIN_AGENTS]);
+    let p = Policy::new(&on, Some("studio"));
+    for topic in ["agent.state", "agent.anything", "notify.agent"] {
+        assert!(p.allows_topic("atlas", "studio", topic), "{topic}");
+    }
+    assert!(p.allows_topic("studio", "studio", "agent.state"), "the Mac itself");
+    assert!(!p.allows_topic("atlas", "forge", "agent.state"), "only to the Mac");
+    assert!(!p.allows_topic("studio", "atlas", "agent.state"), "not from the Mac");
+    assert!(!p.allows_topic("atlas", "studio", "agent.a.b"), "agent.* is one segment");
+    assert!(!p.allows_topic("atlas", "studio", "notify.other"));
+    assert!(!p.allows_port("atlas", "studio", 22), "topics only");
+    // no local node: `mac` is literal, as for user rules
+    assert!(Policy::new(&on, None).allows_topic("atlas", "mac", "agent.state"));
+
+    for text in ["builtin = { agents = false }
+", "allow = [\"a -> b topic:x\"]\n\n[builtin]\nagents = false\n"] {
+        let off = parse(text).unwrap();
+        assert!(!off.builtin.agents && off.builtin_rules().is_empty(), "{text:?}");
+        assert!(!Policy::new(&off, Some("studio")).allows_topic("atlas", "studio", "agent.state"), "{text:?}");
+    }
+    // an explicit allow still works with the built-in off
+    let both = parse("allow = [\"* -> mac topic:agent.*\"]\nbuiltin = { agents = false }\n").unwrap();
+    assert!(Policy::new(&both, Some("studio")).allows_topic("atlas", "studio", "agent.state"));
+    assert!(parse("builtin = { agents = true }\n").unwrap().builtin.agents);
+
+    for (text, line, msg) in [
+        ("builtin = { agents = \"no\" }\n", 1, "true or false"),
+        ("\nbuiltin = { agnets = false }\n", 2, "unknown builtin"),
+        ("builtin = false\n", 1, "builtin must be a table"),
+    ] {
+        let e = parse(text).expect_err(text);
+        assert_eq!(e.line, line, "{text:?}: {e}");
+        assert!(e.message.contains(msg), "{text:?}: {e}");
+    }
+}
+
 #[test]
 fn parses_full_file() {
     let _g = env_lock();

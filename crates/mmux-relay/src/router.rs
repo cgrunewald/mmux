@@ -5,6 +5,7 @@
 //!  Nodes ──(each node)──► relay.attach ─► pump conn.events()
 //!    bus.outbound(F) ─► in-flight dedupe ─► from := F, to "mac" := local, hops+1 (> MAX_HOPS: drop)
 //!       signal  ─► targets = [to] | every attached node ≠ F the policy allows
+//!                   └─ to == F (e.g. `to: mac` from the Mac's own daemon): skipped, no echo
 //!                   └─ per target: Policy ─► bus.deliver(to) ─► Routed   (denied ─► Denied)
 //!                   └─ durable: bus.ack{[id]} to F once every target accepted / refused
 //!                      (target offline: no ack, parked until it attaches; F redelivers too)
@@ -467,6 +468,12 @@ async fn route_msg(inner: &Arc<Inner>, from: &str, mut received: BusMsg) {
     let mut all_done = true;
     let mut set = tokio::task::JoinSet::new();
     for to in targets {
+        if to == from {
+            // No echo: the origin already dispatched its own copy locally (e.g. the
+            // Mac's daemon sending `agent.state` to `mac`). Durable: counts as done.
+            tracing::debug!(id = %msg.id, %from, "signal to its own origin: not echoed back");
+            continue;
+        }
         if explicit && !inner.allows(from, &to, &msg.topic) {
             denied(inner, &msg, &to); // terminal for durable
             continue;

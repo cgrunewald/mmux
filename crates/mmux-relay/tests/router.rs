@@ -396,3 +396,63 @@ async fn to_mac_reaches_the_local_node() {
     assert_eq!(e.code, ErrorCode::PermissionDenied, "{e:?}");
     relay.stop().await;
 }
+
+/// CONTRACTS §13.2: agent signals reach the Mac with no rule in relay.toml (the
+/// built-in), `builtin = { agents = false }` denies them, and `state().rules`
+/// stays the user's `allow` list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn builtin_agent_rule_reaches_the_mac_until_turned_off() {
+    let (net, relay) = start(&[]).await;
+    assert!(relay.state().rules.is_empty(), "built-ins are not user rules");
+    let mut on_mac = listener(net.node("mac-local"), &["agent.*", "notify.*"]).await;
+    let mut alpha = net.node("alpha").client().await;
+    alpha.ok::<m::BusPublish>(&signal("agent.state", Some("mac"))).await;
+    assert_eq!(got_one(&mut on_mac).await.topic, "agent.state");
+    alpha.ok::<m::BusPublish>(&signal("notify.agent", Some("mac"))).await;
+    assert!(on_mac.wait_until(T, |c| inbound(c).iter().any(|m| m.topic == "notify.agent")).await, "notify.agent");
+
+    relay.set_config(policy::parse("builtin = { agents = false }\n").unwrap());
+    let mut on_mac = listener(net.node("mac-local"), &["agent.*"]).await;
+    let mut ev = relay.events();
+    let id = alpha.ok::<m::BusPublish>(&signal("agent.state", Some("mac"))).await.id;
+    let hint = next_event(&mut ev, |e| match e {
+        RelayEvent::Denied { id: i, allow_hint, .. } if *i == id => Some(allow_hint.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(hint, "mmux relay allow 'alpha -> mac-local topic:agent.state'");
+    got_none(&mut on_mac).await;
+    relay.stop().await;
+}
+
+/// A signal is never delivered back to the node it came from: `to: mac` from the
+/// Mac's own daemon is not echoed (it would double what the origin dispatched
+/// locally); durable copies are still acked. Requests are not echoes and are served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_echo_back_to_the_sender() {
+    let (net, relay) = start(&["* -> mac topic:notify.*", "* -> * topic:db.*"]).await;
+    let mac = net.node("mac-local");
+    mac.daemon.bus.set_sinks("test", vec![Arc::new(Db)]);
+    let mut on_mac = listener(mac, &["agent.*", "notify.*"]).await;
+    let mut c = mac.client().await;
+    let mut ev = relay.events();
+
+    let a = c.ok::<m::BusPublish>(&signal("agent.state", Some("mac"))).await;
+    let n = c.ok::<m::BusPublish>(&signal("notify.x", Some("mac"))).await;
+    let d = c.ok::<m::BusPublish>(&BusPublishParams { durable: true, ..signal("notify.later", Some("mac")) }).await;
+    assert!(wait_for(T, || mac.daemon.bus.queued() == 0).await, "durable to self never acked");
+    got_none(&mut on_mac).await;
+    let ids = [a.id, n.id, d.id];
+    let feed = relay.state().feed;
+    assert!(!feed.iter().any(|f| matches!(&f.event, RelayEvent::Routed { id, ok: true, .. } if ids.contains(id))), "echo routed: {feed:?}");
+
+    // a request to self still gets served (and its reply)
+    let r = c.ok::<m::BusPublish>(&request("db.query", "mac")).await;
+    assert_eq!(r.reply, Some(Value::Map(vec![(Value::from("from"), Value::from("mac-local")), (Value::from("data"), Value::from(7))])));
+    // and other nodes still get the Mac's signals
+    let mut on_beta = listener(net.node("beta"), &["db.*"]).await;
+    c.ok::<m::BusPublish>(&signal("db.x", Some("beta"))).await;
+    assert_eq!(got_one(&mut on_beta).await.from, "mac-local");
+    let _ = next_event(&mut ev, |e| matches!(e, RelayEvent::Routed { to, ok: true, .. } if to == "beta").then_some(())).await;
+    relay.stop().await;
+}

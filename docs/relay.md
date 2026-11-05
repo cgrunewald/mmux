@@ -62,6 +62,20 @@ atlas = ["~/mmux-hooks/db"]   # bundle dirs (hook.toml or plugin.toml) installed
    down with `denied: mmux relay allow '…'`.
 4. **Any error rejects the whole file**: the previous config stays active and
    the relay reports `relay.toml:<line>: <message>`.
+5. **Built-in rule** (on with no file too): `* -> mac topic:agent.*,
+   topic:notify.agent`, so every node's agent signals (`agent.state`, the
+   agent-notify example's `notify.agent`) reach the Mac's bus. It is not in
+   `allow`; `mmux relay list` shows it marked `(built-in)` and `mmux relay
+   check atlas mac agent.state` allows it. Opt out with a top-level key
+   (rules only allow, so there is no deny line to write):
+
+   ```toml
+   builtin = { agents = false }   # or [builtin] agents = false
+   ```
+
+   With it off, those topics need an ordinary `allow` rule again. Agent state
+   in the app does not depend on this rule (it travels on the control
+   connection); only hooks/plugins listening on the Mac's bus do.
 
 ## 3. CLI
 
@@ -192,9 +206,14 @@ segments, then most segments) answers.
 
 ## 7. Hops and loop protection
 
-1. Every delivery increments `hops`; hooks and plugins that publish while
+1. **No echo**: the relay never delivers a signal back to the node it came
+   from. A `to: mac` signal sent by the Mac's own daemon is dropped at the
+   relay (durable: acked), since the origin already handled its own copy
+   locally (that is how `agent.state` reaches local hooks once). Requests are
+   not echoes: `--to mac --wait` from the Mac is still served.
+2. Every delivery increments `hops`; hooks and plugins that publish while
    handling a message carry its count forward (`MMUX_BUS_HOPS`, the SDKs do it).
-2. The relay drops a message past 4 hops (`Routed ok:false, dropped: more than
+3. The relay drops a message past 4 hops (`Routed ok:false, dropped: more than
    4 hops`), so two hooks that republish to each other stop on their own.
 
 ## 8. Bridges
@@ -215,7 +234,8 @@ segments, then most segments) answers.
 
 ## 9. Security model
 
-1. **Deny by default**: every topic edge and every bridge port needs a rule.
+1. **Deny by default**: every topic edge and every bridge port needs a rule
+   (one built-in, §2.5, which `builtin = { agents = false }` removes).
 2. **`from` is the relay's**: a message's sender is the connection it arrived
    on; whatever the node claimed is overwritten. A rule `forge -> atlas` can't
    be used by atlas pretending to be forge.
