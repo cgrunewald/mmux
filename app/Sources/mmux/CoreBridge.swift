@@ -132,7 +132,7 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
     }
 
     /// Register the pasteboard provider for the clipboard bridge (after the core exists).
-    func installPasteboardProvider() { mmux_set_pasteboard_provider(pasteboardProvider) }
+    func installPasteboardProvider() { mmux_set_pasteboard_provider(pasteboardProvider); PasteBridge.send = { [weak self] in self?.pasteFiles(pane: $0, $1, input: $2) } }
 
     func viewport(window: UInt64, w: Double, h: Double, cellW: Double, cellH: Double, scale: Double) {
         core?.viewport(window: window, w: w, h: h, cellW: cellW, cellH: cellH, scale: scale)
