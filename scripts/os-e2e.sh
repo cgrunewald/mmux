@@ -6,7 +6,8 @@
 # 3. --os without `[ctl] os_input` is refused; with it, clicks/keys by element id and checks state_after
 # 4. paste (p10, CONTRACTS §11): real ⌘V into the focused pane: text-only → the text (never through
 #    PasteBridge); an image → PasteBridge → upload to the pane's (fake) machine → its path typed, same sha.
-#    OS_E2E_ONLY=paste runs only this part.
+#    OS_E2E_ONLY=paste|agents|fields runs only that part.
+# 5. agents: the Agents tab with a real keyboard and wheel. 6. fields: ⌘V into palette / picker / code, drops.
 set -uo pipefail
 [[ "${MMUX_IN_VM:-0}" == 1 ]] || { echo "refusing: --os posts real input; run it in the VM: scripts/vm-run.sh '$0'" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,7 +42,7 @@ start_app() {  # $1 = config.toml body
   mkdir -p "$W/cfg"; printf '%s\n' "$1" > "$W/cfg/config.toml"; rm -f "$SOCK"
   open -n "$APP" --stdout "$W/app.log" --stderr "$W/app.log" --env "MMUX_CONFIG=$W/cfg/config.toml" ${START_ENV[@]+"${START_ENV[@]}"} --args --size 900x620 --fixture "$FIX" --config "$W/cfg" --data "$W/data" --ctl-socket "$SOCK"
   for _ in $(seq 1 100); do [[ -S "$SOCK" ]] && break; sleep 0.1; done
-  APPPID="$(pgrep -n -f "$APP/Contents/MacOS/mmux --fixture")"
+  APPPID="$(pgrep -n -f "$APP/Contents/MacOS/mmux --size")"   # (was `mmux --fixture`: never matched, every app leaked)
   sleep 1.5
 }
 stop_app() { [[ -n "$APPPID" ]] && kill "$APPPID" 2>/dev/null; for _ in $(seq 1 50); do kill -0 "$APPPID" 2>/dev/null || break; sleep 0.1; done; APPPID=""; }
@@ -49,7 +50,7 @@ ctl() { MMUX_CTL="$SOCK" "$CTL" --agent os-e2e "$@" 2>&1; }
 # JSON field from a ctl reply (`a.b.c`; the guest has no python): JXA
 jget() { local k="$1" j; j="$(cat)"; osascript -l JavaScript -e 'function run(a){var d;try{d=JSON.parse(a[1])}catch(e){return "null"};var r=(d&&d.result!==undefined)?d.result:d;a[0].split(".").forEach(function(k){r=(r&&typeof r==="object")?r[k]:undefined});return JSON.stringify(r===undefined?null:r)}' "$k" "$j" 2>/dev/null; }
 
-if [[ "${OS_E2E_ONLY:-}" != paste ]]; then
+if [[ -z "${OS_E2E_ONLY:-}" ]]; then
 # 2. off by default: --os is refused without [ctl] os_input
 start_app ''
 [[ -S "$SOCK" ]] || { echo "app did not start"; exit 1; }
@@ -90,6 +91,7 @@ pane_text() { ctl read-pane focused | tr -d '\n' | perl -pe 's/\\n//g'; }
 wait_pane() { # <needle> [tries]: until the focused pane shows it (prints the pane text)
   local t=""; for _ in $(seq 1 "${2:-40}"); do t="$(pane_text)"; [[ "$t" == *"$1"* ]] && break; sleep 0.25; done; printf '%s' "$t"
 }
+if [[ -z "${OS_E2E_ONLY:-}" || "${OS_E2E_ONLY:-}" == paste ]]; then
 START_ENV=(--env MMUX_DEBUG_PASTE=1)
 start_app $'[ctl]\nos_input = true'
 [[ -S "$SOCK" ]] || { echo "app did not start"; exit 1; }
@@ -115,5 +117,109 @@ p="$(grep -o '/[^ ]*mmux-fake-paste-[^ ]*pasted\.png' <<<"$t" | tail -1)"
 [[ "$(grep -o 'mmuxTextPaste42' <<<"$t" | wc -l | tr -d ' ')" == 1 ]] && ok "the image ⌘V typed no text" || bad "image ⌘V also typed the old text"
 screencapture -x "$ROOT/docs/img/os-e2e/paste.png" 2>/dev/null
 stop_app
+fi
+
+# 5. the Agents tab with a real keyboard and wheel (fixtures/agents.json + 32 more agents so the list scrolls):
+#    ↑/↓ move the selection (AppKit offers arrows to performKeyEquivalent first: they used to reach core and the
+#    selection never moved), Enter focuses that row's pane, Esc gives the keyboard back to the pane, a selection
+#    past the bottom scrolls into view, and the wheel scrolls the list (no view took real wheel events).
+if [[ -z "${OS_E2E_ONLY:-}" || "${OS_E2E_ONLY:-}" == agents ]]; then
+MANY="$W/agents-many.json"
+{ printf '{"base": "%s", "panes": {' "$ROOT/crates/mmux-ffi/fixtures/agents.json"
+  for i in $(seq 0 31); do printf '%s"many%02d": {"host": "atlas", "session": "main", "program": "claude", "output": "$ "}' "$([[ $i == 0 ]] || echo ,)" "$i"; done
+  printf '}, "agents": ['
+  for i in $(seq 0 31); do printf '%s{"pane": "many%02d", "app": "claude", "state": "idle", "source": "process", "age_ms": %d}' "$([[ $i == 0 ]] || echo ,)" "$i" $((900000 + i * 1000)); done
+  printf ']}\n'; } > "$MANY"
+# the fixture's `agents` replace the base's: keep the base rows too (blocked / working / done first)
+osascript -l JavaScript -e 'function run(a){var fm=$.NSFileManager.defaultManager;function rd(p){return JSON.parse($.NSString.stringWithContentsOfFileEncodingError(p,4,null).js)}
+  var m=rd(a[0]),b=rd(a[1]);m.agents=b.agents.concat(m.agents);$(JSON.stringify(m)).writeToFileAtomicallyEncodingError(a[0],true,4,null)}' "$MANY" "$ROOT/crates/mmux-ffi/fixtures/agents.json"
+FIX_SAVE="$FIX"; FIX="$MANY"
+start_app $'[ctl]\nos_input = true'
+[[ -S "$SOCK" ]] || { echo "app did not start"; exit 1; }
+ctl click --el sheet.connect.cancel >/dev/null; sleep 0.5
+rows() { ctl find 'id:insp.agents.row:*' | grep -o '"id":"insp.agents.row:[^"]*"' | cut -d'"' -f4; }
+focused() { ctl panes | perl -ne 'for (split /\},\{/) { print "$1\n" if /"focused":true/ && /"id":"([^"]*)"/ }' | head -1; }
+ctl run 'agents open' >/dev/null; sleep 1
+want="$(rows | sed -n 2p)"; want="${want#insp.agents.row:}"
+ctl --os keys '<Down>' >/dev/null; ctl --os keys '<Down>' >/dev/null; sleep 0.3
+ctl --os keys '<CR>' >/dev/null; sleep 0.8
+got="$(focused)"
+[[ -n "$want" && "$got" == "$want" ]] && ok "↓ ↓ ⏎ in the Agents tab focused the 2nd row's pane" || bad "↓↓⏎ focused ${got:-none}, want the 2nd row ${want:-?}"
+ctl run 'agents open' >/dev/null; sleep 0.6
+r="$(ctl --os keys '<Esc>')"
+[[ "$(jget state_after.focus <<<"$r")" == '"pane"' ]] && ok "Esc in the Agents tab gives the keyboard back to the pane" || bad "Esc: focus $(jget state_after.focus <<<"$r")"
+# keyboard past the bottom: the selected last row is on screen (rows scrolled out have no rect in find), ⏎ focuses it
+ctl run 'agents open' >/dev/null; sleep 0.6
+for _ in $(seq 1 40); do ctl --os keys '<Down>' >/dev/null; done; sleep 0.4   # 38 rows: clamps at the last
+last="$(rows | tail -1)"; last="${last#insp.agents.row:}"
+screencapture -x "$ROOT/docs/img/os-e2e/agents-scrolled.png" 2>/dev/null
+ctl find 'id:insp.agents.row:*' | grep -q "\"id\":\"insp.agents.row:$last\"[^{}]*\"rect\":{" && ok "the selection past the bottom scrolled into view" || bad "selected last row $last is not on screen"
+ctl --os keys '<CR>' >/dev/null; sleep 0.8
+[[ "$(focused)" == "$last" ]] && ok "⏎ on the scrolled-to row focused its pane" || bad "⏎ after scrolling focused $(focused), want $last"
+# the wheel: the first row moves up
+ctl run 'agents open' >/dev/null; sleep 0.6
+sx="$(ctl find 'id:insp.agents.row:*' | grep -o '"x":[0-9.]*' | head -1 | cut -d: -f2)"; sx="${sx%.*}"; sx=$(( ${sx:-600} + 60 ))
+# the first row on screen (rows scrolled out have no rect) and its y
+top() { ctl find 'id:insp.agents.row:*' | perl -ne 'while (/"id":"(insp\.agents\.row:[^"]*)"[^{}]*"rect":\{[^}]*"y":([0-9.]+)/g) { print "$1 $2"; exit }'; }
+y0="$(top)"; ctl --os scroll "$sx" 300 0 -400 >/dev/null; sleep 0.6
+y1="$(top)"; ctl --os scroll "$sx" 300 0 800 >/dev/null; sleep 0.6
+y2="$(top)"
+[[ -n "$y0" && ( "$y0" != "$y1" || "$y1" != "$y2" ) ]] && ok "a real wheel scrolls the Agents list (${y0##* } → ${y1##* } → ${y2##* })" || bad "the wheel did not scroll the Agents list (${y0##* } → ${y1##* } → ${y2##* })"
+stop_app
+FIX="$FIX_SAVE"
+fi
+
+# 6. ⌘V into the palette, the resource picker and the connect sheet's code: the text goes into the field
+#    (the palette used to close, the picker and the code boxes stayed empty); a drag from another app
+#    (app/build/os-e2e-dragsrc.app: a file with a space and an image, then raw PNG data) uploads and types the paths.
+if [[ -z "${OS_E2E_ONLY:-}" || "${OS_E2E_ONLY:-}" == fields ]]; then
+START_ENV=(--env MMUX_DEBUG_PASTE=1)
+start_app $'[ctl]\nos_input = true'
+[[ -S "$SOCK" ]] || { echo "app did not start"; exit 1; }
+printf '48 29 13\n' | pbcopy
+ctl --os click --el sheet.connect.otp >/dev/null; sleep 0.3
+ctl --os keys '<D-v>' >/dev/null; sleep 0.3
+screencapture -x "$ROOT/docs/img/os-e2e/otp-paste.png" 2>/dev/null
+ctl --os keys '<CR>' >/dev/null
+for _ in $(seq 1 30); do st="$(ctl state --path hosts.prod-box.state)"; [[ "$st" == *'"connected"'* ]] && break; sleep 0.2; done
+[[ "$st" == *'"connected"'* ]] && ok "⌘V of a code (\"48 29 13\") filled the connect sheet's boxes; ⏎ connected" || bad "OTP ⌘V: prod-box $st"
+printf 'agents open' | pbcopy
+ctl --os keys '<D-k>' >/dev/null; sleep 0.4
+r="$(ctl --os keys '<D-v>')"
+q="$(ctl state | grep -o '"query":"[^"]*"' | head -1)"
+[[ "$(jget state_after.palette_open <<<"$r")" == true && "$q" == '"query":"agents open"' ]] && ok "⌘V in the palette typed into its field ($q)" || bad "palette ⌘V: open=$(jget state_after.palette_open <<<"$r") $q"
+ctl --os keys '<Esc>' >/dev/null; sleep 0.3
+printf 'design' | pbcopy
+ctl --os keys '<C-s>o' >/dev/null; sleep 0.5
+ctl --os keys '<D-v>' >/dev/null; sleep 0.5
+screencapture -x "$ROOT/docs/img/os-e2e/picker-paste.png" 2>/dev/null
+pq="$(ctl state | grep -o '"picker":{"query":"[^"]*"\|"query":"design"' | head -1)"
+[[ "$pq" == *design* ]] && ok "⌘V in the resource picker typed into its query" || bad "picker ⌘V: no 'design' query in state"
+ctl --os keys '<Esc>' >/dev/null; sleep 0.3
+DRAG="$ROOT/app/build/os-e2e-dragsrc.app"
+if [[ -x "$DRAG/Contents/MacOS/dragsrc" ]]; then
+  for svc in kTCCServiceAccessibility kTCCServicePostEvent; do
+    for c in "$DRAG/Contents/MacOS/dragsrc|1" "dev.mmux.os-e2e.dragsrc|0"; do
+      echo "$PW" | sudo -S -p '' sqlite3 "$TCC" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','${c%|*}',${c#*|},2,4,1,'UNUSED',0,CAST(strftime('%s','now') AS INTEGER));"
+    done
+  done
+  drag() { rm -f "$W/drag.log"; open -n -W "$DRAG" --stdout "$W/drag.log" --stderr "$W/drag.log" --args "$@"; cat "$W/drag.log"; }
+  fp="$(ctl find 'id:pane:* state:focused' | grep -o '"id":"pane:[^"]*"' | head -1 | cut -d'"' -f4)"
+  cp "$ROOT/app/Resources/brand/icon-1024.png" "$W/drop me.png"; printf 'notes\n' > "$W/notes.txt"
+  ctl --os move --el "$fp" >/dev/null; sleep 0.3
+  d="$(drag "$W/drop me.png" "$W/notes.txt")"; echo "  dragsrc: $(tr '\n' ' ' <<<"$d")"
+  t="$(wait_pane 'notes.txt' 40)"
+  [[ "$d" == *"operation=1"* && "$t" == *dropme.png* && "$t" == *notes.txt* ]] && ok "a Finder-style drag of 2 files onto the pane typed both uploaded paths" || bad "file drop: ${t: -300}"
+  ctl --os move --el "$fp" >/dev/null; sleep 0.3
+  n0="$(grep -o 'pasted.png' <<<"$t" | wc -l | tr -d ' ')"
+  d="$(drag --png "$ROOT/app/Resources/brand/icon-1024.png")"
+  sleep 2; t="$(pane_text)"
+  [[ "$d" == *"operation=1"* && "$(grep -o 'pasted.png' <<<"$t" | wc -l | tr -d ' ')" -gt "$n0" ]] && ok "a drag of PNG data (browser image) uploaded it and typed its path" || bad "png drop: $d ${t: -200}"
+  screencapture -x "$ROOT/docs/img/os-e2e/drop.png" 2>/dev/null
+else
+  bad "no app/build/os-e2e-dragsrc.app (scripts/build-app.sh builds it)"
+fi
+stop_app
+fi
 echo "os-e2e: $pass passed, $fail failed"
 exit $(( fail > 0 ))

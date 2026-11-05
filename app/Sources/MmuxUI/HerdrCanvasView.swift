@@ -358,7 +358,7 @@ public final class HerdrCanvasView: NSView {
         if subviews.count != order.count || zip(subviews, order).contains(where: { $0 !== $1 }) { subviews = order }
         reportHosted()
         // core hit-tests ctl clicks with the element frames: hidden natives drop out, hosted ones move
-        let sig = nativeRects.map { "\(ObjectIdentifier($0.1).hashValue)@\($0.0)" }
+        let sig = nativeRects.map { "\(ObjectIdentifier($0.1).hashValue)@\($0.0)" } + paneRects.map { "\($0.1)@\($0.0)" }
         if sig != lastNativeSig { lastNativeSig = sig; root.reportFrames() }
     }
 
@@ -382,6 +382,13 @@ public final class HerdrCanvasView: NSView {
         }
         if HerdrCanvasView.debug { fputs("herdr-dbg: hosted \(sig)\n", stderr) }
         root.sink?.dispatch(Intents.enc(["intent": "hosted_panes", "window": root.windowId, "panes": panes]))
+    }
+
+    /// Hosted pane slots by pane id (the part after `/`), in `v`'s coordinates (RootView.collectFrames).
+    func hostedFrames(in v: NSView) -> [String: CGRect] {
+        var out: [String: CGRect] = [:]
+        for (r, id) in paneRects { out[id.split(separator: "/").last.map(String.init) ?? id] = v.convert(r, from: self) }
+        return out
     }
 
     func hostedAt(_ p: CGPoint) -> (String, CGRect)? { hostedTerms.last { $0.1.contains(p) } }

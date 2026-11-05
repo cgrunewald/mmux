@@ -60,7 +60,8 @@ final class AgentAlerts: NSObject, UNUserNotificationCenterDelegate {
             waiting.append(req)
             guard !asking else { return }
             asking = true
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            // .badge: the Dock shows badgeLabel only for apps allowed to badge
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
                 DispatchQueue.main.async {
                     self.asking = false
                     let reqs = self.waiting

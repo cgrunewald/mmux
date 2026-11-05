@@ -87,6 +87,10 @@ check_for() {
       # a10: every sidebar agents badge reports its frame (ctl find returns it with a rect), at least 3 sessions
       local n; n="$(grep 'sidebar\.agents:' "$2" | perl -ne '$n++ while /"id":"sidebar\.agents:[^"]*"[^{}]*"rect":\{/g; END { print $n+0 }')"
       [[ "$n" -ge 3 ]] || { echo "want >= 3 sidebar.agents ids with frames, got $n"; return 1; } ;;
+    agents-narrow)
+      # the blocked pane (atlas, `claude · needs you · 1m`) keeps a drawn chip (a frame) in a narrow header
+      local n; n="$(grep -o '"id":"pane\.agent:[^"]*","label":"[^"]*needs you[^"]*","rect":{' "$2" | wc -l | tr -d ' ')"
+      [[ "$n" -ge 1 ]] || { echo "no needs-you pane chip in a 960 pt window: $(grep -o '"id":"pane\.agent:[^"]*","label":"[^"]*"' "$2" | head -3)"; return 1; } ;;
     agents-focus)
       # a17: the clicked blocked row (not focused before) is the focused pane after, in ctl panes and the tree
       perl -MJSON::PP -e '
@@ -214,6 +218,8 @@ steps_for() {
     # harness/agents/CONTRACTS.md §9 (a10–a12): badges, the Agents tab, a filter, an alert, a legacy daemon
     agents-badges) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:sidebar.agents:*"}' ;;
     agents-view|agents-legacy) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    # a 960×634 window (size_for): three narrow panes; the needs-you chip shortens instead of vanishing
+    agents-narrow) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:pane.agent:*"}' ;;
     agents-view-needs) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 0.4"; j click '{"el":"insp.agents.filter:needs"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     # a17: ctl click --el insp.agents.row:<blocked, unfocused> focuses that pane (a11's focus check)
     agents-focus) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 1.2"
@@ -253,6 +259,8 @@ steps_for() {
       echo "read-pane focused" ;;
     # h16: Pixel HQ with two agents at work (fixtures/herdr-office.json: OSC 7501 reports + hc labels on two panes)
     herdr-office) echo "$CANCEL_SHEET"; herdr_layout pixel-hq ;;
+    # ctl find/click on panes in a herdr layout: the frames are the slots herdr drew (not mmux's hidden layout)
+    herdr-pane-frames) echo "$CANCEL_SHEET"; herdr_layout pixel-hq; j find '{"query":"id:pane:*"}' ;;
     # gallery layouts (ex_home / HERDR_EX_HOME): herdr-ex-<layout>
     herdr-ex-*) echo "$CANCEL_SHEET"; herdr_layout "${1#herdr-ex-}"; echo "SLEEP 2" ;;
     # h16: a terminal has the keyboard; ctrl-shift-m (keys.json, written by the MusicBox mod) opens the MusicBox,
@@ -300,6 +308,24 @@ herdr_assert() {
       grep -q 'herdr-dbg: input {"t":"scroll"' "$2" || { echo "FAIL $1: the scroll did not reach herdr"; return 1; } ;;
     herdr-select)
       grep -q 'herdr-dbg: hosted' "$2" || { echo "FAIL $1: no hosted panes reported to core"; return 1; } ;;
+    herdr-pane-frames)
+      # every hosted terminal area (herdr-dbg: hosted [<host>/<pane>@(x, y, w, h)]) lies inside the frame ctl find
+      # reports for that pane; panes the layout doesn't show have no area
+      perl -MJSON::PP -e '
+        my ($log) = @ARGV; my ($hosted, $find);
+        open my $f, "<", $log or die "no log\n";
+        while (<$f>) { $hosted = $_ if /herdr-dbg: hosted \[/; $find = $_ if /^\{.*"result":\[\{"id":"pane:/ }
+        $hosted && $find or die "no hosted line or no find reply\n";
+        my %fr = map { (($_->{id} =~ m{/([^/]+)$})[0] => $_->{rect}) } @{ decode_json($find)->{result} };
+        my $n = 0;
+        while ($hosted =~ m{[^"\[ ,]+/([0-9A-Z]+)@\(([-0-9.]+), ([-0-9.]+), ([-0-9.]+), ([-0-9.]+)\)}g) {
+          my ($p, $x, $y, $w, $h) = ($1, $2, $3, $4, $5); $n++;
+          my $r = $fr{$p} or die "pane $p: no frame in ctl find\n";
+          ($r->{x} <= $x + 0.5 && $r->{y} <= $y + 0.5 && $r->{x} + $r->{w} >= $x + $w - 0.5 && $r->{y} + $r->{h} >= $y + $h - 0.5)
+            or die "pane $p: ctl find frame ($r->{x},$r->{y} $r->{w}x$r->{h}) is not where herdr drew it ($x,$y ${w}x$h)\n";
+        }
+        $n >= 2 or die "want >= 2 hosted panes, got $n\n";
+      ' "$2" || { echo "FAIL $1"; return 1; } ;;
     herdr-type-input)
       grep -q '"cursor"' "$2" || { echo "FAIL $1: no read-pane reply"; return 1; }
       ! grep '"cursor"' "$2" | grep -q 'zq-herdr-input' || { echo "FAIL $1: keys for the herdr input reached the terminal"; grep 'herdr' "$2" | grep -v '^{' | head -30; return 1; } ;;
@@ -319,7 +345,8 @@ run_one() {
   if [[ "$name" == herdr-ex-* ]]; then hh="$WORK/herdr-$name"; cp -R "${HERDR_EX_HOME:-$(ex_home)}" "$hh"; hclock="$HERDR_CLOCK"; fix="$(ex_fixture)"
   elif [[ "$name" == herdr-* ]]; then hh="$WORK/herdr-$name"; cp -R "$HERDR_HOME_FIX" "$hh"; hclock="$HERDR_CLOCK"; fi
   [[ "$name" == herdr-office ]] && fix="$ROOT/crates/mmux-ffi/fixtures/herdr-office.json"
-  [[ "$name" == herdr-keys || "$name" == herdr-scroll || "$name" == herdr-select ]] && hdbg=1
+  [[ "$name" == herdr-keys || "$name" == herdr-scroll || "$name" == herdr-select || "$name" == herdr-pane-frames ]] && hdbg=1
+  local size=(); [[ "$name" == agents-narrow ]] && size=(--size 960x634)
   {
     sleep 1.5
     steps_for "$name" | while IFS= read -r l; do
@@ -332,7 +359,7 @@ run_one() {
     j shot "{\"out\":\"$png\",\"scale\":2}"
     sleep 1.5
     echo quit
-  } | env $(paste_env "$name") MMUX_HERDR_OFFLINE=1 MMUX_ALERTS=log MMUX_ALERT_LOG="$WORK/$name.alerts" MMUX_DEBUG_HERDR="$hdbg" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen --fixture "$fix" --drive --config "$cfg" --data "$WORK/data-$name" \
+  } | env $(paste_env "$name") MMUX_HERDR_OFFLINE=1 MMUX_ALERTS=log MMUX_ALERT_LOG="$WORK/$name.alerts" MMUX_DEBUG_HERDR="$hdbg" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen ${size[@]+"${size[@]}"} --fixture "$fix" --drive --config "$cfg" --data "$WORK/data-$name" \
       > "$WORK/$name.log" 2>&1
   if [[ ! -f "$png" ]]; then echo "FAIL $name: no shot"; sed 's/^/    /' "$WORK/$name.log" | tail -5; return 1; fi
   herdr_assert "$name" "$WORK/$name.log" || { sed 's/^/    /' "$WORK/$name.log" | tail -8; return 1; }
@@ -348,12 +375,12 @@ run_one() {
 ALL="default palette picker resize prefix whichkey focus connect agent theme-graphite theme-dracula theme-nightfall theme-paper"
 WAVE7="diff-split diff-cursor plugin-tree plugin-table plugin-form plugin-md plugin-invalid page terminal selection"
 A6="pane-stale pane-dead pane-exited reconnecting"
-HERDR="herdr-pixel-hq herdr-main herdr-click-space herdr-type herdr-type-input herdr-office herdr-keys herdr-select herdr-scroll"
+HERDR="herdr-pixel-hq herdr-main herdr-click-space herdr-type herdr-type-input herdr-office herdr-keys herdr-select herdr-scroll herdr-pane-frames"
 HERDR_EX="herdr-ex-board herdr-ex-call herdr-ex-chat herdr-ex-code herdr-ex-mission herdr-ex-pasture herdr-ex-threads herdr-ex-pixel-hq"
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
 # harness/agents/CONTRACTS.md §9: fail until a09–a12 land (fixtures/agents.json, badges, tab, alerts)
-AGENTS="agents-badges agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges"
+AGENTS="agents-badges agents-narrow agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges"
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
 [[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $HERDR $HERDR_EX"

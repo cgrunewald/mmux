@@ -47,6 +47,9 @@ public final class RootView: NSView {
         layer?.backgroundColor = theme["term"].cgColor
         for v: NSView in [paneArea, sidebar, inspector, tabbar, status, whichKey, toasts, picker, palette, connect, ghost] { addSubview(v) }
         updateTrackingAreas()
+        // a scrolled inspector moves its rows: core's element frames (ctl find / click --el) must follow
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: inspector.scroll.contentView,
+                                               queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.reportFrames() } }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -223,7 +226,15 @@ public final class RootView: NSView {
         out.append(("window:\(windowId)", Rect(bounds)))
         if let w = win {
             out.append(("panes", w.pane_area))
+            // a herdr layout places the panes itself: report where it drew them (ctl find / click --el hit the
+            // drawn pane, not mmux's hidden layout); a pane the layout doesn't show gets an empty frame
+            let hosted = herdrCanvas.flatMap { c in c.active ? c.hostedFrames(in: self) : nil }
             for p in w.panes {
+                if let hosted {
+                    let pid = p.id.split(separator: "/").last.map(String.init) ?? p.id
+                    out.append((p.id, Rect(hosted[pid] ?? .zero)))
+                    continue
+                }
                 out.append((p.id, p.rect))
                 if let v = panes[p.id] { for (id, r) in v.elements { out.append((id, Rect(convert(r, from: v)))) } }
             }
@@ -518,6 +529,7 @@ public final class RootView: NSView {
         if activeField == nil, editFormCommand(e) { return }
         if activeField == nil, editForm(e) { return }
         if activeField == nil, AgentsView.key(e, model: model, sink: sink) { return }   // a11: ↑/↓/Enter in the Agents tab
+        if pasteIntoField(e) { return }
         if pasteFiles(e) { return }
         sendKey(e, release: false)
     }
@@ -540,6 +552,9 @@ public final class RootView: NSView {
         return true
     }
     public override func keyUp(with e: NSEvent) { sendKey(e, release: true) }
+    /// A real wheel / trackpad scroll. Every child view is hit-transparent, so without this the event fell off the
+    /// responder chain: the inspector (a long Agents list) and the panes' scrollback never scrolled.
+    public override func scrollWheel(with e: NSEvent) { scrollWheelSynth(e, at: point(e), synthetic: RootView.synthesizing) }
     public override func flagsChanged(with e: NSEvent) {
         let k = RawKey(keycode: e.keyCode, chars: "", text: nil, mods: RootView.mods(e.modifierFlags),
                        isRelease: RootView.mods(e.modifierFlags).isEmpty, synthetic: RootView.synthesizing)
@@ -550,8 +565,44 @@ public final class RootView: NSView {
         guard window?.firstResponder === self, e.type == .keyDown else { return false }
         if activeField == nil, herdrCanvas?.key(e) == true { return true }
         if activeField == nil, editFormCommand(e) { return true }
+        // arrows carry the function-key flag, so AppKit offers them here before keyDown: the Agents tab's ↑/↓
+        // must be taken here or core gets them and the selection never moves (real keyboard, os-e2e part 5)
+        if activeField == nil, AgentsView.key(e, model: model, sink: sink) { return true }
+        if pasteIntoField(e) { return true }
         if pasteFiles(e) { return true }
         sendKey(e, release: false)
+        return true
+    }
+
+    /// ⌘V while the palette, the resource picker or the connect sheet's code field is open: the pasteboard's
+    /// text goes into that field (one line; the code field keeps its digits), never to the pane. An image or
+    /// files only: nothing happens (no upload into a pane the user can't see).
+    func pasteIntoField(_ e: NSEvent) -> Bool {
+        guard RootView.mods(e.modifierFlags) == .cmd, (e.charactersIgnoringModifiers ?? "").lowercased() == "v" else { return false }
+        let open = activeField != nil || model?.picker != nil || model?.connect != nil
+        guard open else { return false }
+        let raw = NSPasteboard.general.string(forType: .string) ?? ""
+        let line = raw.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+        switch activeField {
+        case .palette:
+            guard !line.isEmpty else { return true }
+            paletteText += line
+            sink?.dispatch(Intents.paletteQuery(paletteText))
+        case .connect:
+            var t = connectText
+            if let n = otpLength {
+                t += line.filter(\.isNumber)
+                t = String(t.prefix(n))
+            } else {
+                t += line
+            }
+            connectText = t
+            connect.input = t
+            connect.needsDisplay = true
+        case nil:
+            guard let p = model?.picker else { return true }   // a connect sheet without a prompt: swallow
+            if !line.isEmpty { sink?.dispatch(Intents.pickerQuery(p.query + line)) }
+        }
         return true
     }
 

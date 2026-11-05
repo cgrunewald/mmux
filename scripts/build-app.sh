@@ -29,4 +29,15 @@ if [[ -x "${MMUX_DIST:-target/dist}/host/mmux" ]]; then
   mkdir -p "$APP/Contents/Resources/bin" && cp -f "${MMUX_DIST:-target/dist}/host/mmux" "$APP/Contents/Resources/bin/mmux"
 fi
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+# os-e2e part 6's drag source (another app that drags files onto a pane; the VM has no compiler)
+DRAG="$ROOT/app/build/os-e2e-dragsrc.app"
+rm -rf "$DRAG"; mkdir -p "$DRAG/Contents/MacOS"
+if xcrun swiftc -O app/Tests/os-e2e/dragsrc.swift -o "$DRAG/Contents/MacOS/dragsrc" 2>/dev/null; then
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' \
+    '<key>CFBundleIdentifier</key><string>dev.mmux.os-e2e.dragsrc</string><key>CFBundleExecutable</key><string>dragsrc</string>' \
+    '<key>CFBundlePackageType</key><string>APPL</string></dict></plist>' > "$DRAG/Contents/Info.plist"
+  codesign --force --sign - "$DRAG" >/dev/null 2>&1 || true
+else
+  rm -rf "$DRAG"
+fi
 echo "built $APP"
