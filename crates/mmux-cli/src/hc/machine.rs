@@ -13,6 +13,10 @@ pub fn valid_new_name(n: &str) -> bool {
     !b.is_empty() && b.len() <= 32 && n != "local" && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-'))
 }
 
+/// A host that is this computer, not a remote machine: named `local` or reached with the `local`
+/// connector (the app's own rule for which config hosts get a sidebar line).
+pub fn is_this_computer(h: &HostConfig) -> bool { h.name == "local" || h.connect == "local" }
+
 /// Default name for `add <target>`: `user@box.example.com:22` → `box`.
 pub fn default_name(target: &str) -> String {
     let host = target.rsplit('@').next().unwrap_or(target);
@@ -167,6 +171,13 @@ mod tests {
         assert_eq!(default_name("vps:2222"), "vps");
         assert!(is_header_of("[hosts.vps]", "vps") && is_header_of(" [ hosts.\"vps\" ] # x", "vps") && is_header_of("[hosts.vps.env]", "vps"));
         assert!(!is_header_of("[hosts.vps2]", "vps") && !is_header_of("[connectors.vps]", "vps") && !is_header_of("target = 1", "vps"));
+    }
+
+    #[test]
+    fn this_computer_is_not_a_machine() {
+        let cfg = Config::parse("[hosts.local]\n[hosts.box]\nconnect = \"local\"\n[hosts.vps]\ntarget = \"me@vps\"\n").unwrap();
+        let remote: Vec<&str> = cfg.hosts.values().filter(|h| !is_this_computer(h)).map(|h| h.name.as_str()).collect();
+        assert_eq!(remote, vec!["vps"]);
     }
 
     #[test]

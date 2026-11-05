@@ -89,8 +89,7 @@ No mmux equivalent yet (answers "not available in mmux", shown as a toast):
 
 ## 7. Limits
 
-1. `hc machine ls` lists every host in `config.toml`, the local one too (Pixel HQ shows it as a line).
-2. One tab per space: herdr tab moves/settling have no mmux model.
-3. Pane pins and image paste aren't in mmux.
-4. Zoom changes the terminal font only, not herdr's own text.
-5. Perf: a Pixel HQ frame with 3 live panes is p95 3.6 ms (release, headless; `tests/pixel_hq.rs`).
+1. One tab per space: herdr tab moves/settling have no mmux model.
+2. Pane pins and image paste aren't in mmux.
+3. Zoom changes the terminal font only, not herdr's own text.
+4. Perf: a Pixel HQ frame with 3 live panes is p95 3.6 ms (release, headless; `tests/pixel_hq.rs`).

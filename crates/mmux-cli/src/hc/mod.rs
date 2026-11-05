@@ -5,7 +5,7 @@
 //! hc get [<addr>] [--json]                 one terminal (default $HC_TERMINAL_ID)
 //! hc label [<addr>] k=v… [k=] [--json]     set labels; `k=` removes k
 //! hc send <addr> <text>                    type text, then Enter
-//! hc machine ls [--json] [--no-probe]      hosts from the mmux config
+//! hc machine ls [--json] [--no-probe]      remote hosts from the mmux config
 //! hc machine add <target>|--via <target> [--name N] [--connect C] [--json]
 //! hc machine rename <from> <to> [--json]
 //! hc machine rm <name> [--json]
@@ -417,7 +417,8 @@ async fn machine_cmd(args: &[String]) -> Result<(), Fail> {
             }
             let reg = registry()?;
             let probe = !a.switches.contains(&"--no-probe");
-            let hosts = reg.hosts();
+            // remote machines only: this computer is not a machine line (Pixel HQ draws its own)
+            let hosts: Vec<_> = reg.hosts().into_iter().filter(|h| !machine::is_this_computer(h)).collect();
             let reg = &reg;
             let probes = hosts.iter().map(|h| async move {
                 if !probe {

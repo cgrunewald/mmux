@@ -13,7 +13,7 @@ unchanged in mmux panes. The JSON shapes are mmux's own, built from the fields t
 | `hc get [<addr>] [--json]` | One terminal. `<addr>` defaults to `$HC_TERMINAL_ID`. |
 | `hc label [<addr>] k=v… [k=] [--json]` | Set labels; `k=` (empty value) removes `k`. All or nothing. `--json` prints the terminal. |
 | `hc send <addr> <text>` | Types `<text>` into the terminal, then Enter (`\r`, 60 ms later so a TUI doesn't read it as part of a paste). More words are joined with spaces. |
-| `hc machine ls [--json] [--no-probe]` | Hosts from the mmux config, each probed (connect + `host.info`, 3 s). |
+| `hc machine ls [--json] [--no-probe]` | Remote hosts from the mmux config, each probed (connect + `host.info`, 3 s). This computer is not listed: a host named `local` or using the `local` connector is skipped (the app's rule for sidebar hosts), since Pixel HQ draws "this computer" as its own line. |
 | `hc machine add <target> \| --via <target> [--name N] [--connect C] [--json]` | Append `[hosts.N]` (`target`, optional `connect`) to the config. Name defaults to the target's host part (`me@vps.example.com` → `vps`). |
 | `hc machine rename <from> <to> [--json]` | Rename `[hosts.<from>]` (and its sub-tables). A host without `target` keeps its old name as its target. |
 | `hc machine rm <name> [--json]` | Remove `[hosts.<name>]` and its sub-tables. |
@@ -53,9 +53,9 @@ no address and no `$HC_TERMINAL_ID`). With `--json`, an error also prints
   "session": "01J…", "session_name": "work",
   "name": null, "parent": null,       // herdr terminal names / `hc run` parents: none in mmux
   "cwd": "/Users/me/src/app",         // foreground's cwd, else the pane process's, else the session's
-  "pid": 4242,                        // pane's root process, or null (see Process info)
+  "pid": 4242,                        // pane's root process (the shell the daemon started), or null (see Process info)
   "argv": ["/bin/zsh", "-l"],         // its argv, or null
-  "foreground": {                     // foreground process group leader of the pane's tty, or null
+  "foreground": {                     // the program in front of the pane's tty (see Process info), or null
     "pid": 4300, "name": "hermes", "argv": ["/usr/bin/python3", "/home/me/.local/bin/hermes", "--tui"], "cwd": "/Users/me/src/app"
   },
   "labels": {"agent.context": "42", "agent.model": "Opus 4"}
@@ -64,13 +64,18 @@ no address and no `$HC_TERMINAL_ID`). With `--json`, an error also prints
 
 `foreground.name` is the basename of `argv[0]` (a login shell's leading `-` dropped); for a script
 interpreter (`python*`, `node`, `bun`, `deno`, `ruby`, `perl`) it is the script's basename without
-its extension, so `python3 …/hermes` is `hermes`.
+its extension, so `python3 …/hermes` is `hermes`. `foreground.argv` has leading `env [opts] [VAR=val…]`
+and `nohup` dropped, so `/usr/bin/env python3 …/hermes` (a `#!/usr/bin/env python3` script caught
+before env execs) is `["python3", "…/hermes"]`, name `hermes`.
 
 ### `hc ls --json`
 
 `{"terminals": [<terminal>, …]}` in address order.
 
 ### `hc machine ls --json`
+
+Remote machines only (see `machine ls` above).
+
 
 ```json
 {"machines": [{"name": "vps", "target": "me@vps.example.com", "connect": "ssh", "temporary": false,
@@ -89,19 +94,22 @@ why), `unknown` (`--no-probe`). `temporary` is always false (mmux has no tempora
 
 ## Process info
 
-The daemon protocol has no per-pane process info, so for **this machine's** panes `hc` reads the
-OS: the pane's root process is the one whose environment has `MMUX_PANE=<pane id>` (its parent's
-doesn't); the foreground program is the process whose pid is its tty's foreground process group.
-Only processes of the calling user are read (Linux: `/proc`; macOS: libproc + `KERN_PROCARGS2`).
+For **this machine's** panes `hc` reads the OS (only the calling user's processes; Linux: `/proc`;
+macOS: libproc + `KERN_PROCARGS2`):
 
-- **Linux**: complete.
-- **macOS** hides the environment of Apple platform binaries (`/bin/zsh`, `/bin/sh`, `/bin/sleep`, …).
-  `hc` then takes the topmost process of the pane whose environment it *can* read: in a shell pane
-  that is the program the shell started (`hermes`, `claude`, …), so `foreground` is right whenever
-  the foreground program isn't itself a platform binary, but `pid`/`argv` are that program's, not
-  the shell's. A pane where nothing readable runs (a shell at its prompt) gets `null`s and the
-  session's `cwd`. If the daemon reports the pane's root pid as `pid` in `pane.label.get/list`
-  replies, `hc` uses that instead, for every pane.
+1. **Root** (`pid`, `argv`): the pid the daemon reports in `pane.label.get/list` replies (the
+   process it spawned for the pane, usually the shell). From a daemon without `pid`: the process
+   whose environment has `MMUX_PANE=<pane id>` and whose parent's doesn't (macOS hides the
+   environment of Apple platform binaries such as `/bin/zsh`, so there the topmost readable
+   process, or `null`s for a shell at its prompt).
+2. **Foreground**: the leader of the root's tty foreground process group (else the root), then
+   down through wrappers that run their program as a child (`env`, `nohup`, `nice`, `time`,
+   `timeout`, `caffeinate`, `stdbuf`, `setsid`: their newest child). Its `argv` is then unwrapped
+   (`env …`/`nohup` dropped, see above), covering a wrapper caught before it execs.
+
+So a shell pane running `hermes` has `pid` = the shell, `foreground.pid`/`name` = hermes; a pane
+spawned straight into a program has `pid` = `foreground.pid`.
+
 - **Other machines** (`<machine>/t<n>`): `pid`, `argv`, `foreground` are `null`; `cwd` is the session's.
 
 With `foreground` null, Pixel HQ's `hermes-announce.sh` and the Hermes plugin skip the terminal

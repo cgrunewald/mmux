@@ -1,11 +1,10 @@
-//! What runs in a local pane, read from the OS (the daemon protocol has no
-//! per-pane process info): the pane's root process is the one whose env has
+//! What runs in a local pane, read from the OS. The pane's root process is the
+//! pid the daemon reports (`pid` in `pane.label.*`), else the one whose env has
 //! `MMUX_PANE=<pane id>` (the daemon sets it on every pane) and whose parent's
-//! doesn't; its controlling terminal's foreground process group leader is the
-//! foreground program. Only processes of this user are looked at.
-//! A daemon that reports the pane's pid (`pid` in `pane.label.*`) gives the
-//! root directly; that is the only way on macOS, which hides other processes'
-//! env (argv stays readable).
+//! doesn't (macOS hides the env of Apple platform binaries, so that scan only
+//! sees non-platform programs). The foreground program is the leader of the
+//! root's tty foreground process group, followed down through wrappers
+//! (`env`, `time`, …) to the program they run. Only this user's processes.
 //!
 //! macOS: libproc (`proc_listallpids`, `proc_pidinfo`) + `sysctl(KERN_PROCARGS2)`.
 //! Linux: `/proc`. Elsewhere: nothing (callers report `null`s).
@@ -77,13 +76,67 @@ impl Table {
             Some(pid) => self.procs.get(&pid)?,
             None => self.root(pane)?,
         };
-        let fg = (root.tpgid > 0).then(|| self.procs.get(&root.tpgid)).flatten().unwrap_or(root);
+        let fg = self.foreground(root);
+        let argv = unwrap_argv(&fg.argv).to_vec();
         Some(PaneProc {
             pid: root.pid,
             argv: root.argv.clone(),
             cwd: cwd(root.pid),
-            foreground: Foreground { pid: fg.pid, name: name_of(&fg.argv), argv: fg.argv.clone(), cwd: cwd(fg.pid) },
+            foreground: Foreground { pid: fg.pid, name: name_of(&argv), argv, cwd: cwd(fg.pid) },
         })
+    }
+
+    /// The program in front of `root`'s terminal: the leader of its tty's foreground process
+    /// group (else `root`), then down through wrappers that run their program as a child
+    /// (`time cmd`, `nice cmd` after a fork, …) to that child.
+    fn foreground<'a>(&'a self, root: &'a Proc) -> &'a Proc {
+        let mut fg = (root.tpgid > 0).then(|| self.procs.get(&root.tpgid)).flatten().unwrap_or(root);
+        for _ in 0..8 {
+            if !WRAPPERS.contains(&base(fg.argv.first().map_or("", String::as_str))) {
+                break;
+            }
+            // the newest child: a wrapper runs one program
+            match self.procs.values().filter(|p| p.ppid == fg.pid).max_by_key(|p| p.pid) {
+                Some(c) => fg = c,
+                None => break,
+            }
+        }
+        fg
+    }
+}
+
+/// Programs that only start another program (by exec or as a child).
+const WRAPPERS: [&str; 8] = ["env", "nohup", "nice", "time", "timeout", "caffeinate", "stdbuf", "setsid"];
+
+/// `argv` with leading `env [opts] [VAR=val…]` / `nohup` dropped: what such a wrapper is about to
+/// exec. A pane is often caught between the two (a `#!/usr/bin/env python3` script is
+/// `/usr/bin/env python3 …/hermes` until env execs), and the program is what it will be.
+pub fn unwrap_argv(mut argv: &[String]) -> &[String] {
+    loop {
+        let rest = match argv.first().map(|a| base(a)) {
+            Some("env") => {
+                let mut i = 1;
+                while let Some(a) = argv.get(i) {
+                    match a.as_str() {
+                        "--" => {
+                            i += 1;
+                            break;
+                        }
+                        "-u" | "-C" | "-P" | "--unset" | "--chdir" => i += 2,
+                        a if a.starts_with('-') || a.contains('=') => i += 1,
+                        _ => break,
+                    }
+                }
+                &argv[i.min(argv.len())..]
+            }
+            Some("nohup") => argv[1..].strip_prefix(&["--".to_owned()][..]).unwrap_or(&argv[1..]),
+            _ => return argv,
+        };
+        if rest.is_empty() {
+            // a bare `env` (prints the environment) is itself the program
+            return argv;
+        }
+        argv = rest;
     }
 }
 
@@ -261,5 +314,31 @@ mod tests {
         let c = t.pane_with("C", Some(30), |_| None).unwrap();
         assert_eq!((c.pid, c.foreground.name.as_str()), (30, "vim"));
         assert!(t.pane_with("C", Some(99), |_| None).is_none() && !t.alive(99) && t.alive(30));
+    }
+
+    #[test]
+    fn wrappers_are_skipped() {
+        assert_eq!(unwrap_argv(&v(&["/usr/bin/env", "python3", "/x/bin/hermes"])), v(&["python3", "/x/bin/hermes"]));
+        assert_eq!(unwrap_argv(&v(&["env", "-i", "-u", "X", "A=1", "--", "nohup", "--", "claude", "-c"])), v(&["claude", "-c"]));
+        assert_eq!(unwrap_argv(&v(&["env", "-C", "/tmp", "vim"])), v(&["vim"]));
+        assert_eq!(unwrap_argv(&v(&["env"])), v(&["env"]));
+        assert_eq!(unwrap_argv(&v(&["env", "A=1"])), v(&["env", "A=1"]));
+        assert_eq!(unwrap_argv(&v(&["vim", "env"])), v(&["vim", "env"]));
+
+        let p = |pid, ppid, tpgid, argv: &[&str]| Proc { pid, ppid, tpgid, argv: v(argv), pane: None };
+        let t = Table::from(vec![
+            // daemon-reported root 20 caught mid-exec: still `/usr/bin/env python3 …/hermes`
+            p(20, 1, 20, &["/usr/bin/env", "python3", "/x/bin/hermes"]),
+            // a shell whose foreground job is `time hermes`: time forked hermes
+            p(30, 1, 31, &["-zsh"]),
+            p(31, 30, 31, &["/usr/bin/time", "hermes"]),
+            p(32, 31, 31, &["/usr/bin/python3", "/x/bin/hermes"]),
+        ]);
+        let a = t.pane_with("A", Some(20), |_| None).unwrap();
+        assert_eq!((a.pid, a.foreground.pid, a.foreground.name.as_str()), (20, 20, "hermes"));
+        assert_eq!(a.foreground.argv, v(&["python3", "/x/bin/hermes"]));
+        assert_eq!(a.argv[0], "/usr/bin/env", "the root's argv is what the OS says");
+        let b = t.pane_with("B", Some(30), |_| None).unwrap();
+        assert_eq!((b.pid, b.foreground.pid, b.foreground.name.as_str()), (30, 32, "hermes"));
     }
 }
