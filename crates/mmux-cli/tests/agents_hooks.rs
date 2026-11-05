@@ -13,8 +13,10 @@ use std::time::SystemTime;
 use mmux_proto::labels::AgentState;
 use serde_json::{json, Value};
 
-const CLAUDE_CMD: &str = "mmux agents report --from claude";
-const CODEX_CMD: &str = "mmux agents report --from codex";
+/// The installer writes the absolute path of the running `mmux` (a14).
+const MMUX: &str = env!("CARGO_BIN_EXE_mmux");
+fn claude_cmd() -> String { format!("{MMUX} agents report --from claude") }
+fn codex_cmd() -> String { format!("{MMUX} agents report --from codex") }
 
 /// Files under the real `$HOME` a buggy installer would touch; snapshot of
 /// their (exists, mtime) before the test, compared after.
@@ -105,7 +107,9 @@ impl Env {
         // grep: no path under the real $HOME shows up in what the installer did
         if let Some(h) = &self.real.home {
             let h = h.display().to_string();
-            assert!(!out.stdout.contains(&h) && !out.stderr.contains(&h), "real HOME in output: {} {}", out.stdout, out.stderr);
+            // the installed command names this binary, which may live under $HOME (a14)
+            let (so, se) = (out.stdout.replace(MMUX, "<mmux>"), out.stderr.replace(MMUX, "<mmux>"));
+            assert!(!so.contains(&h) && !se.contains(&h), "real HOME in output: {so} {se}");
         }
         out
     }
@@ -165,7 +169,7 @@ fn claude_install_into_empty_dir() {
     let o = e.run(&["install", "claude"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     let v: Value = serde_json::from_str(&read(&e.settings())).unwrap();
-    assert_eq!(json_events_with(&v["hooks"], CLAUDE_CMD), sorted(hooks::CLAUDE_EVENTS));
+    assert_eq!(json_events_with(&v["hooks"], &claude_cmd()), sorted(hooks::CLAUDE_EVENTS));
     let h = &v["hooks"]["Stop"][0]["hooks"][0];
     assert_eq!(h["type"], "command");
     assert!(h["timeout"].as_i64().unwrap() <= 5);
@@ -195,7 +199,7 @@ fn claude_user_hooks_kept() {
     assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "/usr/local/bin/guard.sh");
     assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Bash");
     assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
-    assert_eq!(json_events_with(&v["hooks"], CLAUDE_CMD), sorted(hooks::CLAUDE_EVENTS));
+    assert_eq!(json_events_with(&v["hooks"], &claude_cmd()), sorted(hooks::CLAUDE_EVENTS));
     assert_eq!(read(&bak(&e.settings())), USER_SETTINGS, "backup = the original");
 
     // uninstall restores the user's file exactly
@@ -209,7 +213,7 @@ fn claude_user_hooks_kept() {
     std::fs::write(e.settings(), serde_json::to_string_pretty(&v).unwrap()).unwrap();
     assert_eq!(e.run(&["uninstall", "claude"]).code, 0);
     let v: Value = serde_json::from_str(&read(&e.settings())).unwrap();
-    assert_eq!(json_events_with(&v["hooks"], CLAUDE_CMD), Vec::<String>::new());
+    assert_eq!(json_events_with(&v["hooks"], &claude_cmd()), Vec::<String>::new());
     assert_eq!(v["hooks"]["Notification"][0]["hooks"][0]["command"], "notify-send hi");
     assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "/usr/local/bin/guard.sh");
     assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
@@ -223,7 +227,7 @@ fn claude_install_twice_is_no_change_and_dry_run_writes_nothing() {
     std::fs::write(e.settings(), USER_SETTINGS).unwrap();
     let d = e.run(&["install", "claude", "--dry-run"]);
     assert_eq!(d.code, 0, "{}", d.stderr);
-    assert!(d.stdout.contains("\n+") && d.stdout.contains(CLAUDE_CMD), "{}", d.stdout);
+    assert!(d.stdout.contains("\n+") && d.stdout.contains(&claude_cmd()), "{}", d.stdout);
     assert_eq!(read(&e.settings()), USER_SETTINGS, "dry run wrote");
     assert!(!bak(&e.settings()).exists());
 
@@ -273,12 +277,12 @@ fn codex_install_keeps_comments_and_uninstalls_cleanly() {
     }
     let doc: toml_edit::DocumentMut = new.parse().unwrap();
     let notify: Vec<&str> = doc["notify"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-    assert_eq!(notify, hooks::CODEX_NOTIFY);
+    assert_eq!(notify, [MMUX, "agents", "report", "--from", "codex"]);
     let h = doc["hooks"].as_table().unwrap();
     for ev in hooks::CODEX_EVENTS {
         let g = &h[*ev].as_array_of_tables().unwrap().get(0).unwrap()["hooks"];
         let t = g.as_array_of_tables().unwrap().get(0).unwrap();
-        assert_eq!(t["command"].as_str(), Some(CODEX_CMD), "{ev}");
+        assert_eq!(t["command"].as_str(), Some(codex_cmd().as_str()), "{ev}");
         assert_eq!(t["type"].as_str(), Some("command"));
     }
     assert_eq!(doc["profiles"]["fast"]["model"].as_str(), Some("gpt-5-mini"));
@@ -321,7 +325,7 @@ fn codex_into_empty_dir_and_existing_hooks_json() {
     assert_eq!(e.run(&["install", "codex"]).code, 0);
     assert!(!read(&e.codex()).contains("hooks."));
     let v: Value = serde_json::from_str(&read(&hj)).unwrap();
-    assert_eq!(json_events_with(&v["hooks"], CODEX_CMD), sorted(hooks::CODEX_EVENTS));
+    assert_eq!(json_events_with(&v["hooks"], &codex_cmd()), sorted(hooks::CODEX_EVENTS));
     assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "policy.py");
     assert!(e.run(&["status", "codex"]).stdout.starts_with("codex: installed"));
     assert_eq!(e.run(&["uninstall", "codex"]).code, 0);
