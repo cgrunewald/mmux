@@ -12,8 +12,8 @@ use mmux_herdr::formats::{layout, theme, theme::ThemeFile, ColorRef};
 use mmux_herdr::Rgba;
 
 fn ref_dir() -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harness/ref");
-    assert!(p.is_dir(), "harness/ref is missing ({})", p.display());
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ref");
+    assert!(p.is_dir(), "tests/fixtures/ref is missing ({})", p.display());
     p
 }
 
