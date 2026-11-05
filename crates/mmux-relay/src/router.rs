@@ -116,7 +116,8 @@ impl Inner {
         }
     }
 
-    fn allows(&self, from: &str, to: &str, topic: &str) -> bool { self.policy.read().unwrap().allows_topic(from, to, topic) }
+    // TEST-ONLY negative control (bead 17, scripts/relay-demo.sh): MMUX_RELAY_NEGATIVE=allow-all turns the topic ACL off so the demo's denial step must fail.
+    fn allows(&self, from: &str, to: &str, topic: &str) -> bool { std::env::var_os("MMUX_RELAY_NEGATIVE").is_some_and(|v| v == "allow-all") || self.policy.read().unwrap().allows_topic(from, to, topic) }
 
     fn push_bundles(&self, node: &str) -> Vec<PathBuf> { self.cfg.lock().unwrap().push.get(node).cloned().unwrap_or_default() }
 
