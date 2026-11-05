@@ -18,6 +18,13 @@
 //!   Every service call is recorded in `calls` as (method, JSON params).
 //! - Fault injection: [`FakeDaemon::drop_connections`] (network loss),
 //!   [`FakeConnector`] with queued open_stream failures + prepare counting.
+//! - Paste (CONTRACTS §10): `file.put.begin/chunk/commit/abort` into
+//!   [`FakeDaemon::paste_dir`] (a temp dir), same naming / `have` dedupe /
+//!   in-order + sha rules as mmuxd, recorded in `calls` (chunk data as its
+//!   length only). [`FakeOpts::files`] = false drops the `files` cap (an old
+//!   daemon: the methods are `unknown_method`); [`FakeOpts::put_delay_ms`]
+//!   slows every chunk. Defaults come from `MMUX_FAKE_FILES=0` and
+//!   `MMUX_FAKE_PUT_DELAY_MS` (ui-test `paste-old-daemon` / `paste-progress`).
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -60,10 +67,40 @@ pub struct FakeOpts {
     pub snapshot_tail: usize,
     /// Chunk snapshots like mmuxd (F1): (inline bytes, bytes per chunk).
     pub chunk: Option<(usize, usize)>,
+    /// Advertise `caps::FILES` and accept `file.put.*` (default: unless `MMUX_FAKE_FILES=0`).
+    pub files: bool,
+    /// Delay before answering each `file.put.chunk`, ms (default: `MMUX_FAKE_PUT_DELAY_MS`, else 0).
+    pub put_delay_ms: u64,
 }
 
 impl Default for FakeOpts {
-    fn default() -> Self { Self { replay_cap: 256 * 1024, proto: PROTO_VERSION, daemon_version: "0.1.0-fake".into(), snapshot_tail: 4096, chunk: None } }
+    fn default() -> Self {
+        Self {
+            replay_cap: 256 * 1024,
+            proto: PROTO_VERSION,
+            daemon_version: "0.1.0-fake".into(),
+            snapshot_tail: 4096,
+            chunk: None,
+            files: std::env::var("MMUX_FAKE_FILES").map_or(true, |v| v.trim() != "0"),
+            put_delay_ms: std::env::var("MMUX_FAKE_PUT_DELAY_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+        }
+    }
+}
+
+/// One open `file.put` upload in the fake.
+struct FakeUpload {
+    begin: mmux_proto::files::FilePutBeginParams,
+    /// `have` path: the bytes are already there.
+    have: Option<String>,
+    data: Vec<u8>,
+}
+
+/// `file.put.*` state (shared by every connection of one fake daemon).
+#[derive(Default)]
+struct FakeFiles {
+    dir: Option<std::path::PathBuf>,
+    next: u64,
+    open: HashMap<String, FakeUpload>,
 }
 
 struct FakePane {
@@ -128,6 +165,8 @@ pub struct FakeDaemon {
     pub closes: Arc<AtomicU32>,
     /// `snapshot.chunk` events sent.
     pub chunks_sent: Arc<AtomicU32>,
+    /// `file.put.*` uploads and the paste dir.
+    files: Arc<Mutex<FakeFiles>>,
 }
 
 impl Default for FakeDaemon {
@@ -141,7 +180,75 @@ fn topic_match(subs: &[String], topic: &str) -> bool {
 impl FakeDaemon {
     pub fn new(opts: FakeOpts) -> Self {
         let live = Arc::new(Mutex::new((opts.proto, opts.daemon_version.clone())));
-        Self { svc: Arc::default(), st: Arc::default(), opts, live, host_id: HostId::new(), connections: Arc::default(), closes: Arc::default(), chunks_sent: Arc::default() }
+        Self { svc: Arc::default(), st: Arc::default(), opts, live, host_id: HostId::new(), connections: Arc::default(), closes: Arc::default(), chunks_sent: Arc::default(), files: Arc::default() }
+    }
+
+    /// Where committed `file.put` files land: a temp dir per fake daemon
+    /// (`$TMPDIR/mmux-fake-paste-<pid>-<host id>`), created on first use.
+    pub fn paste_dir(&self) -> std::path::PathBuf {
+        let mut f = self.files.lock().unwrap();
+        f.dir.get_or_insert_with(|| std::env::temp_dir().join(format!("mmux-fake-paste-{}-{}", std::process::id(), self.host_id))).clone()
+    }
+
+    /// Uploads begun and not yet committed or aborted.
+    pub fn open_uploads(&self) -> usize { self.files.lock().unwrap().open.len() }
+
+    /// One `file.put.*` call (CONTRACTS §10, the parts a client sees): `begin`
+    /// dedupes by sha (`have`), chunks must come in order, `commit` checks
+    /// size + sha256 and writes `<sha8>-<safe name>`; `abort` drops the upload.
+    fn file_call(&self, fc: mmux_proto::files::FileCall) -> Result<mmux_proto::Value, RpcError> {
+        use mmux_proto::files::{FileCall, FilePutBeginResult, FilePutResult, CHUNK, MAX_FILE, MAX_UPLOADS};
+        use sha2::{Digest, Sha256};
+        let bad = |m: &str| RpcError::new(ErrorCode::InvalidParams, m);
+        let val = |v: Result<mmux_proto::Value, mmux_proto::ProtoError>| v.map_err(|e| e.to_rpc());
+        let dir = self.paste_dir();
+        let mut f = self.files.lock().unwrap();
+        match fc {
+            FileCall::Begin(p) => {
+                if p.size > MAX_FILE {
+                    return Err(bad("file too large"));
+                }
+                if p.sha256.len() != 64 || !p.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(bad("sha256 must be 64 hex digits"));
+                }
+                if f.open.len() >= MAX_UPLOADS {
+                    return Err(RpcError::new(ErrorCode::Busy, "too many uploads"));
+                }
+                let path = dir.join(format!("{}-{}", &p.sha256[..8], fake_safe_name(&p.name, &p.mime)));
+                let have = std::fs::read(&path).ok().filter(|b| hex(&Sha256::digest(b)) == p.sha256).map(|_| path.display().to_string());
+                f.next += 1;
+                let upload = format!("u{}", f.next);
+                let r = FilePutBeginResult { upload: upload.clone(), have: have.clone(), chunk: CHUNK };
+                f.open.insert(upload, FakeUpload { begin: p, have, data: vec![] });
+                val(to_value(&r))
+            }
+            FileCall::Chunk(p) => {
+                let Some(u) = f.open.get_mut(&p.upload) else { return Err(RpcError::new(ErrorCode::NotFound, "no such upload")) };
+                if u.have.is_some() {
+                    return Err(bad("upload already complete (have)"));
+                }
+                if p.offset != u.data.len() as u64 || u.data.len() as u64 + p.data.len() as u64 > u.begin.size {
+                    return Err(bad("chunk out of order"));
+                }
+                u.data.extend_from_slice(&p.data);
+                val(to_value(&Empty {}))
+            }
+            FileCall::Commit(p) => {
+                let Some(u) = f.open.remove(&p.upload) else { return Err(RpcError::new(ErrorCode::NotFound, "no such upload")) };
+                let path = dir.join(format!("{}-{}", &u.begin.sha256[..8], fake_safe_name(&u.begin.name, &u.begin.mime)));
+                if u.have.is_none() {
+                    if u.data.len() as u64 != u.begin.size || hex(&Sha256::digest(&u.data)) != u.begin.sha256 {
+                        return Err(bad("sha256 mismatch"));
+                    }
+                    std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &u.data)).map_err(|e| RpcError::new(ErrorCode::Internal, e.to_string()))?;
+                }
+                val(to_value(&FilePutResult { path: path.display().to_string(), size: u.begin.size, sha256: u.begin.sha256 }))
+            }
+            FileCall::Abort(p) => {
+                f.open.remove(&p.upload);
+                val(to_value(&Empty {}))
+            }
+        }
     }
 
     /// Split `s` like mmuxd's snapwire when `opts.chunk` is set; the
@@ -259,7 +366,22 @@ impl FakeDaemon {
                 }
             }
         }
-        let mut guard = Guard(vec![writer, evw]);
+        // file.put.* run in order on their own task (a slow chunk must not stall pane input)
+        let (files_tx, mut files_rx) = mpsc::unbounded_channel::<(Request, mmux_proto::files::FileCall)>();
+        let (me, out3) = (self.clone(), out.clone());
+        let filew = tokio::spawn(async move {
+            while let Some((req, fc)) = files_rx.recv().await {
+                if matches!(fc, mmux_proto::files::FileCall::Chunk(_)) && me.opts.put_delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(me.opts.put_delay_ms)).await;
+                }
+                let resp = match me.file_call(fc) {
+                    Ok(v) => Response::ok_raw(req.id, v),
+                    Err(e) => Response::err(req.id, e),
+                };
+                let _ = out3.send(Frame::ctrl(&Envelope::Response(resp)).unwrap());
+            }
+        });
+        let mut guard = Guard(vec![writer, evw, filew]);
 
         while let Some(Ok(f)) = src.next().await {
             match f.kind {
@@ -303,6 +425,31 @@ impl FakeDaemon {
                 }
                 FrameKind::Ctrl => {
                     let Ok(Envelope::Request(req)) = f.envelope() else { continue };
+                    if let (true, true, Ok(call)) = (hello_done, self.opts.files, req.call()) {
+                        if let Some(fc) = mmux_proto::files::decode(&call) {
+                            let pj = match &fc {
+                                // never the bytes: upload, offset and length
+                                Ok(mmux_proto::files::PasteCall::File(mmux_proto::files::FileCall::Chunk(c))) => {
+                                    serde_json::json!({"upload": c.upload, "offset": c.offset, "len": c.data.len()})
+                                }
+                                _ => call.params_value().ok().and_then(|v| mmux_proto::value::from_value::<serde_json::Value>(&v).ok()).unwrap_or_default(),
+                            };
+                            self.svc.lock().unwrap().calls.push((call.method().to_string(), pj));
+                            match fc {
+                                Ok(mmux_proto::files::PasteCall::File(fc)) => {
+                                    let _ = files_tx.send((req, fc));
+                                }
+                                Ok(mmux_proto::files::PasteCall::Clip(_)) => {
+                                    let r = Response::err(req.id, RpcError::new(ErrorCode::UnknownMethod, call.method()));
+                                    let _ = out.send(Frame::ctrl(&Envelope::Response(r)).unwrap());
+                                }
+                                Err(e) => {
+                                    let _ = out.send(Frame::ctrl(&Envelope::Response(Response::err(req.id, e.to_rpc()))).unwrap());
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     let mut trailer = Vec::new();
                     if let Some(r) = self.service(&req, &mut alloc, &mut fetch) {
                         let _ = out.send(Frame::ctrl(&Envelope::Response(r)).unwrap());
@@ -365,7 +512,7 @@ impl FakeDaemon {
                     host_id: self.host_id,
                     os: std::env::consts::OS.into(),
                     arch: std::env::consts::ARCH.into(),
-                    caps: vec![caps::RESUME.into()],
+                    caps: if self.opts.files { vec![caps::RESUME.into(), caps::FILES.into()] } else { vec![caps::RESUME.into()] },
                     ghostty_rev: "fake".into(),
                 }))
             }
@@ -978,6 +1125,34 @@ fn move_changes(from: &mut mmux_proto::methods::GitDiffResult, to: &mut mmux_pro
         }
     }
     from.files.retain(|f| !f.hunks.is_empty() || (f.binary && !paths.contains(&f.path)));
+}
+
+fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+
+/// mmuxd's paste name rule (CONTRACTS §10.2), enough for the fake:
+/// `[A-Za-z0-9._-]` only, ≤ 64 B, `paste` when empty, `.png` etc. from the mime.
+fn fake_safe_name(name: &str, mime: &str) -> String {
+    let kept: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect();
+    let kept = kept.trim_start_matches(['.', '-']).trim_end_matches('.');
+    let ext = match mime.split(';').next().unwrap_or("").trim() {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "application/pdf" => Some("pdf"),
+        "text/plain" => Some("txt"),
+        _ => None,
+    };
+    let stem = match ext {
+        Some(_) => kept.rsplit_once('.').map_or(kept, |(s, _)| s),
+        None => kept,
+    };
+    let stem = if stem.is_empty() { "paste" } else { stem };
+    let stem = &stem[..stem.len().min(56)];
+    match ext {
+        Some(e) => format!("{stem}.{e}"),
+        None => stem.to_owned(),
+    }
 }
 
 /// `~`, `/Users/<u>`, `/home/<u>`, `/root` (with or without a trailing slash).
