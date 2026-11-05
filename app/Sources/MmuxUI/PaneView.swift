@@ -90,6 +90,8 @@ public final class PaneView: ChromeView {
     public var bgOpacity: CGFloat = 1 { didSet { if oldValue != bgOpacity { needsDisplay = true } } }
 
     static let stateFont = UITheme.sans(11.5, .medium)
+    /// a10: the header's agent chip (`pane.agent:<host>/<pane>`) as last drawn (AgentBadges.swift).
+    var agentChip: (String, CGRect)?
     /// A6 pane state (core's overlay line): plain text in its meaning colour in the header (no pill).
     var stateText: String? { model.overlay ?? (model.exited ? "exited" : nil) }
 
@@ -152,6 +154,7 @@ public final class PaneView: ChromeView {
                 }
                 if !parts.isEmpty { right -= 4 }
             }
+            agentChip = AgentBadges.drawPaneChip(h.agent, right: right, minX: x + 40, midY: mid, theme: t).map { right = $0.minX - 12; return ("pane.agent:" + (model.id.hasPrefix("pane:") ? String(model.id.dropFirst(5)) : model.id), $0) }
             if model.zoomed {
                 right = Draw.textRight("zoomed", right: right, midY: mid, font: UITheme.sans(11), color: t["muted"]) - 12
             }
@@ -201,7 +204,7 @@ public final class PaneView: ChromeView {
                         oc.withAlphaComponent(0.5), radius: 6, width: 1, dash: [4, 3])
         }
         // exited / dead: the next step as one dim line at the bottom (ids are click targets, core runs them)
-        var els: [(String, CGRect)] = []
+        var els: [(String, CGRect)] = agentChip.map { [$0] } ?? []
         if let acts = model.actions, !acts.isEmpty {
             let mid = bounds.height - 16
             var x = termOrigin.x
