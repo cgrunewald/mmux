@@ -48,13 +48,28 @@ final class FinalFixTests: XCTestCase {
         let natural: [CGFloat] = [110, 120, 90, 80, 150]
         let ok = InspectorView.fitTabs(natural, active: 0, avail: 1000)
         XCTAssertEqual(ok.hidden, 0); XCTAssertEqual(ok.visible.map(\.1), natural)
-        let shrunk = InspectorView.fitTabs(natural, active: 4, avail: 400)
+        // (420: the others shrink to >= 64 while the active one keeps its 150; at 400 one hides instead)
+        let shrunk = InspectorView.fitTabs(natural, active: 4, avail: 420)
         XCTAssertEqual(shrunk.hidden, 0)
-        XCTAssertLessThanOrEqual(shrunk.visible.reduce(0) { $0 + $1.1 }, 400)
+        XCTAssertLessThanOrEqual(shrunk.visible.reduce(0) { $0 + $1.1 }, 420)
         let tight = InspectorView.fitTabs(natural, active: 4, avail: 200)
         XCTAssertGreaterThan(tight.hidden, 0)
         XCTAssertTrue(tight.visible.contains { $0.0 == 4 }, "the active tab stays visible")
         XCTAssertLessThanOrEqual(tight.visible.reduce(0) { $0 + $1.1 } + 30, 200)
+    }
+
+    // the active tab's title is never cut while other tabs can shrink or hide (960 pt: the Agents tab was "Ag…")
+    func testActiveInspectorTabKeepsItsTitle() {
+        let natural: [CGFloat] = [84, 96, 90, 82]   // Changes, design.html, PR #14, Agents (active)
+        for avail in stride(from: CGFloat(140), through: 360, by: 10) {
+            let f = InspectorView.fitTabs(natural, active: 3, avail: avail)
+            let active = f.visible.first { $0.0 == 3 }
+            XCTAssertEqual(active?.1, 82, "avail \(avail): the active tab keeps its natural width")
+            XCTAssertLessThanOrEqual(f.visible.reduce(0) { $0 + $1.1 } + (f.hidden > 0 ? 30 : 0), avail, "avail \(avail): before +")
+            XCTAssertTrue(f.visible.allSatisfy { $0.0 == 3 || $0.1 >= 64 }, "avail \(avail): others stay >= minW")
+        }
+        let one = InspectorView.fitTabs(natural, active: 3, avail: 90)
+        XCTAssertEqual(one.visible.map(\.0), [3]); XCTAssertEqual(one.hidden, 3)
     }
 
     // V4/V5/#22: header keeps host + path, drops the branch first
