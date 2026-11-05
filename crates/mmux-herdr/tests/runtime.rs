@@ -732,3 +732,32 @@ export default class J extends View {
     assert_eq!(rt.pending_jobs(), 0);
     no_errors(&rt);
 }
+
+/// Regression (found by `mmux herdr check`): a throw without a location in it (`view has no render()`, a parse
+/// error Boa reports with no position) was filed as `herdr: error: …`, naming no mod. It is filed under the mod.
+#[test]
+fn locationless_errors_name_their_mod() {
+    let home = TempDir::new().unwrap();
+    let r = home.path();
+    write(r, "mods/norender/main.js", "export default class {}\n");
+    write(
+        r,
+        "mods/cut/main.js",
+        "import { View } from \"gpui-kit\";\nfunction f() {\n  return 1;\n",
+    );
+    let mut rt = runtime(&home);
+    let c = rt.open("norender", serde_json::Value::Null).unwrap();
+    let d = rt.render(c).unwrap_err();
+    assert_eq!(
+        d.to_string(),
+        "mods/norender: error: TypeError: view has no render()"
+    );
+    let d = rt.load_mod("cut").unwrap_err();
+    assert_eq!(d.file, "mods/cut", "{d}");
+    assert!(d.msg.contains("SyntaxError"), "{d}");
+    assert!(
+        rt.diags().iter().all(|d| d.file != "herdr"),
+        "{:?}",
+        rt.diags()
+    );
+}

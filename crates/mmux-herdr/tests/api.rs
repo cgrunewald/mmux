@@ -1208,3 +1208,32 @@ export default class S extends View { render() { return JSON.stringify(settings(
     );
     assert_eq!(e.render(c), json!(15));
 }
+
+/// Regression (found by `mmux herdr check` on Pixel HQ): with no font size in settings.json or the layout,
+/// `settings().font_size` was undefined and the `changes` mod sized its rows from it (`text_size(undefined)`,
+/// NaN row heights). It is the engine's default text size; a set value still wins.
+#[test]
+fn settings_font_sizes_default_when_unset() {
+    let mut e = env();
+    e.mod_src(
+        "s",
+        r#"import { View } from "gpui-kit";
+import { settings } from "herdr";
+export default class S extends View { render() { const s = settings(); return JSON.stringify([s.font_size, s.ui_font_size]); } }
+"#,
+    );
+    let c = e.rt.open("s", Value::Null).unwrap();
+    e.frame(1);
+    assert_eq!(e.render(c), json!([13, 13]));
+    let mut e = env_with(|r| write(r, "settings.json", r#"{ "font_size": 11 }"#));
+    e.mod_src(
+        "s",
+        r#"import { View } from "gpui-kit";
+import { settings } from "herdr";
+export default class S extends View { render() { const s = settings(); return JSON.stringify([s.font_size, s.ui_font_size]); } }
+"#,
+    );
+    let c = e.rt.open("s", Value::Null).unwrap();
+    e.frame(1);
+    assert_eq!(e.render(c), json!([11, 13]));
+}

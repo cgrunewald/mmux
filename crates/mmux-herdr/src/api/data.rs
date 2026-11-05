@@ -98,7 +98,8 @@ pub const LOOK_KEYS: &[&str] = &[
 ];
 
 /// `settings()`: settings.json as written, the shown layout's root look keys over it, then the host's live
-/// values (`DataSnapshot::settings`, e.g. zoom) over both. Metric defaults filled (1).
+/// values (`DataSnapshot::settings`, e.g. zoom) over both. Metric defaults filled (1), font sizes default to
+/// [`DEFAULT_FONT_SIZE`].
 pub fn settings_json(
     file: &Map<String, Value>,
     layout: &Value,
@@ -122,8 +123,18 @@ pub fn settings_json(
     ] {
         out.entry(k.to_string()).or_insert(Value::from(1));
     }
+    // "what the app runs with": mods size text from these (Pixel HQ's `changes`: `rowHeight(font_size)`), so an
+    // unset size is the engine's default text size, never undefined
+    for k in ["font_size", "ui_font_size"] {
+        out.entry(k.to_string())
+            .or_insert(Value::from(DEFAULT_FONT_SIZE));
+    }
     out
 }
+
+/// `settings().font_size` / `ui_font_size` when neither settings.json nor the layout sets them (the engine's
+/// default text size).
+pub const DEFAULT_FONT_SIZE: f64 = 13.0;
 
 /// `layoutOptions()`: the layout's declared options (`switch` → bool, `choice` → string) with valid values
 /// chosen in settings.json (`layouts.<layout>.<key>`) applied. Unsupported kinds are left out.

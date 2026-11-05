@@ -8,11 +8,18 @@ stay mmux panes on every machine you connect to. herdr draws everything around t
 ## 1. Turn it on
 
 1. Install a layout: `mmux herdr add bnhan2710/pixel-hq` (a GitHub repo, git URL or folder).
+   - A folder of a repo: `owner/repo/<folder>`, `https://github.com/owner/repo/tree/<ref>/<folder>`,
+     a herdr.dev gallery page (`https://herdr.dev/layouts/<owner>/<name>/`), or `--path <folder>`.
+   - A repo that keeps one layout per folder (herdrdev/herdr-layout-examples): `add <repo>` lists them
+     (exit 2); `add <repo> --all` installs every one.
    - Or bring your herdr-app home over: `mmux herdr import` (reads `~/.config/herdr-app`; never writes there).
 2. Pick it: `mmux herdr use pixel-hq`, or in the app run the command `herdr layout pixel-hq`.
 3. Turn it off: `mmux herdr use off` (`herdr layout off`) brings mmux's own UI back.
 4. Themes: `mmux herdr theme <name>` (`herdr theme <name>`).
-5. Check a layout or mod before using it: `mmux herdr check [mod folder…]` (exit 1 on errors).
+5. Check before using: `mmux herdr check [layout|mod folder…]` (exit 1 on errors; `--strict`: warnings too).
+   - Parses every file, then loads each layout headless over fake data (2 spaces, an agent): `init()` with
+     `checking()` true, then 60 frames (timers, async results, re-renders). Mods no layout shows are opened once
+     on their own. It runs on a temp copy of the home (writes nothing there); `exec` and `hc` are not run.
 
 The home is `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`. `mmux herdr list` shows what's in it.
 

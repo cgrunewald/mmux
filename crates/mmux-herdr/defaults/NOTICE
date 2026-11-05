@@ -8,7 +8,10 @@ licensed under the Apache License, Version 2.0 (see LICENSE), unmodified:
 
   mods/files/        mods/changes/      mods/menu/        mods/new-menu/
   mods/machine-add/  mods/picker/       mods/worktree/    mods/prompt/
-  mods/confirm/      mods/toast/
+  mods/confirm/      mods/toast/        mods/pane/
+  mods/workspace-chrome/*.svg (herdr-app's shared icon set, drawn by these
+                     mods and by shared layouts; not the workspace-chrome
+                     mod itself)
   programs.json      keys.json          keys.macos.json
 
 Written for mmux (not herdr-app files), under mmux's own license:

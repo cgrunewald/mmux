@@ -20,6 +20,7 @@
 //! A double click on a `window_drag` region that no handler took → [`Effect::Maximize`].
 
 pub mod api;
+pub mod check;
 pub mod derive;
 pub mod events;
 pub mod formats;
