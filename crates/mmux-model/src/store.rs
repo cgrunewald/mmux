@@ -3718,7 +3718,7 @@ impl AppState {
             palette,
             picker: self.picker_view(&color),
             inspector,
-            toasts: self.toasts.iter().map(|t| ToastView { id: t.id, text: t.text.clone(), level: t.level.clone() }).collect(),
+            toasts: self.toasts.iter().map(|t| ToastView { id: t.id, text: t.text.clone(), level: t.level.clone(), key: t.key.clone() }).collect(),
             driving: self.driving.as_ref().map(|d| DrivingView { agent: d.agent.clone(), pointer: d.pointer, ripple: d.ripple }),
             connect: self.connect.as_ref().map(|c| ConnectView {
                 id: "sheet.connect".into(),
@@ -3954,7 +3954,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 }
                 TickResult::ShowWhichKey | TickResult::Nothing => {}
             }
-            if let Some(at) = s.engine.next_deadline(&km) {
+            if let Some(at) = [s.engine.next_deadline(&km), s.paste.next_deadline()].into_iter().flatten().min() {
                 fx.push(Effect::ScheduleTick { at_ms: at });
             }
             let now = s.now_ms;
