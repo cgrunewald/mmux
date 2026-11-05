@@ -60,7 +60,8 @@ public final class HerdrCanvasView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         isHidden = true
-        registerForDraggedTypes([.fileURL])
+        // file URLs for herdr drop targets; images too for hosted panes (p09: PasteBridge, as a PaneView drop)
+        registerForDraggedTypes([.fileURL, .png, .tiff])
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -527,7 +528,16 @@ public final class HerdrCanvasView: NSView {
         case "zoom_out": root?.setFontZoom((root?.fontZoom ?? 0) - 1)
         case "zoom_reset": root?.setFontZoom(0)
         case "paste":
+            // p09: ⌘V takes the main view's path: an image / files go up to the focused pane's machine
+            // (PasteBridge → core `mmux_paste`); text-only stays a text paste
+            if PasteBridge.paste(.general, pane: nil) { return }
             if let t = NSPasteboard.general.string(forType: .string), !t.isEmpty { root?.sink?.paste(t) }
+        case "paste_image":
+            // p09: herdr `terminal paste-image` (keys.json ctrl-v): the pasteboard's image even beside text, as a
+            // drop takes it. No image or file: the key stays the terminal's ^V (vim, the clipboard-bridge gate)
+            if PasteBridge.paste(.general, pane: nil, drop: true) { return }
+            root?.sink?.key(RawKey(keycode: 9 /* kVK_ANSI_V */, chars: "v", text: "\u{16}", mods: .ctrl,
+                                   synthetic: RootView.synthesizing))
         default: fputs("herdr: unknown app action \(a)\n", stderr)
         }
     }
@@ -727,9 +737,22 @@ public final class HerdrCanvasView: NSView {
 
     // MARK: drop
 
-    public override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { active ? .copy : [] }
+    public override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { dragOp(s) }
+    public override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation { dragOp(s) }
+    /// Over a hosted pane: what a PaneView takes (images, files). Elsewhere: file URLs for herdr drop targets.
+    func dragOp(_ s: NSDraggingInfo) -> NSDragOperation {
+        guard active else { return [] }
+        let types = s.draggingPasteboard.types ?? []
+        if paneAt(convert(s.draggingLocation, from: nil)) != nil { return PasteBridge.wantsFiles(types, drop: true) ? .copy : [] }
+        return types.contains(.fileURL) ? .copy : []
+    }
     public override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
-        guard active, let urls = s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+        guard active else { return false }
+        // p09: a drop on a herdr-hosted pane uploads to that pane's machine, as on a main-view pane (PaneView)
+        if let id = paneAt(convert(s.draggingLocation, from: nil)) {
+            return PasteBridge.paste(s.draggingPasteboard, pane: id, drop: true)
+        }
+        guard let urls = s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
               !urls.isEmpty else { return false }
         send(HerdrInput.drop(convert(s.draggingLocation, from: nil), paths: urls.map(\.path)))
         return true
