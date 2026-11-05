@@ -123,6 +123,28 @@ pub fn launched(pid: u32) -> Vec<Fg> {
     out
 }
 
+/// `pid`'s live children (this user's), as programs.
+pub fn children(pid: u32) -> Vec<Fg> {
+    let Ok(pid) = i32::try_from(pid) else { return Vec::new() };
+    os::children(pid).into_iter().filter_map(os::proc).map(|c| Fg { pid: c.pid as u32, cwd: None, argv: c.argv }).collect()
+}
+
+/// The pids of `pid`'s live children, whoever owns them (a setuid `SCREEN`,
+/// `login`): only for walking down to this user's processes.
+pub fn child_pids(pid: u32) -> Vec<u32> {
+    i32::try_from(pid).map(|p| os::children(p).into_iter().map(|c| c as u32).collect()).unwrap_or_default()
+}
+
+/// The executable of `pid` (this user's), absolute.
+pub fn exe(pid: u32) -> Option<String> { os::exe(i32::try_from(pid).ok()?) }
+
+/// One variable of `pid`'s environment (this user's; macOS: as it was at exec).
+pub fn env_var(pid: u32, key: &str) -> Option<String> {
+    let pid = i32::try_from(pid).ok()?;
+    os::proc(pid)?;
+    os::environ(pid).into_iter().find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=').map(str::to_owned))
+}
+
 #[cfg(target_os = "macos")]
 mod os {
     use std::{ffi::c_void, mem};
@@ -152,8 +174,21 @@ mod os {
             pid,
             pgid: bi.pbi_pgid as i32,
             tpgid: bi.e_tpgid as i32,
-            argv: argv(pid).unwrap_or_default(),
+            argv: procargs(pid).map(|a| a.0).unwrap_or_default(),
         })
+    }
+
+    pub fn environ(pid: i32) -> Vec<String> { procargs(pid).map(|a| a.1).unwrap_or_default() }
+
+    pub fn exe(pid: i32) -> Option<String> {
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: `buf` is writable for its length, which is passed.
+        let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast::<c_void>(), buf.len() as u32) };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        Some(String::from_utf8_lossy(&buf).into_owned())
     }
 
     /// The live children of `pid`.
@@ -176,8 +211,8 @@ mod os {
         pids
     }
 
-    /// argv from `KERN_PROCARGS2`: argc, exec path, NUL padding, argv…, env….
-    fn argv(pid: i32) -> Option<Vec<String>> {
+    /// argv and environment from `KERN_PROCARGS2`: argc, exec path, NUL padding, argv…, env….
+    fn procargs(pid: i32) -> Option<(Vec<String>, Vec<String>)> {
         let mut argmax: libc::c_int = 0;
         let mut size = mem::size_of::<libc::c_int>();
         let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
@@ -220,12 +255,10 @@ mod os {
         rest = &rest[end..];
         let start = rest.iter().position(|&b| b != 0).unwrap_or(rest.len());
         rest = &rest[start..];
-        Some(
-            rest.split(|&b| b == 0)
-                .take(argc)
-                .map(|a| String::from_utf8_lossy(a).into_owned())
-                .collect(),
-        )
+        let mut it = rest.split(|&b| b == 0).map(|a| String::from_utf8_lossy(a).into_owned());
+        let argv: Vec<String> = it.by_ref().take(argc).collect();
+        let env = it.take_while(|e| !e.is_empty()).collect();
+        Some((argv, env))
     }
 
     pub fn cwd(pid: i32) -> Option<String> {
@@ -323,6 +356,18 @@ mod os {
             .collect()
     }
 
+    pub fn environ(pid: i32) -> Vec<String> {
+        let b = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        b.split(|&c| c == 0).filter(|e| !e.is_empty()).map(|e| String::from_utf8_lossy(e).into_owned()).collect()
+    }
+
+    pub fn exe(pid: i32) -> Option<String> {
+        if !mine(pid) {
+            return None;
+        }
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned())
+    }
+
     pub fn cwd(pid: i32) -> Option<String> {
         std::fs::read_link(format!("/proc/{pid}/cwd"))
             .ok()
@@ -340,6 +385,12 @@ mod os {
         Vec::new()
     }
     pub fn cwd(_: i32) -> Option<String> {
+        None
+    }
+    pub fn environ(_: i32) -> Vec<String> {
+        Vec::new()
+    }
+    pub fn exe(_: i32) -> Option<String> {
         None
     }
 }

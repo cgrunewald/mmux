@@ -27,7 +27,7 @@ enabled = true
 on = ["blocked", "done"]          # transitions that alert
 sound = "blocked"                 # none | blocked | all
 dock_badge = "needs"              # needs | needs+done | off
-per_pane_ms = 30000               # ≥ this between alerts of one pane
+per_pane_ms = 1000                # back in an alerted state within this long of leaving it: flapping, no new alert
 burst = 3                         # global: 3 per minute, rest coalesced into one summary
 when_focused = false              # alert even if the pane is focused in the key window
 heuristic_confirm_ms = 5000       # Screen-sourced states alert only after this long unchanged
@@ -63,7 +63,7 @@ fn contract_example_parses_to_the_expected_struct() {
             on: vec![AgentState::Blocked, AgentState::Done],
             sound: "blocked".into(),
             dock_badge: "needs".into(),
-            per_pane_ms: 30_000,
+            per_pane_ms: 1_000,
             burst: 3,
             when_focused: false,
             heuristic_confirm_ms: 5_000,
@@ -87,7 +87,7 @@ fn empty_file_and_empty_section_are_the_defaults() {
             on: vec![AgentState::Blocked, AgentState::Done],
             sound: "blocked".into(),
             dock_badge: "needs".into(),
-            per_pane_ms: 30_000,
+            per_pane_ms: 1_000,
             burst: 3,
             when_focused: false,
             heuristic_confirm_ms: 5_000,

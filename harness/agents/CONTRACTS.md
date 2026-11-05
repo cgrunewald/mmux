@@ -25,7 +25,7 @@ Two tracks in one graph:
 | Production | Local stand-in for tests |
 | --- | --- |
 | mmuxd on each host | in-process mmuxd on a temp socket (`crates/mmuxd/tests/common`), temp `HOME`/`XDG_*` |
-| real claude / codex | `crates/mmuxd/tests/fixtures/agents/fake-agent.py` copied as `claude`/`codex` into a temp `bin/` (python3 `-I` shebang, so `name_of` resolves the script name like node CLIs) |
+| real claude / codex | `crates/mmuxd/tests/fixtures/agents/fake-agent.py` copied as `claude`/`codex` into a temp `bin/` (`#!/bin/sh` + `''''exec python3 -I "$0" "$@"` line, not `env -S` which BusyBox lacks; runs as `python3 -I <script>`, so `name_of` resolves the script name like node CLIs) |
 | macOS notifications | `MMUX_ALERTS=log` + `MMUX_ALERT_LOG=<file>`: Swift appends one JSON line per alert instead of posting |
 | clipboard | `PasteboardSource` trait in mmux-ffi (fake in tests); `NSPasteboard` only in Swift |
 | app UI | fixture JSON + `scripts/vm-run.sh 'scripts/ui-test.sh'` (VM only) |
@@ -121,7 +121,7 @@ Limits (consts): `MAX_PROGRAMS = 64`, `MAX_PATTERNS = 16` per list, `MAX_PATTERN
 `MAX_DETAIL = 256` B, `REPORT_RATE = 20/s` per pane (excess → `Busy`), `SCREEN_LINES = 8`.
 
 Methods: `agent.list`, `agent.report`, `agent.configure`. Topic: `agent.state`. Errors: bad pane →
-`NotFound`; bad table/limits → `InvalidParams`; `agent.report` from a pane with no detected agent
+`NotFound`; `agent.report` from a process of another pane / a plugin / a pid that exited → `PermissionDenied` (§12 item 6); bad table/limits → `InvalidParams`; `agent.report` from a pane with no detected agent
 **creates** the agent (app from params, else `"agent"`) — hooks can arrive before the scan.
 
 ### Versioning (old daemons)
@@ -167,7 +167,7 @@ enabled = true
 on = ["blocked", "done"]          # transitions that alert
 sound = "blocked"                 # none | blocked | all
 dock_badge = "needs"              # needs | needs+done | off
-per_pane_ms = 30000               # ≥ this between alerts of one pane
+per_pane_ms = 1000                # back in an alerted state within this long of leaving it: flapping, no new alert
 burst = 3                         # global: 3 per minute, rest coalesced into one summary
 when_focused = false              # alert even if the pane is focused in the key window
 heuristic_confirm_ms = 5000       # Screen-sourced states alert only after this long unchanged
@@ -195,7 +195,9 @@ Diagnostics like the rest of config.toml (`Diagnostic` with line/col; unknown ke
    └──────────────────────────┤ (Screen) ─► working ─► screen tail ─────┤
          ended report         │                      ├ blocked pattern → blocked
                               │                      ├ idle pattern & worked ≥ min_work_ms → done
-                              │                      └ idle pattern → idle; no match → stays working
+                              │                      ├ idle pattern → idle
+                              │                      └ no match: blocked → idle; working → idle (short draw
+                              │                        at once, else after 3 × quiet_ms)
  done ──► idle on pane input (user typed) — daemon side; "seen" (focus) is app side
 ```
 
@@ -270,7 +272,7 @@ Fixture mode: `crates/mmux-ffi/fixtures/agents.json` (schema below) feeds the sa
 ## 7. Notification rules (a08 decides, a12 posts)
 
 1. Alert on a transition into a state in `alerts.on` (default `blocked`, and `done` only from `working`).
-2. Suppressed when: alerts disabled; pane is focused **and** the app is the active app with the pane's window key (unless `when_focused`); same `(pane, state)` already alerted and not left since; `per_pane_ms` not elapsed; source Screen and the state has not held `heuristic_confirm_ms` (alert fires from `tick` once it has).
+2. Suppressed when: alerts disabled; pane is focused **and** the app is the active app with the pane's window key (unless `when_focused`); same `(pane, state)` already alerted and not left since, or left and back within `per_pane_ms` (flapping; a new prompt after leaving alerts again); source Screen and the state has not held `heuristic_confirm_ms` (alert fires from `tick` once it has).
 3. Global burst: ≤ `burst` per 60 s; extras within the window coalesce into one summary alert at window end ("3 agents need you").
 4. Content: title `<label> needs you` / `<label> finished`; body `<session> · <machine> · <detail or cwd>`; thread id = pane key; sound per `alerts.sound`.
 5. Click → `Intent::AgentAlertClicked{key}` → focus workspace/session/pane, app activates; row becomes seen.
@@ -352,11 +354,18 @@ Daemon file rules (p02):
 2. Handled: `xclip -selection clipboard -t TARGETS -o`, `xclip -selection clipboard -t image/png -o`, `wl-paste --list-types`, `wl-paste --type image/png` (and `-t`). Anything else → exec the next real `xclip`/`wl-paste` on PATH (skipping the shim dir), or exit 1 "no clipboard".
 3. Shim → `clip.get{pane: $MMUX_PANE}` → daemon emits `clip.request` to clients that subscribed (the app) → first `clip.reply` wins → daemon streams the file (uploaded via `file.put` purpose Clip) to the shim's stdout; timeout 5 s → exit 1.
 4. **Gate (p07, app):** serve only if `clipboard_bridge = true` **and** the user sent Ctrl+V (or ⌘V with agent_ctrl_v) to that pane within the last 3 s; ≤ 1 image per pane per 2 s; otherwise reply `ok:false` (the shim then runs the real `xclip`/`wl-paste` if there is one, else exits 1 with nothing on stdout). `TARGETS`/list follow the same gate.
-6. **Caller check (daemon):** `clip.get{pane}` is served only to a process of that pane: the unix socket
-   peer's pid (`SO_PEERCRED` / `LOCAL_PEEREPID`, kept in `ConnCtx::peer_pid`) has the pane shell's
-   session id, or the pane's pty as its controlling terminal (`clip::of_pane`). Otherwise
-   `PermissionDenied "… is not a process of pane <id> …"` before any `clip.request` (no peer pid: QUIC,
-   plugins → refused). The shim treats it as any refusal. `agent.report` is **not** checked (§14).
+6. **Caller check (daemon, `crates/mmuxd/src/peer.rs`):** at accept the unix socket peer's pid
+   (`SO_PEERCRED` / `LOCAL_PEEREPID`) and its start time are kept (`ConnCtx::peer: Peer{pid, start}`).
+   A request naming a pane first re-checks the start time (`Peer::current`: exited / pid reused →
+   `PermissionDenied "… exited …"`), then `peer::of_pane(pid, pane shell pid)`: same session, **or**
+   same controlling tty, **or** the pane shell among its ppid ancestors (≤ 64 steps).
+   - `clip.get{pane}`: only a process of that pane. Otherwise `PermissionDenied "… is not a process of
+     pane <id> …"` before any `clip.request` (no peer pid: QUIC, plugins → refused). The shim treats it as
+     any refusal.
+   - `agent.report{pane|address}`: a process of that pane, **or** the app's connection
+     (`peer::Others::App`): a local process that is a process of no pane of this daemon (the app, its
+     `mmuxd bridge`, ctl tooling), or a non-plugin connection with no local process (QUIC). A process of
+     another pane → `PermissionDenied "… but of another pane …"`; plugins → refused. See §14.
 7. Coverage (state it in docs/paste.md): **covered** — Claude Code on Linux hosts where it shells out to `xclip`/`wl-paste` (verify from public docs). **Not covered** — Codex (native clipboard library talking to X11/Wayland directly), anything on macOS remote hosts (`osascript`/NSPasteboard), programs that require `DISPLAY`/`WAYLAND_DISPLAY` before trying. Path paste covers all of these.
 
 ## 13. Proof style
@@ -371,10 +380,29 @@ Gate: `harness/agents/check` (a17/p10).
 
 - Tester hardening: §12 item 6 (clip.get caller check); §4 items 2–5 (`(?i)`, `^Allow `, `screen = false`
   for `pi`/`omp`/`crush`); a connection lost mid-upload toasts `paste failed · lost connection to <host>`.
-- `agent.report` keeps trusting `$MMUX_PANE` / `--address`: a forged report can only fake or hide a
-  needs-you chip/alert (no data leaves), any process of the user can do the same by writing OSC 7501 to
-  the pane's pty device (owner-writable), and `mmux agents report --address` from outside a pane and hooks
-  of agents that detach them are legitimate callers a session check would break.
+- Caller checks (§12 item 6, supersedes "agent.report keeps trusting `$MMUX_PANE`"): `agent.report` is
+  checked too. Rule: a process of the pane (session / tty / descendant of the pane shell), or the app's
+  connection = not a process of any pane of this daemon (local) or no local process (QUIC); never a
+  process of another pane, never a plugin. Peer start time re-checked on use (pid reuse). Limit: a
+  same-user process outside every pane (cron, an escaped double-forked `setsid` child) still counts as
+  the app for reports (it could write OSC 7501 to the pty anyway); `clip.get` has no such exception.
+- `agent.configure` to a daemon without `caps::AGENTS_ICASE` (`agents-icase`): the app sends
+  `agents_match::for_old_daemon(table)`: every `(?i)` pattern as its case variants (as written, lower,
+  UPPER, Capitalized), as-written first, ≤ 16 per list; lists that lost variants → one warn toast + log.
+- Paste: a stalled host (call timeout) toasts `paste failed · <host> isn't responding` (transport words at debug).
+- Wayland proof: `paste_hard::linux_clipboard_bridge_real_wayland` (`MMUX_PASTE_WL`, run by
+  `scripts/paste-wayland.sh`); no shim change needed.
+- `scripts/ux-sweep.sh` kills its offscreen app on any exit (EXIT trap); `scripts/ux-sweep-trap-test.sh` proves it.
+
+- Real CLIs (scripts/agents-real.sh, mock model API, no network): §4 screen rules gain "no match →
+  idle" (blocked whose prompt went, `quiet_ms` after the last keys; working after a short draw at once, after 3 × `quiet_ms` of quiet
+  otherwise), a trickle (< 256 B/s) with a blocked pattern on screen = blocked (any output under an unanswered
+  screen prompt too; activity notes now carry the tail), Esc / Ctrl-C alone
+  (`Obs::Interrupt`) + a quiet screen without a prompt → idle for any tier; `^` / `$` skip a dialog
+  frame. §7 `per_pane_ms` is now the flap window (default 1000): back in the alerted state within it
+  of leaving it = no new alert; a new prompt after leaving alerts again. `agent.report` from a process
+  that doesn't descend from the named pane's program, for a pane not running the app, goes to the one
+  pane that runs it (Codex's shared app-server keeps the first pane's `$MMUX_PANE`).
 
 ## 13. Decisions (orchestrator, settling the open questions)
 

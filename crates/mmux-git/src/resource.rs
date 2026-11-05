@@ -11,6 +11,10 @@
 use std::{
     io::{Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -31,7 +35,7 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use crate::{
     err::{blocking, busy, internal, invalid, not_found, Result},
     ports,
-    service::GitService,
+    service::{GitService, NativeWatcher},
 };
 
 /// Inline content above this goes out as a DATA stream instead (CTRL
@@ -50,8 +54,11 @@ pub(crate) struct ResEntry {
     pub kind: ResourceKind,
     pub uri: String,
     pub worktree: Option<WorktreeId>,
-    _watch: Option<notify::RecommendedWatcher>,
+    /// Owns the file watcher (armed inside it, dropped off-thread: see
+    /// [`GitService::arm_file_watcher`]); aborted on drop.
     task: Option<JoinHandle<()>>,
+    /// Set once the file watcher is armed (`resource_watching`).
+    armed: Arc<AtomicBool>,
 }
 
 impl ResEntry {
@@ -491,8 +498,8 @@ impl GitService {
             kind: p.kind.clone(),
             uri: p.uri.clone(),
             worktree: None,
-            _watch: None,
             task: None,
+            armed: Arc::new(AtomicBool::new(false)),
         };
         let (content, stream) = match &p.kind {
             ResourceKind::Diff => {
@@ -508,9 +515,7 @@ impl GitService {
                 let dir = path.parent().unwrap_or(Path::new("/"));
                 let server = FetchServer::new(dir).map_err(|e| not_found(e.to_string()))?;
                 // live reload (R-OPEN): `resource.changed{content: None}` when the page file changes
-                let (w, t) = self.watch_file(id, path.clone(), false)?;
-                entry._watch = Some(w);
-                entry.task = Some(t);
+                entry.task = Some(self.watch_file(id, path.clone(), false, entry.armed.clone())?);
                 let ch = alloc();
                 (
                     ResourceContent::Stream {
@@ -529,9 +534,7 @@ impl GitService {
                 }
                 if p.kind == ResourceKind::File && (md.len() as usize) <= INLINE_MAX {
                     let bytes = std::fs::read(&path).map_err(|e| not_found(e.to_string()))?;
-                    let (w, t) = self.watch_file(id, path.clone(), true)?;
-                    entry._watch = Some(w);
-                    entry.task = Some(t);
+                    entry.task = Some(self.watch_file(id, path.clone(), true, entry.armed.clone())?);
                     (
                         ResourceContent::Inline {
                             mime: mime_for(&path).to_owned(),
@@ -545,8 +548,7 @@ impl GitService {
                     } else {
                         u64::MAX
                     };
-                    let (rx, w, t) = self.follow_file(path, tail)?;
-                    entry._watch = Some(w);
+                    let (rx, t) = self.follow_file(path, tail, entry.armed.clone())?;
                     entry.task = Some(t);
                     let ch = alloc();
                     (
@@ -605,6 +607,13 @@ impl GitService {
         Ok(Empty {})
     }
 
+    /// Whether resource `id`'s file watcher is armed (File / Page / Log; see
+    /// `arm_file_watcher`). Tests that edit the file and expect
+    /// `resource.changed` within a short window wait for this first.
+    pub fn resource_watching(&self, id: ResourceId) -> bool {
+        self.lock().resources.get(&id).is_some_and(|r| r.armed.load(Ordering::SeqCst))
+    }
+
     /// Open resources (for diagnostics/tests).
     pub fn resource_count(&self) -> usize {
         self.lock().resources.len()
@@ -626,12 +635,15 @@ impl GitService {
         id: ResourceId,
         path: PathBuf,
         inline: bool,
-    ) -> Result<(notify::RecommendedWatcher, JoinHandle<()>)> {
+        armed: Arc<AtomicBool>,
+    ) -> Result<JoinHandle<()>> {
         let (tx, mut rx) = mpsc::unbounded_channel::<()>();
-        let w = file_watcher(&path, tx)?;
+        let canon = path.canonicalize().map_err(|e| not_found(e.to_string()))?;
         let svc = weak(self);
         let debounce = self.config().debounce;
+        let arm = self.arm_file_watcher(canon, tx, armed);
         let task = tokio::spawn(async move {
+            let _watch = arm.await;
             while rx.recv().await.is_some() {
                 tokio::time::sleep(debounce).await;
                 while rx.try_recv().is_ok() {}
@@ -647,7 +659,52 @@ impl GitService {
                 svc2.emit(EventData::ResourceChanged(ResourceChanged { id, content }));
             }
         });
-        Ok((w, task))
+        Ok(task)
+    }
+
+    /// Arm a watcher on `path` (its parent directory, events for `path` only)
+    /// that sends `()` on `tx`. Awaited inside the resource's own task, never
+    /// on the `resource.open` path: registering with the OS (FSEvents:
+    /// fseventsd, 10 s to minutes under build load) made `resource.open` miss
+    /// 20 s client timeouts. If `path` changed while the watcher armed, `tx`
+    /// gets one `()` so that change is reported too. `None`: no watcher (the
+    /// resource still works, without live updates). The watcher is a
+    /// [`NativeWatcher`]: dropped off-thread when the task is aborted.
+    fn arm_file_watcher(
+        &self,
+        path: PathBuf,
+        tx: mpsc::UnboundedSender<()>,
+        armed: Arc<AtomicBool>,
+    ) -> impl std::future::Future<Output = Option<NativeWatcher>> + Send + 'static {
+        let (arm_delay, drop_delay) = (self.config().watch_arm_delay, self.config().watch_drop_delay);
+        let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+        let before = stamp(&path);
+        async move {
+            let p = path.clone();
+            let t2 = tx.clone();
+            let w = tokio::task::spawn_blocking(move || {
+                std::thread::sleep(arm_delay);
+                file_watcher(&p, t2)
+            })
+            .await;
+            match w {
+                Ok(Ok(w)) => {
+                    if stamp(&path) != before {
+                        let _ = tx.send(());
+                    }
+                    armed.store(true, Ordering::SeqCst);
+                    Some(NativeWatcher::new(w, drop_delay))
+                }
+                Ok(Err(e)) => {
+                    tracing::debug!("watch {}: {e}", path.display());
+                    None
+                }
+                Err(e) => {
+                    tracing::debug!("watch {}: task: {e}", path.display());
+                    None
+                }
+            }
+        }
     }
 
     /// Stream a file: its content from `len - tail`, then appended bytes.
@@ -656,15 +713,15 @@ impl GitService {
         &self,
         path: PathBuf,
         tail: u64,
-    ) -> Result<(
-        mpsc::Receiver<Vec<u8>>,
-        notify::RecommendedWatcher,
-        JoinHandle<()>,
-    )> {
+        armed: Arc<AtomicBool>,
+    ) -> Result<(mpsc::Receiver<Vec<u8>>, JoinHandle<()>)> {
         let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
         let (ntx, mut nrx) = mpsc::unbounded_channel::<()>();
-        let w = file_watcher(&path, ntx)?;
+        let canon = path.canonicalize().map_err(|e| not_found(e.to_string()))?;
+        // armed in the background; the 1 s poll below covers the meantime
+        let arm = tokio::spawn(self.arm_file_watcher(canon, ntx, armed));
         let task = tokio::spawn(async move {
+            let _watch = AbortOnDrop(arm);
             let (first, mut off) = match read_tail(&path, tail) {
                 Ok(x) => x,
                 Err(_) => return,
@@ -698,8 +755,15 @@ impl GitService {
                 }
             }
         });
-        Ok((rx, w, task))
+        Ok((rx, task))
     }
+}
+
+/// Aborts the arming task with the stream task (its watcher then drops off-thread).
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) { self.0.abort(); }
 }
 
 fn weak(s: &GitService) -> std::sync::Weak<crate::service::Inner> {

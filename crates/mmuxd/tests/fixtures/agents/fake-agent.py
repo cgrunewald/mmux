@@ -1,4 +1,5 @@
-#!/usr/bin/env -S python3 -I
+#!/bin/sh
+''''exec python3 -I "$0" "$@" # sh runs this; python3 sees a string (BusyBox env has no -S)'''
 """A stand-in for a coding agent CLI (claude, codex) in mmuxd tests.
 
 Tests copy this file into a temp bin/ as `claude` or `codex`; the app name
@@ -8,6 +9,7 @@ is the basename it runs as. Steps of --script, comma separated:
   ask      OSC blocked, print "Do you want to proceed? (y/n)", read a line
   done     OSC done, print "? for shortcuts"
   idle     OSC idle, print "? for shortcuts"
+  sleep:N  nothing for N seconds (quiet; no OSC)
 
 After the script it waits on stdin (EOF ends it), like an agent at its
 prompt. --osc emits OSC 7501 `state=<s>:app=<app>` at every step;
@@ -59,6 +61,8 @@ def main():
             state(args, "blocked")
             out("Do you want to proceed? (y/n)\r\n")
             sys.stdin.readline()
+        elif name == "sleep":
+            time.sleep(float(arg or "1"))
         elif name in ("done", "idle"):
             state(args, name)
             out("? for shortcuts\r\n")

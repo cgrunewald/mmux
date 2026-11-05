@@ -75,6 +75,11 @@ pub struct AgentRow {
     pub seen: bool,
     /// From a legacy daemon (limited detection).
     pub legacy: bool,
+    /// The agent runs on this machine, reached by `ssh` / `mosh` / `et` from the
+    /// pane (`AgentInfo::via`). When that machine is connected and reports the same
+    /// app itself, its row wins and this one is hidden ([`AgentsModel::shadowed`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 fn is_zero(v: &u64) -> bool { *v == 0 }
@@ -102,6 +107,7 @@ impl Default for AgentRow {
             detail: None,
             seen: false,
             legacy: false,
+            via: None,
         }
     }
 }
@@ -292,8 +298,8 @@ struct Names {
 #[derive(Debug, Clone, PartialEq, Default)]
 struct AlertBook {
     next_id: u64,
-    /// Last alert time per pane key (`per_pane_ms`).
-    last: BTreeMap<String, u64>,
+    /// The state a pane last alerted for and when it left it (flap check, `per_pane_ms`).
+    left: BTreeMap<String, (AgentState, u64)>,
     /// `(pane, state)` alerted and not left since.
     alerted: BTreeMap<String, AgentState>,
     /// Screen-sourced transitions waiting for `heuristic_confirm_ms`.
@@ -441,6 +447,7 @@ impl AgentsModel {
             detail: a.detail,
             seen: false,
             legacy: self.support.get(&host) == Some(&Support::Legacy),
+            via: a.via,
         }
     }
 
@@ -479,7 +486,7 @@ impl AgentsModel {
             if r.state == AgentState::Done && gone_seen.get(&r.key).is_some_and(|s| (r.start() - s).abs() <= SEEN_SKEW_MS) {
                 r.seen = true;
             }
-            self.forget_left(&r.key, r.state);
+            self.forget_left(&r.key, r.state, now);
             self.rows.insert(r.key.clone(), r);
         }
         for k in old.keys().filter(|k| !self.rows.contains_key(*k)).cloned().collect::<Vec<_>>() {
@@ -508,7 +515,7 @@ impl AgentsModel {
             let screen = r.source == AgentSource::Screen;
             self.rows.insert(key.clone(), r);
             if prev != Some(state) {
-                self.forget_left(&key, state);
+                self.forget_left(&key, state, now);
                 self.book.pending.remove(&key);
                 fx.extend(self.consider(&key, prev, state, screen, now));
             }
@@ -575,10 +582,24 @@ impl AgentsModel {
         fx
     }
 
+    /// `r` is an agent seen through ssh from a pane (`via` = host) whose machine is
+    /// connected and lists the same app itself: the same agent twice. The remote
+    /// daemon's row is the one shown (it has the exact pane, cwd and hook detail);
+    /// this one is hidden from the list, counts, badges and alerts. Host names
+    /// compare without case and domain (`atlas` = `atlas.lan`).
+    pub fn shadowed(&self, r: &AgentRow) -> bool {
+        let short = |h: &str| h.split('.').next().unwrap_or(h).to_ascii_lowercase();
+        let Some(via) = r.via.as_deref().map(short) else { return false };
+        self.rows.values().any(|o| o.via.is_none() && o.host_id != r.host_id && o.app == r.app && short(&o.host) == via)
+    }
+
+    /// Rows that are not [`Self::shadowed`].
+    fn live(&self) -> impl Iterator<Item = &AgentRow> { self.rows.values().filter(|r| !self.shadowed(r)) }
+
     /// Every row: blocked, done (unseen), working, idle; then longest in state; then key.
     /// THE source for herdr, ctl and the CLI.
     pub fn rows(&self) -> Vec<&AgentRow> {
-        let mut v: Vec<&AgentRow> = self.rows.values().collect();
+        let mut v: Vec<&AgentRow> = self.live().collect();
         v.sort_by(|a, b| (a.rank(), a.start(), &a.key).cmp(&(b.rank(), b.start(), &b.key)));
         v
     }
@@ -692,7 +713,7 @@ impl AgentsModel {
 
     /// Status item: `◆ 1 needs you · ● 3 working`; None when there are no agents.
     pub fn status(&self) -> Option<String> {
-        let b = badge(self.rows.values())?;
+        let b = badge(self.live())?;
         let parts: Vec<String> = [(AgentState::Blocked, b.blocked), (AgentState::Working, b.working), (AgentState::Done, b.done)]
             .into_iter()
             .filter(|(_, n)| *n > 0)
@@ -705,8 +726,8 @@ impl AgentsModel {
     pub fn dock_badge(&self) -> Option<String> {
         let n = match self.alerts.dock_badge.as_str() {
             "off" => 0,
-            "needs+done" => self.rows.values().filter(|r| matches!(r.shown(), AgentState::Blocked | AgentState::Done)).count(),
-            _ => self.rows.values().filter(|r| r.state == AgentState::Blocked).count(),
+            "needs+done" => self.live().filter(|r| matches!(r.shown(), AgentState::Blocked | AgentState::Done)).count(),
+            _ => self.live().filter(|r| r.state == AgentState::Blocked).count(),
         };
         (n > 0).then(|| n.to_string())
     }
@@ -744,15 +765,17 @@ impl AgentsModel {
     // ------------------------------------------------------------ alerts (§7)
 
     /// A row's state changed away from what it was alerted for.
-    fn forget_left(&mut self, key: &str, state: AgentState) {
-        if self.book.alerted.get(key).is_some_and(|s| *s != state) {
+    fn forget_left(&mut self, key: &str, state: AgentState, now: u64) {
+        if let Some(s) = self.book.alerted.get(key).copied().filter(|s| *s != state) {
             self.book.alerted.remove(key);
+            self.book.left.insert(key.to_string(), (s, now));
         }
     }
 
     fn forget(&mut self, key: &str) {
         self.book.alerted.remove(key);
         self.book.pending.remove(key);
+        self.book.left.remove(key);
     }
 
     /// Rule 1 + the Screen hold of rule 2.
@@ -777,7 +800,7 @@ impl AgentsModel {
     /// Rule 2 suppressions, rule 3 burst, rule 4 content.
     fn fire(&mut self, key: &str, state: AgentState, now: u64) -> Vec<Effect> {
         let Some(r) = self.rows.get(key) else { return Vec::new() };
-        if !self.alerts_enabled() {
+        if !self.alerts_enabled() || self.shadowed(r) {
             return Vec::new();
         }
         if !self.alerts.when_focused && self.focus == Some((r.pane, true)) {
@@ -786,11 +809,14 @@ impl AgentsModel {
         if self.book.alerted.get(key) == Some(&state) {
             return Vec::new();
         }
-        if self.book.last.get(key).is_some_and(|t| now.saturating_sub(*t) < self.alerts.per_pane_ms) {
+        // flapping: back in the state it alerted for within per_pane_ms of leaving it is the
+        // same alert (a new prompt after the user answered the last one alerts again)
+        if self.book.left.get(key).is_some_and(|(s, t)| *s == state && now.saturating_sub(*t) < self.alerts.per_pane_ms) {
+            self.book.alerted.insert(key.to_string(), state);
             return Vec::new();
         }
         self.book.alerted.insert(key.to_string(), state);
-        self.book.last.insert(key.to_string(), now);
+        self.book.left.remove(key);
         let (_, sent) = self.book.window.get_or_insert((now, 0));
         if *sent >= self.alerts.burst {
             self.book.overflow.push(key.to_string());
@@ -945,6 +971,7 @@ mod tests {
             cwd: Some("/src".into()),
             detail: Some("permission: Bash".into()),
             seq: 3,
+            via: None,
         }
     }
 

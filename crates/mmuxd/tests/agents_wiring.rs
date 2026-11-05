@@ -20,7 +20,7 @@ use mmux_proto::{
     ids::PaneId,
     methods::{m, Empty, PaneKillParams, PaneWriteParams},
 };
-use mmuxd::testclient::TestClient;
+use mmuxd::testclient::{InPane, TestClient, PANE_RUNNER};
 
 /// Upper bound of every condition wait.
 const WAIT: Duration = Duration::from_secs(10);
@@ -165,7 +165,7 @@ async fn resize_redraw_is_not_work() {
     // prints its prompt once, then a full-screen redraw on every SIGWINCH (at once, like a TUI's event loop)
     std::fs::write(
         &agent,
-        "#!/usr/bin/env -S python3 -I\nimport os, signal, sys, time\n\
+        "#!/bin/sh\n''''exec python3 -I \"$0\" \"$@\" #'''\nimport os, signal, sys, time\n\
          def draw(*_):\n    sys.stdout.write('\\x1b[H\\x1b[2J' + ('~' * 60 + '\\r\\n') * 20 + '> ')\n    sys.stdout.flush()\n\
          signal.signal(signal.SIGWINCH, draw)\ndraw()\nwhile True:\n    signal.pause()\n",
     )
@@ -225,4 +225,77 @@ async fn generic_program_names_get_no_screen_states() {
     let p2 = spawn(&mut c, s, vec![osc.to_string_lossy().into_owned(), "--osc".into(), "--script".into(), "ask".into()], (80, 24)).await.pane.id;
     let o = wait_agent(&mut c, p2, "pi blocked by OSC", |a| a.state == AgentState::Blocked).await;
     assert_eq!(o.source, AgentSource::Osc, "{o:?}");
+}
+
+/// Real Codex 0.174 (scripts/agents-real.sh): hooks and `notify` run from Codex's shared
+/// app-server daemon, which the first Codex started and which outlives it, so `$MMUX_PANE`
+/// in a hook names that first pane. A report from outside every pane (this test process is
+/// one) that names, by `$MMUX_PANE` only, a pane that doesn't run the app lands on the one
+/// pane that does: no phantom `codex` in a shell pane. With an explicit address, or when no
+/// or several panes run it, the pane named is used, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_from_outside_the_panes_goes_to_the_pane_running_the_app() {
+    let env = start().await;
+    let codex = fake_agent(env.dir.path(), "codex");
+    let mut c = env.client().await;
+    subscribe(&mut c, &["agent.state"]).await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    let shell = spawn(&mut c, s, vec!["/bin/sh".into(), "-c".into(), "sleep 60".into()], (80, 24)).await.pane.id;
+    let cx = spawn(&mut c, s, vec![codex.to_string_lossy().into_owned()], (80, 24)).await.pane.id;
+    wait_agent(&mut c, cx, "codex from the process scan", |a| a.source == AgentSource::Process).await;
+
+    let stale = AgentReportParams { pane: shell, state: Some(AgentState::Blocked), app: Some("codex".into()), detail: Some("permission: Bash".into()), ..Default::default() };
+    let r = c.ok::<am::AgentReport>(&stale).await;
+    assert_eq!((r.pane, r.state, r.source), (cx, AgentState::Blocked, AgentSource::Hook), "{r:?}");
+    assert!(agent_of(&mut c, shell).await.is_none(), "no phantom codex in the shell pane: {:?}", trace(&c, shell));
+    // an explicit address is the caller's word
+    let addr = AgentReportParams { address: Some(shell.to_string()), ..stale.clone() };
+    let r = c.ok::<am::AgentReport>(&addr).await;
+    assert_eq!(r.pane, shell, "{r:?}");
+}
+
+/// Codex's shared app-server: the first Codex started it in pane A, it was reparented (its parent
+/// exited) but stays in A's session, and it runs every later Codex's hooks with A's `$MMUX_PANE`.
+/// Its report is about the pane that runs Codex now; a descendant of A's program (the agent's own
+/// hook) still reports on A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn report_from_a_reparented_process_of_a_pane_goes_to_the_pane_running_the_app() {
+    if std::process::Command::new("perl").args(["-e", "1"]).status().map_or(true, |s| !s.success()) {
+        eprintln!("SKIP: no perl to fork");
+        return;
+    }
+    let env = start().await;
+    let codex = fake_agent(env.dir.path(), "codex");
+    let mut c = env.client().await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    let a = spawn(&mut c, s, sh(PANE_RUNNER), (120, 24)).await;
+    assert!(c.wait_until(WAIT, |c| c.text(a.channel).contains("RUNNER-READY")).await, "runner pane");
+    let a = a.pane.id;
+    let cx = spawn(&mut c, s, vec![codex.to_string_lossy().into_owned()], (80, 24)).await.pane.id;
+    wait_agent(&mut c, cx, "codex from the process scan", |x| x.source == AgentSource::Process).await;
+
+    // a process of pane A (wrap: its command prefix)
+    async fn from_a(env: &Env, c: &mut TestClient, a: PaneId, name: &str, wrap: &str) -> TestClient<mmuxd::testclient::FifoIo> {
+        let inp = InPane::bridge(std::path::Path::new(env!("CARGO_BIN_EXE_mmuxd")), &env.dir.path().join(name)).unwrap();
+        let script = std::str::from_utf8(&inp.line).unwrap().trim().to_owned();
+        let body = std::fs::read_to_string(&script).unwrap();
+        std::fs::write(&script, body.replacen("exec ", &format!("exec {wrap}"), 1)).unwrap();
+        let _: Empty = c.ok::<m::PaneWrite>(&PaneWriteParams { pane: a, bytes: inp.line.clone() }).await;
+        let mut w = inp.connect(WAIT).await.unwrap();
+        w.hello().await.unwrap();
+        w
+    }
+    let report = AgentReportParams { pane: a, state: Some(AgentState::Blocked), app: Some("codex".into()), detail: Some("permission: Bash".into()), ..Default::default() };
+    // forked off and its parent gone (the 1 s: before it connects): same session as A, not a
+    // descendant of A's shell
+    let mut daemon = from_a(&env, &mut c, a, "reparented", "perl -e 'fork and exit; sleep 1; exec @ARGV or die' ").await;
+    let r = daemon.ok::<am::AgentReport>(&report).await;
+    assert_eq!((r.pane, r.state), (cx, AgentState::Blocked), "{r:?}");
+    assert!(agent_of(&mut c, a).await.is_none(), "no phantom codex in pane A: {:?}", trace(&c, a));
+    // a descendant of A's program is A's own agent
+    let mut hook = from_a(&env, &mut c, a, "child", "").await;
+    let r = hook.ok::<am::AgentReport>(&AgentReportParams { state: Some(AgentState::Working), ..report.clone() }).await;
+    assert_eq!(r.pane, a, "{r:?}");
 }

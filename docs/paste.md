@@ -80,12 +80,37 @@ pane per 2 s. A program can't read your clipboard on its own; a 5 s timeout ends
 
 **Who may ask (mmuxd side).** `$MMUX_PANE` is only a claim: any process of your user (another pane, cron,
 a script) can set it to the pane you're pasting into. So mmuxd serves `clip.get` only to **a process of
-that pane**: it takes the caller's pid from the unix socket (Linux `SO_PEERCRED`, macOS `LOCAL_PEEREPID`)
-and requires its session to be the pane shell's session, or its controlling terminal to be the pane's pty.
-Neither can be faked by another process of the same user. Anything else gets `PermissionDenied` before the
-app is asked, even right after your Ctrl+V there, and the shim falls through to the real tool as for any
-"no". A pane program that detaches a child into its own session (`setsid`) loses both, so that child
-can't read the bridge either; QUIC callers and plugins never can.
+that pane**. It takes the caller's pid from the unix socket at accept (Linux `SO_PEERCRED`, macOS
+`LOCAL_PEEREPID`) together with that process's start time, and at the request:
+
+1. the pid must still name the process that connected (same start time: macOS `proc_pidinfo`, Linux
+   `/proc/<pid>/stat` field 22), else "exited (or its pid now names another process)";
+2. and the process must be the pane's: its session is the pane shell's session, **or** its controlling
+   terminal is the pane's pty, **or** the pane's shell is among its ancestors (ppid chain, so a pane
+   program's `setsid` child still counts).
+
+None of these can be faked by another process of the same user (a session is joined only by being born
+into it, a controlling terminal can't be taken without root, the parent is set by the kernel). Anything
+else gets `PermissionDenied` before the app is asked, even right after your Ctrl+V there, and the shim
+falls through to the real tool as for any "no". QUIC callers and plugins never can. A pane process that
+`setsid`s **and** double-forks so init/launchd adopts it loses all three and is refused.
+
+`agent.report` (hooks, `mmux agents report`) uses the same check with one addition, so a forged
+`$MMUX_PANE` can't fake or hide another pane's needs-you:
+
+| caller | `agent.report` on pane B | `clip.get` on pane B |
+| --- | --- | --- |
+| a process of pane B (Claude/Codex hooks are children of the agent) | ok | served |
+| a process of pane A with `$MMUX_PANE` (or the address) of B | `PermissionDenied` | `PermissionDenied` |
+| a local process outside every pane of this mmuxd: the app on this Mac, the `mmuxd bridge` the app's ssh starts, `mmux ctl` tooling | ok (the app's connection) | `PermissionDenied` |
+| no local process: the app over QUIC (mTLS-pinned) | ok | `PermissionDenied` |
+| a plugin | `PermissionDenied` | `PermissionDenied` |
+| a pid that exited / was reused since it connected | `PermissionDenied` | `PermissionDenied` |
+
+Limits, on purpose: a process of your user outside every pane (cron, another ssh login, a pane process
+that escaped as above) still counts as "the app" for `agent.report`; the daemon can't tell it from the
+app's own bridge, and it could write OSC 7501 to the pane's pty device (owner-writable) anyway. A report
+only sets a chip/alert; no data leaves. The clipboard (data leaves the Mac) has no such exception.
 
 **Covered:** Claude Code on Linux hosts when its Ctrl+V reads the clipboard with `xclip` or `wl-paste`
 (public docs: code.claude.com/docs/en/interactive-mode "Ctrl+V pastes an image"; CHANGELOG 2.0.52 falls back

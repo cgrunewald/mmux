@@ -275,3 +275,58 @@ fn generic_names_have_the_screen_heuristic_off() {
     let back: ProgramRule = from_msgpack(&to_msgpack(&t.programs["pi"]).unwrap()).unwrap();
     assert_eq!(back.screen, Some(false));
 }
+
+/// An mmuxd without `caps::AGENTS_ICASE` reads `(?i)` as literal text. The app sends such a host
+/// [`for_old_daemon`]: no `(?i)` left, each such pattern as its case variants (as written, lower,
+/// UPPER, Capitalized), `^` / `$` kept, deduped; every pattern as written first, then the other
+/// spellings, ≤ MAX_PATTERNS per list (lists that lost variants are named).
+#[test]
+fn ignore_case_becomes_case_variants_for_an_old_daemon() {
+    use mmux_proto::agents_match::for_old_daemon;
+    let t = table(&[("claude", ProgramRule { blocked: v(&["(?i)approve?", "(?i)^ok$", "Exact"]), idle: v(&["(?i)[Y/n]"]), ..ProgramRule::default() })]);
+    let (old, dropped) = for_old_daemon(&t);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    let r = &old.programs["claude"];
+    assert!(r.blocked.iter().chain(&r.idle).all(|p| !p.contains("(?i)")), "{r:?}");
+    assert_eq!(r.blocked, v(&["approve?", "^ok$", "Exact", "APPROVE?", "^OK$", "Approve?", "^Ok$"]));
+    assert_eq!(r.idle, v(&["[Y/n]", "[y/n]", "[Y/N]"]));
+    // literal, case-sensitive matching (what an old daemon does) now finds the usual spellings
+    let plain = |p: &str| !p.contains("(?i)");
+    assert!(r.blocked.iter().all(|p| plain(p)));
+    for line in ["APPROVE? y", "Approve? y", "approve? y", "OK", "ok  ", "Ok"] {
+        assert_eq!(screen_match(r, &v(&[line])), Some(AgentState::Blocked), "{line}");
+    }
+    assert_eq!(screen_match(r, &v(&["exact"])), None, "a pattern without (?i) stays case-sensitive");
+    // a full list: variants past the limit are dropped and named
+    let full = table(&[("amp", ProgramRule { working: (0..MAX_PATTERNS).map(|i| format!("(?i)w{i}x")).collect(), ..ProgramRule::default() })]);
+    let (old, dropped) = for_old_daemon(&full);
+    assert_eq!(old.programs["amp"].working, (0..MAX_PATTERNS).map(|i| format!("w{i}x")).collect::<Vec<_>>(), "each pattern as written first");
+    assert!(validate(&old).is_ok());
+    assert_eq!(dropped, v(&["programs.amp.working"]));
+    // a table without (?i) is sent as is
+    assert_eq!(for_old_daemon(&default_table_plain()).0, default_table_plain());
+}
+
+fn default_table_plain() -> AgentTable { table(&[("x", ProgramRule { blocked: v(&["Allow?"]), ..ProgramRule::default() })]) }
+
+/// Real Gemini CLI 0.72 (scripts/agents-real.sh): its permission prompt is drawn in a box, so
+/// the line starts with the frame, not "Allow". A frame doesn't count for `^` / `$`; plain
+/// indentation still does (prose continuation lines are indented).
+#[test]
+fn anchors_skip_a_dialog_frame() {
+    let gemini = &default_table().programs["gemini"];
+    let prompt = [
+        "│ ? Shell  touch /tmp/mmux-real-1                                              │",
+        "│ Allow execution of [Shell]?                                                  │",
+        "│ ● 1. Allow once                                                              │",
+        "╰──────────────────────────────────────────────────────────────────────────────╯",
+    ];
+    assert_eq!(screen_match(gemini, &v(&prompt)), Some(AgentState::Blocked));
+    for line in ["  Allow Bash(ls)?", "│ We allow cookies │", "│ ⎿  allowed │"] {
+        assert_eq!(screen_match(gemini, &v(&[line])), None, "{line:?}");
+    }
+    let rule = ProgramRule { blocked: v(&["^ok$"]), ..ProgramRule::default() };
+    assert_eq!(screen_match(&rule, &v(&["  │  ok  │  "])), Some(AgentState::Blocked));
+    assert_eq!(screen_match(&rule, &v(&["| ok |"])), Some(AgentState::Blocked));
+    assert_eq!(screen_match(&rule, &v(&["  ok"])), None);
+}

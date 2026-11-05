@@ -8,6 +8,9 @@
 #   5 MMUX_AGENTS_NEGATIVE=flat agents-demo.sh        must FAIL, at step 4 (source precedence)
 #   6 scripts/paste-demo.sh (PASTE_DEMO_VM=0)          must PASS (p10; its VM step 5 runs via vm-run, not here)
 #   7 MMUX_PASTE_NEGATIVE=corrupt paste-demo.sh        must FAIL, at step 1, with `sha256 mismatch`
+#   8 scripts/agents-real.sh (optional: CHECK_REAL=1)  the real Claude Code / Codex / Gemini CLI against
+#                                                     a mock model API in a no-network container; must
+#                                                     PASS or SKIP (no docker) — ~10 min
 #
 # Exit 0 only if every stage holds. Logs: $CHECK_LOGS (default a temp dir).
 set -uo pipefail
@@ -106,5 +109,16 @@ case "$line" in
   die "paste negative control failed for another reason: ${line:-<no FAIL line>}"
   ;;
 esac
+
+if [ "${CHECK_REAL:-0}" = 1 ]; then
+  if OUT="$LOGS/real" run real.log bash -c 'mkdir -p "$OUT" && scripts/agents-real.sh'; then
+    ok "scripts/agents-real.sh: $(tail -n 1 "$LOGS/real.log")"
+  else
+    tail -n 25 "$LOGS/real.log"
+    die "scripts/agents-real.sh"
+  fi
+else
+  printf 'check: skip  scripts/agents-real.sh (CHECK_REAL=1 runs it: real agent CLIs, docker, ~10 min)\n'
+fi
 
 echo "check: PASS (logs: $LOGS)"

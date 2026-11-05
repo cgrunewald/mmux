@@ -272,7 +272,7 @@ fn stalled_host_mid_upload_fails_within_one_timeout() {
     let res = t.join().unwrap();
     println!("stall: failed after {waited:?}: {res}; toast {:?}", error_toast(h));
     assert!(res["error"].is_string(), "{res}");
-    assert!(error_toast(h).is_some(), "an error toast: {:?}", toasts(h));
+    assert_eq!(error_toast(h).as_deref(), Some("paste failed · atlas isn't responding"), "{:?}", toasts(h));
     assert!(waited < Duration::from_secs(40), "error after {waited:?}: one 30 s call timeout, not two");
     r.atlas.signal("-CONT");
     std::thread::sleep(Duration::from_millis(500));
@@ -867,4 +867,127 @@ fn consecutive_path_pastes_are_separated() {
     until_text(h, &p, &format!("READY{} {} cmdv-text", paths[0], paths[1]));
     assert!(!text(h, &p).contains("cmdv-text "), "text paste unchanged: {}", text(h, &p));
     h.core.shutdown();
+}
+
+/// `MMUX_PASTE_WL=<container>`: a throwaway Linux container with `mmux` at /usr/local/bin/mmux, user
+/// `dev`, and a real headless Wayland desktop: `sway` (`WLR_BACKENDS=headless`) + real `wl-clipboard`
+/// (`scripts/paste-wayland.sh` builds the image, runs this, removes the container). Command connector
+/// (`docker exec -u dev … mmux daemon bridge`), real shim, real Linux mmuxd, `WAYLAND_DISPLAY` set by the
+/// pane program (mmux never sets it):
+/// 0. the pane's real `/usr/bin/wl-paste` reads the compositor's clipboard (set with `wl-copy`)
+/// 1. bridge off, Ctrl+V: the shim's `wl-paste --type image/png` / `--list-types` = the real ones
+/// 2. bridge on, no Ctrl+V (refused): falls through to the real `wl-paste` (the Linux image)
+/// 3. bridge on, one Ctrl+V, then what Claude Code does: `wl-paste --list-types` → `image/png`, then
+///    `wl-paste --type image/png` → the Mac image
+/// 4. text is untouched: right after a Ctrl+V with the bridge on, `wl-paste`, `wl-paste -n` and
+///    `wl-paste --type text/plain` give the Linux text (the shim forwards them); a text ⌘V types as is
+#[test]
+fn linux_clipboard_bridge_real_wayland() {
+    let _env = env_lock();
+    let Some(ctr) = std::env::var("MMUX_PASTE_WL").ok().filter(|s| !s.is_empty()) else {
+        println!("wayland: SKIP (set MMUX_PASTE_WL=<container>; scripts/paste-wayland.sh does)");
+        return;
+    };
+    // the connector's `docker` runs with the app's temp HOME: pin the engine endpoint the real HOME's context names
+    if std::env::var_os("DOCKER_HOST").is_none() {
+        let o = Command::new("docker").args(["context", "inspect", "-f", "{{.Endpoints.docker.Host}}"]).output().expect("docker context");
+        let host = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if !host.is_empty() {
+            std::env::set_var("DOCKER_HOST", host);
+        }
+    }
+    let put = |path: &str, bytes: &[u8]| {
+        let mut c = Command::new("docker").args(["exec", "-i", "-u", "dev", &ctr, "sh", "-c", &format!("cat > {path}")]).stdin(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(c.stdin.as_mut().unwrap(), bytes).unwrap();
+        drop(c.stdin.take());
+        assert!(c.wait().unwrap().success(), "docker cp {path}");
+    };
+    const WL: &str = "XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-1";
+    let home = format!("/tmp/wl-{}", std::process::id());
+    struct Cleanup(String, String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            // rm first: `pkill -f` also matches this very `sh -c` (its argv names the socket) and kills it
+            let _ = Command::new("docker").args(["exec", &self.0, "sh", "-c", &format!("rm -rf {}; pkill -f '{}/d[.]sock'", self.1, self.1)]).status();
+        }
+    }
+    // "installed" where the connect probe (HOME={home}) looks: ~/.local/bin/mmuxd → the multi-call mmux
+    let (ok, o) = docker(&["exec", "-u", "dev", &ctr, "sh", "-c", &format!("rm -rf {home} && mkdir -p {home}/.local/bin && ln -sf /usr/local/bin/mmux {home}/.local/bin/mmuxd")]);
+    assert!(ok, "{o}");
+    let _cleanup = Cleanup(ctr.clone(), home.clone());
+    // the Linux desktop: headless sway, its clipboard holding a Linux image
+    let (ok, o) = docker(&["exec", "-u", "dev", &ctr, "sh", "-c", &format!("export {WL}; [ -S $XDG_RUNTIME_DIR/wayland-1 ] || {{ WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman setsid sway -c /dev/null >/tmp/sway.log 2>&1 & for i in $(seq 50); do [ -S $XDG_RUNTIME_DIR/wayland-1 ] && break; sleep 0.1; done; }}; ls $XDG_RUNTIME_DIR/wayland-1")]);
+    assert!(ok, "headless sway: {o}");
+    let linux = noise(3000, 63);
+    let linux_sha = sha_hex(&linux)[..16].to_string();
+    put("/tmp/wl-linux.png", &linux);
+    let copy_png = format!("export {WL}; wl-copy -t image/png < /tmp/wl-linux.png; sleep 0.3; /usr/bin/wl-paste --type image/png | sha256sum");
+    let (ok, o) = docker(&["exec", "-u", "dev", &ctr, "sh", "-c", &copy_png]);
+    assert!(ok && o.contains(&linux_sha), "the compositor's clipboard holds the Linux image: {o}");
+    // the pane program: per line `<n> <cmd>`, run it with this desktop's WAYLAND_DISPLAY
+    let script = format!("{home}/wl.sh");
+    put(&script, format!("#!/bin/sh\nexport {WL}\necho PATH0=${{PATH%%:*}}; echo WL-READY\nwhile read n cmd; do sh -c \"$cmd\" > /tmp/wl.out.$$ 2>/dev/null; rc=$?; echo \"OUT$n RC=$rc SHA=$(sha256sum < /tmp/wl.out.$$ | cut -c1-16) PNG=$(grep -c image/png /tmp/wl.out.$$) TXT=$(head -c 40 /tmp/wl.out.$$ | tr -c 'a-zA-Z0-9/-' _)\"; done\n").as_bytes());
+    docker(&["exec", &ctr, "chmod", "755", &script]);
+    docker(&["exec", "-d", "-u", "dev", "-e", &format!("HOME={home}"), &ctr, "/usr/local/bin/mmux", "daemon", "serve", "--socket", &format!("{home}/d.sock")]);
+    let (ok, o) = docker(&["exec", &ctr, "sh", "-c", &format!("for i in $(seq 50); do [ -S {home}/d.sock ] && exit 0; sleep 0.1; done; exit 1")]);
+    assert!(ok, "mmuxd in the container never listened: {o}");
+    let mac = noise(4000, 64);
+    let mac_sha = sha_hex(&mac)[..16].to_string();
+    mmux_ffi::clip::set_provider(Some(std::sync::Arc::new(Board(mac.clone()))));
+    let extra = format!(
+        "\n[hosts.wl]\nconnect = \"wl\"\n\n[connectors.wl]\nkind = \"command\"\nstream = \"exec docker exec -i -u dev -e HOME={home} {ctr} /usr/local/bin/mmux daemon bridge --socket {home}/d.sock\"\nexec = \"docker exec -i -u dev -e HOME={home} {ctr} sh -c {{cmd}}\"\n"
+    );
+    let r = rig("mmph-w", &extra);
+    let h = &r.h;
+    let p = new_pane(h, "wl", Path::new(&script), "WL-READY");
+    assert!(text(h, &p).contains("/mmux/shim/bin"), "shim first on PATH: {}", text(h, &p));
+    let mut n = 0;
+    let png = "wl-paste --type image/png";
+    // 0. the real wl-paste in the pane
+    let o = clip_run(h, &p, &mut n, &format!("/usr/bin/{png}"), false);
+    println!("wayland: 0 real /usr/bin/wl-paste: {o}");
+    assert!(o.contains(&format!("RC=0 SHA={linux_sha}")), "{o}");
+    // 1. bridge off (the default), Ctrl+V: the real clipboard
+    let o = clip_run(h, &p, &mut n, png, true);
+    println!("wayland: 1 bridge off, Ctrl+V, --type image/png: {o}");
+    assert!(o.contains(&format!("RC=0 SHA={linux_sha}")), "{o}");
+    let o = clip_run(h, &p, &mut n, "wl-paste --list-types", true);
+    println!("wayland: 1 bridge off, Ctrl+V, --list-types: {o}");
+    assert!(o.contains("RC=0") && o.contains("PNG=1"), "{o}");
+    // 2. bridge on, no Ctrl+V: refused → the real wl-paste
+    h.core.command("paste clipboard-bridge on");
+    std::thread::sleep(Duration::from_millis(3500)); // step 1's Ctrl+V is out of its window
+    let o = clip_run(h, &p, &mut n, png, false);
+    println!("wayland: 2 bridge on, no Ctrl+V (refused): {o}");
+    assert!(o.contains(&format!("RC=0 SHA={linux_sha}")), "refused → the real wl-paste: {o}");
+    // 3. one Ctrl+V, then Claude Code's two reads: list, then the image
+    std::thread::sleep(Duration::from_millis(2100));
+    let o = clip_run(h, &p, &mut n, &format!("wl-paste --list-types > /tmp/wl.l && grep -qx image/png /tmp/wl.l && {png}"), true);
+    println!("wayland: 3 bridge on, Ctrl+V, --list-types then --type image/png: {o}");
+    assert!(o.contains(&format!("RC=0 SHA={mac_sha}")), "{o}");
+    // 4. text: the Linux desktop's text, untouched by the shim even right after Ctrl+V
+    let (ok, o) = docker(&["exec", "-u", "dev", &ctr, "sh", "-c", &format!("export {WL}; printf linux-text-77 | wl-copy; sleep 0.3; /usr/bin/wl-paste -n")]);
+    assert!(ok && o.contains("linux-text-77"), "wl-copy text: {o}");
+    for cmd in ["wl-paste", "wl-paste -n", "wl-paste --type text/plain", "wl-paste -t text"] {
+        std::thread::sleep(Duration::from_millis(2100));
+        let o = clip_run(h, &p, &mut n, cmd, true);
+        println!("wayland: 4 bridge on, Ctrl+V, {cmd}: {o}");
+        assert!(o.contains("RC=0") && o.contains("TXT=linux-text-77"), "{cmd}: {o}");
+    }
+    // the Linux clipboard holds text now, so the two lists differ: Ctrl+V → the bridge's (image/png
+    // only), no Ctrl+V → the real wl-paste's (text types)
+    std::thread::sleep(Duration::from_millis(2100));
+    let o = clip_run(h, &p, &mut n, "wl-paste --list-types", true);
+    println!("wayland: 3 bridge on, Ctrl+V, --list-types (Linux holds text): {o}");
+    assert!(o.contains("RC=0") && o.contains("PNG=1") && o.trim_end().ends_with("TXT=image/png_"), "{o}");
+    std::thread::sleep(Duration::from_millis(3500));
+    let o = clip_run(h, &p, &mut n, "wl-paste --list-types", false);
+    println!("wayland: 4 bridge on, no Ctrl+V, --list-types: {o}");
+    assert!(o.contains("RC=0") && o.contains("PNG=0") && o.contains("TXT=text/plain"), "{o}");
+    h.core.paste(Some(&p), "echo text-still-pastes").unwrap();
+    until_text(h, &p, "echo text-still-pastes");
+    let (_, log) = docker(&["exec", &ctr, "sh", "-c", &format!("cat {home}/.local/state/mmux/mmuxd.log 2>/dev/null")]);
+    assert!(!log.contains("PNG") && !log.contains("linux-text-77"), "clipboard bytes in the remote mmuxd log");
+    h.core.shutdown();
+    mmux_ffi::clip::set_provider(None);
 }

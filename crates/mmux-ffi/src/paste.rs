@@ -302,14 +302,19 @@ impl Stop {
 }
 
 /// The message for a failed `file.put.*` call to `host`: a dropped connection (killed daemon, cut
-/// network) is said plainly as "paste failed · lost connection to <host>", the transport's words
-/// ("connection closed: write: io: Broken pipe") only in the debug log; anything else as
-/// `<host>: <call>: <error>`.
+/// network) is said plainly as "paste failed · lost connection to <host>", a stalled one (no answer
+/// within the call timeout: hung host, frozen link) as "paste failed · <host> isn't responding", the
+/// transport's words ("connection closed: write: io: Broken pipe", "timed out waiting for
+/// file.put.chunk") only in the debug log; anything else as `<host>: <call>: <error>`.
 fn call_failed(host: &str, call: &str, e: &ConnError) -> String {
     match e {
         ConnError::Closed(_) | ConnError::Proto(mmux_proto::error::ProtoError::Closed) => {
             tracing::debug!(host, "paste: {call}: {e}");
             format!("paste failed · lost connection to {host}")
+        }
+        ConnError::Timeout(_) => {
+            tracing::debug!(host, "paste: {call}: {e}");
+            format!("paste failed · {host} isn't responding")
         }
         _ => format!("{host}: {call}: {e}"),
     }
@@ -601,8 +606,8 @@ async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepare
 mod tests {
     use super::*;
 
-    /// A dropped connection mid-upload reads "paste failed · lost connection to atlas"; a daemon's
-    /// refusal or a timeout keeps its words.
+    /// A dropped connection mid-upload reads "paste failed · lost connection to atlas", a stalled
+    /// host (call timeout) "paste failed · atlas isn't responding"; a daemon's refusal keeps its words.
     #[test]
     fn lost_connection_is_said_plainly() {
         let lost = "paste failed · lost connection to atlas";
@@ -611,7 +616,9 @@ mod tests {
         assert_eq!(call_failed("atlas", "file.put.begin", &ConnError::Proto(mmux_proto::error::ProtoError::Closed)), lost);
         let refused = ConnError::Rpc(mmux_proto::error::RpcError::new(mmux_proto::error::ErrorCode::InvalidParams, "sha256 mismatch"));
         assert_eq!(call_failed("atlas", "file.put.commit", &refused), "atlas: file.put.commit: InvalidParams: sha256 mismatch");
-        assert_eq!(call_failed("atlas", "file.put.chunk", &ConnError::Timeout("file.put.chunk".into())), "atlas: file.put.chunk: timed out waiting for file.put.chunk");
+        let stalled = "paste failed · atlas isn't responding";
+        assert_eq!(call_failed("atlas", "file.put.chunk", &ConnError::Timeout("file.put.chunk".into())), stalled);
+        assert_eq!(call_failed("atlas", "file.put.begin", &ConnError::Timeout("file.put.begin".into())), stalled);
     }
 
     /// Two pastes of the same file into local panes at once (same sha, same process): both succeed

@@ -27,6 +27,10 @@ async fn watched(
     let (svc, mut rx) = GitService::new(cfg);
     add(&svc, &fx.repo).await;
     let wt = svc.worktree_by_path(&fx.repo).unwrap();
+    // Arming can outlast repo.add (WATCH_ARM_WAIT). Before, repo.add itself
+    // waited for it with no bound; FSEvents registrations serialize in
+    // fseventsd (10–28 s each under build load, ×9 tests in parallel).
+    assert!(svc.wait_watching(wt, Duration::from_secs(300)).await, "watcher never armed");
     // Let the native watcher settle, then discard setup events.
     tokio::time::sleep(Duration::from_millis(200)).await;
     drain(&mut rx);
@@ -199,6 +203,7 @@ async fn linked_worktree_is_watched_separately() {
         .await
         .unwrap()
         .worktree;
+    assert!(svc.wait_watching(wt.id, Duration::from_secs(300)).await, "linked watcher never armed");
     tokio::time::sleep(Duration::from_millis(200)).await;
     drain(&mut rx);
     std::fs::write(
@@ -241,4 +246,54 @@ async fn new_directory_is_watched() {
     fx.write("fresh/nested/file.txt", "x");
     let s = wait_event(&mut rx, Duration::from_secs(3), git_changed(wt)).await.expect("event from new dir");
     assert_eq!(s.untracked, 1);
+}
+
+/// Arming a watcher registers with the OS: on macOS `FSEventStreamStart` is a
+/// mach RPC to fseventsd, measured at 10–28 s per stream while cargo builds ran
+/// (load 10–14), which made `repo.add` miss 20 s client timeouts. The RPC must
+/// not wait for that: it replies within `mmux_git::service::WATCH_ARM_WAIT`
+/// and the watcher arms in the background, then refreshes once, so an edit
+/// made while it armed is still reported.
+#[tokio::test(flavor = "multi_thread")]
+async fn repo_add_does_not_wait_for_a_slow_watcher_and_reports_edits_made_meanwhile() {
+    let fx = Fixture::new();
+    let cfg = Config { watch_arm_delay: Duration::from_secs(6), ..Default::default() };
+    let (svc, mut rx) = GitService::new(cfg);
+    let t0 = Instant::now();
+    add(&svc, &fx.repo).await;
+    let took = t0.elapsed();
+    assert!(took < Duration::from_secs(4), "repo.add waited {took:?} for the watcher to arm");
+    let wt = svc.worktree_by_path(&fx.repo).unwrap();
+    assert!(svc.watch_stats(wt).is_none(), "still arming");
+    drain(&mut rx);
+    fx.write("a.txt", "edited while the watcher armed\n");
+    // arming = the 6 s delay + the real registration (fseventsd, slow under load)
+    let s = wait_event(&mut rx, Duration::from_secs(300), git_changed(wt)).await.expect("the edit made while arming was never reported");
+    assert_eq!(s.unstaged, 1);
+    assert!(svc.wait_watching(wt, Duration::from_secs(5)).await, "armed");
+}
+
+/// Dropping a watcher unregisters it from the OS: notify's `FsEventWatcher`
+/// drop joins its runloop thread, which runs `FSEventStreamStop` /
+/// `FSEventStreamInvalidate` (fseventsd; seconds under build load). It happens
+/// when `repo.remove` / a removed worktree aborts the watch task, i.e. on the
+/// async worker; on a current-thread runtime that froze the whole daemon (pane
+/// kills, resource.open, cwd → worktree all stalled in the mmuxd tests).
+#[tokio::test(flavor = "current_thread")]
+async fn removing_a_repo_does_not_block_the_runtime_on_a_slow_watcher_drop() {
+    let fx = Fixture::new();
+    let cfg = Config { watch_drop_delay: Duration::from_secs(3), ..Default::default() };
+    let (svc, _rx) = GitService::new(cfg);
+    let repo = add(&svc, &fx.repo).await;
+    let wt = svc.worktree_by_path(&fx.repo).unwrap();
+    assert!(svc.wait_watching(wt, Duration::from_secs(300)).await, "watcher never armed");
+    svc.repo_remove(mmux_proto::methods::RepoRemoveParams { id: repo.id }).unwrap();
+    // the runtime keeps ticking while the watcher goes away
+    let mut worst = Duration::ZERO;
+    for _ in 0..20 {
+        let t = Instant::now();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        worst = worst.max(t.elapsed());
+    }
+    assert!(worst < Duration::from_secs(1), "the runtime stalled {worst:?} while a watcher dropped");
 }

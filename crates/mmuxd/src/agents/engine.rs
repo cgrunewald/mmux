@@ -7,8 +7,12 @@
 //! Osc / Report ─ create at once, state by tier (Osc 3 > Hook 2 > Screen 1)
 //! Screen (heuristics on, the app's rule has screen on, no higher tier spoke):
 //!   ≥ 16 B in active_window_ms, not echo (≤ 300 ms after input) ─▶ working
-//!   quiet ≥ quiet_ms ─▶ screen_match(tail): blocked │ idle → done iff worked ≥ min_work_ms │ stay
+//!   quiet ≥ quiet_ms ─▶ screen_match(tail): blocked │ idle → done iff worked ≥ min_work_ms │
+//!     no match: blocked → idle (the prompt went) │ working → idle (worked < min_work_ms: a
+//!     draw, at once; else once quiet ≥ QUIET_IDLE × quiet_ms)
 //! Input: done ─▶ idle (any tier)        pid change: tiers reset, state idle
+//! Interrupt (Esc / Ctrl-C alone) while working or blocked, then a quiet screen with no blocked
+//!   pattern and no report since ─▶ idle (any tier: agents report nothing when interrupted)
 //! Process gone gone_ms (after having matched) │ ended report │ pane died ─▶ gone
 //! Emission: ≤ 1 change per pane per coalesce_ms (latest wins, tick flushes),
 //!           except into blocked / done and gone: at once.
@@ -26,6 +30,14 @@ use mmux_proto::{
 pub const ECHO_MS: u64 = 300;
 /// Bytes in the active window that make output "active".
 pub const ACTIVE_BYTES: u64 = 16;
+/// A screen-sourced `working` that worked ≥ `min_work_ms` and whose screen
+/// then stays quiet this many `quiet_ms` with no pattern on it is idle.
+pub const QUIET_IDLE: u64 = 3;
+/// An interrupt that no quiet screen confirmed within this long is dropped.
+pub const INTERRUPT_MS: u64 = 30_000;
+/// The screen's input time may trail the interrupt's `now_ms` by this much
+/// (the pane actor stamps it when it writes the bytes).
+const INTERRUPT_SKEW_MS: u64 = 500;
 
 /// One observation about a pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +54,8 @@ pub enum Obs {
     Screen { output_bytes: u64, last_output_ms: u64, last_input_ms: u64, tail: Vec<String> },
     /// The user typed into the pane.
     Input,
+    /// The user pressed Esc or Ctrl-C alone (sent right after its `Input`).
+    Interrupt,
 }
 
 /// An agent the engine tracks.
@@ -90,13 +104,31 @@ struct Pane {
     cand: Option<(String, Option<u32>, u64)>,
     /// The agent has matched a foreground program (so it goes when that leaves).
     matched: bool,
-    /// First scan without a match, while `matched`.
+    /// First scan without a match, while `matched` (or with another program than `anchor` in front).
     unmatched_since: Option<u64>,
+    /// The foreground pid of the last process scan (`None`: the shell, or no scan yet).
+    fg: Option<u32>,
+    /// An agent created by Osc / Report while an unmatched program was in front
+    /// (`ssh host`, a tmux client): that program's pid. The agent goes when it
+    /// leaves the front, like a matched agent (an ssh session that ends takes its
+    /// remote agent with it).
+    anchor: Option<u32>,
     /// When Screen-sourced work started.
     work_start: Option<u64>,
     /// Last non-echo output and the screen tail (from `Obs::Screen`).
     last_output_ms: Option<u64>,
     tail: Vec<String>,
+    /// `tail` was sampled in the quiet after this output (`last_output_ms`):
+    /// only such a tail may say "nothing on screen" (a tick can run first).
+    tail_quiet: Option<u64>,
+    /// The last keys typed into the pane (an answer to a screen prompt redraws inside the
+    /// echo window: the screen's blocked → idle waits `quiet_ms` after it).
+    last_input_ms: u64,
+    /// The last screen note was active (a burst that just began isn't a trickle).
+    was_active: bool,
+    /// `now_ms` of an Esc / Ctrl-C while working or blocked, until a quiet
+    /// screen or a report settles it.
+    interrupted: Option<u64>,
     /// The agent that just left (for the `gone` change).
     gone: Option<Agent>,
     /// Last emitted state (`None` = nothing emitted yet) and when.
@@ -127,6 +159,8 @@ impl Pane {
         self.work_start = None;
         self.last_output_ms = None;
         self.tail.clear();
+        self.tail_quiet = None;
+        self.was_active = false;
         if let Some(a) = self.agent.as_mut() {
             if a.state != AgentState::Idle {
                 a.state = AgentState::Idle;
@@ -147,7 +181,7 @@ impl Pane {
     }
 
     fn create(&mut self, app: String, pid: Option<u32>, state: AgentState, source: AgentSource, now_ms: u64) {
-        *self = Pane { emitted: self.emitted, last_emit: self.last_emit, ..Pane::default() };
+        *self = Pane { emitted: self.emitted, last_emit: self.last_emit, fg: self.fg, ..Pane::default() };
         self.agent = Some(Agent { app, state, source, at: now_ms, pid, detail: None });
     }
 }
@@ -169,6 +203,13 @@ impl Engine {
 
     /// The agent's current state (emission may still be coalescing).
     pub fn get(&self, pane: PaneId) -> Option<&Agent> { self.panes.get(&pane)?.agent.as_ref() }
+
+    /// Panes whose foreground program is `app` by the process scan (the agent
+    /// is really there, not only reported; also while it waits out `appear_ms`).
+    pub fn running(&self, app: &str) -> Vec<PaneId> {
+        let runs = |p: &Pane| (p.matched && p.agent.as_ref().is_some_and(|a| a.app == app)) || p.cand.as_ref().is_some_and(|c| c.0 == app);
+        self.panes.iter().filter(|(_, p)| runs(p)).map(|(id, _)| *id).collect()
+    }
 
     /// Every agent, by pane.
     pub fn agents(&self) -> impl Iterator<Item = (PaneId, &Agent)> {
@@ -205,6 +246,7 @@ impl Engine {
                 if !enabled {
                     return None;
                 }
+                p.fg = pid;
                 match (p.agent.is_some(), app) {
                     (false, None) => p.cand = None,
                     (false, Some(app)) => match &p.cand {
@@ -230,7 +272,10 @@ impl Engine {
                         p.matched = true;
                     }
                     (true, None) => {
-                        if p.matched {
+                        let away = p.matched || p.anchor.is_some_and(|a| pid != Some(a));
+                        if !away {
+                            p.unmatched_since = None;
+                        } else {
                             let since = *p.unmatched_since.get_or_insert(now_ms);
                             if now_ms.saturating_sub(since) >= t.gone_ms {
                                 p.leave();
@@ -241,7 +286,9 @@ impl Engine {
             }
             Obs::Osc { state, app } => {
                 ensure(p, app, now_ms);
-                p.speak(state, AgentSource::Osc, now_ms);
+                if p.speak(state, AgentSource::Osc, now_ms) {
+                    p.interrupted = None;
+                }
             }
             Obs::Report { ended: true, .. } => p.leave(),
             Obs::Report { state, app, detail, .. } => {
@@ -250,6 +297,7 @@ impl Engine {
                     Some(s) => {
                         if p.speak(s, AgentSource::Hook, now_ms) {
                             p.agent.as_mut().expect("agent").detail = detail;
+                            p.interrupted = None;
                         }
                     }
                     None => {
@@ -260,16 +308,49 @@ impl Engine {
                 }
             }
             Obs::Screen { output_bytes, last_output_ms, last_input_ms, tail } => {
-                if !enabled || !heuristics || p.agent.is_none() || p.top > rank(AgentSource::Screen) || !rule(&self.table, p.agent.as_ref()).screen_on() {
+                if !enabled || !heuristics || p.agent.is_none() {
                     return None;
                 }
+                if p.top > rank(AgentSource::Screen) {
+                    // a higher tier owns the state; the screen only settles an interrupt
+                    if let Some(at) = p.interrupted {
+                        let after = last_input_ms.saturating_add(INTERRUPT_SKEW_MS) >= at;
+                        let still = now_ms.saturating_sub(last_output_ms) >= t.quiet_ms;
+                        if after && still && !tail.is_empty() {
+                            p.interrupted = None;
+                            if screen_match(&rule(&self.table, p.agent.as_ref()), &tail) != Some(AgentState::Blocked) {
+                                let a = p.agent.as_mut().expect("agent");
+                                if matches!(a.state, AgentState::Working | AgentState::Blocked) {
+                                    a.state = AgentState::Idle;
+                                    a.at = now_ms;
+                                    a.detail = Some("interrupted".into());
+                                }
+                            }
+                        }
+                    }
+                    return commit(pane, p, t.coalesce_ms, now_ms);
+                }
+                if !rule(&self.table, p.agent.as_ref()).screen_on() {
+                    return None;
+                }
+                p.last_input_ms = p.last_input_ms.max(last_input_ms);
                 let echo = last_input_ms != 0 && last_output_ms >= last_input_ms && last_output_ms - last_input_ms <= ECHO_MS;
                 if !echo && last_output_ms != 0 {
                     p.last_output_ms = Some(p.last_output_ms.map_or(last_output_ms, |o| o.max(last_output_ms)));
                 }
                 p.tail = tail;
                 let active = !echo && output_bytes >= ACTIVE_BYTES && now_ms.saturating_sub(last_output_ms) <= t.active_window_ms;
-                if active {
+                let steady = std::mem::replace(&mut p.was_active, active);
+                p.tail_quiet = if active { None } else { p.last_output_ms };
+                let r = rule(&self.table, p.agent.as_ref());
+                let prompt = active && screen_match(&r, &p.tail) == Some(AgentState::Blocked);
+                let trickle = steady && crate::agents::screen::trickle(output_bytes, t.active_window_ms);
+                // blocked on screen, the prompt still there, no key since: a redraw, not an answer
+                let unanswered = p.agent.as_ref().is_some_and(|a| a.state == AgentState::Blocked && a.source == AgentSource::Screen && p.last_input_ms < a.at);
+                if prompt && (trickle || unanswered) {
+                    // a prompt on screen and only a trickle of output (a blinking glyph): blocked
+                    p.speak(AgentState::Blocked, AgentSource::Screen, now_ms);
+                } else if active {
                     let was = p.agent.as_ref().map(|a| a.state);
                     if p.speak(AgentState::Working, AgentSource::Screen, now_ms) && was != Some(AgentState::Working) {
                         p.work_start = Some(now_ms);
@@ -279,11 +360,17 @@ impl Engine {
                 }
             }
             Obs::Input => {
+                p.last_input_ms = now_ms;
                 if let Some(a) = p.agent.as_mut() {
                     if a.state == AgentState::Done {
                         a.state = AgentState::Idle;
                         a.at = now_ms;
                     }
+                }
+            }
+            Obs::Interrupt => {
+                if p.agent.as_ref().is_some_and(|a| matches!(a.state, AgentState::Working | AgentState::Blocked)) {
+                    p.interrupted = Some(now_ms);
                 }
             }
         }
@@ -301,6 +388,9 @@ impl Engine {
                     p.leave();
                 }
             }
+            if p.interrupted.is_some_and(|at| now_ms.saturating_sub(at) >= INTERRUPT_MS) {
+                p.interrupted = None;
+            }
             if heuristics && p.agent.is_some() && p.top <= rank(AgentSource::Screen) {
                 let r = rule(&self.table, p.agent.as_ref());
                 if r.screen_on() {
@@ -309,7 +399,8 @@ impl Engine {
             }
             out.extend(commit(*pane, p, t.coalesce_ms, now_ms));
         }
-        self.panes.retain(|_, p| p.agent.is_some() || p.cand.is_some() || p.emitted.is_some());
+        // `fg` too: an OSC that comes later anchors to the program in front (ssh, a tmux client)
+        self.panes.retain(|_, p| p.agent.is_some() || p.cand.is_some() || p.emitted.is_some() || p.fg.is_some());
         out
     }
 
@@ -341,6 +432,7 @@ fn ensure(p: &mut Pane, app: Option<String>, now_ms: u64) {
         None => {
             let app = app.or_else(|| p.cand.as_ref().map(|c| c.0.clone())).unwrap_or_else(|| "agent".to_owned());
             p.create(app, None, AgentState::Idle, AgentSource::Process, now_ms);
+            p.anchor = p.fg;
         }
     }
 }
@@ -352,6 +444,7 @@ fn quiet(p: &mut Pane, rule: std::borrow::Cow<'_, ProgramRule>, quiet_ms: u64, m
         return;
     }
     let Some(state) = p.agent.as_ref().map(|a| a.state) else { return };
+    let sampled = p.tail_quiet == Some(last);
     match screen_match(&rule, &p.tail) {
         Some(AgentState::Blocked) => {
             p.speak(AgentState::Blocked, AgentSource::Screen, now_ms);
@@ -360,6 +453,20 @@ fn quiet(p: &mut Pane, rule: std::borrow::Cow<'_, ProgramRule>, quiet_ms: u64, m
             let worked = p.work_start.map_or(0, |s| last.saturating_sub(s));
             let to = if worked >= min_work_ms { AgentState::Done } else { AgentState::Idle };
             if p.speak(to, AgentSource::Screen, now_ms) {
+                p.work_start = None;
+            }
+        }
+        // the prompt that made it blocked is gone (answered, cancelled) and nothing else shows
+        None | Some(AgentState::Idle) if state == AgentState::Blocked && sampled && now_ms.saturating_sub(p.last_input_ms) >= quiet_ms => {
+            p.speak(AgentState::Idle, AgentSource::Screen, now_ms);
+        }
+        // quiet with nothing recognisable on screen: not working (a setup screen, a prompt
+        // that isn't in the patterns, a launch's first draw); never `done`, nothing says it
+        // finished. A short burst (< min_work_ms: a draw) at once, real work after QUIET_IDLE.
+        None if state == AgentState::Working && sampled => {
+            let worked = p.work_start.map_or(0, |s| last.saturating_sub(s));
+            let hold = if worked < min_work_ms { quiet_ms } else { quiet_ms.saturating_mul(QUIET_IDLE) };
+            if now_ms.saturating_sub(last) >= hold && p.speak(AgentState::Idle, AgentSource::Screen, now_ms) {
                 p.work_start = None;
             }
         }
@@ -373,7 +480,7 @@ fn commit(pane: PaneId, p: &mut Pane, coalesce_ms: u64, now_ms: u64) -> Option<C
         // Gone: at once (only if the agent was ever emitted); the pane starts over.
         let left = p.gone.take()?;
         let prev = p.emitted;
-        *p = Pane { last_emit: Some(now_ms), ..Pane::default() };
+        *p = Pane { last_emit: Some(now_ms), fg: p.fg, ..Pane::default() };
         return Some(Change { pane, agent: left, prev: Some(prev?), gone: true });
     };
     if p.emitted == Some(agent.state) {

@@ -76,7 +76,11 @@ async fn git_worktree_session_changed_diff_stage() {
     assert_eq!(list.worktrees.len(), 2);
 
     // edit a file → git.changed over the socket within 300 ms
-    tokio::time::sleep(Duration::from_millis(400)).await; // watcher armed
+    // The watcher may still be arming (repo.add / worktree.create wait at most
+    // mmux_git::service::WATCH_ARM_WAIT for it; FSEvents registration took up to
+    // 28 s under build load), then let FSEvents settle.
+    assert!(env.daemon.git.wait_watching(w.id, Duration::from_secs(300)).await, "watcher never armed");
+    tokio::time::sleep(Duration::from_millis(400)).await;
     c.events.clear();
     let body = std::fs::read_to_string(wt_path.join("notes.txt")).unwrap().replace("line 3\n", "line 3 changed\n").replace("line 18\n", "line 18 changed\n");
     let t0 = Instant::now();

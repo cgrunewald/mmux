@@ -142,25 +142,47 @@ fn no_alert_when_focused_in_the_key_window() {
     h.run(Intent::AppActive { active: true });
     h.at(T0 + 200_000);
     h.ev_on(a, Working);
+    h.at(T0 + 202_000); // the next tool's prompt (back at once would be flapping)
     assert_eq!(alerts(&h.ev_on(a, Blocked)).len(), 1);
 }
 
 #[test]
-fn second_blocked_within_per_pane_ms_is_suppressed() {
+fn second_prompt_after_leaving_blocked_alerts_again() {
+    // real Claude Code (hooks, mock model): blocked → approve → working → the next tool's
+    // prompt ~2 s later; each prompt is one needs-you alert
     let mut h = H::new();
     let t0 = h.now();
     h.ev(ATLAS, 201, Working, AgentSource::Hook);
     assert_eq!(alerts(&h.ev(ATLAS, 201, Blocked, AgentSource::Hook)).len(), 1);
     h.at(t0 + 5_000);
     h.ev(ATLAS, 201, Working, AgentSource::Hook);
+    h.at(t0 + 7_000);
+    assert_eq!(alerts(&h.ev(ATLAS, 201, Blocked, AgentSource::Hook)).len(), 1, "a second prompt 7 s after the first");
+    // and the turn's end still says finished
+    h.at(t0 + 9_000);
+    h.ev(ATLAS, 201, Working, AgentSource::Hook);
+    h.at(t0 + 11_000);
+    assert_eq!(alerts(&h.ev(ATLAS, 201, Done, AgentSource::Hook)).len(), 1, "done after two prompts");
+}
+
+#[test]
+fn flapping_back_to_blocked_within_per_pane_ms_is_one_alert() {
+    let mut h = H::new();
+    let t0 = h.now();
+    h.ev(ATLAS, 201, Working, AgentSource::Hook);
+    assert_eq!(alerts(&h.ev(ATLAS, 201, Blocked, AgentSource::Hook)).len(), 1);
     h.at(t0 + 10_000);
-    assert!(alerts(&h.ev(ATLAS, 201, Blocked, AgentSource::Hook)).is_empty(), "within 30 s of the last alert");
-    // another pane is not rate limited by this one
+    h.ev(ATLAS, 201, Working, AgentSource::Hook); // a late report races in
+    h.at(t0 + 10_400);
+    assert!(alerts(&h.ev(ATLAS, 201, Blocked, AgentSource::Hook)).is_empty(), "back within 1 s: the same prompt");
+    // still the same alert: a later flap is measured from this leave
+    h.at(t0 + 20_000);
+    h.ev(ATLAS, 201, Working, AgentSource::Hook);
+    h.at(t0 + 22_000);
+    assert_eq!(alerts(&h.ev(ATLAS, 201, Blocked, AgentSource::Hook)).len(), 1, "away 2 s: a new prompt");
+    // another pane is independent
     h.ev(ATLAS, 202, Working, AgentSource::Hook);
     assert_eq!(alerts(&h.ev(ATLAS, 202, Blocked, AgentSource::Hook)).len(), 1);
-    h.at(t0 + 35_000);
-    h.ev(ATLAS, 201, Working, AgentSource::Hook);
-    assert_eq!(alerts(&h.ev(ATLAS, 201, Blocked, AgentSource::Hook)).len(), 1, "after per_pane_ms it alerts again");
 }
 
 #[test]
@@ -563,4 +585,34 @@ fn seen_done_survives_a_reconnect() {
     h.s.agents.host_gone(ATLAS);
     h.run(Intent::AgentsList { host_id: ATLAS, list: AgentListResult { agents: vec![info(201, Done, AgentSource::Hook, 1_000)], rev: 1 } });
     assert!(!h.s.agents.rows[&key(ATLAS, 201)].seen, "a newer done is unseen");
+}
+
+/// The same agent twice: a local pane runs `ssh atlas claude` (mbp's row, `via`
+/// atlas) and atlas, connected too, reports that claude itself. atlas's row is the
+/// one listed, counted and alerted; mbp's comes back when atlas's goes. A `via`
+/// to a machine that is not connected (or runs another app) stays listed.
+#[test]
+fn agent_seen_through_ssh_and_by_its_own_machine_is_listed_once() {
+    let mut h = H::new();
+    let mut through = info(101, Working, AgentSource::Osc, 0);
+    through.via = Some("Atlas.lan".into());
+    h.run(Intent::AgentEvent { host_id: MBP, ev: AgentStateEvent { agent: through.clone(), prev: None, gone: false } });
+    let keys = |h: &H| h.s.agents.rows().iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&h), vec![key(MBP, 101)], "alone: listed");
+    h.ev(ATLAS, 201, Working, AgentSource::Hook);
+    assert_eq!(keys(&h), vec![key(ATLAS, 201)], "atlas reports it: atlas's row only");
+    h.at(T0 + 10_000);
+    through.state = Blocked;
+    let fx = h.run(Intent::AgentEvent { host_id: MBP, ev: AgentStateEvent { agent: through.clone(), prev: Some(Working), gone: false } });
+    assert!(alerts(&fx).is_empty(), "the hidden copy never alerts: {fx:?}");
+    assert_eq!(h.s.agents.dock_badge(), None, "nor counts");
+    let fx = h.ev(ATLAS, 201, Blocked, AgentSource::Hook);
+    assert_eq!(alerts(&fx).len(), 1, "atlas's row alerts once");
+    // another app on atlas does not hide it
+    h.run(Intent::AgentEvent { host_id: ATLAS, ev: AgentStateEvent { agent: info(201, Blocked, AgentSource::Hook, 0), prev: None, gone: true } });
+    assert_eq!(keys(&h), vec![key(MBP, 101)], "atlas's row gone: mbp's is back");
+    let mut codex = info(202, Idle, AgentSource::Hook, 0);
+    codex.app = "codex".into();
+    h.run(Intent::AgentEvent { host_id: ATLAS, ev: AgentStateEvent { agent: codex, prev: None, gone: false } });
+    assert_eq!(h.s.agents.rows().len(), 2);
 }
