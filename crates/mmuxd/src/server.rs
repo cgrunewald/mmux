@@ -310,7 +310,9 @@ where
                         tokio::time::sleep(Duration::from_millis(10)).await;
                         accepted = h.try_input(f.payload.clone());
                     }
-                    if !accepted {
+                    if accepted {
+                        daemon.agents_on_input(h.id); // typed / pasted: done → idle
+                    } else {
                         tracing::warn!(conn = id, pane = %h.id, "input queue full; dropped {n} bytes");
                         let data = mmux_proto::EventData::PaneInputDropped(mmux_proto::events::InputDropped { pane: h.id, channel: f.channel, bytes: n as u64 });
                         if let Ok(fr) = mmux_proto::Event::from_data(&data).and_then(|e| Frame::ctrl(&Envelope::Event(e))) {

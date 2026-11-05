@@ -1,0 +1,128 @@
+//! a02b: the wiring between the registry (a02), the engine (a03) and screen
+//! sampling (a06) in a real in-process mmuxd, with no OSC and no hooks:
+//! a pane that becomes an agent is screen-watched, byte counts reach the
+//! engine, typed input turns `done` into `idle`, and a killed pane's agent
+//! goes at once.
+//!
+//! Every wait is a condition wait (no fixed sleeps): the bounds are generous
+//! so a loaded machine only makes the test slower, never red.
+
+mod common;
+
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use common::*;
+use mmux_proto::{
+    agents::{m as am, t as at, AgentConfigureParams, AgentInfo, AgentReportParams, AgentSource, AgentState, AgentStateEvent, AgentTable, AgentTiming},
+    ids::PaneId,
+    methods::{m, Empty, PaneKillParams, PaneWriteParams},
+};
+use mmuxd::testclient::TestClient;
+
+/// Upper bound of every condition wait.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// `fake-agent.py` copied into `<dir>/bin/<name>`.
+fn fake_agent(dir: &std::path::Path, name: &str) -> PathBuf {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let dst = bin.join(name);
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/agents/fake-agent.py"), &dst).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755)).unwrap();
+    dst
+}
+
+async fn agent_of<S: IO>(c: &mut TestClient<S>, pane: PaneId) -> Option<AgentInfo> {
+    c.ok::<am::AgentList>(&Empty {}).await.agents.into_iter().find(|a| a.pane == pane)
+}
+
+/// Poll `agent.list` until `pred` holds for `pane`'s agent (≤ [`WAIT`]).
+async fn wait_agent<S: IO>(c: &mut TestClient<S>, pane: PaneId, what: &str, pred: impl Fn(&AgentInfo) -> bool) -> AgentInfo {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut last = None;
+    while tokio::time::Instant::now() < deadline {
+        last = agent_of(c, pane).await;
+        if let Some(a) = last.as_ref().filter(|a| pred(a)) {
+            return a.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{what}: last {last:?}; events {:?}", trace(c, pane));
+}
+
+fn state_events<S>(c: &TestClient<S>, pane: PaneId) -> Vec<AgentStateEvent> {
+    c.events.iter().filter(|e| e.topic == "agent.state").filter_map(|e| e.decode::<at::AgentStateChanged>().ok()).filter(|e| e.agent.pane == pane).collect()
+}
+
+/// `seq:state:source[:gone]` of every `agent.state` event of `pane`.
+fn trace<S>(c: &TestClient<S>, pane: PaneId) -> Vec<String> {
+    state_events(c, pane).iter().map(|e| format!("{}:{}:{}{}", e.agent.seq, e.agent.state.as_str(), e.agent.source.as_str(), if e.gone { ":gone" } else { "" })).collect()
+}
+
+/// Fast timings so the screen path runs in seconds: scan every 100 ms,
+/// appear after 200 ms, 500 ms activity window, quiet after 1.5 s.
+fn fast_table() -> AgentTable {
+    AgentTable {
+        timing: AgentTiming { appear_ms: 200, scan_ms: 100, active_window_ms: 500, quiet_ms: 1500, ..AgentTiming::default() },
+        ..AgentTable::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn screen_input_and_exit_reach_the_engine() {
+    let env = start().await;
+    let claude = fake_agent(env.dir.path(), "claude");
+    let mut c = env.client().await;
+    subscribe(&mut c, &["agent.state"]).await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    // no --osc, no --hook-cmd: presence from the process scan, state from the screen
+    let argv = vec![claude.to_string_lossy().into_owned(), "--script".into(), "work:6,ask".into()];
+    let spawned = spawn(&mut c, s, argv, (80, 24)).await;
+    let pane = spawned.pane.id;
+
+    // (a) prints steadily → working from the screen source; quiet at (y/n) → blocked
+    let w = wait_agent(&mut c, pane, "working from the screen", |a| a.state == AgentState::Working).await;
+    assert_eq!((w.app.as_str(), w.source), ("claude", AgentSource::Screen), "{w:?}");
+    let b = wait_agent(&mut c, pane, "blocked from the screen", |a| a.state == AgentState::Blocked).await;
+    assert_eq!((b.app.as_str(), b.source), ("claude", AgentSource::Screen), "{b:?}");
+    assert!(c.wait_until(WAIT, |c| state_events(c, pane).iter().any(|e| e.agent.state == AgentState::Blocked)).await, "blocked event");
+    let evs = state_events(&c, pane);
+    let wi = evs.iter().position(|e| e.agent.state == AgentState::Working && e.agent.source == AgentSource::Screen).expect("working event");
+    let bi = evs.iter().position(|e| e.agent.state == AgentState::Blocked).expect("blocked event");
+    assert!(wi < bi && evs[bi].agent.source == AgentSource::Screen, "{:?}", trace(&c, pane));
+    assert_eq!(evs[0].agent.source, AgentSource::Process, "appears from the scan: {:?}", trace(&c, pane));
+    assert!(evs.iter().all(|e| !e.gone && e.agent.app == "claude"), "{:?}", trace(&c, pane));
+
+    // (b) done via report → typed input (pane.write) → idle
+    let mut c2 = env.client().await;
+    let report = AgentReportParams { address: Some(b.address.clone()), state: Some(AgentState::Done), ..Default::default() };
+    let r = c2.ok::<am::AgentReport>(&report).await;
+    assert_eq!((r.pane, r.state, r.source), (pane, AgentState::Done, AgentSource::Hook), "{r:?}");
+    let _: Empty = c2.ok::<m::PaneWrite>(&PaneWriteParams { pane, bytes: b"y\r".to_vec() }).await;
+    let i = wait_agent(&mut c, pane, "idle after pane.write", |a| a.state == AgentState::Idle).await;
+    assert!(i.seq > r.seq, "{i:?}");
+    //     and again with an INPUT frame on the pane's channel (typing / paste from a client)
+    let r = c2.ok::<am::AgentReport>(&report).await;
+    assert_eq!(r.state, AgentState::Done, "{r:?}");
+    wait_agent(&mut c, pane, "done again", |a| a.state == AgentState::Done).await;
+    c.input(spawned.channel, b"\r").await.unwrap();
+    let i2 = wait_agent(&mut c, pane, "idle after an INPUT frame", |a| a.state == AgentState::Idle).await;
+    assert!(i2.seq > r.seq, "{i2:?}");
+
+    // (c) pane.kill → gone at once (not on the next 250 ms agents tick)
+    let t0 = Instant::now();
+    let _: Empty = c.ok::<m::PaneKill>(&PaneKillParams { pane, signal: Some(9) }).await;
+    assert!(c.wait_until(WAIT, |c| state_events(c, pane).iter().any(|e| e.gone)).await, "gone event: {:?}", trace(&c, pane));
+    let took = t0.elapsed();
+    let all = trace(&c, pane);
+    eprintln!("gone after {took:?}; events {all:?}");
+    assert!(took < Duration::from_millis(100), "gone took {took:?}: {all:?}");
+    let gone = state_events(&c, pane).into_iter().find(|e| e.gone).unwrap();
+    assert_eq!((gone.agent.app.as_str(), gone.agent.address.as_str()), ("claude", b.address.as_str()));
+    assert!(agent_of(&mut c, pane).await.is_none(), "gone from agent.list");
+}

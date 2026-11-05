@@ -111,7 +111,8 @@ pub enum PaneNote {
     /// OSC 7501 agent status from the pane's output (h10).
     AgentStatus(PaneId, mmux_proto::labels::AgentState, Option<String>),
     /// Output activity and the last non-blank screen lines (agents heuristics; sent by a06).
-    AgentScreen { pane: PaneId, active: bool, last_output_ms: u64, last_input_ms: u64, tail: Vec<String> },
+    /// `output_bytes`: non-echo output bytes in the last `active_window_ms` (engine `Obs::Screen`).
+    AgentScreen { pane: PaneId, active: bool, output_bytes: u64, last_output_ms: u64, last_input_ms: u64, tail: Vec<String> },
 }
 
 /// Mutable pane metadata shared between the actor and the daemon.
@@ -805,6 +806,7 @@ impl Actor {
             let _ = self.notes.send(PaneNote::AgentScreen {
                 pane: self.id,
                 active: n.active,
+                output_bytes: n.output_bytes,
                 last_output_ms: n.last_output_ms,
                 last_input_ms: n.last_input_ms,
                 tail: n.tail,
