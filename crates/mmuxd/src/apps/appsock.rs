@@ -744,6 +744,7 @@ async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64, method: &
         }
         "health.ok" => {
             sink.health_ms.store(now_ms(), Ordering::SeqCst);
+            d.apps.health_ok(&ident.app, &ident.role); // f02 one-line exception (f09 push health)
             Ok(json!({}))
         }
         "log" => {
