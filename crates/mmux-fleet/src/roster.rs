@@ -15,6 +15,9 @@ impl Roster {
         self.machines.get(name).filter(|m| !m.sign_pub.is_empty()).map(|m| PublicKey(m.sign_pub.clone()))
     }
 
+    /// The fleet public key this roster names.
+    pub fn fleet_key(&self) -> PublicKey { PublicKey(self.fleet.clone()) }
+
     /// Control nodes (`mac` resolves to these).
     pub fn controls(&self) -> Vec<String> { self.machines.iter().filter(|(_, m)| m.control).map(|(n, _)| n.clone()).collect() }
 
@@ -36,8 +39,9 @@ impl Roster {
     }
 
     /// A copy with `name`'s labels replaced (unknown name → unchanged).
+    /// Callers validate label text (the controller takes it from config.toml /
+    /// `mmux fleet label`); the roster stores what it is given.
     pub fn set_labels(&self, name: &str, labels: BTreeSet<String>) -> Roster {
-        // stub: f04 (label validation)
         let mut r = self.clone();
         if let Some(m) = r.machines.get_mut(name) {
             m.labels = labels;
