@@ -13,6 +13,7 @@ Final report to the orchestrator: the close reason, anything unfinished and why,
 
 Project rules (hard):
 - GUI/app/ctl/screenshot runs only via `scripts/vm-run.sh '<cmd>'`. Never launch the app on the host. Build with `scripts/build-app.sh` on the host first.
+- Never write anything under the real home directory (`~/.ssh`, `~/.config`, `~/.claude`, `~/.codex`, `~/Library`). A previous worker clobbered `~/.ssh/config` through a mis-nested heredoc: create files with the Write/Edit tools, never heredocs into paths, and never `cat >`/`tee` into a path built from `~` or `$HOME`.
 - Never touch the real `~/.config/mmux`, `~/.claude`, `~/.codex`, `~/Library/Caches/mmux`: tests set `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` to temp dirs.
 - Claude Code and Codex hook/config/clipboard behavior: from their public docs only; cite the URLs in the close reason. Never read their implementation source.
 - No copyleft code or deps. Never log pane output, clipboard bytes or file contents above `trace`.
