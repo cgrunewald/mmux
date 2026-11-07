@@ -41,6 +41,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends tmux screen zsh fish neovim netcat-openbsd
+          # Ubuntu's /etc/zsh/zshrc runs compinit; on the runner image some fpath dirs are group/world
+          # writable, so every interactive zsh stops at "Ignore insecure directories ... [y/n]?"
+          insecure=$(zsh -c 'autoload -U compaudit; compaudit' 2>/dev/null || true)
+          if [ -n "$insecure" ]; then echo "compaudit: $insecure"; echo "$insecure" | xargs sudo chmod g-w,o-w; fi
+          zsh -c 'autoload -U compaudit; compaudit' && echo "compaudit: clean"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
