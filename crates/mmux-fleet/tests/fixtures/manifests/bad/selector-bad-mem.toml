@@ -1,0 +1,6 @@
+name = "demo"
+version = "1.0.0"
+
+[roles.server]
+place = { count = 1, where = ["mem>=lots"] }
+service = { exec = ["./server"] }

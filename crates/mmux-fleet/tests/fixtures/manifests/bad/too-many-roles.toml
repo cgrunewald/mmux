@@ -1,0 +1,70 @@
+name = "demo"
+version = "1.0.0"
+
+[roles.r0]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r1]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r2]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r3]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r4]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r5]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r6]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r7]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r8]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r9]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r10]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r11]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r12]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r13]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r14]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r15]
+place = { every = true }
+service = { exec = ["./r"] }
+
+[roles.r16]
+place = { every = true }
+service = { exec = ["./r"] }
