@@ -43,5 +43,6 @@
   "f40-app-beads-fleet": "mr-fuw",
   "f41-integration": "mr-do7",
   "f42-real-e2e": "mr-5po",
-  "f43-ux-pass": "mr-56d"
+  "f43-ux-pass": "mr-56d",
+  "f44-local-policy": "mr-0v2"
 }
