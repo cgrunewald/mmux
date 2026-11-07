@@ -1,0 +1,49 @@
+# beads-fleet: one machine keeps the bead queue, workers on every other
+# machine claim beads, run an agent per bead in a new pane and report back.
+# The design's worked example (harness/apps/design.html), in the f01 schema.
+# Base: crates/mmux-fleet/tests/fixtures/manifests/good/beads-fleet.toml.
+name = "beads-fleet"
+version = "0.1.0"
+description = "A queue of beads on one machine, claimed by agent workers on every other machine"
+
+[roles.server]                 # exactly one machine; prefers the beads hub, else any
+place    = { count = 1, prefer = ["label:beads-hub"] }
+service  = { exec = ["node", "server.mjs"], restart = "always", health = "req:beads.ping" }
+serve    = ["beads.claim", "beads.renew", "beads.heartbeat", "beads.done", "beads.list", "beads.add", "beads.summary", "beads.ping"]
+queue    = "work"              # hosted here: leases, expiry, durable on disk
+failover = "none"              # the queue does not migrate
+
+[roles.worker]                 # every machine labelled `worker`
+place   = { every = true, where = ["label:worker"] }
+service = { exec = ["node", "worker.mjs"], restart = "on-failure" }
+grants  = ["pane.spawn", "agents.read"]   # agents.read covers agents.wait
+
+[talk]
+"worker -> server" = ["topic:beads.*"]
+"worker -> mac"    = ["topic:beads.badge"]
+"server -> mac"    = ["topic:beads.changed"]
+"mac -> server"    = ["topic:beads.list", "topic:beads.add", "topic:beads.summary"]
+
+[network]
+needs = ["request"]
+
+[ui]
+status        = { role = "server", command = "beads.summary", every = "10s" }   # "5 ready · 2 claimed · 14 done"
+badges        = "beads.badge"                                                  # {pane, node, text: "bd-12"}
+
+[[ui.panel]]
+id    = "board"
+kind  = "web"
+entry = "web/index.html"
+title = "Beads"
+
+[[ui.commands]]
+title = "beads: add bead"
+topic = "beads.add"
+role  = "server"
+
+[config]
+max_agents = { type = "int", default = 2, min = 1, max = 64, per_machine = true, description = "Sent with each claim (the design's field)" }
+agent_cmd  = { type = "string", default = "claude -p \"$BEAD\"", description = "Run with sh -c; $BEAD = the bead's prompt, $BEAD_ID = its id" }
+lease      = { type = "string", default = "5m", description = "How long a claim holds a bead without a renew" }
+import_bd  = { type = "bool", default = false, description = "On start, import `bd ready --json` when bd is on PATH" }

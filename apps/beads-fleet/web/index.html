@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Beads</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 12px;
+    font: 13px/1.4 -apple-system, system-ui, sans-serif;
+    background: var(--mmux-bg, Canvas); color: var(--mmux-fg, CanvasText);
+  }
+  header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+  header h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  #summary { color: var(--mmux-muted, GrayText); font-variant-numeric: tabular-nums; }
+  #board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .col h2 {
+    margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+    color: var(--mmux-muted, GrayText);
+  }
+  .col h2 span { font-variant-numeric: tabular-nums; }
+  .card {
+    padding: 6px 8px; margin-bottom: 6px; border-radius: 6px;
+    background: var(--mmux-surface, rgba(127, 127, 127, .12));
+    border: 1px solid var(--mmux-border, rgba(127, 127, 127, .25));
+    overflow-wrap: anywhere;
+  }
+  .card .id { font: 11px ui-monospace, SFMono-Regular, monospace; color: var(--mmux-muted, GrayText); }
+  .card .by { font-size: 11px; color: var(--mmux-accent, LinkText); }
+  .card .sum { font-size: 11px; color: var(--mmux-muted, GrayText); }
+  .empty { font-size: 11px; color: var(--mmux-muted, GrayText); }
+  #error { color: var(--mmux-error, #c33); }
+</style>
+</head>
+<body>
+<header><h1>Beads</h1><span id="summary"></span></header>
+<div id="board" aria-live="polite"></div>
+<p id="error" hidden></p>
+<script src="board.js"></script>
+</body>
+</html>
