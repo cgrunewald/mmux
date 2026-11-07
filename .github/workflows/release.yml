@@ -1,0 +1,171 @@
+# Release: on a v* tag (or by hand), build every shipped binary + the DMG with the same scripts as a local
+# release (scripts/package-dmg.sh → dist.sh → build-app.sh, which keeps "sign daemons → hash → core" in order),
+# then publish a GitHub release with the DMG, per-platform tar.gz and SHA256SUMS. docs/RELEASING.md.
+#
+# Signing: with the MACOS_CERT_* secrets the build is Developer ID signed; with APPLE_ID / APPLE_TEAM_ID /
+# APPLE_APP_PASSWORD as well it is notarized + stapled. Without them it is an ad-hoc build, and the release
+# notes say so. Assets already on the release (uploaded by scripts/release.sh) are kept, never replaced.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, e.g. 0.2.0 (tag v<version>). Stamped into the build if the tree differs."
+        required: true
+      dry_run:
+        description: "Build and upload workflow artifacts only; no GitHub release"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  RUST_TOOLCHAIN: "1.95.0"
+  ZIG_VERSION: "0.16.0"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-unknown-linux-musl,x86_64-unknown-linux-musl
+      - name: Version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY: ${{ inputs.dry_run }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then v=${INPUT_VERSION#v}; dry=$INPUT_DRY
+          else v=${GITHUB_REF_NAME#v}; dry=false; fi
+          case "$v" in *-*|0.*) pre=true ;; *) pre=false ;; esac
+          { echo "version=$v"; echo "tag=v$v"; echo "dry=$dry"; echo "pre=$pre"; } >> "$GITHUB_OUTPUT"
+          have=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' app/Resources/Info.plist)
+          if [ "$have" != "$v" ]; then
+            echo "::warning::tree is at $have, not $v: stamping $v into this build (scripts/release.sh bumps it for real)"
+            scripts/release.sh --bump-only "$v"
+          fi
+          echo "mmux $v (pre-release: $pre, dry run: $dry)"
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: dmgbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg"
+          "$RUNNER_TEMP/dmg/bin/pip" install -q dmgbuild
+          echo "DMGBUILD=$RUNNER_TEMP/dmg/bin/dmgbuild" >> "$GITHUB_ENV"
+
+      - name: Signing keychain
+        id: sign
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERT_P12_BASE64" ] || [ -z "$MACOS_CERT_PASSWORD" ]; then
+            echo "::warning::no MACOS_CERT_P12_BASE64/MACOS_CERT_PASSWORD secrets: ad-hoc signed build"
+            { echo "id=-"; echo "signed=false"; echo "notarized=false"; } >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          KC="$RUNNER_TEMP/mmux-signing.keychain-db"; PW=$(openssl rand -hex 24)
+          security create-keychain -p "$PW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$PW" "$KC"
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PW" "$KC" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          ID=$(security find-identity -v -p codesigning "$KC" | awk '/"Developer ID Application:/{print $2; exit}')
+          [ -n "$ID" ] || { echo "::error::the .p12 holds no Developer ID Application identity"; exit 1; }
+          { echo "id=$ID"; echo "signed=true"; echo "keychain=$KC"; } >> "$GITHUB_OUTPUT"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
+            xcrun notarytool store-credentials mmux-notary --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --keychain "$KC"
+            echo "notarized=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::no APPLE_ID/APPLE_TEAM_ID/APPLE_APP_PASSWORD secrets: signed but not notarized"
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build DMG (scripts/package-dmg.sh)
+        env:
+          MMUX_SIGN_ID: ${{ steps.sign.outputs.id }}
+          MMUX_SKIP_ICON: "1"
+          NOTARY_PROFILE: ${{ steps.sign.outputs.notarized == 'true' && 'mmux-notary' || '' }}
+          NOTARY_KEYCHAIN: ${{ steps.sign.outputs.keychain }}
+        run: scripts/package-dmg.sh
+
+      - name: Stage assets
+        run: |
+          scripts/release.sh --stage "${{ steps.ver.outputs.version }}" "$RUNNER_TEMP/assets"
+          ( cd "$RUNNER_TEMP/assets" && shasum -a 256 -- * > SHA256SUMS && cat SHA256SUMS )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mmux-${{ steps.ver.outputs.version }}
+          path: ${{ runner.temp }}/assets/
+          retention-days: 14
+
+      - name: Publish GitHub release
+        if: steps.ver.outputs.dry != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+          PRE: ${{ steps.ver.outputs.pre }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
+          NOTARIZED: ${{ steps.sign.outputs.notarized }}
+          MMUX_RELEASE_REPO: ${{ github.repository }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "mmux $VER"
+            echo
+            if [ "$SIGNED" = true ]; then
+              echo "- **mmux.app** for macOS 14+ on Apple Silicon, signed with the Developer ID. Notarized: **$NOTARIZED**."
+              [ "$NOTARIZED" = true ] || echo "  On first launch, right-click the app and choose Open."
+            else
+              echo "- **mmux.app** for macOS 14+ on Apple Silicon. **Unsigned (ad-hoc) CI build, not notarized**: macOS"
+              echo "  blocks it by default; run \`xattr -dr com.apple.quarantine /Applications/mmux.app\` after copying it."
+            fi
+            echo "- \`mmux-$VER-<platform>.tar.gz\`: the single \`mmux\` binary (CLI + daemon) for Linux x86_64/aarch64 (static) and macOS arm64."
+            echo "- Verify downloads: \`shasum -a 256 -c SHA256SUMS --ignore-missing\`."
+            echo
+            echo "Built by GitHub Actions: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$notes"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG exists (scripts/release.sh?): adding only the assets it lacks"
+          else
+            pre=(); [ "$PRE" = true ] && pre=(--prerelease)
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "mmux $VER" --notes-file "$notes" "${pre[@]}"
+          fi
+          scripts/release.sh --sums "$TAG" "$RUNNER_TEMP/assets"
+
+      - name: Remove signing keychain
+        if: always() && steps.sign.outputs.keychain != ''
+        run: security delete-keychain "${{ steps.sign.outputs.keychain }}" || true

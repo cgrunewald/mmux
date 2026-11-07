@@ -58,7 +58,7 @@ jobs:
 
   macos:
     name: macOS (build + test + app)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
