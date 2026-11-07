@@ -1,0 +1,7 @@
+# expect: 7:13 heartbeat `15 seconds`
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+heartbeat = "15 seconds"

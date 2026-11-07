@@ -1,0 +1,11 @@
+# expect: 5:8 link "relay-mac" needs hub = "mac"
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "box"
+
+[[hub]]
+fabric = "home"
+on = "box"
+listen = "wss://0.0.0.0:8443/bus"

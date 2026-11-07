@@ -1,0 +1,5 @@
+# expect: 2:1 needs `hub`
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"

@@ -1,0 +1,6 @@
+# expect: 4:13 `os:linux`
+[[fabric]]
+name = "home"
+machines = ["os:linux"]
+link = "relay-mac"
+hub = "mac"
