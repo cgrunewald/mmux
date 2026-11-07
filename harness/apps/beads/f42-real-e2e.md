@@ -1,0 +1,15 @@
+# real e2e: Docker sshd machines + a real wss hub + CONNECT proxy, beads-fleet across them; macOS only via the VM
+Owns: `e2e/fleet/`, `scripts/fleet-e2e.sh`
+Deps: f41-integration
+
+Contract: CONTRACTS §2 (Docker only compose project `mmux-fleet-e2e`; never touch `mmux-e2e-*` containers; macOS only via `scripts/vm-run.sh`), §11 (15 MB musl budget), §10.2 (the same six behaviours, now on real transports); existing `e2e/compose.yaml`, `scripts/e2e.sh` (image `mmux-e2e-machine`, how musl `mmuxd` gets into containers).
+
+Goal: the fake-fleet traces hold on real sockets, TLS, sshd and process boundaries.
+1. `e2e/fleet/compose.yaml` (project name pinned `mmux-fleet-e2e`, its own network `mmuxfleet`, image `mmux-e2e-machine` reused, no host ports except the hub's on 127.0.0.1): `hub` (runs `mmux hub run --fabric devboxes --listen wss://0.0.0.0:8443/bus --self-signed /state/tls`), `devbox-7`, `devbox-8` (fabric devboxes, label `worker`), `beads-hub` (label `beads-hub`), `proxy` (a CONNECT proxy: the `mmux-link` `testproxy` built as a tiny bin in `e2e/fleet/proxy/` — non-workspace crate, MIT) used by devbox-8 (`HTTPS_PROXY`), and `home-1` (fabric home, reached by the host's controller over ssh like `scripts/e2e.sh` does).
+2. `scripts/fleet-e2e.sh up|test|down`: builds musl `mmuxd`/`mmux` via `scripts/dist.sh` (fails if `mmuxd` > 15 MB, prints the size), `docker compose -p mmux-fleet-e2e … up -d`, writes a temp `config.toml` + `network.toml` (hub URL + fingerprint pin) under a temp HOME, runs the controller headless (`mmux --headless fleet enroll …`, `fleet network`, `apps install apps/beads-fleet --yes`) with that HOME, then the checks; `down` removes only project `mmux-fleet-e2e` (containers, network, volumes).
+3. Checks (bash + `mmux … --json` + `jq`): 20 beads done exactly once across devbox-7/devbox-8/home-1; `docker network disconnect` devbox-7 for 10 s mid-claim → resumes, no duplicate; `docker restart hub` → links re-establish, durable `beads.done` flushed once; devbox-8's traffic visible in the proxy's counter; a forged-`from` message sent by a script inside devbox-8 → denied at the hub (feed line); `mmux net status` text from devbox-7.
+4. macOS: `scripts/vm-run.sh 'scripts/fleet-e2e.sh test --mac-vm'` runs the Mac side (app headless controller + Mac relay as gateway) in the VM against the same compose project when the VM can reach the host's Docker network (document how; if it can't, record the limitation in the close reason — never run the app on the host).
+
+Prove: `scripts/fleet-e2e.sh up && scripts/fleet-e2e.sh test; scripts/fleet-e2e.sh down` green (paste the summary lines); `docker ps --filter name=mmux-e2e-` shows the pre-existing containers unchanged before and after (same IDs). Break: start devbox-8 with the hub fingerprint pin altered; its link must stay down and the "proxy counter > 0 with beads done by devbox-8" check must fail. Restore.
+
+Done: green, `down` leaves no `mmux-fleet-e2e` resources (`docker ps -a`, `docker network ls`, `docker volume ls` filtered); musl size in the close reason.

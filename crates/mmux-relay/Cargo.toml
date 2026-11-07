@@ -10,6 +10,8 @@ rust-version.workspace = true
 [dependencies]
 mmux-core = { path = "../mmux-core" }
 mmux-proto = { path = "../mmux-proto" }
+mmux-fleet = { path = "../mmux-fleet" }
+mmux-link = { path = "../mmux-link" }
 async-trait = "0.1"
 bytes = { workspace = true }
 serde = { workspace = true }
@@ -23,5 +25,6 @@ tracing = { workspace = true }
 ulid = { workspace = true }
 
 [dev-dependencies]
+mmux-app-sdk = { path = "../mmux-app-sdk" }
 mmuxd = { path = "../mmuxd" }
 tempfile = { workspace = true }
