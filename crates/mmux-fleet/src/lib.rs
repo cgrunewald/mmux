@@ -10,6 +10,7 @@
 //! | [`placement`], [`selector`] | selectors, solver, role resolution, failover rule | f06 |
 //! | [`talk`], [`consent`] | `[talk]` → fleet rules, policy check, consent plans | f07 |
 //! | [`seal`] | sealed secrets (ephemeral X25519 + HKDF + ChaCha20-Poly1305) | f26 |
+//! | [`secretfile`] | the control node's secrets.json store + `mmux.secret.get` handler | f46 |
 
 pub mod consent;
 pub mod error;
@@ -21,6 +22,7 @@ pub mod placement;
 pub mod roster;
 pub mod route;
 pub mod seal;
+pub mod secretfile; // f46: FileSecrets + the mmux.secret.get handler, shared by mmux-fleetctl and mmuxd
 pub mod selector;
 pub mod signed;
 pub mod talk;
