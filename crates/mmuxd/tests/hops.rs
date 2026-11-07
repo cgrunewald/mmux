@@ -164,7 +164,9 @@ async fn publish_hops_are_stamped_validated_and_optional() {
     // A republish from inside a handler of a 2-hop message.
     a.ok::<m::BusPublish>(&BusPublishParams { topic: "re.pub".into(), to: Some("beta".into()), hops: 2, ..Default::default() }).await;
     assert!(on_beta.wait_until(T, |c| inbound(c).len() == 2).await, "beta got {:?}", inbound(&on_beta));
-    let got: Vec<(String, u8)> = inbound(&on_beta).into_iter().map(|m| (m.topic, m.hops)).collect();
+    // The relay routes each message in its own task (mmux-relay router.rs `pump`), so arrival order is not defined.
+    let mut got: Vec<(String, u8)> = inbound(&on_beta).into_iter().map(|m| (m.topic, m.hops)).collect();
+    got.sort();
     assert_eq!(got, vec![("old.client".into(), 1), ("re.pub".into(), 3)]);
 
     // > MAX_HOPS is refused at the origin.
