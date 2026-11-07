@@ -1,0 +1,471 @@
+//! f34: the Mac app is the fleet's control plane (harness/apps/CONTRACTS.md §9.9, §12).
+//!
+//! ```text
+//!  live:    Core(Live, MMUX_KEYS=file:) ── local host = mmuxd "mac" ($MMUX_SOCKET) ─┐ Controller (DirectLink over Inner.hosts)
+//!                                       └─ [hosts.atlas] = mmuxd atlas (command)    ┘ + Relay("mac") with the controller's docs
+//!           ctl apps install <echo-b> ─► consent sheet ─► ctl apps consent cancel ─► nothing installed
+//!           ctl apps install <echo-a> ─► consent approve ─► server@atlas running in `ctl apps`
+//!           ctl apps panel echo-a/board call {request server echo.hi} ─► app.ui.request ─► atlas ─► reply
+//!           echo-b's panel claiming app echo-a ─► still sent as echo-b ─► fleet policy: denied
+//!           undeclared topic ─► denied, nothing on the bus · 150 calls ─► 50 busy · ../ file ─► refused
+//!  fixture: apps.json ─► 2 apps, fixture replies through the bridge, panel files, scripted changes
+//! ```
+//!
+//! Daemons are real `mmuxd serve` processes (as tests/relay.rs) with the fake fleet's
+//! `fake-service` as the app service; the process env (HOME, MMUX_*) is per test, under [`ENV`].
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use common::*;
+use mmux_ffi::ctl_client::Client;
+use mmux_ffi::CoreMode;
+use serde_json::{json, Value};
+
+static ENV: Mutex<()> = Mutex::new(());
+
+fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+    ENV.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn manifest() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// `target/debug/<bin>` of `pkg` (built once).
+fn bin(pkg: &str, name: &str) -> PathBuf {
+    let root = manifest().join("../..");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let st = Command::new(cargo).args(["build", "-q", "-p", pkg, "--bin", name]).current_dir(&root).status().expect("cargo build");
+    assert!(st.success(), "cargo build -p {pkg} --bin {name} failed");
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
+    target.join("debug").join(name).canonicalize().unwrap()
+}
+
+fn mmuxd_bin() -> PathBuf {
+    static B: OnceLock<PathBuf> = OnceLock::new();
+    B.get_or_init(|| bin("mmuxd", "mmuxd")).clone()
+}
+
+fn fake_service_bin() -> PathBuf {
+    static B: OnceLock<PathBuf> = OnceLock::new();
+    B.get_or_init(|| bin("mmux-fakefleet", "fake-service")).clone()
+}
+
+/// A real `mmuxd serve` on a temp socket, HOME = its own dir.
+struct Daemon {
+    home: PathBuf,
+    sock: PathBuf,
+    child: Child,
+}
+
+impl Daemon {
+    fn start(root: &Path, name: &str) -> Daemon {
+        let home = root.join(name);
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::os::unix::fs::symlink(mmuxd_bin(), home.join(".local/bin/mmuxd")).unwrap();
+        let sock = home.join("d.sock");
+        let child = clean(Command::new(mmuxd_bin()), &home)
+            .args(["serve", "--socket"])
+            .arg(&sock)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(home.join("mmuxd.log")).unwrap())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while std::os::unix::net::UnixStream::connect(&sock).is_err() {
+            // a just-relinked 100 MB debug mmuxd's first exec can stall > 30 s here (shared
+            // target dir, memory pressure); the process state tells a stall from a crash
+            if t.elapsed() > Duration::from_secs(60) {
+                let ps = Command::new("ps").args(["-o", "pid,stat,time,etime", "-p", &child.id().to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+                panic!("mmuxd {name} did not start in 60 s\n{ps}log: {}", std::fs::read_to_string(home.join("mmuxd.log")).unwrap_or_default());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Daemon { home, sock, child }
+    }
+}
+
+impl Drop for Daemon {
+    /// SIGTERM (mmuxd stops its app instances), then SIGKILL; then anything still running
+    /// from this daemon's home (its supervised `fake-service`s) — even on a panic.
+    fn drop(&mut self) {
+        let _ = Command::new("kill").arg("-TERM").arg(self.child.id().to_string()).status();
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(3) && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        kill_under(&self.home);
+    }
+}
+
+/// `pkill -9 -f <dir>`: processes whose command line names `dir`.
+fn kill_under(dir: &Path) {
+    let _ = Command::new("pkill").arg("-9").arg("-f").arg(dir).status();
+}
+
+/// Processes whose command line names `dir` (`pgrep -fl`).
+fn procs_under(dir: &Path) -> String {
+    Command::new("pgrep").arg("-fl").arg(dir).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
+}
+
+/// Last line of defence on a panic: nothing started under the test's temp root survives it.
+struct Reaper(PathBuf);
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        kill_under(&self.0);
+    }
+}
+
+fn clean(mut c: Command, home: &Path) -> Command {
+    for (k, _) in std::env::vars() {
+        if k.starts_with("HERDR") || k.starts_with("TMUX") || k.starts_with("ZELLIJ") || k.starts_with("MMUX") || k == "TERM_PROGRAM" {
+            c.env_remove(k);
+        }
+    }
+    c.env("HOME", home).env("SHELL", "/bin/sh").env_remove("XDG_RUNTIME_DIR").env_remove("XDG_STATE_HOME").env_remove("XDG_CONFIG_HOME").env_remove("XDG_DATA_HOME").env_remove("XDG_CACHE_HOME");
+    c
+}
+
+/// What `mmux fleet enroll <node> --headless` does: a Controller with the CLI's file key and
+/// state dirs under `home`, straight to the node's daemon socket.
+fn headless_enroll(home: &Path, sock: &Path, node: &str) {
+    use mmux_core::conn::{Backoff, ConnectOpts, HostConn};
+    use mmux_core::connector::{local::LocalConnector, ui::NullUi, DynConnector, Ui};
+    use mmux_fleetctl::{Controller, DirectLink, FileKeyProvider, FileSecrets};
+    use std::sync::Arc;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let connector: DynConnector = Arc::new(LocalConnector { socket: Some(sock.to_path_buf()), mmuxd: None });
+        let ui: Ui = Arc::new(NullUi);
+        let opts = ConnectOpts { client_name: "mmux-cli-test".into(), bootstrap: None, backoff: Backoff::new(Duration::from_millis(50), Duration::from_secs(1)), ..Default::default() };
+        let conn = HostConn::connect(node, connector, ui, opts).await.expect("connect");
+        let direct = Arc::new(DirectLink::new());
+        direct.add(node, Arc::new(conn));
+        let keys = home.join(".config/mmux/fleet");
+        let ctl = Controller::new(direct, Arc::new(FileKeyProvider::new(keys.clone())), Arc::new(FileSecrets::new(keys)), &home.join(".local/share/mmux/fleet")).unwrap();
+        ctl.enroll(node).await.expect("headless enroll");
+        assert!(ctl.roster().is_some_and(|r| r.1.machines.contains_key(node)));
+    });
+}
+
+/// ctl call → `result` (panics on a transport error; `Err(error)` on a ctl error).
+fn ctl(c: &mut Client, args: Value) -> Result<Value, String> {
+    let r = c.call("apps", args).expect("ctl transport");
+    if r["ok"] == true {
+        Ok(r["result"].clone())
+    } else {
+        Err(r["error"].as_str().unwrap_or_default().to_owned())
+    }
+}
+
+/// One of f30's `apps.*` ctl verbs (what `mmux apps|net|fleet` sends to the running app).
+fn verb(c: &mut Client, cmd: &str, args: Value) -> Result<Value, String> {
+    let r = c.call(cmd, args).expect("ctl transport");
+    if r["ok"] == true {
+        Ok(r["result"].clone())
+    } else {
+        Err(r["error"].as_str().unwrap_or_default().to_owned())
+    }
+}
+
+/// Wait until `target`'s own output says it serves (`serving echo.*`, fake-service's line after
+/// `bus.serve`). `running` in the status is not readiness: the supervisor sets it when the
+/// process is spawned (mmuxd apps/supervisor.rs), before the service has said `app.hello` or
+/// registered `bus.serve`; until then the bus answers `no handler`. Prints how long it took
+/// (spawn → serving); on a timeout, the supervisor's and the service's lines and the status.
+fn wait_serving(c: &mut Client, target: &str, limit: Duration) {
+    let t = Instant::now();
+    loop {
+        let logs = verb(c, "apps.logs", json!({"target": target}));
+        let lines: Vec<Value> = logs.as_ref().ok().and_then(|v| v["logs"][0]["lines"].as_array().cloned()).unwrap_or_default();
+        let at = |needle: &str| lines.iter().find(|l| l["text"].as_str().is_some_and(|x| x.contains(needle))).and_then(|l| l["t_ms"].as_u64());
+        if let Some(served) = at("serving echo.*") {
+            let spawned = at("started pid").unwrap_or(served);
+            eprintln!("{target}: serving {} ms after its spawn (waited {:?})", served.saturating_sub(spawned), t.elapsed());
+            return;
+        }
+        if t.elapsed() > limit {
+            panic!("{target} never said `serving echo.*` in {limit:?}\nlogs: {logs:?}\nstatus: {:?}", verb(c, "apps.status", json!({})));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn words(w: &[&str]) -> Value {
+    json!({ "words": w })
+}
+
+fn app_row<'a>(list: &'a Value, app: &str) -> Option<&'a Value> {
+    list["apps"].as_array()?.iter().find(|a| a["name"] == app)
+}
+
+fn instance_state(list: &Value, app: &str, key: &str) -> Option<String> {
+    app_row(list, app)?["instances"].as_array()?.iter().find(|i| i["key"] == key).and_then(|i| i["state"].as_str()).map(str::to_owned)
+}
+
+/// The relay tab's feed as text.
+fn relay_feed(h: &H) -> String {
+    h.core.with_state(|s| serde_json::to_string(&s.relay.snapshot).unwrap_or_default())
+}
+
+#[test]
+fn live_install_consent_and_panel_bridge() {
+    let _env = env_lock();
+    let dir = tempfile::Builder::new().prefix("mma").tempdir_in("/tmp").unwrap();
+    let root = dir.path().to_path_buf();
+    let _reaper = Reaper(root.clone()); // dropped after the daemons, before the temp dir
+    let fake = fake_service_bin();
+    let mac = Daemon::start(&root, "m");
+    let atlas = Daemon::start(&root, "atlas");
+    let local = mmux_ffi::hosts::local_name();
+
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+    std::env::remove_var("XDG_RUNTIME_DIR");
+    std::env::set_var("MMUX_SOCKET", &mac.sock);
+    std::env::set_var("MMUX_MMUXD", "/usr/bin/false");
+    std::env::set_var("MMUX_LOGIN_ENV", "0");
+    std::env::set_var("MMUX_BOOTSTRAP", "never");
+    std::env::set_var("XDG_DATA_HOME", home.join(".local/share"));
+    std::env::remove_var("MMUX_KEYS"); // the default: the CLI's $XDG_CONFIG_HOME/mmux/fleet/
+    std::env::set_var("MMUX_RELAY_CONFIG", root.join("relay.toml")); // none: app traffic obeys the signed policy only
+    let cfg = root.join("config.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "[hosts.atlas]\nconnect = \"wrap\"\n\n[connectors.wrap]\nkind = \"command\"\nstream = \"exec '{bin}' bridge --socket '{sock}'\"\nexec = \"HOME='{home}' sh -c {{cmd}}\"\n",
+            bin = mmuxd_bin().display(),
+            sock = atlas.sock.display(),
+            home = atlas.home.display()
+        ),
+    )
+    .unwrap();
+    std::env::set_var("MMUX_CONFIG", &cfg);
+
+    // the terminal first: `mmux fleet enroll atlas --headless` (FileKeyProvider + state at the
+    // CLI's XDG paths); the app must sign with that same key, or atlas answers fleet_mismatch
+    let key_file = home.join(".config/mmux/fleet/fleet.key");
+    headless_enroll(&home, &atlas.sock, "atlas");
+    let key0 = std::fs::read(&key_file).expect("the CLI's fleet key");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    let cdir = tempfile::Builder::new().prefix("mmac").tempdir_in("/tmp").unwrap();
+    let sock = cdir.path().join("c.sock");
+    let h = start(CoreMode::Live { ctl_socket: Some(sock.display().to_string()), ctl: true, connect: true }, cdir);
+    let mut c = Client::connect(&h.sock()).unwrap();
+    c.set_timeout(Some(Duration::from_secs(180)));
+
+    // both daemons enrolled by the app's controller (file keys), the Mac is the control node
+    let t = Instant::now();
+    loop {
+        let l = ctl(&mut c, json!({})).unwrap();
+        let nodes: Vec<String> = serde_json::from_value(l["fleet"]["nodes"].clone()).unwrap_or_default();
+        if nodes.contains(&local) && nodes.contains(&"atlas".to_string()) {
+            assert_eq!(l["fleet"]["keys"], "file");
+            assert_eq!(l["fleet"]["control"], local.as_str());
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "not enrolled: {l}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(std::fs::read(&key_file).unwrap(), key0, "the app signs with the CLI's fleet key");
+
+    let echo_a = mmux_fakefleet::stage(&manifest().join("fixtures/apps/test/echo-a"), &[("bin/fake-service", &fake)]).unwrap();
+    let echo_b = mmux_fakefleet::stage(&manifest().join("fixtures/apps/test/echo-b"), &[("bin/fake-service", &fake)]).unwrap();
+    let src = |d: &tempfile::TempDir| d.path().display().to_string();
+
+    // ---- cancel → nothing installed
+    let p = ctl(&mut c, words(&["install", &src(&echo_b)])).unwrap();
+    assert_eq!((p["pending"].clone(), p["consent"]["app"].clone()), (json!(true), json!("echo-b")), "{p}");
+    assert!(p["consent"]["machines"]["atlas"]["roles"].as_array().unwrap().contains(&json!("server")), "{p}");
+    until("consent sheet in the model", Duration::from_secs(5), || h.core.with_state(|s| s.apps.consent.is_some()));
+    let r = ctl(&mut c, words(&["consent", "cancel"])).unwrap();
+    assert_eq!(r["approved"], false, "{r}");
+    let l = ctl(&mut c, json!({})).unwrap();
+    assert!(app_row(&l, "echo-b").is_none(), "cancelled install shows up: {l}");
+    assert!(l["consent"].is_null() && l["fleet"]["pending"].as_array().unwrap().is_empty(), "{l}");
+    assert!(ctl(&mut c, words(&["consent", "approve"])).is_err(), "no sheet open any more");
+
+    // ---- approve → running
+    let p = ctl(&mut c, words(&["install", &src(&echo_a)])).unwrap();
+    assert_eq!(p["consent"]["app"], "echo-a");
+    let rep = ctl(&mut c, words(&["consent", "approve"])).unwrap();
+    assert_eq!(rep["nodes"]["atlas"]["ok"], true, "{rep}");
+    let key = "echo-a/server@atlas";
+    let t = Instant::now();
+    loop {
+        let l = ctl(&mut c, words(&["--json"])).unwrap();
+        if instance_state(&l, "echo-a", key).as_deref() == Some("running") {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "{key} not running in ctl apps: {l}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // readiness = the service's own line, not the spawn; 60 s: on this shared machine a fresh
+    // exec has been seen to stall > 30 s under memory pressure (`mmuxd … did not start`)
+    wait_serving(&mut c, "echo-a/server", Duration::from_secs(60));
+    // echo-b with --yes (no sheet): its server runs next to echo-a's
+    let rep = ctl(&mut c, words(&["install", &src(&echo_b), "--yes"])).unwrap();
+    assert_eq!(rep["nodes"]["atlas"]["ok"], true, "{rep}");
+
+    // ---- the panel bridge (what the JS bridge sends)
+    let call = |c: &mut Client, panel: &str, msg: Value| ctl(c, words(&["panel", panel, "call", &msg.to_string()])).unwrap();
+    // a service that is (re)starting answers not_found until it serves again (SDKs retry it too)
+    let t = Instant::now();
+    let r = loop {
+        let r = call(&mut c, "echo-a/board", json!({"id": 1, "op": "request", "args": ["server", "echo.hi", {"n": 1}]}));
+        if r["ok"] == true || t.elapsed() > Duration::from_secs(10) {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    if r["ok"] != true {
+        let log = std::fs::read_to_string(atlas.home.join("mmuxd.log")).unwrap_or_default();
+        eprintln!("atlas mmuxd.log (tail):\n{}", log.lines().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
+        // the service's own output and the supervisor's view, to tell crash-loop / not serving / misrouted apart
+        eprintln!("echo-a/server logs: {:?}", verb(&mut c, "apps.logs", json!({"target": "echo-a/server"})));
+        eprintln!("echo-a status: {:?}", verb(&mut c, "apps.status", json!({"app": "echo-a"})));
+        eprintln!("relay feed: {}", relay_feed(&h));
+        eprintln!("processes under the root:\n{}", procs_under(&root));
+    }
+    eprintln!("first panel request answered after {:?}", t.elapsed());
+    assert_eq!((r["id"].clone(), r["ok"].clone()), (json!(1), json!(true)), "{r}");
+    assert_eq!((r["value"]["node"].clone(), r["value"]["data"]["n"].clone()), (json!("atlas"), json!(1)), "{r}");
+
+    // echo-b's panel claims echo-a: still sent as echo-b, which may not talk to its server
+    let r = call(&mut c, "echo-b/board", json!({"id": 2, "op": "request", "app": "echo-a", "args": ["server", "echo.hi", {"app": "echo-a"}]}));
+    assert_eq!((r["ok"].clone(), r["value"]["code"].clone()), (json!(false), json!("denied")), "claimed app must not be used: {r}");
+    // the relay's signed policy: echo-a's talk rule is scoped to echo-a, and the call came as echo-b
+    let m = r["value"]["message"].as_str().unwrap();
+    assert!(m.contains("relay policy denies") && m.contains("app_scope") && m.contains("app echo-b cannot use it"), "a policy denial for echo-b: {r}");
+
+    // undeclared topic: denied by the bridge, nothing on the bus
+    let r = call(&mut c, "echo-a/board", json!({"id": 3, "op": "request", "args": ["server", "secret.dump", {}]}));
+    assert_eq!(r["value"]["code"], "denied", "{r}");
+    assert!(r["value"]["message"].as_str().unwrap().contains("does not declare"), "{r}");
+    std::thread::sleep(Duration::from_millis(400));
+    let feed = relay_feed(&h);
+    assert!(feed.contains("echo.hi"), "the relay feed shows routed requests: {feed}");
+    assert!(!feed.contains("secret.dump"), "an undeclared topic reached the bus: {feed}");
+
+    // 150 calls in under a second: 100 pass, 50 busy
+    let t = Instant::now();
+    let mut busy = 0;
+    for n in 0..150 {
+        let r = call(&mut c, "echo-a/rate", json!({"id": n, "op": "status"}));
+        if r["value"]["code"] == "busy" {
+            busy += 1;
+        }
+    }
+    assert!(t.elapsed() < Duration::from_secs(1), "150 calls took {:?}", t.elapsed());
+    assert_eq!(busy, 50);
+    // the limit is per panel
+    assert_eq!(call(&mut c, "echo-a/board", json!({"id": 9, "op": "status"}))["ok"], true);
+
+    // panel files come from the controller's staged copy; ../ is refused
+    let f = ctl(&mut c, words(&["file", "echo-a", "web/index.html"])).unwrap();
+    assert!(f["text"].as_str().unwrap().contains("echo-a board"), "{f}");
+    for bad in ["../../../../etc/hosts", "web/../../echo-b/web/index.html", "/etc/hosts"] {
+        assert!(ctl(&mut c, words(&["file", "echo-a", bad])).is_err(), "{bad} served");
+    }
+
+    // ---- f30's CLI verbs over ctl (`mmux apps …` while the app runs)
+    let st = verb(&mut c, "apps.status", json!({"app": "echo-a"})).unwrap();
+    assert_eq!(st["apps"][0]["name"], "echo-a", "{st}");
+    let lg = verb(&mut c, "apps.logs", json!({"target": "echo-a/server", "on": ["atlas"], "follow": false})).unwrap();
+    assert_eq!(lg["logs"][0]["node"], "atlas", "{lg}");
+    assert!(verb(&mut c, "apps.logs", json!({"target": "nope"})).unwrap_err().contains("no_instance"));
+    let d = verb(&mut c, "apps.fleet.docs", json!({})).unwrap();
+    assert!(d["roster"]["machines"]["atlas"].is_object(), "{d}");
+    assert!(verb(&mut c, "apps.net.path", json!({"from": "mac", "to": "atlas"})).is_err(), "no network doc yet");
+    let sec = verb(&mut c, "apps.secret.set", json!({"app": "echo-a", "name": "token", "value": "s3cr3t-value"})).unwrap();
+    assert!(sec["bytes"] == 12 && !sec.to_string().contains("s3cr3t"), "{sec}");
+    verb(&mut c, "apps.rm", json!({"app": "echo-b"})).unwrap();
+    assert!(verb(&mut c, "apps.status", json!({"app": "echo-b"})).unwrap_err().contains("no_instance"));
+    // the plan asks; install without approve:true never installs (the app does not approve for the CLI)
+    let plan = verb(&mut c, "apps.plan", json!({"source": src(&echo_b)})).unwrap();
+    assert_eq!((plan["app"].clone(), plan["consent"]["needs_prompt"].clone()), (json!("echo-b"), json!(true)), "{plan}");
+    for args in [json!({"source": src(&echo_b)}), json!({"source": src(&echo_b), "approve": false})] {
+        let e = verb(&mut c, "apps.install", args).unwrap_err();
+        assert!(e.contains("consent_required"), "{e}");
+    }
+    assert!(verb(&mut c, "apps.status", json!({"app": "echo-b"})).is_err(), "installed without approve");
+    assert!(h.core.with_state(|s| s.apps.consent.is_none()), "no sheet for a CLI install");
+    let rep = verb(&mut c, "apps.install", json!({"source": src(&echo_b), "approve": true})).unwrap();
+    assert_eq!((rep["approved"].clone(), rep["report"]["nodes"]["atlas"]["ok"].clone()), (json!(true), json!(true)), "{rep}");
+    assert!(verb(&mut c, "apps.nope", json!({})).is_err());
+
+    drop(c);
+    drop(h);
+    drop((mac, atlas));
+    // leak check: no daemon or app instance from this run is left
+    let t = Instant::now();
+    while !procs_under(&root).is_empty() && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(procs_under(&root), "", "processes left under {}", root.display());
+}
+
+#[test]
+fn fixture_apps_feed_the_model_and_the_bridge() {
+    let _env = env_lock();
+    let dir = tempfile::Builder::new().prefix("mmaf").tempdir_in("/tmp").unwrap();
+    let s = dir.path().join("c.sock").display().to_string();
+    std::env::set_var("MMUX_CONFIG", dir.path().join("none.toml"));
+    let fx = manifest().join("fixtures/apps.json");
+    let h = start(CoreMode::fixture(fx.display().to_string()).with_ctl(Some(s), true), dir);
+    let mut c = Client::connect(&h.sock()).unwrap();
+    c.set_timeout(Some(Duration::from_secs(20)));
+
+    until("fixture apps in the model", Duration::from_secs(10), || h.core.with_state(|s| s.apps.apps.len() == 2));
+    let l = ctl(&mut c, json!({})).unwrap();
+    assert!(app_row(&l, "beads-fleet").is_some() && app_row(&l, "fleet-health").is_some(), "{l}");
+    assert_eq!(instance_state(&l, "fleet-health", "fleet-health/probe@forge").as_deref(), Some("failed"));
+    assert!(l["status_items"].as_array().unwrap().iter().any(|i| i["id"] == "status.app:beads-fleet"), "{l}");
+
+    // the bridge answers from the fixture's replies, as the panel's app only
+    let call = |c: &mut Client, panel: &str, msg: Value| ctl(c, words(&["panel", panel, "call", &msg.to_string()])).unwrap();
+    let r = call(&mut c, "beads-fleet/board", json!({"id": 1, "op": "request", "args": ["server", "board.list", {}]}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["value"]["columns"][0]["name"], "ready");
+    let r = call(&mut c, "fleet-health/x", json!({"id": 2, "op": "request", "app": "beads-fleet", "args": ["server", "board.list", {}]}));
+    assert_eq!(r["value"]["code"], "denied", "fleet-health declares no server role: {r}");
+    let r = call(&mut c, "beads-fleet/board", json!({"id": 3, "op": "status"}));
+    assert_eq!(r["value"]["instances"].as_array().unwrap().len(), 3, "{r}");
+
+    // panel files from fixtures/apps/board/
+    let f = ctl(&mut c, words(&["file", "beads-fleet", "index.html"])).unwrap();
+    assert!(f["text"].as_str().unwrap().contains("board.js"), "{f}");
+    assert!(ctl(&mut c, words(&["file", "beads-fleet", "board.js"])).unwrap()["text"].as_str().unwrap().contains("mmux.app.request"));
+    assert!(ctl(&mut c, words(&["file", "beads-fleet", "../apps.json"])).is_err(), "../ served");
+
+    // logs from the fixture
+    let r = ctl(&mut c, words(&["logs", "beads-fleet", "worker@forge"])).unwrap();
+    assert!(r["lines"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("claimed mr-4kq")), "{r}");
+
+    // scripted instance changes arrive (backoff at 1.5 s, running again at 3 s)
+    let st = |h: &H| h.core.with_state(|s| s.apps.app("beads-fleet").and_then(|a| a.instances.iter().find(|i| i.key == "beads-fleet/worker@forge").map(|i| i.state.clone())));
+    until("worker@forge backoff", Duration::from_secs(10), || st(&h).as_deref() == Some("backoff"));
+    until("worker@forge running again", Duration::from_secs(10), || st(&h).as_deref() == Some("running"));
+
+    // consent over ctl answers the fixture sheet
+    h.core.dispatch(mmux_model::store::Intent::AppConsent { plan: json!({"app": "fleet-health", "version": "1.0.2", "machines": {}}) });
+    until("sheet", Duration::from_secs(5), || h.core.with_state(|s| s.apps.consent.is_some()));
+    let r = ctl(&mut c, words(&["consent", "approve"])).unwrap();
+    assert_eq!(r["approved"], true, "{r}");
+    assert!(h.core.with_state(|s| s.apps.consent.is_none()));
+}
