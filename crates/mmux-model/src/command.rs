@@ -177,6 +177,19 @@ pub enum AgentsCmd {
     Alerts(Option<bool>),
 }
 
+/// `apps open` · `apps restart|rollback <app>` · `apps logs <app>[/<role>@<node>]`
+/// (harness/apps/CONTRACTS.md §12.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppsCmd {
+    /// Open / focus the Apps inspector tab.
+    Open,
+    Restart(String),
+    Rollback(String),
+    /// `<app>` or `<app>/<role>@<node>`.
+    Logs(String),
+}
+
 /// `paste image` · `paste clipboard-bridge on|off` (harness/agents/CONTRACTS.md §8, §11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -230,6 +243,7 @@ pub enum Command {
     Inspector(InspectorCmd),
     Relay(RelayCmd),
     Agents(AgentsCmd),
+    Apps(AppsCmd),
     Paste(PasteCmd),
     Repeat,
     Talk,
@@ -745,6 +759,13 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["alerts", "toggle"] => Command::Agents(AgentsCmd::Alerts(None)),
             _ => return cerr("usage: agents open|next | agents alerts on|off|toggle"),
         },
+        "apps" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["open"] => Command::Apps(AppsCmd::Open),
+            ["restart", app] => Command::Apps(AppsCmd::Restart(app.to_owned())),
+            ["rollback", app] => Command::Apps(AppsCmd::Rollback(app.to_owned())),
+            ["logs", t] => Command::Apps(AppsCmd::Logs(t.to_owned())),
+            _ => return cerr("usage: apps open | apps restart|rollback <app> | apps logs <app>[/<role>@<node>]"),
+        },
         "paste" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["image"] => Command::Paste(PasteCmd::Image),
             ["clipboard-bridge", "on"] => Command::Paste(PasteCmd::ClipboardBridge(true)),
@@ -942,6 +963,10 @@ impl fmt::Display for Command {
             Agents(AgentsCmd::Alerts(Some(true))) => f.write_str("agents alerts on"),
             Agents(AgentsCmd::Alerts(Some(false))) => f.write_str("agents alerts off"),
             Agents(AgentsCmd::Alerts(None)) => f.write_str("agents alerts toggle"),
+            Apps(AppsCmd::Open) => f.write_str("apps open"),
+            Apps(AppsCmd::Restart(a)) => write!(f, "apps restart {}", quote(a)),
+            Apps(AppsCmd::Rollback(a)) => write!(f, "apps rollback {}", quote(a)),
+            Apps(AppsCmd::Logs(t)) => write!(f, "apps logs {}", quote(t)),
             Paste(PasteCmd::Image) => f.write_str("paste image"),
             Paste(PasteCmd::ClipboardBridge(true)) => f.write_str("paste clipboard-bridge on"),
             Paste(PasteCmd::ClipboardBridge(false)) => f.write_str("paste clipboard-bridge off"),
@@ -1003,6 +1028,7 @@ impl Command {
             Inspector(_) => "inspector",
             Relay(_) => "relay",
             Agents(_) => "agents",
+            Apps(_) => "apps",
             Paste(_) => "paste",
             Repeat => "repeat",
             Talk => "talk",
@@ -1107,6 +1133,10 @@ impl Command {
             Agents(AgentsCmd::Alerts(Some(true))) => "Agents: alerts on".into(),
             Agents(AgentsCmd::Alerts(Some(false))) => "Agents: alerts off".into(),
             Agents(AgentsCmd::Alerts(None)) => "Agents: toggle alerts".into(),
+            Apps(AppsCmd::Open) => "Apps: open".into(),
+            Apps(AppsCmd::Restart(a)) => format!("Apps: restart {a}"),
+            Apps(AppsCmd::Rollback(a)) => format!("Apps: roll back {a}"),
+            Apps(AppsCmd::Logs(t)) => format!("Apps: logs of {t}"),
             Paste(PasteCmd::Image) => "Paste image".into(),
             Paste(PasteCmd::ClipboardBridge(true)) => "Paste: clipboard bridge on".into(),
             Paste(PasteCmd::ClipboardBridge(false)) => "Paste: clipboard bridge off".into(),
@@ -1209,6 +1239,7 @@ static REGISTRY: &[CommandSpec] = &[
     spec!("inspector", "inspector toggle|picker|next|prev|pin|close|follow · inspector open <kind> <host>:<uri> · inspector select hunk:<id>|file:<path>|next|prev · inspector layout unified|split|toggle", Inspector, "Inspector tabs and the Changes diff", ["inspector toggle", "inspector picker", "inspector next", "inspector prev", "inspector pin", "inspector close", "inspector follow", "inspector open page forge:~/src/mmux/docs/design.html", "inspector select next", "inspector select file:src/main.rs", "inspector layout split"]),
     spec!("relay", "relay open|config · relay kill-bridge <id>", Inspector, "The relay: its inspector tab, bridges and relay.toml", ["relay open", "relay config"]),
     spec!("agents", "agents open|next · agents alerts on|off|toggle", Inspector, "Coding agents on every machine: the Agents tab, the next that needs you, notifications", ["agents open", "agents next", "agents alerts on", "agents alerts off", "agents alerts toggle"]),
+    spec!("apps", "apps open · apps restart|rollback <app> · apps logs <app>[/<role>@<node>]", Inspector, "Fleet apps: the Apps tab, restart, roll back, instance logs", ["apps open"]),
     spec!("paste", "paste image · paste clipboard-bridge on|off", Panes, "Paste the clipboard's image or files into the pane, on its machine; the xclip/wl-paste bridge", ["paste image", "paste clipboard-bridge on", "paste clipboard-bridge off"]),
     spec!("repeat", "repeat", Other, "Repeat the last command", ["repeat"]),
     spec!("talk", "talk", Other, "Send a message to a connected assistant", ["talk"]),

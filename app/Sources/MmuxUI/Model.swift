@@ -36,6 +36,8 @@ public struct PaneHeaderModel: Codable, Equatable, Sendable {
     public var diagnostics: DiagBadge?
     /// Agent chip (`pane.agent:<host>/<pane>`); absent = no agent (AgentBadges.swift).
     public var agent: AgentBadgeModel? = nil
+    /// App badges (`pane.appbadge:<app>/<host>/<pane>`; AppContrib.swift); absent = none.
+    public var app_badges: [AppBadgeModel]? = nil
 }
 
 public struct DiagBadge: Codable, Equatable, Sendable {
@@ -202,6 +204,8 @@ public struct StatusModel: Codable, Equatable, Sendable {
     public var relay: String? = nil
     /// Agents status item (`status.agents`, `◆ 1 needs you · ● 3 working`); nil = no agents.
     public var agents: String? = nil
+    /// App status items (`status.app:<app>`; AppContrib.swift); nil = none.
+    public var apps: [AppStatusItemModel]? = nil
 }
 
 public struct WhichKeyGroupModel: Codable, Equatable, Sendable {
@@ -283,7 +287,7 @@ public struct InspectorModel: Codable, Equatable, Sendable {
 
 /// (ext) Active inspector tab content (I4, G6, X4). Rows are computed by core.
 public struct InspectorContent: Codable, Equatable, Sendable {
-    /// diff | page | file | log | pr | url | plugin | relay | agents
+    /// diff | page | file | log | pr | url | plugin | relay | agents | apps | app_panel
     public var kind: String
     /// Sub-header: dot colour + text, right-side summary and an action button.
     public var sub: SubHeader?
@@ -308,6 +312,10 @@ public struct InspectorContent: Codable, Equatable, Sendable {
     public var relay: RelayModel? = nil
     /// Agents tab: core `AgentsView`, drawn by AgentsView.swift.
     public var agents: AgentsViewModel? = nil
+    /// Apps tab: core `AppsView`, drawn by AppsView.swift.
+    public var apps: AppsViewModel? = nil
+    /// App web panel: core `AppPanel{app, panel}`, shown by WebPanel.swift.
+    public var app_panel: AppPanelModel? = nil
     /// diff (G8): "unified" | "split", cursor "hunk:<id>" | "file:<path>", staged
     public var layout: String?
     public var cursor: String?
@@ -471,6 +479,8 @@ public struct ViewModelUI: Codable, Equatable, Sendable {
     public var picker: PickerModel?
     /// wave 7 (Y3): Ghostty-derived terminal settings
     public var terminal: TerminalSettingsModel?
+    /// Apps consent sheet (ConsentSheet.swift); nil = none.
+    public var consent: ConsentSheetModel? = nil
 
     public static func decode(_ data: Data) throws -> ViewModelUI {
         try JSONDecoder().decode(ViewModelUI.self, from: data)

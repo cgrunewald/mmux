@@ -22,6 +22,7 @@ j() { printf '{"cmd":"%s","args":%s}\n' "$1" "$2"; }
 CANCEL_SHEET='@intent {"intent":"connect_cancel"}'
 RELAY_OPEN='@intent {"intent":"command","text":"relay open"}'
 AGENTS_OPEN='@intent {"intent":"command","text":"agents open"}'
+APPS_OPEN='@intent {"intent":"command","text":"apps open"}'
 # agents-alert (a12): pane ids are random per run, so steps are built from the drive log's last `ctl agents` reply.
 #   click-done:    the notification click (agent_alert_clicked) on the first unseen done row
 #   block-focused: that row (now seen + focused, app active) flips to blocked: core must not alert (§7 rule 2)
@@ -63,6 +64,8 @@ paste_env() {
 # Relay states run on the fixture with a scripted relay; everything else on three-hosts (relay-free on purpose).
 fix_for() {
   case "$1" in
+    # harness/apps/CONTRACTS.md §12.4: apps states on fixtures/apps.json (base three-hosts + two apps)
+    *apps*) echo "${MMUX_APPS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/apps.json}" ;;
     *relay-empty) echo "$FIX" ;;
     # harness/agents/CONTRACTS.md §9: agents states on fixtures/agents.json (base three-hosts + agents + script)
     *agents*) echo "${MMUX_AGENTS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/agents.json}" ;;
@@ -181,6 +184,11 @@ ex_fixture() {
     's/("name": "pty fan-out",\n(\s*)"branch": "feat\/fanout",)/$1\n$2"cwd": "$ENV{SITE}",/' "$FIX" > "$f"
   echo "$f"
 }
+# apps-consent: the `consent` plan of the fixture's first app that has one, as one JSON line
+apps_consent_plan() {
+  perl -MJSON::PP -e 'local $/; my $f = decode_json(<STDIN>); my ($a) = grep { $_->{consent} } @{ $f->{apps} || [] } or die "no consent plan\n";
+    print JSON::PP->new->canonical->encode($a->{consent})' < "${MMUX_APPS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/apps.json}"
+}
 herdr_layout() { echo "@intent {\"intent\":\"command\",\"text\":\"herdr layout $1\"}"; echo "SLEEP 2.5"; }
 
 steps_for() {
@@ -247,6 +255,15 @@ steps_for() {
     # without the `files` cap (error toast naming `mmux host test`)
     paste-progress)   echo "$CANCEL_SHEET"; j paste-image "{\"file\":\"$PASTE_IMG\",\"wait\":false}"; echo "SLEEP 1.2" ;;
     paste-old-daemon) echo "$CANCEL_SHEET"; j paste-image "{\"file\":\"$PASTE_IMG\"}"; echo "SLEEP 0.6" ;;
+    # harness/apps/CONTRACTS.md §12.4 (f35–f37 own the PNGs): the Apps tab, an instance's logs, the failed
+    # fleet-health row, the beads-fleet board panel over the bridge, the consent sheet, the status item, an old daemon
+    apps-view|apps-old-daemon) echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    apps-view-logs)   echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.6"; j click '{"el":"insp.apps.action:logs:beads-fleet/server@atlas"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    apps-view-failed) echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.6"; j find '{"query":"id:insp.apps.instance:fleet-health/probe@forge state:failed"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    apps-panel)       echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.6"; j click '{"el":"insp.apps.action:panel:beads-fleet"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 2" ;;
+    # the fixture's fleet-health ConsentPlan (fixtures/apps.json `consent`), as the control plane sends it
+    apps-consent)     echo "$CANCEL_SHEET"; echo "@intent {\"intent\":\"app_consent\",\"plan\":$(apps_consent_plan)}"; echo "SLEEP 0.6"; j find '{"query":"id:sheet.consent*"}' ;;
+    apps-status-item) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:status.app:*"}' ;;
     # theme coverage (§12 all four themes): <theme>-<state> = that state under paper / dracula
     paper-*|dracula-*|nightfall-*) steps_for "${1#*-}" ;;
     # h14 herdr layouts (HerdrCanvasView): Pixel HQ, and mmux's own panels as native blocks (layouts/mmux.json)
@@ -393,9 +410,11 @@ THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-curso
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
 # harness/agents/CONTRACTS.md §9: fail until a09–a12 land (fixtures/agents.json, badges, tab, alerts)
 AGENTS="agents-badges agents-narrow agents-narrow-tab agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges"
+# harness/apps/CONTRACTS.md §12.4: fail until f35–f37 land (Apps tab, web panel, consent, contributions)
+APPS="apps-view apps-view-logs apps-view-failed apps-panel apps-consent apps-status-item apps-old-daemon paper-apps-view dracula-apps-panel"
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
-[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $HERDR $HERDR_EX"
+[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $APPS $HERDR $HERDR_EX"
 fail=0; n=0
 for s in ${ONLY:-$ALL}; do n=$((n+1)); run_one "$s" || fail=$((fail+1)); done
 echo "ui-test: $((n-fail))/$n passed"

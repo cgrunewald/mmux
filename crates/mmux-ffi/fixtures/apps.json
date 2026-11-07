@@ -1,0 +1,72 @@
+{
+  "base": "three-hosts.json",
+  "apps": [
+    {
+      "name": "beads-fleet",
+      "version": "0.3.0",
+      "tree8": "5f2c9a1e",
+      "installed_ms": 1767225600000,
+      "status_text": "3 ready · 2 claimed",
+      "panels": [{"name": "board", "title": "Board", "entry": "web/board.html"}],
+      "instances": [
+        {"role": "server", "node": "atlas", "state": "running", "health_ms": 4, "restarts": 0, "since_ms": 1767225600000},
+        {"role": "worker", "node": "forge", "state": "running", "health_ms": 11, "restarts": 1, "since_ms": 1767229200000},
+        {"role": "worker", "node": "mbp", "state": "running", "health_ms": 2, "restarts": 0, "since_ms": 1767225600000}
+      ],
+      "logs": {
+        "server@atlas": [
+          "sup start pid 48211 (version 5f2c9a1e)",
+          "out beads-fleet server on atlas: queue beads ready (12 items)",
+          "out claim mr-4kq by worker@forge (lease 60s)",
+          "out ack mr-4kq"
+        ],
+        "worker@forge": [
+          "sup start pid 9102",
+          "out claimed mr-4kq: fix flaky relay test",
+          "sup exit 1; restart in 1 s",
+          "sup start pid 9177"
+        ]
+      },
+      "replies": {
+        "server board.list": {
+          "columns": [
+            {"name": "ready", "items": [{"id": "mr-7aa", "title": "Docs: apps.md"}, {"id": "mr-7ab", "title": "Hub TLS pinning"}, {"id": "mr-7ac", "title": "KV watch"}]},
+            {"name": "claimed", "items": [{"id": "mr-4kq", "title": "Fix flaky relay test", "by": "worker@forge"}, {"id": "mr-4kr", "title": "Queue leases", "by": "worker@mbp"}]},
+            {"name": "done", "items": [{"id": "mr-3zz", "title": "Placement solver"}]}
+          ]
+        }
+      }
+    },
+    {
+      "name": "fleet-health",
+      "version": "1.0.2",
+      "tree8": "a81d07c4",
+      "installed_ms": 1767139200000,
+      "status_text": "4 machines · 1 failing",
+      "instances": [
+        {"role": "probe", "node": "mbp", "state": "running", "health_ms": 1, "since_ms": 1767139200000},
+        {"role": "probe", "node": "atlas", "state": "running", "health_ms": 3, "since_ms": 1767139200000},
+        {"role": "probe", "node": "forge", "state": "failed", "restarts": 10, "since_ms": 1767232800000, "reason": "crash_loop", "last_exit": 2},
+        {"role": "probe", "node": "prod-box", "state": "stopped", "old_daemon": true, "reason": "old_daemon"}
+      ],
+      "logs": {
+        "probe@forge": [
+          "sup start pid 7310",
+          "err probe: /proc/loadavg: permission denied",
+          "sup exit 2; restart in 60 s",
+          "sup 10 crashes in 10 min: failed (crash_loop)"
+        ]
+      },
+      "consent": {
+        "app": "fleet-health",
+        "version": "1.0.2",
+        "machines": {
+          "atlas": {"roles": ["probe"], "grants": ["agents.read"], "talk": ["probe -> mac topic:health.*"], "drivers": [], "secrets": []},
+          "forge": {"roles": ["probe"], "grants": ["agents.read"], "talk": ["probe -> mac topic:health.*"], "drivers": [], "secrets": []},
+          "mbp": {"roles": ["probe"], "grants": ["agents.read"], "talk": [], "drivers": [], "secrets": []}
+        },
+        "warnings": ["prod-box: old_daemon (no fleet cap); probe not placed there"]
+      }
+    }
+  ]
+}

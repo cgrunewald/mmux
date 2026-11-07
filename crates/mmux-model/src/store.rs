@@ -12,7 +12,7 @@ use mmux_proto::ids::{HostId, PaneId, SessionId};
 use mmux_proto::model::PaneKind;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{self, AgentsCmd, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, PasteCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
+use crate::command::{self, AgentsCmd, AppsCmd, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, PasteCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
 use crate::config::{self, Config, Diagnostic, ToastDelivery};
 use crate::expr::{self, Context, Value};
 use crate::keymap::{self, Engine, KeyResult, Keymap, TickResult};
@@ -559,6 +559,15 @@ pub enum Effect {
     RelayKillBridge { id: String },
     /// `relay config`: open relay.toml in the inspector.
     RelayOpenConfig,
+    /// An Apps-tab / palette action for the control plane (harness/apps/CONTRACTS.md §12.1):
+    /// `action` = restart | logs | rollback | rm | open_panel; `target` = `<role>@<node>` or a panel.
+    AppAction { app: String, action: String, target: Option<String> },
+    /// Show the consent sheet for this `ConsentPlan` (JSON, §9.4).
+    AppConsentPrompt { plan: serde_json::Value },
+    /// A notification from an app (`mmux.app.notify`, `[ui]`).
+    AppNotify { app: String, title: String, body: String },
+    /// Reply to a web panel bridge call (`window.__mmuxAppReply(id, ok, value)`; §12.2).
+    AppPanelReply { panel: String, id: u64, json: serde_json::Value },
     /// Post a macOS notification for an agent (`MMUX_ALERTS=log`: one JSON line instead).
     /// `key` = the row key (`<host>/<pane>`, the notification thread); click → `Intent::AgentAlertClicked`.
     AgentAlert { id: u64, key: String, pane: PaneRef, title: String, body: String, state: mmux_proto::agents::AgentState, sound: bool },
@@ -677,6 +686,18 @@ pub enum Intent {
     Relay { snapshot: crate::relay::RelaySnapshot },
     /// One `mmux_relay::RelayEvent` as JSON; the model decides toasts.
     RelayEvent { event: serde_json::Value },
+    /// Fleet apps as the control plane sees them (harness/apps/CONTRACTS.md §12.1).
+    AppsStatus { status: crate::apps::AppsSnapshot },
+    /// Topic `app.instance` from `node`.
+    AppInstance { node: String, ev: mmux_proto::fleet::InstanceStatus },
+    /// `[ui] status` reply text for the app's status item (None hides it).
+    AppStatusText { app: String, text: Option<String> },
+    /// A consent plan to show (`ConsentPlan` JSON, §9.4).
+    AppConsent { plan: serde_json::Value },
+    /// The sheet's answer; `deselected` = `<node>:<grant>` the user unticked.
+    AppConsentAnswer { app: String, approved: bool, deselected: Vec<String> },
+    /// A web panel bridge call `{id, op, args}` from panel `panel` of `app` (§12.2).
+    AppPanelEvent { app: String, panel: String, json: serde_json::Value },
     /// `agent.list` from a host (on connect / reconnect).
     AgentsList { host_id: HostId, list: mmux_proto::agents::AgentListResult },
     /// One `agent.state` event from a host.
@@ -835,6 +856,9 @@ pub struct AppState {
     /// Agents on every machine (harness/agents/CONTRACTS.md §6).
     #[serde(default, skip_serializing_if = "crate::agents::AgentsModel::is_empty")]
     pub agents: crate::agents::AgentsModel,
+    /// Fleet apps: the Apps tab, panels, status items, consent (harness/apps/CONTRACTS.md §12).
+    #[serde(default, skip_serializing_if = "crate::apps::AppsModel::is_empty")]
+    pub apps: crate::apps::AppsModel,
     /// Paste progress toasts and the clipboard-bridge toggle (CONTRACTS §11).
     #[serde(default)]
     pub paste: crate::paste::PasteState,
@@ -920,6 +944,7 @@ impl AppState {
             synced_tabs: BTreeMap::new(),
             relay: Default::default(),
             agents: Default::default(),
+            apps: Default::default(),
             paste: Default::default(),
             native: Default::default(),
             active: ActiveConfig::default(),
@@ -1323,6 +1348,13 @@ impl AppState {
     }
 
     fn inspector_content(&self, t: &InspectorTab, color: Color) -> InspectorContentView {
+        if t.resource.kind == crate::apps::APPS_KIND {
+            return InspectorContentView::Apps(self.apps.view());
+        }
+        if t.resource.kind == crate::apps::APP_PANEL_KIND {
+            let (app, panel) = crate::apps::parse_panel_uri(&t.resource.uri).unwrap_or_default();
+            return InspectorContentView::AppPanel { app, panel };
+        }
         if t.resource.kind == crate::agents::AGENTS_KIND {
             return InspectorContentView::Agents(self.agents.view(self, self.agents.filter));
         }
@@ -2509,6 +2541,22 @@ impl AppState {
                     self.toast(if on { "agent alerts on" } else { "agent alerts off" }, "info");
                 }
             },
+            Command::Apps(a) => match a {
+                AppsCmd::Open => match self.hosts.values().find(|h| h.local).or_else(|| self.hosts.values().next()).map(|h| h.id) {
+                    Some(h) => self.inspector_open(h, crate::apps::APPS_KIND.into(), crate::apps::APPS_URI.into(), Some("Apps".into()), &mut fx),
+                    None => self.toast("apps: no machine yet", "error"),
+                },
+                // stub: f33 (target validation, row state)
+                AppsCmd::Restart(app) => fx.push(Effect::AppAction { app, action: "restart".into(), target: None }),
+                AppsCmd::Rollback(app) => fx.push(Effect::AppAction { app, action: "rollback".into(), target: None }),
+                AppsCmd::Logs(t) => {
+                    let (app, target) = match t.split_once('/') {
+                        Some((a, r)) => (a.to_owned(), Some(r.to_owned())),
+                        None => (t, None),
+                    };
+                    fx.push(Effect::AppAction { app, action: "logs".into(), target });
+                }
+            },
             Command::Paste(PasteCmd::Image) => fx.push(Effect::PasteImage { pane: self.focused_pane() }),
             Command::Paste(PasteCmd::ClipboardBridge(on)) => {
                 self.paste.bridge = Some(on);
@@ -2754,7 +2802,7 @@ impl AppState {
         ws.inspector.tabs.push(InspectorTab { resource: res, title, pinned: false, follow: false, cursor: None });
         ws.inspector.active = ws.inspector.tabs.len() - 1;
         // the relay / agents tabs are built from the model, nothing to load
-        if kind != crate::relay::RELAY_KIND && kind != crate::agents::AGENTS_KIND {
+        if kind != crate::relay::RELAY_KIND && kind != crate::agents::AGENTS_KIND && !crate::apps::is_model_kind(&kind) {
             fx.push(Effect::OpenResource { host_id: host, kind, uri });
         }
     }
@@ -2772,7 +2820,7 @@ impl AppState {
         } else if ws.inspector.active > idx {
             ws.inspector.active -= 1;
         }
-        if t.resource.kind != crate::relay::RELAY_KIND && t.resource.kind != crate::agents::AGENTS_KIND {
+        if t.resource.kind != crate::relay::RELAY_KIND && t.resource.kind != crate::agents::AGENTS_KIND && !crate::apps::is_model_kind(&t.resource.kind) {
             fx.push(Effect::CloseResource { host_id: t.resource.host_id, kind: t.resource.kind, uri: t.resource.uri });
         }
         self.picker_recent.retain(|e| !(e.host_id == back.host_id && e.uri == back.uri));
@@ -3395,7 +3443,8 @@ impl AppState {
                             }
                             let diagnostics = info.nvim.as_ref().map(|n| n.diagnostics).filter(|d| *d != Default::default());
                             let agent = self.agents.pane_badge(p);
-                            PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics, agent }
+                            let app_badges = self.apps.pane_badge(p);
+                            PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics, agent, app_badges }
                         },
                         exited: info.exited,
                         conn: ps.conn,
@@ -3631,6 +3680,7 @@ impl AppState {
             zoomed,
             relay: self.relay.status(self.now_ms),
             agents: self.agents.status(),
+            apps: self.apps.status_items(),
             mode: (self.engine.mode != "main").then(|| self.engine.mode.clone()),
             mode_label: self.engine.mode.clone(),
             pending: pending.clone(),
@@ -3774,6 +3824,7 @@ impl AppState {
                 remember: c.remember,
                 on_color: Some(full(c.host_id).text_on(&[self.active.theme.token("term").unwrap_or(Color::rgb(0, 0, 0)), self.active.theme.token("fg").unwrap_or(Color::rgb(255, 255, 255))])),
             }),
+            consent: self.apps.consent_view(),
             theme: self.active.theme.clone(),
             host_colors: self.hosts.values().map(|h| (h.name.clone(), full(h.id))).collect(),
             focus: self.focus.name(),
@@ -4135,6 +4186,20 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             }
         }
         Intent::AppActive { active } => s.agents.app_active = active,
+        Intent::AppsStatus { status } => s.apps.apply_status(status),
+        Intent::AppInstance { node, ev } => s.apps.apply_instance(&node, ev),
+        Intent::AppStatusText { app, text } => s.apps.apply_status_text(&app, text),
+        Intent::AppConsent { plan } => {
+            // stub: f33 (sheet from the plan; Effect::AppConsentPrompt for Swift)
+            s.apps.consent = Some(plan);
+        }
+        Intent::AppConsentAnswer { app, approved, deselected } => {
+            let _ = (app, approved, deselected); // stub: f33 (answer → Effect::AppAction)
+            s.apps.consent = None;
+        }
+        Intent::AppPanelEvent { app, panel, json } => {
+            let _ = (app, panel, json); // stub: f34 (bridge calls → Effect::AppPanelReply)
+        }
         Intent::NativeStatus { notifications, dock_badge, dock_badge_drawn, alert_dropped } => {
             if let Some(n) = notifications {
                 s.native.notifications = n;
@@ -4371,7 +4436,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 for w in s.workspaces.values() {
                     for t in &w.inspector.tabs {
                         let r = &t.resource;
-                        if r.kind != crate::relay::RELAY_KIND && seen.insert(resource_key(r.host_id, &r.kind, &r.uri)) {
+                        if r.kind != crate::relay::RELAY_KIND && !crate::apps::is_model_kind(&r.kind) && seen.insert(resource_key(r.host_id, &r.kind, &r.uri)) {
                             fx.push(Effect::OpenResource { host_id: r.host_id, kind: r.kind.clone(), uri: r.uri.clone() });
                         }
                     }

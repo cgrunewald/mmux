@@ -6,6 +6,7 @@
 //! - [`hosts`]: HostConn per host (Live config / Fixture fakes), connect sheet UI.
 //! - [`fixture`]: Fixture mode (Z7).
 //! - [`agents`]: agents per host, legacy daemons, `ctl agents` (harness/agents/CONTRACTS.md §6).
+//! - [`apps`]: fleet apps, `ctl apps`, fixture apps; [`webpanel`]: the web panel bridge (harness/apps/CONTRACTS.md §12).
 //! - [`config_watch`]: config load, watch, hot reload.
 //! - [`journal`]: app journal (Y8).
 //! - [`ctl`] / [`ctl_client`]: `mmux ctl` server + client (Z1/Z3/Z6/K3).
@@ -13,6 +14,7 @@
 //! - [`capi`]: `extern "C"` functions (the ABI); [`types`]: records crossing it.
 
 pub mod agents;
+pub mod apps;
 pub mod autoconnect;
 pub mod capi;
 pub mod clip;
@@ -32,6 +34,7 @@ pub mod relay;
 pub mod scheme;
 pub mod services;
 pub mod types;
+pub mod webpanel;
 
 pub use crate::core::{Core, Observer};
 pub use types::*;
