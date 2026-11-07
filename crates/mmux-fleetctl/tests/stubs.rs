@@ -82,9 +82,6 @@ async fn controller_constructs_and_stubs_answer() {
     ni(ctl.rollout("beads-fleet", &["forge".into()]).await, "f28");
     ni(mmux_fleetctl::push::push_bundle(link.as_ref(), "atlas", &plan.staged).await, "f28");
     assert_eq!(mmux_fleetctl::stage::tree_sha(&[]), "");
-    // f29
-    ni(ctl.status().await, "f29");
-    ni(ctl.logs("beads-fleet", "worker", "forge", 0, 4096).await, "f29");
     let _feed = ctl.watch();
     assert_eq!(format_status(&FleetStatus::default()), "");
     assert!(link.calls.lock().unwrap().is_empty(), "stubs call nothing");

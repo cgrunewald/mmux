@@ -1,54 +1,560 @@
 //! Fleet-wide app status, logs and a live feed (CONTRACTS §7.3, §9.9, §12.1;
 //! bead f29).
+//!
+//! ```text
+//!  status() ──► every reachable node, in parallel, 3 s each:
+//!                 app.status{} · fleet.get{placement, policy, roster} · fleet.facts (≤ 1/min)
+//!               ──► FleetStatus { apps: [instances + placed_but_missing + health], nodes }
+//!               unreachable node → its last-known (or placed) instances as `unknown`
+//!
+//!  StatusFeeder::follow(node, HostConn) ── topic app.instance ──► instance() ─┐
+//!     reconnect ─► node_up() ─► app.status re-sync ─► Snapshot             │ ≤ 4 flushes/s per app
+//!  watch() ◄─────────────────────────── broadcast<StatusEvent> ◄────────────┘
+//!
+//!  logs(app, role, node, since_seq, max_bytes) ─► app.logs     follow_logs() polls every 1 s
+//! ```
+//!
+//! Docs (placement, policy, roster) are read back from the nodes
+//! (`fleet.get`, newest version wins), so status needs no controller state
+//! and works for any `FleetLink`. Signatures are not re-checked here: status
+//! is display only; daemons verified the docs when they accepted them.
 
-use mmux_proto::fleet::{AppLogsResult, InstanceStatus};
-use tokio::sync::broadcast;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
-use crate::api::{Controller, CtlError, FleetStatus, Result};
+use mmux_core::conn::host::{ConnState, HostConn};
+use mmux_fleet::{signed::decode_body, DocKind, FleetPolicy, Placement, Roster};
+use mmux_proto::{
+    fleet::{t::AppInstance, AppLogsParams, AppLogsResult, AppStatusParams, AppStatusResult, Facts, FleetGetParams, FleetGetResult, InstanceState, InstanceStatus, SignedDocWire},
+    ErrorCode,
+};
+use serde::de::DeserializeOwned;
+use tokio::{sync::broadcast, task::JoinHandle};
+
+use crate::api::{AppHealth, AppStatus, Controller, CtlError, FleetLink, FleetStatus, NodeStatus, Result};
+
+/// Per-node budget for `status()` and `logs()` calls.
+pub const NODE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Min gap between two feed flushes of one app (4/s).
+pub const COALESCE: Duration = Duration::from_millis(250);
+/// `follow_logs` poll period.
+pub const FOLLOW_EVERY: Duration = Duration::from_secs(1);
+/// Facts older than this are re-fetched by `status()`.
+pub const FACTS_TTL_MS: u64 = 60_000;
+/// `reason` on instances of an unreachable node.
+pub const UNREACHABLE: &str = "unreachable";
+/// The daemon topic the feed follows.
+pub const TOPIC: &str = "app.instance";
 
 /// One change in the live feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusEvent {
+    /// An instance changed (`status.node` is the node it runs on).
     Instance { node: String, status: InstanceStatus },
     NodeReachable { node: String, reachable: bool },
-    /// Full re-sync (after a reconnect).
+    /// Full re-sync (after a reconnect or a lagged feed).
     Snapshot(FleetStatus),
 }
 
-/// f29's controller state (the feed).
+/// f29's controller state: the feed and the last-known view of every node.
 #[derive(Debug)]
 pub struct StatusState {
     pub(crate) feed: broadcast::Sender<StatusEvent>,
+    shared: Arc<Shared>,
 }
 
 impl Default for StatusState {
-    fn default() -> Self { Self { feed: broadcast::channel(256).0 } }
+    fn default() -> Self { Self { feed: broadcast::channel(256).0, shared: Arc::default() } }
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    cache: Mutex<Cache>,
+    gates: Mutex<HashMap<String, Gate>>,
+}
+
+/// What the controller last heard from the fleet.
+#[derive(Debug, Default)]
+struct Cache {
+    /// Node → its instances (last `app.status` + events since).
+    instances: BTreeMap<String, BTreeMap<(String, String), InstanceStatus>>,
+    placement: Option<(u64, Placement)>,
+    policy: Option<(u64, FleetPolicy)>,
+    roster: Option<(u64, Roster)>,
+    /// Node → (fetched at, facts).
+    facts: BTreeMap<String, (u64, Facts)>,
+    /// Nodes without `app.status` (pre-fleet daemons).
+    old: BTreeSet<String>,
+}
+
+/// Per-app coalescing of the feed.
+#[derive(Debug, Default)]
+struct Gate {
+    last: Option<Instant>,
+    /// Newest status per (node, role) since the last flush.
+    pending: BTreeMap<(String, String), InstanceStatus>,
+    scheduled: bool,
+}
+
+fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+
+fn decode<T: DeserializeOwned>(node: &str, what: &str, v: serde_json::Value) -> Result<T> { serde_json::from_value(v).map_err(|e| CtlError::Other(format!("{node}: bad {what} reply: {e}"))) }
+
+/// `link.call` bounded by [`NODE_TIMEOUT`]; a timeout is `Unreachable`.
+async fn call(link: &dyn FleetLink, node: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
+    match tokio::time::timeout(NODE_TIMEOUT, link.call(node, method, params)).await {
+        Ok(r) => r,
+        Err(_) => Err(CtlError::Unreachable(node.to_owned())),
+    }
+}
+
+/// The node does not know the method (a pre-fleet daemon).
+fn is_old(e: &CtlError) -> bool { matches!(e, CtlError::Rpc { error, .. } if error.code == ErrorCode::UnknownMethod) }
+
+/// What one node answered.
+#[derive(Default)]
+struct Probe {
+    reachable: bool,
+    old: bool,
+    instances: Option<Vec<InstanceStatus>>,
+    docs: Vec<SignedDocWire>,
+    facts: Option<Facts>,
+}
+
+async fn probe(link: Arc<dyn FleetLink>, node: String, want_facts: bool) -> Probe {
+    let (l, node) = (link.as_ref(), node.as_str());
+    let get = |kind: DocKind| async move {
+        let v = call(l, node, "fleet.get", serde_json::json!(FleetGetParams { kind: kind.as_str().to_owned() })).await.ok()?;
+        decode::<FleetGetResult>(node, "fleet.get", v).ok()?.doc
+    };
+    let facts = async {
+        if !want_facts {
+            return None;
+        }
+        decode::<Facts>(node, "fleet.facts", call(l, node, "fleet.facts", serde_json::json!({})).await.ok()?).ok()
+    };
+    let st = call(l, node, "app.status", serde_json::json!(AppStatusParams::default()));
+    let (st, placement, policy, roster, facts) = tokio::join!(st, get(DocKind::Placement), get(DocKind::Policy), get(DocKind::Roster), facts);
+    let mut p = Probe { docs: [placement, policy, roster].into_iter().flatten().collect(), facts, ..Default::default() };
+    match st.and_then(|v| decode::<AppStatusResult>(node, "app.status", v)) {
+        Ok(r) => {
+            p.reachable = true;
+            p.instances = Some(r.instances);
+        }
+        Err(e) if is_old(&e) => {
+            p.reachable = true;
+            p.old = true;
+        }
+        Err(e) => tracing::debug!(%node, "status: {e}"),
+    }
+    p
+}
+
+/// Keep the newer of `held` and the doc in `w` (when it decodes).
+fn newer<T: DeserializeOwned>(held: &mut Option<(u64, T)>, w: &SignedDocWire) {
+    if held.as_ref().is_some_and(|(v, _)| *v >= w.version) {
+        return;
+    }
+    match decode_body::<T>(&w.body) {
+        Ok(doc) => *held = Some((w.version, doc)),
+        Err(e) => tracing::debug!(kind = %w.kind, "status: undecodable doc: {e}"),
+    }
+}
+
+/// `app.status` everywhere → [`FleetStatus`] (the body of [`Controller::status`]).
+async fn collect(link: Arc<dyn FleetLink>, shared: &Shared) -> FleetStatus {
+    let now = now_ms();
+    let reachable = link.reachable();
+    let stale: BTreeSet<String> = {
+        let c = lock(&shared.cache);
+        reachable.iter().filter(|n| c.facts.get(*n).is_none_or(|(t, _)| now.saturating_sub(*t) >= FACTS_TTL_MS)).cloned().collect()
+    };
+    let mut set = tokio::task::JoinSet::new();
+    for node in &reachable {
+        let (link, node, want) = (link.clone(), node.clone(), stale.contains(node));
+        set.spawn(async move { (node.clone(), probe(link, node, want).await) });
+    }
+    let mut probes = BTreeMap::new();
+    while let Some(r) = set.join_next().await {
+        if let Ok((n, p)) = r {
+            probes.insert(n, p);
+        }
+    }
+
+    let mut c = lock(&shared.cache);
+    let mut up = BTreeSet::new();
+    for (node, p) in probes {
+        for w in &p.docs {
+            match w.kind.parse::<DocKind>() {
+                Ok(DocKind::Placement) => newer(&mut c.placement, w),
+                Ok(DocKind::Policy) => newer(&mut c.policy, w),
+                Ok(DocKind::Roster) => newer(&mut c.roster, w),
+                _ => {}
+            }
+        }
+        if let Some(f) = p.facts {
+            c.facts.insert(node.clone(), (now, f));
+        }
+        if !p.reachable {
+            continue;
+        }
+        up.insert(node.clone());
+        if p.old {
+            c.old.insert(node.clone());
+        } else {
+            c.old.remove(&node);
+        }
+        let mine = p.instances.unwrap_or_default().into_iter().map(|mut i| {
+            i.node.clone_from(&node);
+            ((i.app.clone(), i.role.clone()), i)
+        });
+        let mine = mine.collect();
+        c.instances.insert(node, mine);
+    }
+    build(&c, &up, now)
+}
+
+/// Assemble the status from the cache; `up` = nodes that answered now.
+fn build(c: &Cache, up: &BTreeSet<String>, now: u64) -> FleetStatus {
+    let mut apps: BTreeMap<String, AppStatus> = BTreeMap::new();
+    let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
+    let add = |apps: &mut BTreeMap<String, AppStatus>, seen: &mut BTreeSet<(String, String, String)>, i: InstanceStatus| {
+        seen.insert((i.app.clone(), i.role.clone(), i.node.clone()));
+        apps.entry(i.app.clone()).or_insert_with(|| AppStatus { name: i.app.clone(), ..Default::default() }).instances.push(i);
+    };
+    for (node, insts) in &c.instances {
+        let reachable = up.contains(node);
+        for i in insts.values() {
+            let mut i = i.clone();
+            if !reachable {
+                // unreachable: keep the last-known instance, state unknown
+                i.state = InstanceState::Unknown;
+                i.pid = None;
+                i.reason = Some(UNREACHABLE.into());
+            }
+            add(&mut apps, &mut seen, i);
+        }
+    }
+    let placement = c.placement.as_ref().map(|(_, p)| p.clone()).unwrap_or_default();
+    let mut missing: Vec<(String, String, String)> = Vec::new();
+    for (app, ap) in &placement.apps {
+        apps.entry(app.clone()).or_insert_with(|| AppStatus { name: app.clone(), ..Default::default() });
+        for (role, rp) in &ap.roles {
+            for node in &rp.nodes {
+                if seen.contains(&(app.clone(), role.clone(), node.clone())) {
+                    continue;
+                }
+                if up.contains(node) {
+                    missing.push((app.clone(), role.clone(), node.clone()));
+                } else {
+                    // placed on a node we cannot see: unknown, never dropped
+                    let tree = ap.bundle_for(node);
+                    let i = InstanceStatus { app: app.clone(), role: role.clone(), node: node.clone(), version: tree[..tree.len().min(8)].to_owned(), state: InstanceState::Unknown, reason: Some(UNREACHABLE.into()), ..Default::default() };
+                    add(&mut apps, &mut seen, i);
+                }
+            }
+        }
+    }
+    for (app, role, node) in missing {
+        if let Some(a) = apps.get_mut(&app) {
+            a.placed_but_missing.push((role, node));
+        }
+    }
+    let consent = c.policy.as_ref().map(|(_, p)| &p.consent);
+    for a in apps.values_mut() {
+        a.instances.sort_by(|x, y| (&x.role, &x.node).cmp(&(&y.role, &y.node)));
+        match placement.apps.get(&a.name) {
+            Some(ap) => a.tree = ap.bundle.clone(),
+            None => a.tree = a.instances.iter().map(|i| i.version.clone()).find(|v| !v.is_empty()).unwrap_or_default(),
+        }
+        a.version = consent.and_then(|m| m.get(&a.name)).map(|c| c.version.clone()).unwrap_or_default();
+        a.health = health(a);
+    }
+
+    let mut names: BTreeSet<String> = up.clone();
+    names.extend(c.instances.keys().cloned());
+    names.extend(c.facts.keys().cloned());
+    if let Some((_, r)) = &c.roster {
+        names.extend(r.machines.keys().cloned());
+    }
+    names.extend(placement.apps.values().flat_map(|ap| ap.roles.values().flat_map(|rp| rp.nodes.iter().cloned())));
+    let nodes = names
+        .into_iter()
+        .map(|name| {
+            let facts = c.facts.get(&name);
+            let no_caps = facts.is_some_and(|(_, f)| !f.caps.iter().any(|k| k == "apps"));
+            NodeStatus {
+                reachable: up.contains(&name),
+                old_daemon: c.old.contains(&name) || no_caps,
+                facts_age_ms: facts.map(|(t, _)| now.saturating_sub(*t)),
+                link: None,
+                name,
+            }
+        })
+        .collect();
+    FleetStatus { apps: apps.into_values().collect(), nodes }
+}
+
+/// `failed` when an instance failed (crash loop) or nothing is up at all;
+/// `running` when every instance runs and none is missing; else `degraded`.
+pub fn health(a: &AppStatus) -> AppHealth {
+    use InstanceState as S;
+    if a.instances.iter().any(|i| i.state == S::Failed) {
+        return AppHealth::Failed;
+    }
+    if !a.instances.is_empty() && a.placed_but_missing.is_empty() && a.instances.iter().all(|i| i.state == S::Running) {
+        return AppHealth::Running;
+    }
+    if a.instances.iter().any(|i| matches!(i.state, S::Running | S::Starting | S::Unhealthy | S::Backoff | S::Unknown)) {
+        return AppHealth::Degraded;
+    }
+    AppHealth::Failed
 }
 
 impl Controller {
     /// `app.status` on every reachable node (3 s each); unreachable → `unknown`.
-    pub async fn status(&self) -> Result<FleetStatus> {
-        // stub: f29
-        Err(CtlError::NotImplemented("f29"))
+    pub async fn status(&self) -> Result<FleetStatus> { Ok(collect(self.link.clone(), &self.status.shared).await) }
+
+    /// One instance's log lines after `since_seq` (`max_bytes` 0 = daemon default).
+    pub async fn logs(&self, app: &str, role: &str, node: &str, since_seq: u64, max_bytes: u64) -> Result<AppLogsResult> { logs(self.link.as_ref(), app, role, node, since_seq, max_bytes).await }
+
+    /// Follow one instance's log from `since_seq`, polling every second.
+    pub fn follow_logs(&self, app: &str, role: &str, node: &str, since_seq: u64) -> LogFollow {
+        LogFollow { link: self.link.clone(), app: app.to_owned(), role: role.to_owned(), node: node.to_owned(), next_seq: since_seq, max_bytes: 0, every: FOLLOW_EVERY, polled: None }
     }
 
-    /// One instance's log lines after `since_seq`.
-    pub async fn logs(&self, app: &str, role: &str, node: &str, since_seq: u64, max_bytes: u64) -> Result<AppLogsResult> {
-        // stub: f29
-        let _ = (app, role, node, since_seq, max_bytes);
-        Err(CtlError::NotImplemented("f29"))
+    /// `app.instance` events of every followed node, coalesced ≤ 4/s per app.
+    /// Feed it with [`Controller::feeder`] ([`StatusFeeder::follow`] per node).
+    pub fn watch(&self) -> broadcast::Receiver<StatusEvent> { self.status.feed.subscribe() }
+
+    /// The feed's input side (cheap to clone, `'static`).
+    pub fn feeder(&self) -> StatusFeeder { StatusFeeder { link: self.link.clone(), shared: self.status.shared.clone(), feed: self.status.feed.clone() } }
+}
+
+async fn logs(link: &dyn FleetLink, app: &str, role: &str, node: &str, since_seq: u64, max_bytes: u64) -> Result<AppLogsResult> {
+    if !link.reachable().contains(node) {
+        return Err(CtlError::Unreachable(node.to_owned()));
+    }
+    let p = AppLogsParams { app: app.to_owned(), role: role.to_owned(), since_seq, max_bytes };
+    decode(node, "app.logs", call(link, node, "app.logs", serde_json::json!(p)).await?)
+}
+
+/// A `tail -f` over `app.logs` ([`Controller::follow_logs`]).
+pub struct LogFollow {
+    link: Arc<dyn FleetLink>,
+    app: String,
+    role: String,
+    node: String,
+    next_seq: u64,
+    max_bytes: u64,
+    every: Duration,
+    polled: Option<tokio::time::Instant>,
+}
+
+impl LogFollow {
+    /// Poll period (default 1 s).
+    pub fn every(mut self, d: Duration) -> Self {
+        self.every = d;
+        self
     }
 
-    /// `app.instance` events of every connected node, coalesced ≤ 4/s per app.
-    pub fn watch(&self) -> broadcast::Receiver<StatusEvent> {
-        // stub: f29 (nothing feeds it yet)
-        self.status.feed.subscribe()
+    /// Page size per poll (0 = daemon default).
+    pub fn max_bytes(mut self, n: u64) -> Self {
+        self.max_bytes = n;
+        self
+    }
+
+    /// The `since_seq` of the next poll.
+    pub fn next_seq(&self) -> u64 { self.next_seq }
+
+    /// The next non-empty page (polls at most once per period; the first
+    /// poll is immediate). Errors (node unreachable) are returned; calling
+    /// again resumes from the same seq.
+    pub async fn next(&mut self) -> Result<AppLogsResult> {
+        loop {
+            if let Some(t) = self.polled {
+                tokio::time::sleep_until(t + self.every).await;
+            }
+            self.polled = Some(tokio::time::Instant::now());
+            let r = logs(self.link.as_ref(), &self.app, &self.role, &self.node, self.next_seq, self.max_bytes).await?;
+            self.next_seq = self.next_seq.max(r.next_seq);
+            if !r.lines.is_empty() || r.truncated {
+                return Ok(r);
+            }
+        }
+    }
+}
+
+/// The input side of [`Controller::watch`].
+#[derive(Clone)]
+pub struct StatusFeeder {
+    link: Arc<dyn FleetLink>,
+    shared: Arc<Shared>,
+    feed: broadcast::Sender<StatusEvent>,
+}
+
+impl StatusFeeder {
+    /// An `app.instance` event from `node`. Each app flushes at most every
+    /// [`COALESCE`]; a flush sends the newest status of every instance that
+    /// changed since the last one. Call inside a tokio runtime.
+    pub fn instance(&self, node: &str, mut st: InstanceStatus) {
+        st.node = node.to_owned();
+        let key = (st.app.clone(), st.role.clone());
+        lock(&self.shared.cache).instances.entry(node.to_owned()).or_default().insert(key, st.clone());
+        let app = st.app.clone();
+        let wait = {
+            let mut gates = lock(&self.shared.gates);
+            let g = gates.entry(app.clone()).or_default();
+            g.pending.insert((node.to_owned(), st.role.clone()), st);
+            if g.scheduled {
+                return;
+            }
+            match g.last.map(|t| t.elapsed()) {
+                Some(e) if e < COALESCE => {
+                    g.scheduled = true;
+                    Some(COALESCE - e)
+                }
+                _ => None,
+            }
+        };
+        match wait {
+            None => self.flush(&app),
+            Some(d) => {
+                let me = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(d).await;
+                    me.flush(&app);
+                });
+            }
+        }
+    }
+
+    fn flush(&self, app: &str) {
+        let pending = {
+            let mut gates = lock(&self.shared.gates);
+            let g = gates.entry(app.to_owned()).or_default();
+            g.scheduled = false;
+            g.last = Some(Instant::now());
+            std::mem::take(&mut g.pending)
+        };
+        for ((node, _), status) in pending {
+            let _ = self.feed.send(StatusEvent::Instance { node, status });
+        }
+    }
+
+    /// `node`'s connection dropped.
+    pub fn node_down(&self, node: &str) { let _ = self.feed.send(StatusEvent::NodeReachable { node: node.to_owned(), reachable: false }); }
+
+    /// `node` is (back) up: re-sync everything with `app.status` → `Snapshot`.
+    pub async fn node_up(&self, node: &str) {
+        let _ = self.feed.send(StatusEvent::NodeReachable { node: node.to_owned(), reachable: true });
+        self.resync().await;
+    }
+
+    /// A full `status()` sent as a `Snapshot`.
+    pub async fn resync(&self) {
+        let s = collect(self.link.clone(), &self.shared).await;
+        let _ = self.feed.send(StatusEvent::Snapshot(s));
+    }
+
+    /// Follow `node` over `conn`: subscribe to `app.instance` (HostConn
+    /// re-sends topics after every reconnect), forward events, and re-sync
+    /// on reconnect or a lagged event stream. `HostConn::subscribe`
+    /// replaces the conn's topic list: a caller that subscribes other topics
+    /// on the same conn must include [`TOPIC`]. Ends when the conn closes.
+    pub fn follow(&self, node: &str, conn: HostConn) -> JoinHandle<()> {
+        let (me, node) = (self.clone(), node.to_owned());
+        tokio::spawn(async move {
+            let mut events = conn.events();
+            let mut state = conn.state();
+            if let Err(e) = conn.subscribe(&[TOPIC.to_owned()]).await {
+                tracing::debug!(%node, "status: subscribe: {e}");
+            }
+            let mut up = matches!(*state.borrow_and_update(), ConnState::Connected(_));
+            loop {
+                tokio::select! {
+                    ev = events.recv() => match ev {
+                        Ok(ev) => {
+                            if let Ok(st) = ev.decode::<AppInstance>() {
+                                me.instance(&node, st);
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => me.resync().await,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                    ch = state.changed() => {
+                        if ch.is_err() {
+                            break;
+                        }
+                        let s = state.borrow_and_update().clone();
+                        match s {
+                            ConnState::Connected(_) if !up => {
+                                up = true;
+                                me.node_up(&node).await;
+                            }
+                            ConnState::Connected(_) => {}
+                            ConnState::Connecting | ConnState::Reconnecting { .. } => {
+                                if up {
+                                    up = false;
+                                    me.node_down(&node);
+                                }
+                            }
+                            ConnState::Failed(_) | ConnState::Closed => {
+                                if up {
+                                    me.node_down(&node);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+}
+
+/// `2h`, `5m`, `40s`, `3d`.
+pub fn ago(ms: u64) -> String {
+    let s = ms / 1000;
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        3600..172_800 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86_400),
     }
 }
 
 /// One line per instance: `beads-fleet/worker@forge  running  2h  restarts 0  v 3f2a91c0`.
-pub fn format_status(s: &FleetStatus) -> String {
-    // stub: f29
-    let _ = s;
-    String::new()
+pub fn format_status(s: &FleetStatus) -> String { format_status_at(s, now_ms()) }
+
+/// [`format_status`] at a given wall clock (columns aligned; placed but
+/// missing instances as `missing`; a reason, when any, last).
+pub fn format_status_at(s: &FleetStatus, now_ms: u64) -> String {
+    let mut rows: Vec<[String; 4]> = Vec::new();
+    for a in &s.apps {
+        for i in &a.instances {
+            let live = matches!(i.state, InstanceState::Starting | InstanceState::Running | InstanceState::Unhealthy | InstanceState::Backoff);
+            let up = if live && i.since_ms > 0 { ago(now_ms.saturating_sub(i.since_ms)) } else { "-".into() };
+            let mut tail = format!("restarts {}  v {}", i.restarts, if i.version.is_empty() { "-" } else { &i.version });
+            if let Some(r) = &i.reason {
+                tail.push_str("  ");
+                tail.push_str(r);
+            }
+            rows.push([format!("{}/{}@{}", i.app, i.role, i.node), i.state.as_str().into(), up, tail]);
+        }
+        for (role, node) in &a.placed_but_missing {
+            rows.push([format!("{}/{role}@{node}", a.name), "missing".into(), "-".into(), "placed, not reported".into()]);
+        }
+    }
+    let w: Vec<usize> = (0..3).map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+    let mut out = String::new();
+    for r in rows {
+        out.push_str(&format!("{:<w0$}  {:<w1$}  {:<w2$}  {}\n", r[0], r[1], r[2], r[3], w0 = w[0], w1 = w[1], w2 = w[2]));
+    }
+    out
 }
