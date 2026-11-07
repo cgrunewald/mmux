@@ -260,7 +260,11 @@ fn env_nohup_wrapped_agent_resolves_to_the_script() {
     // python3 itself, not the wrapper whose argv also ends with the script
     let fg = p
         .wait_fg("env … nohup … python3 -I claude", |f| {
-            f.as_ref().is_some_and(|f| f.argv.last() == Some(&script))
+            // `env …` / `nohup …` also end with the script until they exec: wait for python3 itself
+            f.as_ref().is_some_and(|f| {
+                f.argv.last() == Some(&script)
+                    && f.argv[0].rsplit('/').next().is_some_and(|b| b.to_ascii_lowercase().starts_with("python"))
+            })
         })
         .unwrap();
     assert_eq!(
