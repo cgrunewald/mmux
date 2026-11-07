@@ -44,6 +44,18 @@ pub trait Observer: Send + Sync + 'static {
     fn on_dock_badge(&self, text: Option<&str>) {
         let _ = text;
     }
+    /// Show the apps consent sheet (`Effect::AppConsentPrompt` as JSON; harness/apps/CONTRACTS.md §9.4).
+    fn on_app_consent(&self, json: &str) {
+        let _ = json;
+    }
+    /// A web panel bridge reply (`Effect::AppPanelReply` as JSON; §12.2).
+    fn on_app_panel_reply(&self, json: &str) {
+        let _ = json;
+    }
+    /// An app notification (`Effect::AppNotify` as JSON).
+    fn on_app_notify(&self, json: &str) {
+        let _ = json;
+    }
 }
 
 /// Minimum interval between two frames of one pane (120 Hz).
@@ -59,6 +71,12 @@ pub enum Out {
     AgentAlert(String),
     /// Dock badge text (None clears it).
     DockBadge(Option<String>),
+    /// `Effect::AppConsentPrompt` as JSON (harness/apps/CONTRACTS.md §12.1).
+    AppConsent(String),
+    /// `Effect::AppPanelReply` as JSON.
+    AppPanelReply(String),
+    /// `Effect::AppNotify` as JSON.
+    AppNotify(String),
     Flush(smpsc::Sender<()>),
 }
 
@@ -248,6 +266,9 @@ impl Core {
                         Out::Url(u) => obs.on_open_url(&u),
                         Out::AgentAlert(j) => obs.on_agent_alert(&j),
                         Out::DockBadge(t) => obs.on_dock_badge(t.as_deref()),
+                        Out::AppConsent(j) => obs.on_app_consent(&j),
+                        Out::AppPanelReply(j) => obs.on_app_panel_reply(&j),
+                        Out::AppNotify(j) => obs.on_app_notify(&j),
                         Out::Flush(done) => {
                             let _ = done.send(());
                         }
@@ -1201,6 +1222,9 @@ impl Inner {
             // `paste image`: Swift reads the pasteboard and calls `mmux_paste` (CONTRACTS §11)
             Effect::PasteImage { pane } => self.send(Out::Url(crate::capi::event_url(crate::capi::EVENT_PASTE_IMAGE, &json!({ "pane": pane.map(|p| pane_key(&p)) }).to_string()))),
             Effect::AgentConfigure { host_id } => crate::agents::configure_host(self, host_id),
+            e @ (Effect::AppAction { .. } | Effect::AppConsentPrompt { .. } | Effect::AppNotify { .. } | Effect::AppPanelReply { .. }) => {
+                crate::apps::handle_effect(self, e)
+            }
             Effect::StopAgent => {
                 self.drive_epoch.fetch_add(1, Ordering::SeqCst);
                 self.emit_event(json!({"type": "agent_stopped"}));
@@ -2151,6 +2175,9 @@ impl Inner {
             if let Some(text) = cmd {
                 self.apply(Intent::Command { text });
             }
+        } else if id.starts_with("insp.apps.") || id.starts_with("status.app:") || id.starts_with("sheet.consent") {
+            // harness/apps/CONTRACTS.md §12.3: Apps tab buttons, app status items, the consent sheet
+            crate::apps::click(self, id);
         } else if id == "status.agents" {
             // a10: the status bar's agents item opens the Agents tab
             self.apply(Intent::Command { text: "agents open".into() });

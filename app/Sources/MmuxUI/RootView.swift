@@ -640,6 +640,7 @@ public final class RootView: NSView {
         pluginClick(hit)
         if RelayView.click(hit, model: model?.inspector.content?.relay) { inspector.content.needsDisplay = true }   // bead 16: copy a denial's allow command
         AgentsView.click(hit, model: model?.inspector.content?.agents, sink: sink)   // a11: an Agents row focuses its pane
+        AppsView.click(hit, model: model?.inspector.content?.apps, sink: sink)   // harness/apps §12: stub: f35
         // the form submit is Swift's (it carries the values): tell core the hit so it doesn't run it again bare
         let isSubmit = hit != nil && hit == model?.inspector.content?.pmodel?.body.submit
             && model?.inspector.content?.pmodel?.body.kind == "form"

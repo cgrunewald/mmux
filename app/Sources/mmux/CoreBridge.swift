@@ -70,6 +70,10 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
             case "paste_image":
                 let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
                 pasteFiles(pane: o?["pane"] as? String, PasteBridge.collect(.general))
+            // harness/apps/CONTRACTS.md §12
+            case "app_consent": ConsentSheet.present(json)
+            case "app_panel_reply": WebPanelView.reply(json)
+            case "app_notify": AppContrib.notify(json)
             default: break
             }
             return

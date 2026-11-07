@@ -172,6 +172,16 @@ public enum CoreAdapter {
             out["kind"] = "agents"
             out["sub"] = sub(c["header"])
             out["agents"] = c
+        case "apps":
+            // harness/apps/CONTRACTS.md §12: core's AppsView as-is (AppsView.swift decodes and draws it)
+            out["kind"] = "apps"
+            out["sub"] = sub(c["header"])
+            out["apps"] = c
+        case "app_panel":
+            // `{app, panel}`: WebPanel.swift loads mmux-app://<app>/<entry>
+            out["kind"] = "app_panel"
+            out["sub"] = sub("\(c["app"] as? String ?? "") · \(c["panel"] as? String ?? "")")
+            out["app_panel"] = ["app": c["app"] ?? "", "panel": c["panel"] ?? ""] as J
         case "error":
             // quiet state: a small red glyph, the message in muted text (no raw red developer error)
             out["kind"] = "error"
@@ -187,7 +197,8 @@ public enum CoreAdapter {
 
     /// Callback kinds core sends over `on_open_url` (mmux-ffi capi.rs `event_url`):
     /// `mmux-event:<kind>?<percent-encoded JSON>` → (kind, JSON); nil for a real URL.
-    /// Kinds: `agent_alert` (Effect::AgentAlert), `dock_badge` (`{"text": "3" | null}`).
+    /// Kinds: `agent_alert` (Effect::AgentAlert), `dock_badge` (`{"text": "3" | null}`), `paste_image`,
+    /// `app_consent` / `app_panel_reply` / `app_notify` (harness/apps/CONTRACTS.md §12).
     public static func coreEvent(_ url: URL) -> (kind: String, json: String)? {
         guard url.scheme == "mmux-event" else { return nil }
         let s = url.absoluteString.dropFirst("mmux-event:".count)

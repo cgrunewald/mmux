@@ -68,6 +68,9 @@ pub struct PaneHeader {
     /// Agent chip (`pane.agent:<host>/<pane>`, label `claude · needs you · 1m`); None = no agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::agents::AgentBadge>,
+    /// App badges (`pane.appbadge:<app>/<host>/<pane>`, `[ui] badges`; harness/apps/CONTRACTS.md §12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_badges: Vec<crate::apps::AppBadge>,
 }
 
 /// Diagnostic counts for a pane header badge (mock: red `2` / amber `1`).
@@ -332,6 +335,9 @@ pub struct StatusView {
     /// Agents item (`status.agents`, `◆ 1 needs you · ● 3 working`); None = no agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<String>,
+    /// App status items (`status.app:<app>`, label = the `[ui] status` reply; harness/apps/CONTRACTS.md §12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<crate::apps::StatusItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -469,6 +475,11 @@ pub enum InspectorContentView {
     Relay(crate::relay::RelayView),
     /// Agents tab (kind `agents`, uri `agents:`), built by [`crate::agents`].
     Agents(crate::agents::AgentsView),
+    /// Apps tab (kind `apps`, uri `apps:`), built by [`crate::apps`].
+    Apps(crate::apps::AppsView),
+    /// An app's web panel (kind `app-panel`, uri `app:<app>/<panel>`): Swift loads
+    /// `mmux-app://<app>/<entry>` in a sandboxed web view (harness/apps/CONTRACTS.md §12.2).
+    AppPanel { app: String, panel: String },
 }
 
 /// Inspector "Changes" body (mock: `atlas · feat/fanout   2 files · +14 −3  [Stage all]`).
@@ -620,6 +631,9 @@ pub struct ViewModel {
     pub toasts: Vec<ToastView>,
     pub driving: Option<DrivingView>,
     pub connect: Option<ConnectView>,
+    /// The apps consent sheet (`sheet.consent`; harness/apps/CONTRACTS.md §9.4, §12.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<crate::apps::ConsentView>,
     pub theme: Theme,
     pub host_colors: BTreeMap<String, Color>,
     pub focus: String,

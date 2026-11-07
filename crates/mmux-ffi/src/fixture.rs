@@ -31,7 +31,8 @@
 //!   "agents": [{pane: "<key>", app?: "claude", label?, state: "working|blocked|idle|done",
 //!               source?: "osc|hook|screen|process" (default osc), age_ms?, detail?}],
 //!   "script": [{after_ms, pane: "<key>", state?, source?, detail?, gone?}],
-//!   "legacy_hosts": ["<host name>"] }   // these hosts get Support::Legacy (banner, rows legacy)
+//!   "legacy_hosts": ["<host name>"],   // these hosts get Support::Legacy (banner, rows legacy)
+//!   "apps": [..] }   // fleet apps (harness/apps/CONTRACTS.md §12; schema at the top of `crate::apps`)
 //! Switches are applied at run time with the test-only ctl command `fixture {"switch": "<name>"}`
 //! (ui-test states the start-up fixture can't show: plugin tabs, A6 stale/dead/exited/reconnecting).
 //! Hosts are ranked in the sidebar in fixture order; `connect.connector` (or `connector`)
@@ -102,6 +103,9 @@ pub struct Fixture {
     /// Hosts shown as legacy daemons (limited detection).
     #[serde(default)]
     pub legacy_hosts: Vec<String>,
+    /// Fleet apps (harness/apps/CONTRACTS.md §12; schema in `crate::apps`), read by `crate::apps::load_fixture`.
+    #[serde(default)]
+    pub apps: Option<serde_json::Value>,
 }
 
 /// Read a fixture file, resolving `base` (see the module doc).
@@ -771,6 +775,7 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
         i.apply(Intent::PickerCatalog { entries });
     }
     crate::agents::load_fixture(i, fx.agents.as_ref(), &fx.script, &fx.legacy_hosts, &refs);
+    crate::apps::load_fixture(i, fx.apps.as_ref());
     Ok(())
 }
 

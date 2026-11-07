@@ -463,6 +463,8 @@ async fn run(
             .collect::<Vec<_>>())),
         "state" => i.readstate(s(a, "path")),
         "agents" => Ok(crate::agents::ctl_agents(i, a)),
+        // harness/apps/CONTRACTS.md §12: `apps [--json]`, `apps {"consent": "approve"|"cancel"}`
+        "apps" => crate::apps::ctl_apps(i, a),
         "paste-image" => paste_image(i, a).await,
         // test-only (fixture mode): approve a `[ctl] require_approval` group up front, so a
         // run whose approval sheet is off screen (VM journeys) can still be driven
