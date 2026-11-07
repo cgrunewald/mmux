@@ -96,7 +96,27 @@ async fn next_event<R>(rx: &mut broadcast::Receiver<RelayEvent>, mut f: impl FnM
     .expect("event never came")
 }
 
-async fn bridge_up(rx: &mut broadcast::Receiver<RelayEvent>) { next_event(rx, |e| matches!(e, RelayEvent::BridgeUp { id } if id == "pg").then_some(())).await }
+/// pg is up: its `BridgeUp` event, or the relay's state (an event sent before `rx` subscribed is not
+/// replayed). On timeout, the bridge and the relay's feed say why.
+async fn bridge_up(rx: &mut broadcast::Receiver<RelayEvent>, relay: &Relay) {
+    let got = tokio::time::timeout(T, async {
+        loop {
+            if bridge(relay).up {
+                return;
+            }
+            match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+                Ok(Ok(RelayEvent::BridgeUp { id })) if id == "pg" => return,
+                Ok(Err(broadcast::error::RecvError::Closed)) => panic!("relay events closed"),
+                _ => {}
+            }
+        }
+    })
+    .await;
+    if got.is_err() {
+        let st = relay.state();
+        panic!("pg never came up: {:?}\nfeed: {:#?}", bridge(relay), st.feed);
+    }
+}
 
 async fn bridge_down(rx: &mut broadcast::Receiver<RelayEvent>) -> String {
     next_event(rx, |e| match e {
@@ -144,7 +164,7 @@ async fn refused(p: u16) -> bool { TcpStream::connect(("127.0.0.1", p)).await.is
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn sixteen_connections_move_3mib_each_way_without_cross_talk() {
     let mut s = start(&["alpha -> beta port:{Q}"]).await;
-    bridge_up(&mut s.ev).await;
+    bridge_up(&mut s.ev, &s.relay).await;
     let b = bridge(&s.relay);
     assert!(b.up && b.error.is_none(), "{b:?}");
     assert_eq!((b.from.clone(), b.to.clone()), (format!("alpha:{}", s.p), format!("beta:{}", s.q)));
@@ -195,7 +215,7 @@ async fn no_port_rule_means_denied_and_nothing_listens_until_set_config_allows_i
 
     // adding the rule brings it up without a restart
     s.relay.set_config(cfg(&["alpha -> beta topic:**", &format!("alpha -> beta port:{}", s.q)], s.p, s.q));
-    bridge_up(&mut s.ev).await;
+    bridge_up(&mut s.ev, &s.relay).await;
     round_trip(s.p, 1, 64 * 1024).await;
 
     // removing it again: down, listener gone
@@ -208,7 +228,7 @@ async fn no_port_rule_means_denied_and_nothing_listens_until_set_config_allows_i
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn target_gone_closes_new_connections_then_recovers() {
     let mut s = start(&["alpha -> beta port:{Q}"]).await;
-    bridge_up(&mut s.ev).await;
+    bridge_up(&mut s.ev, &s.relay).await;
 
     s.net.set.remove("beta");
     assert!(bridge_down(&mut s.ev).await.contains("beta"));
@@ -216,7 +236,7 @@ async fn target_gone_closes_new_connections_then_recovers() {
     closes_within(s.p, Duration::from_secs(3)).await;
 
     s.net.set.insert("beta", s.net.node("beta").conn.clone());
-    bridge_up(&mut s.ev).await;
+    bridge_up(&mut s.ev, &s.relay).await;
     round_trip(s.p, 2, 256 * 1024).await;
     s.relay.stop().await;
 }
@@ -224,11 +244,11 @@ async fn target_gone_closes_new_connections_then_recovers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn from_node_reconnect_listens_again() {
     let mut s = start(&["alpha -> beta port:{Q}"]).await;
-    bridge_up(&mut s.ev).await;
+    bridge_up(&mut s.ev, &s.relay).await;
     let old = s.net.node("alpha").daemon.bus.relay_conn();
     s.net.node("alpha").conn.client().unwrap().shutdown("test: reconnect");
     bridge_down(&mut s.ev).await;
-    bridge_up(&mut s.ev).await;
+    bridge_up(&mut s.ev, &s.relay).await;
     assert_ne!(s.net.node("alpha").daemon.bus.relay_conn(), old, "alpha re-attached on a new connection");
     round_trip(s.p, 3, 256 * 1024).await;
     s.relay.stop().await;
@@ -237,7 +257,7 @@ async fn from_node_reconnect_listens_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_closes_live_connections_and_unlistens() {
     let mut s = start(&["alpha -> beta port:{Q}"]).await;
-    bridge_up(&mut s.ev).await;
+    bridge_up(&mut s.ev, &s.relay).await;
 
     let mut c = TcpStream::connect(("127.0.0.1", s.p)).await.unwrap();
     c.write_all(b"ping").await.unwrap();
@@ -257,7 +277,7 @@ async fn kill_closes_live_connections_and_unlistens() {
 
     // configure brings a killed bridge back
     s.relay.set_config(cfg(&[&format!("alpha -> beta port:{}", s.q)], s.p, s.q));
-    bridge_up(&mut s.ev).await;
+    bridge_up(&mut s.ev, &s.relay).await;
     round_trip(s.p, 4, 1024).await;
     s.relay.stop().await;
 }
@@ -270,7 +290,7 @@ async fn kill_closes_live_connections_and_unlistens() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_eof_closes_the_connection_on_both_sides() {
     let mut s = start(&["alpha -> beta port:{Q}"]).await;
-    bridge_up(&mut s.ev).await;
+    bridge_up(&mut s.ev, &s.relay).await;
     let n = 300;
     assert!(n > mmuxd::rport::MAX_CHANNELS);
     let prompt = Duration::from_secs(2);
@@ -305,7 +325,7 @@ async fn local_node_change_rechecks_bridges_that_do_not_touch_it() {
     let relay = Relay::start(nodes, cfg(&[&format!("mac -> beta port:{q}")], p, q), "mac");
     let mut ev = relay.events();
     net.wait_attached().await;
-    bridge_up(&mut ev).await;
+    bridge_up(&mut ev, &relay).await;
     round_trip(p, 1, 1024).await;
 
     let gamma = net.node("gamma").conn.clone();
@@ -324,7 +344,7 @@ async fn local_node_change_rechecks_bridges_that_do_not_touch_it() {
 
     net.set.set_local("alpha");
     net.set.remove("gamma");
-    bridge_up(&mut ev).await;
+    bridge_up(&mut ev, &relay).await;
     round_trip(p, 2, 1024).await;
     relay.stop().await;
 }
@@ -343,7 +363,7 @@ async fn local_moves_to_an_attached_node_rechecks_bridges() {
     let relay = Relay::start(nodes, cfg(&[&format!("mac -> beta port:{q}")], p, q), "mac");
     let mut ev = relay.events();
     net.wait_attached().await;
-    bridge_up(&mut ev).await;
+    bridge_up(&mut ev, &relay).await;
     assert!(wait_for(T, || relay.state().nodes.iter().filter(|n| n.attached).count() == 3).await);
 
     net.set.set_local("gamma"); // gamma is attached already
@@ -356,7 +376,7 @@ async fn local_moves_to_an_attached_node_rechecks_bridges() {
     assert!(wait_for(T, || std::net::TcpStream::connect(("127.0.0.1", p)).is_err()).await, "alpha still listens for a denied bridge");
 
     net.set.set_local("alpha");
-    bridge_up(&mut ev).await;
+    bridge_up(&mut ev, &relay).await;
     round_trip(p, 1, 1024).await;
     relay.stop().await;
 }
@@ -374,7 +394,7 @@ async fn mac_endpoint_resolves_to_the_local_node() {
     let relay = Relay::start(nodes, policy::parse(&text).unwrap(), "mac");
     let mut ev = relay.events();
     net.wait_attached().await;
-    bridge_up(&mut ev).await;
+    bridge_up(&mut ev, &relay).await;
     assert_eq!(bridge(&relay).to, format!("beta:{q}"));
     round_trip(p, 1, 64 * 1024).await;
     relay.stop().await;
@@ -388,7 +408,7 @@ async fn startup_reports_no_spurious_listen_failure() {
     for round in 0..10 {
         let s = start(&["alpha -> beta port:{Q}"]).await;
         let mut ev = s.ev;
-        bridge_up(&mut ev).await;
+        bridge_up(&mut ev, &s.relay).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         while let Ok(e) = ev.try_recv() {
             if let RelayEvent::BridgeDown { reason, .. } = e {
