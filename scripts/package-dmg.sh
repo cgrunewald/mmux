@@ -5,6 +5,7 @@
 #   MMUX_SIGN_ID=-                              # ad-hoc: unsigned daemons, ad-hoc app + no DMG signature (CI without certs)
 #   NOTARY_PROFILE=<name>                       # notarize + staple (xcrun notarytool store-credentials <name>)
 #   NOTARY_KEYCHAIN=<path>                      # keychain holding that profile (default: the default keychain)
+#   MMUX_VERBOSE_BUILD=1                        # full build output (default on CI): no grep filters
 #   MMUX_SKIP_ICON=1                            # use the committed icns/background (CI: no rsvg-convert/magick)
 # Builds only; never launches the app (GUI checks run in the VM: scripts/vm-run.sh).
 set -euo pipefail
@@ -18,13 +19,16 @@ DMGPY="${DMGBUILD:-$(command -v dmgbuild || true)}"
 
 # sign <path>: Developer ID + hardened runtime + timestamp, or ad-hoc when ID is "-"
 sign() { if [[ "$ID" == - ]]; then codesign --force --sign - "$1"; else codesign --force --options runtime --timestamp --sign "$ID" "$1"; fi; }
+# filt <grep args>: the quiet local view; CI keeps the full log so a failed build shows its cause
+VERBOSE="${MMUX_VERBOSE_BUILD:-${CI:-}}"; TAILN=3; [[ -n "$VERBOSE" ]] && TAILN=+1
+filt() { if [[ -n "$VERBOSE" ]]; then cat; else grep "$@"; fi; }
 if [[ "$ID" == - ]]; then echo "note: ad-hoc build (MMUX_SIGN_ID=-): unsigned daemons, ad-hoc app, unsigned DMG"; fi
 
 if [[ "${MMUX_SKIP_ICON:-0}" == 1 ]]; then echo "== 1/6 icon + background: committed (MMUX_SKIP_ICON=1)"
 else echo "== 1/6 icon + background"; scripts/make-icon.sh; fi
 DIST_SIGN="$ID"; [[ "$ID" == - ]] && DIST_SIGN=""   # ad-hoc: the linker's own signature; nothing to re-sign before hashing
-echo "== 2/6 daemons (signed before hashing)"; MMUX_SIGN_ID="$DIST_SIGN" scripts/dist.sh 2>&1 | grep -E '^dist: (signed|universal|staged)|ambiguous|error'
-echo "== 3/6 core + app"; cargo build -q --release -p mmux-ffi --bin mmux-ctl; REBUILD_CORE=1 scripts/build-app.sh 2>&1 | grep -vE 'libmmux_ffi.a\[|was built for newer|^ld: warning' | tail -3
+echo "== 2/6 daemons (signed before hashing)"; MMUX_SIGN_ID="$DIST_SIGN" scripts/dist.sh 2>&1 | filt -E '^dist: (signed|universal|staged)|ambiguous|error'
+echo "== 3/6 core + app"; cargo build -q --release -p mmux-ffi --bin mmux-ctl; REBUILD_CORE=1 scripts/build-app.sh 2>&1 | filt -vE 'libmmux_ffi.a\[|was built for newer|^ld: warning' | tail -n "$TAILN"
 APP="$ROOT/app/build/mmux.app"
 echo "== 4/6 bundle daemons"
 mkdir -p "$APP/Contents/Resources/dist"
