@@ -61,12 +61,19 @@ test("Client round trip over a unix socket: result, error with reason, notificat
   }
 });
 
-test("stubs: App reads the env, its methods are not implemented yet; parseDuration is real", async () => {
-  const app = new App({ MMUX_APP: "beads-fleet", MMUX_ROLE: "worker", MMUX_NODE: "forge", MMUX_APP_VERSION: "5f2c9a1e" });
+test("App reads the env (config from MMUX_CONFIG_*); parseDuration; newKey is a fresh ULID", async () => {
+  const app = new App({ MMUX_APP: "beads-fleet", MMUX_ROLE: "worker", MMUX_NODE: "forge", MMUX_APP_VERSION: "5f2c9a1e", MMUX_CONFIG_MAX_AGENTS: "3", MMUX_CONFIG_LABEL: "gpu box" });
   assert.equal(app.role, "worker");
   assert.equal(app.node, "forge");
-  await assert.rejects(app.request({ role: "server" }, "board.list"), /not implemented/);
-  assert.throws(() => app.newKey(), /not implemented/);
+  assert.deepEqual(app.config, { max_agents: 3, label: "gpu box" });
+  assert.equal(app.wire({ role: "server" }), "role:beads-fleet/server");
+  const a = app.newKey();
+  const b = app.newKey();
+  assert.match(a, /^[0-9A-HJKMNP-TV-Z]{26}$/);
+  assert.notEqual(a, b);
+  assert.ok(a.slice(0, 10) <= b.slice(0, 10), "time-ordered prefix");
+  // no socket: calls fail at once with invalid_params, not a hang
+  await assert.rejects(app.request({ role: "server" }, "board.list"), (e) => e instanceof RpcError && e.kind === "invalid_params");
   assert.equal(parseDuration("30s"), 30_000);
   assert.equal(parseDuration("5m"), 300_000);
   assert.equal(parseDuration(250), 250);
