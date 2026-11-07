@@ -1,0 +1,31 @@
+# apps/beads-fleet/app.toml: the design's example (beads-fleet-design.toml)
+# made valid: `beads.ping` added to the server's serve, so its health check
+# `req:beads.ping` is a topic the server answers.
+name = "beads-fleet"
+version = "0.1.0"
+
+[roles.server]                # exactly one machine
+place  = { count = 1, prefer = ["label:always-on"] }
+service = { exec = ["bd", "serve"], restart = "always", health = "req:beads.ping" }
+serve  = ["beads.claim", "beads.done", "beads.list", "beads.ping"]
+queue  = "work"                 # hosted here, leases + heartbeats
+
+[roles.worker]                # every matching machine
+place  = { every = true, where = ["label:agents", "!role:server"] }
+service = { exec = ["node", "worker.mjs"], restart = "on-failure" }
+grants = ["pane.spawn", "agents.read"]
+
+[talk]                        # becomes scoped relay rules after you consent
+"worker -> server" = ["topic:beads.*"]
+"server -> mac"    = ["topic:app.beads-fleet.**"]
+
+[network]                     # what the app needs, never how
+needs = ["request", "durable", "stream"]
+# no hosts, ports or protocols: network.toml decides (below)
+
+[ui]
+panel   = { id = "board", kind = "web", entry = "ui/index.html", where = "inspector" }
+status  = { command = "beads.summary" }       # "12 ready · 3 running"
+
+[config]                      # per-machine values, schema-checked
+max_agents = { type = "int", default = 2, per_machine = true }

@@ -12,7 +12,7 @@ use std::{
 };
 
 use mmux_fleet::{
-    consent, manifest, network, placement, route, seal, selector, AppManifest, AppPlacement, AuthDecl, AuthKind, CommandDecl, ConfigField, ConfigType, Consent,
+    consent, network, placement, route, seal, selector, AppManifest, AppPlacement, AuthDecl, AuthKind, CommandDecl, ConfigField, ConfigType, Consent,
     ConsentPlan, Decision, Diag, DocKind, DriverDecl, End, FabricDecl, Failover, FleetError, FleetPolicy, FleetRule, GatewayDecl, Grant, Health, HubDecl, HubTls, Limits,
     LinkDecl, Machine, MachineConsent, MachineNet, MsgCtx, Need, NetworkConfig, NetworkNeeds, NextHop, PanelDecl, Place, Placement, PlanWarning, PublicKey, Restart, Role,
     RolePlacement, Roster, Runtime, SecretDecl, Selector, Service, SignedDoc, StatusDecl, Topology, UiDecl,
@@ -264,18 +264,7 @@ fn resolve_puts_own_node_first() {
 
 #[test]
 fn stubs_answer_without_panicking() {
-    // manifest (f03): the serde parse is real
-    let m = AppManifest::parse("name = \"echo\"\nversion = \"1\"\n[roles.server]\nplace = { count = 1, where = [\"node:atlas\"] }\nserve = [\"echo.*\"]\n").unwrap();
-    assert_eq!(m.roles["server"].place.where_, ["node:atlas"]);
-    let e = AppManifest::parse("name = \"echo\"\n[roles.server]\nplace = 7\n").unwrap_err();
-    assert_eq!((e[0].line, e[0].col > 0), (3, true), "{e:?}");
-    assert!(m.validate().is_ok());
-    let one = AppManifest::parse("[ui]\npanel = { id = \"board\", kind = \"web\", entry = \"ui/index.html\", where = \"inspector\" }\n").unwrap();
-    assert_eq!(one.ui.panel.len(), 1);
-    assert_eq!(one.ui.panel[0].where_.as_deref(), Some("inspector"));
-    let many = AppManifest::parse("[[ui.panel]]\nid = \"a\"\n[[ui.panel]]\nid = \"b\"\n").unwrap();
-    assert_eq!(many.ui.panel.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
-    assert!(manifest::valid_name("beads-fleet") && !manifest::valid_name("Beads") && !manifest::valid_name("1x"));
+    // manifest (f03): proven in tests/manifest.rs
     // keys / msgsig / signed (f04): proven in tests/signed.rs
     // roster (f04 helpers)
     let r = roster();

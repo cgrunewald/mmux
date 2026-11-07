@@ -1,0 +1,36 @@
+# apps/beads-fleet/app.toml
+# Verbatim from harness/apps/design.html ("One manifest describes the whole app"),
+# except two TOML 1.0 fixes (toml 0.8 is TOML 1.0) and these comment lines:
+# the design's first line `name = "beads-fleet"   version = "0.1.0"` is split in
+# two (one key/value per line), and the server's `service` inline table is
+# joined onto one line (multi-line inline tables are TOML 1.1).
+# As written, the design's server health check `req:beads.ping` is not in the
+# server's `serve`, so this file is a validation failure (see beads-fleet.toml).
+name = "beads-fleet"
+version = "0.1.0"
+
+[roles.server]                # exactly one machine
+place  = { count = 1, prefer = ["label:always-on"] }
+service = { exec = ["bd", "serve"], restart = "always", health = "req:beads.ping" }
+serve  = ["beads.claim", "beads.done", "beads.list"]
+queue  = "work"                 # hosted here, leases + heartbeats
+
+[roles.worker]                # every matching machine
+place  = { every = true, where = ["label:agents", "!role:server"] }
+service = { exec = ["node", "worker.mjs"], restart = "on-failure" }
+grants = ["pane.spawn", "agents.read"]
+
+[talk]                        # becomes scoped relay rules after you consent
+"worker -> server" = ["topic:beads.*"]
+"server -> mac"    = ["topic:app.beads-fleet.**"]
+
+[network]                     # what the app needs, never how
+needs = ["request", "durable", "stream"]
+# no hosts, ports or protocols: network.toml decides (below)
+
+[ui]
+panel   = { id = "board", kind = "web", entry = "ui/index.html", where = "inspector" }
+status  = { command = "beads.summary" }       # "12 ready · 3 running"
+
+[config]                      # per-machine values, schema-checked
+max_agents = { type = "int", default = 2, per_machine = true }

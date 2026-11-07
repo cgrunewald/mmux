@@ -1,0 +1,39 @@
+# apps/fleet-health/app.toml (bead f39's shape, in the f01 schema: `[ui] panel`
+# with id/kind/entry and `status.command`, not `panels`/`name`/`file`/`topic`).
+name = "fleet-health"
+version = "0.1.0"
+description = "Every machine reports health; one board aggregates it for the Mac"
+
+[roles.reporter]
+place = { every = true }
+service = { exec = ["node", "reporter.mjs"], restart = "always" }
+on = ["health.tick"]
+
+[roles.board]
+place = { count = 1, prefer = ["label:always-on", "power:ac"] }
+service = { exec = ["node", "board.mjs"], restart = "always", health = "req:health.get", limits = { memory_mb = 256 } }
+serve = ["health.get", "health.summary"]
+kv = true
+failover = "control"
+failover_after = "90s"
+
+[talk]
+"reporter -> board" = ["topic:health.report"]
+"board -> mac" = ["topic:health.alert"]
+
+[network]
+needs = ["request", "signal", "durable"]
+
+[ui]
+status = { role = "board", command = "health.summary", every = "30s" }
+notifications = ["health.alert"]
+
+[[ui.panel]]
+id = "board"
+kind = "web"
+entry = "web/index.html"
+title = "Fleet health"
+
+[config]
+report_every = { type = "string", default = "15s", description = "How often each reporter sends" }
+stale_after_s = { type = "int", default = 60, min = 10, max = 3600 }
