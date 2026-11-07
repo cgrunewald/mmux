@@ -354,11 +354,15 @@ Daemon file rules (p02):
 2. Handled: `xclip -selection clipboard -t TARGETS -o`, `xclip -selection clipboard -t image/png -o`, `wl-paste --list-types`, `wl-paste --type image/png` (and `-t`). Anything else → exec the next real `xclip`/`wl-paste` on PATH (skipping the shim dir), or exit 1 "no clipboard".
 3. Shim → `clip.get{pane: $MMUX_PANE}` → daemon emits `clip.request` to clients that subscribed (the app) → first `clip.reply` wins → daemon streams the file (uploaded via `file.put` purpose Clip) to the shim's stdout; timeout 5 s → exit 1.
 4. **Gate (p07, app):** serve only if `clipboard_bridge = true` **and** the user sent Ctrl+V (or ⌘V with agent_ctrl_v) to that pane within the last 3 s; ≤ 1 image per pane per 2 s; otherwise reply `ok:false` (the shim then runs the real `xclip`/`wl-paste` if there is one, else exits 1 with nothing on stdout). `TARGETS`/list follow the same gate.
-6. **Caller check (daemon, `crates/mmuxd/src/peer.rs`):** at accept the unix socket peer's pid
-   (`SO_PEERCRED` / `LOCAL_PEEREPID`) and its start time are kept (`ConnCtx::peer: Peer{pid, start}`).
-   A request naming a pane first re-checks the start time (`Peer::current`: exited / pid reused →
-   `PermissionDenied "… exited …"`), then `peer::of_pane(pid, pane shell pid)`: same session, **or**
-   same controlling tty, **or** the pane shell among its ppid ancestors (≤ 64 steps).
+6. **Caller check (daemon, `crates/mmuxd/src/peer.rs`):** at accept the unix socket peer's pid and its
+   kernel identity are kept (`ConnCtx::peer: Peer{pid, id: Ident}`, `Peer::of_socket`): macOS
+   `LOCAL_PEERTOKEN` (audit token taken at `connect()`: pid = val[5], pidversion = val[7] →
+   `Ident::Version`, re-read with `proc_pidinfo(PROC_PIDUNIQIDENTIFIERINFO).p_idversion`); Linux
+   `SO_PEERPIDFD` (≥ 6.5, a pidfd taken at `connect()` → `Ident::PidFd`, alive = `pidfd_send_signal(fd, 0)`
+   succeeds); elsewhere / older kernels the start time read at accept (`Ident::Start`; `SO_PEERCRED` /
+   `LOCAL_PEEREPID` pid). A request naming a pane first re-checks it (`Peer::current`: exited / pid
+   reused → `PermissionDenied "… exited …"`), then `peer::of_pane(pid, pane shell pid)`: same session, **or**
+   same controlling tty, **or** the pane shell among its ppid ancestors (≤ 64 steps), then `current()` again.
    - `clip.get{pane}`: only a process of that pane. Otherwise `PermissionDenied "… is not a process of
      pane <id> …"` before any `clip.request` (no peer pid: QUIC, plugins → refused). The shim treats it as
      any refusal.
@@ -403,6 +407,56 @@ Gate: `harness/agents/check` (a17/p10).
   of leaving it = no new alert; a new prompt after leaving alerts again. `agent.report` from a process
   that doesn't descend from the named pane's program, for a pane not running the app, goes to the one
   pane that runs it (Codex's shared app-server keeps the first pane's `$MMUX_PANE`).
+
+- Peer identity (§12 item 6): kernel identity instead of pid + start time where there is one
+  (macOS audit-token pidversion, Linux ≥ 6.5 `SO_PEERPIDFD`; start time elsewhere). A pid reused
+  between `connect()` and accept no longer passes for the peer. `peer.rs` is the only place that
+  reads peer identity.
+- Wire / behaviour since the plan, exactly as built:
+  1. `AgentInfo.via: Option<String>` (additive, `skip_serializing_if = None`): the machine the agent
+     runs on when it isn't this daemon's — the pane runs `ssh` / `mosh` / `et` to it; the destination
+     as typed (`box`, not `dev@box:22`). Absent for local agents and from older daemons; clients treat
+     absent as local. A remote agent's `cwd` is `None` (the pane's local cwd would mislead).
+  2. OSC 7501 `ended=1` (`7501;state=<s>:app=<a>:ended=1`; `:` or `;` separate pairs): the agent's
+     session ended → `Mark::AgentEnded` → the agent leaves the pane at once (like an `ended` report),
+     only if the pane is live and has an agent. `state` must still be a valid state (no state → the
+     sequence is dropped); older daemons read the same sequence as that `state`. `ended=0` or any other
+     value = a plain status. tmux DCS passthrough (`ESC P tmux; …`, ESCs doubled) and screen DCS
+     (`ESC P … ESC \`) wrappers are unwrapped.
+  3. Tty hook fallback (`mmux agents report`): no `$MMUX_PANE`, or no daemon answered within the
+     200 ms budget → OSC 7501 (with `:ended=1` for an `ended` report; app limited to
+     `[A-Za-z0-9._-]`, else `agent`) written to `/dev/tty`, else to the tty of the nearest ancestor
+     that has one (≤ 16 steps; `/proc/<pid>/fd/{0,1,2}` + `/proc/<pid>/stat`, else `ps -o tty=/ppid=`),
+     DCS-wrapped for tmux (`$TMUX`) or screen (`$STY`). Through ssh it reaches the local pane, whose
+     mmuxd reads it. `MMUX_AGENTS_TTY=0` turns it off. Still silent, exit 0.
+  4. `mmux agents hooks install|uninstall|status [claude|codex] [--dry-run] [--tty] [--ssh HOST [--yes]]`:
+     `--tty` installs dependency-free hook commands (POSIX `sh` `printf` of OSC 7501 to the agent's
+     terminal, one command per event with the state in it, ending in `#mmux-agents` so status /
+     uninstall find them; Claude Code `Notification` gets two groups by `notification_type` matcher);
+     `--ssh HOST` = `--tty` on HOST over plain `ssh -T HOST sh -s` (`$MMUX_HOOKS_SSH` overrides
+     `ssh`): reads the remote `$CLAUDE_CONFIG_DIR` / `$CODEX_HOME` files once, shows the diff, asks
+     when stdin is a terminal (`--yes`: don't), writes back with the same merge / backup / symlink rules.
+  5. `caps::AGENTS_ICASE = "agents-icase"`: the daemon understands a `(?i)` prefix on screen patterns.
+     Without the cap the app sends `agents_match::for_old_daemon(table)` (see above).
+  6. `Obs::Interrupt`: input that is exactly Esc (`0x1b`) or Ctrl-C (`0x03`) to a pane whose agent is
+     working or blocked marks it interrupted (any tier). The next quiet screen (≥ `quiet_ms` since the
+     last output, input no older than the interrupt − 500 ms) without a blocked pattern → idle, detail
+     `interrupted`; any OSC / hook state clears the mark; it expires after 30 s.
+  7. `[alerts] per_pane_ms` (default 1000) is the flap window, not a rate: a pane back in the state it
+     last alerted for within `per_pane_ms` of leaving it doesn't alert again; after that (or a
+     different state) it alerts.
+  8. Report reroute (`Daemon::agent_report_pane`; only for a report with `app` and no `address`, after
+     the caller check): if the app runs in other panes, the report goes to (1) the pane its hook
+     `session` / thread id went to before, if that pane still runs the app; (2) with one app pane: the
+     named pane if the reporter descends from its program or it runs the app, else that one pane
+     (Codex's shared app-server keeps the first pane's `$MMUX_PANE`); the session is bound only when the
+     report's `cwd` matches that pane's agent cwd and the pane has no session yet; (3) with several: the
+     only one with no session bound yet, for a `SessionStart` with a session id; (4) the only one whose
+     agent's cwd is the report's `cwd`; (5) else the most recently active of those (or of all), not
+     remembered. Steps 3–4 bind the session. An app running nowhere → the named pane.
+- Tests: in-process mmuxd tests give each daemon's panes their own `HOME` (`Config::pane_env`;
+  empty for a real daemon): pane shells don't read the user's rc files or read / write (and wait
+  ≤ 10 s on the lock of) the user's `~/.zsh_history`.
 
 ## 13. Decisions (orchestrator, settling the open questions)
 

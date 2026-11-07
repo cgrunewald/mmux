@@ -80,6 +80,7 @@ fn table() -> AgentTable {
             idle: vec!["^> $".into()],
             working: vec!["esc to interrupt".into()],
             screen: Some(false),
+            fingerprint: Some(false),
         },
     );
     programs.insert("goose".to_owned(), ProgramRule { enabled: false, ..Default::default() });
@@ -97,6 +98,8 @@ fn methods_round_trip_as_unknown() {
         app: Some("claude".into()),
         event: Some("Notification".into()),
         detail: Some("permission: Bash".into()),
+        cwd: Some("/home/dev/work".into()),
+        session: Some("01a2485c".into()),
     };
     rt::<m::AgentReport>(report.clone(), info(), AgentCall::Report(report));
     let ended = AgentReportParams { pane: PaneId::from_u128(7), ended: true, ..Default::default() };

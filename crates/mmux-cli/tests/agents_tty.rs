@@ -148,3 +148,31 @@ fn tty_hook_commands_print_their_state_without_mmux() {
     assert!(!left.contains("#mmux-agents") && !left.contains("agents report"), "uninstall removes both kinds: {left}");
     assert!(Path::new(&cfg).exists());
 }
+
+/// A BusyBox remote (Alpine): its `ps` has no `-p` (nor `-o tty=` per pid), so the hook
+/// without a controlling terminal finds its ancestor's tty in `/proc/<pid>/fd` and walks
+/// the ppid in `/proc/<pid>/stat`. A `ps` that fails like BusyBox's is first on PATH.
+/// (No `/proc` here: macOS keeps `ps`; agents-real.sh runs it on a real Alpine over ssh.)
+#[test]
+fn tty_hooks_find_the_terminal_without_ps_p() {
+    if !Path::new("/proc/self/stat").exists() {
+        eprintln!("no /proc on this OS: the ps path is the one tested above");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let ps = bin.join("ps");
+    std::fs::write(&ps, "#!/bin/sh\necho 'ps: unrecognized option: p' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&ps, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let cfg = dir.path().join("claude");
+    let o = Command::new(MMUX).args(["agents", "hooks", "install", "claude", "--tty"]).env("HOME", dir.path()).env("CLAUDE_CONFIG_DIR", &cfg).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cfg.join("settings.json")).unwrap()).unwrap();
+    let c = v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+    let out = on_pty(&["/bin/sh", "-c", &c], &[("PATH", &path)], true, "{}");
+    assert!(has(&out, OSC_BLOCKED), "--tty hook, BusyBox ps: {:?}", String::from_utf8_lossy(&out));
+    let out = on_pty(&[MMUX, "agents", "report", "--from", "claude", "--state", "blocked"], &[("PATH", &path)], true, "");
+    assert!(has(&out, OSC_BLOCKED), "mmux agents report, BusyBox ps: {:?}", String::from_utf8_lossy(&out));
+}

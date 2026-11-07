@@ -36,7 +36,14 @@ pub struct Found {
     pub via: Option<String>,
     /// How it was reached, outermost first: `tmux`, `ssh box`.
     pub path: Vec<String>,
+    /// An ssh / mosh / et session in the active pane of a tmux (on this machine)
+    /// whose `allow-passthrough` is off: the remote hooks' OSC never gets
+    /// through. The tmux server, to hint once per server ([`PASSTHROUGH_HINT`]).
+    pub no_passthrough: Option<String>,
 }
+
+/// What the row says when [`Found::no_passthrough`] (once per tmux server).
+pub const PASSTHROUGH_HINT: &str = "this tmux drops the agent's OSC: tmux set -g allow-passthrough on";
 
 impl Found {
     /// `tmux › ssh box` (empty: a plain local program).
@@ -74,16 +81,21 @@ fn scan(table: &AgentTable, root: u32, depth: usize) -> Option<Found> {
     if let Some(r) = remote_of(&f.argv) {
         let app = remote_app(table, &r.command);
         let path = vec![format!("{} {}", r.kind, r.host)];
-        return Some(Found { app, fg: Fg { cwd: None, ..f }, via: Some(r.host), path });
+        return Some(Found { app, fg: Fg { cwd: None, ..f }, via: Some(r.host), path, no_passthrough: None });
     }
-    let (kind, inner): (&str, Vec<u32>) = match agents_match::name_of(agents_match::unwrap_argv(&f.argv)).as_str() {
-        "tmux" => ("tmux", tmux_active_pane(&f).into_iter().collect()),
-        _ => ("screen", screen_windows(f.pid)),
-    };
+    let tmux = agents_match::name_of(agents_match::unwrap_argv(&f.argv)) == "tmux";
+    let (kind, active) = if tmux { ("tmux", tmux_active_pane(&f)) } else { ("screen", None) };
+    let inner: Vec<u32> = if tmux { active.iter().map(|a| a.0).collect() } else { screen_windows(&f) };
     let mut seen: Option<Found> = None;
     for p in inner {
         if let Some(mut x) = scan(table, p, depth + 1) {
             x.path.insert(0, kind.to_owned());
+            // ssh in tmux's active pane: the remote hooks' OSC needs tmux's passthrough
+            if let (Some((_, pane_id)), true, None) = (&active, x.via.is_some() && x.path.len() == 2, &x.no_passthrough) {
+                if tmux_passthrough(&f, pane_id) == Some(false) {
+                    x.no_passthrough = Some(tmux_server_key(&f));
+                }
+            }
             if x.app.is_some() {
                 return Some(x);
             }
@@ -92,8 +104,9 @@ fn scan(table: &AgentTable, root: u32, depth: usize) -> Option<Found> {
     }
     // nothing matched inside: the client is in front (OSC anchors to it), labelled by what it shows
     let via = seen.as_ref().and_then(|s| s.via.clone());
+    let no_passthrough = seen.as_ref().and_then(|s| s.no_passthrough.clone());
     let path = seen.map_or_else(|| vec![kind.to_owned()], |s| s.path);
-    Some(Found { app: None, fg: f, via, path })
+    Some(Found { app: None, fg: f, via, path, no_passthrough })
 }
 
 // ---------------------------------------------------------------- ssh / mosh / et
@@ -300,25 +313,53 @@ fn app_in(table: &AgentTable, line: &str, depth: usize) -> Option<String> {
 
 // ---------------------------------------------------------------- tmux
 
-/// The pid of the pane a tmux client shows: asks that client's server (its
-/// `-S` / `-L` socket, else the default one under the client's `TMUX_TMPDIR`)
-/// with the client's own tmux binary. `None`: not attached, no server, too slow.
-pub fn tmux_active_pane(client: &Fg) -> Option<u32> {
+/// `tmux …` for the server a tmux client talks to: its `-S` / `-L` socket,
+/// else the default one under the client's `TMUX_TMPDIR`, with the client's
+/// own tmux binary.
+fn tmux_cmd(client: &Fg) -> Command {
     let exe = procscan::exe(client.pid).filter(|e| e.rsplit('/').next().is_some_and(|b| b.starts_with("tmux"))).unwrap_or_else(|| "tmux".into());
     let mut cmd = Command::new(exe);
     cmd.args(tmux_socket_args(&client.argv));
-    cmd.args(["list-clients", "-F", "#{client_pid} #{pane_pid}"]);
     // never the server mmuxd itself may run under
     cmd.env_remove("TMUX");
     match procscan::env_var(client.pid, "TMUX_TMPDIR") {
         Some(d) => cmd.env("TMUX_TMPDIR", d),
         None => cmd.env_remove("TMUX_TMPDIR"),
     };
+    cmd
+}
+
+/// The pane a tmux client shows: its pid and id (`%3`), from that client's
+/// server. `None`: not attached, no server, too slow.
+pub fn tmux_active_pane(client: &Fg) -> Option<(u32, String)> {
+    let mut cmd = tmux_cmd(client);
+    cmd.args(["list-clients", "-F", "#{client_pid} #{pane_pid} #{pane_id}"]);
     let out = run(cmd, TMUX_TIMEOUT)?;
     out.lines().find_map(|l| {
-        let (c, p) = l.trim().split_once(' ')?;
-        (c.parse::<u32>().ok()? == client.pid).then(|| p.parse().ok())?
+        let mut w = l.split_whitespace();
+        (w.next()?.parse::<u32>().ok()? == client.pid).then_some(())?;
+        Some((w.next()?.parse().ok()?, w.next()?.to_owned()))
     })
+}
+
+/// Whether tmux passes DCS passthrough (OSC from the programs in it) on in
+/// pane `pane_id` (`allow-passthrough`, tmux ≥ 3.3, inherited values
+/// included). `None`: unknown (older tmux, no answer). Never changes it.
+pub fn tmux_passthrough(client: &Fg, pane_id: &str) -> Option<bool> {
+    let mut cmd = tmux_cmd(client);
+    cmd.args(["show-options", "-pAqv", "-t", pane_id, "allow-passthrough"]);
+    match run(cmd, TMUX_TIMEOUT)?.trim() {
+        "off" => Some(false),
+        "on" | "all" => Some(true),
+        _ => None,
+    }
+}
+
+/// One tmux server, as the client reaches it (binary, socket, `TMUX_TMPDIR`).
+fn tmux_server_key(client: &Fg) -> String {
+    let exe = procscan::exe(client.pid).unwrap_or_default();
+    let tmp = procscan::env_var(client.pid, "TMUX_TMPDIR").unwrap_or_default();
+    format!("{exe} {} {tmp}", tmux_socket_args(&client.argv).join(" "))
 }
 
 /// The client's `-S path` / `-L name` (global options come before the command).
@@ -372,20 +413,127 @@ fn run(mut cmd: Command, limit: Duration) -> Option<String> {
 
 // ---------------------------------------------------------------- GNU screen
 
-/// The window processes of the session a screen client started: under its
-/// `SCREEN` child (setuid root on macOS, like the `login` it runs each window
-/// through, so their argv can't be read: every child two and three levels down
-/// is a candidate; the scan keeps only this user's). A client that attached to
-/// an older session (`screen -r`) has no such child: nothing (docs/agents.md §9).
-fn screen_windows(client: u32) -> Vec<u32> {
+/// The window processes of a screen client's session: under its `SCREEN`
+/// child when the client started the session (setuid root on some systems, like
+/// the `login` it runs each window through, so their argv can't be read: every
+/// child two and three levels down is a candidate; the scan keeps only this
+/// user's), else (`screen -r` / `-x` to an older session) under the server that
+/// [`screen_server`] finds from the session sockets.
+fn screen_windows(client: &Fg) -> Vec<u32> {
+    let mut servers = procscan::child_pids(client.pid);
+    if servers.is_empty() {
+        servers.extend(screen_server(client));
+    }
     let mut out = Vec::new();
-    for server in procscan::child_pids(client) {
+    for server in servers {
         for w in procscan::child_pids(server) {
             out.push(w);
             out.extend(procscan::child_pids(w));
         }
     }
     out
+}
+
+/// The session name a `screen -r` / `-x` / `-R` / `-D` client asks for
+/// (`None`: any; `screen -r` with one session attaches to it).
+pub fn screen_target(argv: &[String]) -> Option<String> {
+    let argv = agents_match::unwrap_argv(argv);
+    let mut it = argv.iter().skip(1).peekable();
+    while let Some(a) = it.next() {
+        let Some(flags) = a.strip_prefix('-').filter(|f| !f.is_empty()) else { continue };
+        if flags.starts_with(['r', 'x', 'R', 'D', 'd']) || flags.ends_with(['r', 'x', 'R', 'D', 'd']) {
+            if let Some(n) = it.peek().filter(|n| !n.starts_with('-')) {
+                return Some((*n).clone());
+            }
+        }
+        // options that take a value
+        if matches!(flags, "S" | "c" | "e" | "h" | "L" | "Logfile" | "p" | "s" | "T" | "t") {
+            it.next();
+        }
+    }
+    None
+}
+
+/// One variable of the client's environment, else of its nearest ancestor that
+/// has it (macOS's screen client wipes its own environment block; the shell it
+/// was started from still has it).
+fn env_up(pid: u32, key: &str) -> Option<String> {
+    let mut p = Some(pid);
+    for _ in 0..4 {
+        let cur = p?;
+        if let Some(v) = procscan::env_var(cur, key).filter(|v| !v.is_empty()) {
+            return Some(v);
+        }
+        p = procscan::parent(cur);
+    }
+    None
+}
+
+/// Directories GNU screen keeps its session sockets in, for the client's user:
+/// `$SCREENDIR`, else the build defaults: `/run/screen/S-$USER`
+/// (Debian/Ubuntu), `$TMPDIR/.screen` (macOS), `/tmp/screens/S-$USER`,
+/// `/tmp/uscreens/S-$USER`.
+fn screen_dirs(client: u32) -> Vec<std::path::PathBuf> {
+    if let Some(d) = env_up(client, "SCREENDIR") {
+        return vec![d.into()];
+    }
+    let user = env_up(client, "USER").or_else(|| env_up(client, "LOGNAME")).or_else(|| std::env::var("USER").ok()).unwrap_or_default();
+    let tmp = env_up(client, "TMPDIR").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let mut v: Vec<std::path::PathBuf> = ["/run/screen", "/var/run/screen", "/tmp/screens", "/tmp/uscreens"].iter().map(|d| std::path::Path::new(d).join(format!("S-{user}"))).collect();
+    v.push(tmp.join(".screen"));
+    v
+}
+
+/// The `SCREEN` server a `screen -r` client is attached to. Each session is a
+/// socket `<server pid>.<name>` in [`screen_dirs`]; the client's target
+/// ([`screen_target`]: a name, a pid, or `pid.name`, or a prefix of one) picks
+/// it, attached ones first (screen sets the socket's owner-execute bit while a
+/// client is attached). No socket found (macOS: screen wipes its processes'
+/// environment, so a `$SCREENDIR` can't be read back): this user's `SCREEN`
+/// processes, named by the `$STY` (`pid.name`) their windows run with. Several
+/// left: the one whose server holds the client's terminal open (Linux,
+/// `/proc/<pid>/fd`), else none.
+fn screen_server(client: &Fg) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let target = screen_target(&client.argv);
+    let hit = |name: &str| {
+        let (pid, sess) = name.split_once('.')?;
+        let pid = pid.parse::<u32>().ok()?;
+        target.as_deref().is_none_or(|t| name.starts_with(t) || sess.starts_with(t) || pid.to_string() == t).then_some(pid)
+    };
+    let mut found: Vec<(u32, bool)> = Vec::new();
+    for dir in screen_dirs(client.pid) {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let Some(pid) = hit(&e.file_name().to_string_lossy()) else { continue };
+            let attached = e.metadata().is_ok_and(|m| m.permissions().mode() & 0o100 != 0);
+            if procscan::alive(pid) {
+                found.push((pid, attached));
+            }
+        }
+        if !found.is_empty() {
+            break;
+        }
+    }
+    if found.is_empty() {
+        for server in procscan::named("SCREEN") {
+            let sty = procscan::child_pids(server).into_iter().flat_map(|w| std::iter::once(w).chain(procscan::child_pids(w))).find_map(|w| procscan::env_var(w, "STY"));
+            if sty.as_deref().and_then(hit) == Some(server) {
+                found.push((server, false));
+            }
+        }
+    }
+    if found.iter().any(|f| f.1) {
+        found.retain(|f| f.1);
+    }
+    match found[..] {
+        [] => None,
+        [(pid, _)] => Some(pid),
+        _ => {
+            let tty = procscan::tty_of(client.pid)?;
+            found.into_iter().map(|f| f.0).find(|p| procscan::has_open(*p, &tty))
+        }
+    }
 }
 
 #[cfg(test)]

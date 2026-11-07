@@ -35,6 +35,14 @@ pub fn config(dir: &Path) -> Config {
     cfg.state_dir = dir.join("state");
     cfg.shell_integration_dir = Some(dir.join("si"));
     cfg.plugins_dir = Some(dir.join("plugins"));
+    // pane shells get a HOME of their own: the user's rc files and shell history stay out of
+    // tests (an interactive zsh reads and writes $HOME/.zsh_history under a lock it waits
+    // up to 10 s for; shells of parallel tests and the user's own terminals hold it)
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // an empty rc: zsh without any runs its interactive new-user menu
+    std::fs::write(home.join(".zshrc"), "").unwrap();
+    cfg.pane_env = vec![("HOME".into(), home.to_string_lossy().into_owned())];
     cfg
 }
 

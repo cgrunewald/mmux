@@ -145,6 +145,33 @@ pub fn env_var(pid: u32, key: &str) -> Option<String> {
     os::environ(pid).into_iter().find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=').map(str::to_owned))
 }
 
+/// The parent of `pid` (this user's).
+pub fn parent(pid: u32) -> Option<u32> { os::ppid(i32::try_from(pid).ok()?).and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 1) }
+
+/// Every process of this user that runs `name` (its argv[0]'s base name).
+pub fn named(name: &str) -> Vec<u32> {
+    os::all().into_iter().filter_map(os::proc).filter(|p| p.argv.first().is_some_and(|a| base(a) == name)).map(|p| p.pid as u32).collect()
+}
+
+/// `pid` is a live process (anyone's).
+pub fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks; EPERM = there, someone else's.
+    i32::try_from(pid).is_ok_and(|p| p > 0 && (unsafe { libc::kill(p, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)))
+}
+
+/// The terminal device `pid` has on stdin / stdout / stderr (Linux `/proc`; `None` elsewhere).
+pub fn tty_of(pid: u32) -> Option<String> {
+    (0..3).find_map(|fd| {
+        let l = std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok()?.to_string_lossy().into_owned();
+        (l.starts_with("/dev/pts/") || l.starts_with("/dev/tty")).then_some(l)
+    })
+}
+
+/// `pid` (this user's) has `path` open (Linux `/proc/<pid>/fd`; `false` elsewhere).
+pub fn has_open(pid: u32, path: &str) -> bool {
+    std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|d| d.flatten().any(|e| std::fs::read_link(e.path()).is_ok_and(|l| l.as_os_str() == path)))
+}
+
 #[cfg(target_os = "macos")]
 mod os {
     use std::{ffi::c_void, mem};
@@ -179,6 +206,28 @@ mod os {
     }
 
     pub fn environ(pid: i32) -> Vec<String> { procargs(pid).map(|a| a.1).unwrap_or_default() }
+
+    /// Every pid.
+    pub fn all() -> Vec<i32> {
+        let mut pids = vec![0i32; 8192];
+        // SAFETY: the buffer is `pids.len()` i32s, and its byte size is passed.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast::<c_void>(), (pids.len() * mem::size_of::<i32>()) as i32) };
+        if n <= 0 {
+            return Vec::new();
+        }
+        pids.truncate((n as usize).min(pids.len()));
+        pids.retain(|&p| p > 0);
+        pids
+    }
+
+    pub fn ppid(pid: i32) -> Option<i32> {
+        let mut bi: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+        let sz = mem::size_of::<libc::proc_bsdinfo>() as i32;
+        // SAFETY: `bi` is a properly sized, writable proc_bsdinfo.
+        let r = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut bi as *mut libc::proc_bsdinfo).cast::<c_void>(), sz) };
+        // SAFETY: geteuid has no preconditions.
+        (r == sz && bi.pbi_uid == unsafe { libc::geteuid() }).then_some(bi.pbi_ppid as i32)
+    }
 
     pub fn exe(pid: i32) -> Option<String> {
         let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
@@ -356,6 +405,18 @@ mod os {
             .collect()
     }
 
+    /// Every pid.
+    pub fn all() -> Vec<i32> {
+        std::fs::read_dir("/proc").map(|d| d.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()).unwrap_or_default()
+    }
+
+    pub fn ppid(pid: i32) -> Option<i32> {
+        if !mine(pid) {
+            return None;
+        }
+        stat(pid)?.get(1)?.parse().ok()
+    }
+
     pub fn environ(pid: i32) -> Vec<String> {
         let b = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
         b.split(|&c| c == 0).filter(|e| !e.is_empty()).map(|e| String::from_utf8_lossy(e).into_owned()).collect()
@@ -388,6 +449,12 @@ mod os {
         None
     }
     pub fn environ(_: i32) -> Vec<String> {
+        Vec::new()
+    }
+    pub fn ppid(_: i32) -> Option<i32> {
+        None
+    }
+    pub fn all() -> Vec<i32> {
         Vec::new()
     }
     pub fn exe(_: i32) -> Option<String> {

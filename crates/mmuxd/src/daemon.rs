@@ -66,6 +66,10 @@ pub struct Config {
     /// Re-exec handoff (H1): adopt these sessions/panes instead of restoring
     /// from the journal.
     pub handoff: Option<Arc<crate::handoff::Manifest>>,
+    /// Set in every pane's environment over the daemon's own (a spawn's `env` still wins).
+    /// Empty for a real daemon; in-process tests give each daemon its own `HOME`, so pane
+    /// shells don't read the user's rc files or share (and lock) the user's shell history.
+    pub pane_env: Vec<(String, String)>,
 }
 
 impl Config {
@@ -82,6 +86,7 @@ impl Config {
             git_watch: true,
             plugins_dir: None,
             handoff: None,
+            pane_env: Vec::new(),
         }
     }
 
@@ -1060,6 +1065,9 @@ impl Daemon {
         set("HC_TERMINAL_ID", self.pane_address(id, private).into());
         set("MMUX_HERDR", "1".into());
         set("PWD", cwd.clone().into());
+        for (k, v) in &self.cfg.pane_env {
+            set(k, v.into());
+        }
         for (k, v) in &env_over {
             set(k, v.into());
         }

@@ -180,3 +180,147 @@ async fn agent_inside_gnu_screen_is_found() {
     assert_eq!((a.source, a.detail.as_deref()), (AgentSource::Process, Some("screen")), "{a:?}");
     assert!(c.wait_until(WAIT, |c| state_events(c, pane).iter().any(|e| e.gone)).await, "gone: {:?}", trace(&c, pane));
 }
+
+/// `screen -r` to a session started earlier (`screen -dmS old`, not by this
+/// pane): the client has no SCREEN child; the session's socket in `$SCREENDIR`
+/// names the server's pid, whose windows run the agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_in_an_older_screen_session_is_found_on_reattach() {
+    let Some(screen) = which(&["/usr/bin/screen", "screen"]) else {
+        eprintln!("SKIP: no screen");
+        return;
+    };
+    let env = start().await;
+    let claude = fake_agent(env.dir.path(), "claude");
+    let sdir = env.dir.path().join("screens");
+    std::fs::create_dir_all(&sdir).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&sdir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let quit = |name: &str| {
+        let _ = std::process::Command::new(&screen).args(["-S", name, "-X", "quit"]).env("SCREENDIR", &sdir).output();
+    };
+    // two detached sessions: the other one runs no agent
+    for (name, cmd) in [("other", "sleep 60".to_owned()), ("old", format!("{} --script idle", claude.display()))] {
+        let st = std::process::Command::new("sh").arg("-c").arg(format!("exec {} -dmS {name} {cmd}", q(&screen))).env("SCREENDIR", &sdir).env("TERM", "xterm").status().unwrap();
+        assert!(st.success());
+    }
+    let mut c = env.client().await;
+    subscribe(&mut c, &["agent.state"]).await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    // typed at the shell (not exec'd): macOS's screen client wipes its own environment, the
+    // shell that started it still says where the sockets are
+    let script = format!("export SCREENDIR={} TERM=xterm; {} -r old; sleep 30", q(&sdir.to_string_lossy()), q(&screen));
+    let pane = spawn(&mut c, s, sh(&script), (100, 30)).await.pane.id;
+    let found = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(a) = agent_of(&mut c, pane).await.filter(|a| a.app == "claude") {
+                return a;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    quit("old");
+    quit("other");
+    let a = found.unwrap_or_else(|_| panic!("claude in the reattached session: events {:?}", trace(&c, pane)));
+    assert_eq!((a.source, a.detail.as_deref()), (AgentSource::Process, Some("screen")), "{a:?}");
+    assert!(c.wait_until(WAIT, |c| state_events(c, pane).iter().any(|e| e.gone)).await, "gone: {:?}", trace(&c, pane));
+}
+
+/// A local tmux in front of `ssh box claude`: the remote hooks' OSC needs this tmux's
+/// passthrough. With `allow-passthrough` off the row says so once, naming the exact line
+/// (`tmux set -g allow-passthrough on`); mmuxd never changes the setting. With it on: no hint.
+#[tokio::test(flavor = "multi_thread")]
+async fn tmux_without_passthrough_in_front_of_ssh_to_an_agent_hints_once() {
+    let Some(tmux) = which(&["tmux", "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]) else {
+        eprintln!("SKIP: no tmux");
+        return;
+    };
+    let env = start().await;
+    // a stand-in `ssh` (it only has to be in front with this command line)
+    let ssh = fake_agent(env.dir.path(), "ssh");
+    let body = std::fs::read_to_string(&ssh).unwrap();
+    std::fs::write(&ssh, format!("{}\nimport time\ntime.sleep(60)\n", body.lines().next().unwrap())).unwrap();
+    let mut c = env.client().await;
+    subscribe(&mut c, &["agent.state"]).await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    let mut servers = Vec::new();
+    let mut panes = Vec::new();
+    for (i, pass) in [false, true].into_iter().enumerate() {
+        let sock = env.dir.path().join(format!("h{i}.sock"));
+        let conf = env.dir.path().join(format!("h{i}.conf"));
+        std::fs::write(&conf, if pass { "set -g allow-passthrough on\n" } else { "" }).unwrap();
+        let inner = format!("{} box claude", ssh.display());
+        let script = format!("TERM=xterm-256color exec {} -S {} -f {} new-session -s h {}", q(&tmux), q(&sock.to_string_lossy()), q(&conf.to_string_lossy()), q(&inner));
+        panes.push(spawn(&mut c, s, sh(&script), (100, 30)).await.pane.id);
+        servers.push((TmuxServer(tmux.clone(), sock.clone()), conf));
+    }
+    let off = wait_agent(&mut c, panes[0], "claude on box through tmux, hinted", |a| a.detail.as_deref().is_some_and(|d| d.contains("tmux set -g allow-passthrough on"))).await;
+    assert_eq!((off.app.as_str(), off.via.as_deref()), ("claude", Some("box")), "{off:?}");
+    assert!(off.detail.as_deref().unwrap().starts_with("tmux › ssh box"), "{off:?}");
+    let on = wait_agent(&mut c, panes[1], "claude on box through tmux", |a| a.app == "claude").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let on = agent_of(&mut c, panes[1]).await.unwrap_or(on);
+    assert!(!on.detail.as_deref().unwrap_or_default().contains("allow-passthrough"), "passthrough on: no hint: {on:?}");
+    // the user's tmux config is untouched
+    let o = std::process::Command::new(&tmux).arg("-S").arg(&servers[0].0 .1).args(["show-options", "-gv", "allow-passthrough"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "off");
+    assert_eq!(std::fs::read_to_string(&servers[0].1).unwrap(), "");
+}
+
+/// Nothing on the command line names an agent (a plain `ssh box`, here a local tmux running a
+/// program with another name): the screen shows Claude Code's layout (rule, `❯` line, rule,
+/// footer), so the pane has a claude agent, source screen, with working → done from the same
+/// screen. A file that only *talks* about Claude Code, `cat`-ed, is no agent; neither is the
+/// layout with `fingerprint = false` for claude.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_ui_on_the_screen_behind_tmux_is_found_by_its_layout() {
+    let Some(tmux) = which(&["tmux", "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]) else {
+        eprintln!("SKIP: no tmux");
+        return;
+    };
+    let env = start().await;
+    // "remote-ui": draws Claude Code's idle screen, 1.5 s later 4 s of work, then idle again
+    let ui = fake_agent(env.dir.path(), "remote-ui");
+    let py = std::fs::read_to_string(&ui).unwrap().lines().next().unwrap().to_owned();
+    std::fs::write(
+        &ui,
+        format!(
+            "{py}\nimport sys, time\nR = '─' * 70\ndef box(foot, above):\n    sys.stdout.write('\\033[2J\\033[H' + above + '\\r\\n' + R + '\\r\\n❯ \\r\\n' + R + '\\r\\n  ⏸ manual mode on · ' + foot + '\\r\\n'); sys.stdout.flush()\nbox('? for shortcuts', ' ▝▝   ▝▝   ~/work')\ntime.sleep(1.5)\nend = time.time() + 4\nwhile time.time() < end:\n    box('esc to interrupt', '✽ Finagling… %d' % int(time.time() * 10)); time.sleep(0.1)\nbox('? for shortcuts', '● Done: created the files.')\ntime.sleep(60)\n"
+        ),
+    )
+    .unwrap();
+    let notes = env.dir.path().join("notes.md");
+    std::fs::write(&notes, "Claude Code v2.1\n❯ the input box\n? for shortcuts · esc to interrupt\n────\n").unwrap();
+    let mut c = env.client().await;
+    subscribe(&mut c, &["agent.state"]).await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    let mut servers = Vec::new();
+    let mut start_in_tmux = |name: &str, cmd: String| {
+        let sock = env.dir.path().join(format!("{name}.sock"));
+        servers.push(TmuxServer(tmux.clone(), sock.clone()));
+        sh(&format!("TERM=xterm-256color exec {} -S {} -f /dev/null new-session -s {name} {}", q(&tmux), q(&sock.to_string_lossy()), q(&cmd)))
+    };
+    let ui_argv = start_in_tmux("ui", format!("{}", ui.display()));
+    let cat_argv = start_in_tmux("cat", format!("cat {}; sleep 60", notes.display()));
+    let p = spawn(&mut c, s, ui_argv, (100, 30)).await.pane.id;
+    let neg = spawn(&mut c, s, cat_argv, (100, 30)).await.pane.id;
+    let a = wait_agent(&mut c, p, "claude by its UI", |a| a.app == "claude").await;
+    assert_eq!((a.source, a.detail.as_deref()), (AgentSource::Screen, Some("tmux")), "{a:?}");
+    wait_agent(&mut c, p, "working by the screen", |a| a.state == AgentState::Working).await;
+    let d = wait_agent(&mut c, p, "done: the prompt box back after the work", |a| a.state == AgentState::Done).await;
+    assert_eq!(d.source, AgentSource::Screen);
+    assert!(agent_of(&mut c, neg).await.is_none(), "cat of a file about Claude Code: {:?}", trace(&c, neg));
+
+    // opted out
+    let mut t = fast_table();
+    t.programs.insert("claude".into(), mmux_proto::agents::ProgramRule { fingerprint: Some(false), ..Default::default() });
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: t }).await;
+    let argv = start_in_tmux("ui2", format!("{}", ui.display()));
+    let p2 = spawn(&mut c, s, argv, (100, 30)).await.pane.id;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(agent_of(&mut c, p2).await.is_none(), "fingerprint = false: {:?}", trace(&c, p2));
+}

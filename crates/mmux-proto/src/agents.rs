@@ -122,6 +122,14 @@ pub struct AgentReportParams {
     /// Hook event name, kept in `detail`.
     pub event: Option<String>,
     pub detail: Option<String>,
+    /// The agent's working directory, from the hook JSON (`cwd`): picks the pane
+    /// when several run the app and `pane` may be stale (Codex's shared app-server).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The agent's session / thread id from the hook JSON (`session_id`, Codex
+    /// `notify`'s `thread-id`): reports of one session go to one pane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// `agent.configure` → [`AgentConfigureResult`].
@@ -175,11 +183,17 @@ pub struct ProgramRule {
     /// personal scripts also use (`pi`, `omp`, `crush`). `None` = inherit (on).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen: Option<bool>,
+    /// `Some(false)`: don't recognise this app by its UI on the screen (the
+    /// layouts mmuxd knows: Claude Code, Codex, Gemini CLI; presence behind a
+    /// plain `ssh box`, "ready" = done, redraws without its working indicator).
+    /// `None` = inherit (on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<bool>,
 }
 
 impl Default for ProgramRule {
     fn default() -> Self {
-        Self { enabled: true, r#match: vec![], argv: vec![], label: None, blocked: vec![], idle: vec![], working: vec![], screen: None }
+        Self { enabled: true, r#match: vec![], argv: vec![], label: None, blocked: vec![], idle: vec![], working: vec![], screen: None, fingerprint: None }
     }
 }
 

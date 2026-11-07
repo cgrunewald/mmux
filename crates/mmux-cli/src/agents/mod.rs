@@ -172,28 +172,46 @@ fn tty_report(p: &AgentReportParams, say: &dyn Fn(&str)) {
         say("wrote /dev/tty");
         return;
     }
-    let ps = |pid: u32, field: &str| -> Option<String> {
-        let o = std::process::Command::new("ps").args(["-o", &format!("{field}="), "-p", &pid.to_string()]).stderr(std::process::Stdio::null()).output().ok()?;
-        Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
-    };
     let mut pid = std::os::unix::process::parent_id();
     for _ in 0..16 {
         if pid <= 1 {
             break;
         }
-        if let Some(t) = ps(pid, "tty").filter(|t| !matches!(t.as_str(), "?" | "??")) {
+        let (tty, ppid) = proc_tty(pid);
+        if let Some(t) = tty.filter(|t| !matches!(t.as_str(), "?" | "??")) {
             let path = if t.starts_with("/dev/") { t } else { format!("/dev/{t}") };
             if write(&path) {
                 say(&format!("wrote {path} (pid {pid})"));
             }
             return;
         }
-        match ps(pid, "ppid").and_then(|p| p.parse().ok()) {
+        match ppid {
             Some(pp) => pid = pp,
             None => break,
         }
     }
     say("no terminal to write to");
+}
+
+/// The terminal and parent of `pid`: from `/proc/<pid>/fd/{0,1,2}` and
+/// `/proc/<pid>/stat` where there is a `/proc` (Linux; BusyBox `ps` has no
+/// `-p`), else `ps -o tty= / ppid= -p` (macOS, BSD).
+fn proc_tty(pid: u32) -> (Option<String>, Option<u32>) {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // pid (comm) state ppid …: comm may hold spaces and parens
+        let ppid = stat.rsplit_once(") ").and_then(|(_, r)| r.split_whitespace().nth(1)?.parse().ok());
+        let tty = (0..3).find_map(|fd| {
+            let l = std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok()?;
+            let l = l.to_string_lossy().into_owned();
+            (l.starts_with("/dev/pts/") || (l.starts_with("/dev/tty") && l.len() > "/dev/tty".len())).then_some(l)
+        });
+        return (tty, ppid);
+    }
+    let ps = |field: &str| -> Option<String> {
+        let o = std::process::Command::new("ps").args(["-o", &format!("{field}="), "-p", &pid.to_string()]).stderr(std::process::Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    };
+    (ps("tty"), ps("ppid").and_then(|p| p.parse().ok()))
 }
 
 #[derive(Default)]

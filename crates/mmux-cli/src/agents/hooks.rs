@@ -23,7 +23,7 @@
 //! report (default)  <abs mmux> agents report --from claude      → this machine's mmuxd (agent.report),
 //!                                                                 else OSC 7501 to the agent's terminal
 //! --tty             printf '\033]7501;state=working:app=claude\007' > the agent's terminal   (POSIX sh +
-//!                   ps only: for machines without mmux, e.g. at the other end of `ssh`; one command per
+//!                   /proc or ps only: for machines without mmux, e.g. at the other end of `ssh`; one command per
 //!                   event, the state is in the command; tmux DCS passthrough when $TMUX is set, screen
 //!                   DCS when $STY is set)
 //! --ssh HOST        --tty, installed on HOST over plain ssh (same merge and symlink rules; diff first)
@@ -89,7 +89,10 @@ pub fn osc_bytes(state: AgentState, app: &str, ended: bool, tmux: bool, screen: 
 }
 
 /// The `--tty` command for one event: OSC 7501 `state` (or `ended`) of `app`
-/// to the agent's terminal, POSIX `sh` + `ps` only, silent, always exit 0.
+/// to the agent's terminal, POSIX `sh` only, silent, always exit 0. The
+/// ancestors' ttys come from `/proc/<pid>/fd/{0,1,2}` and the ppid from
+/// `/proc/<pid>/stat` where there is a `/proc` (Linux, also BusyBox, whose `ps`
+/// has no `-p`), else from `ps -o tty= / ppid= -p` (macOS, BSD).
 pub fn tty_cmd(app: &str, state: AgentState, ended: bool) -> String {
     let end = if ended { ":ended=1" } else { "" };
     let body = format!("\\033]7501;state={}:app={app}{end}\\007", state.as_str());
@@ -97,9 +100,12 @@ pub fn tty_cmd(app: &str, state: AgentState, ended: bool) -> String {
     let screen = format!("\\033P{body}\\033\\\\");
     format!(
         "o='{body}';[ -n \"$TMUX\" ]&&o='{tmux}'||{{ [ -n \"$STY\" ]&&o='{screen}'; }};\
-         {{ printf \"$o\" >/dev/tty||{{ p=$PPID;while [ \"$p\" -gt 1 ];do t=$(ps -o tty= -p \"$p\"|tr -d ' ');\
+         {{ printf \"$o\" >/dev/tty||{{ p=$PPID;while [ \"$p\" -gt 1 ];do \
+         if [ -r /proc/$p/stat ];then t=;for f in 0 1 2;do l=$(readlink /proc/$p/fd/$f);\
+         case $l in /dev/pts/*|/dev/tty?*)t=$l;break;;esac;done;s=$(cat /proc/$p/stat);s=${{s##*) }};set -- $s;n=$2;\
+         else t=$(ps -o tty= -p \"$p\"|tr -d ' ');n=$(ps -o ppid= -p \"$p\"|tr -d ' ');fi;\
          case $t in ''|'?'|'??');;*)printf \"$o\" >\"/dev/${{t#/dev/}}\"&&break;;esac;\
-         p=$(ps -o ppid= -p \"$p\"|tr -d ' ');done;}};}} 2>/dev/null;exit 0 {TTY_MARK}"
+         p=$n;done;}};}} 2>/dev/null;exit 0 {TTY_MARK}"
     )
 }
 
@@ -292,12 +298,15 @@ pub fn run(args: &[String]) -> i32 {
 /// report verb fills it from `$MMUX_PANE`.
 pub fn map_event(app: &str, payload: &Value) -> Option<AgentReportParams> {
     let s = |k: &str| payload.get(k).and_then(Value::as_str);
+    let short = |v: Option<&str>| v.filter(|v| !v.is_empty() && v.len() <= 4096).map(str::to_owned);
     let report = |state: Option<AgentState>, ended: bool, event: &str, detail: Option<String>| AgentReportParams {
         state,
         ended,
         app: Some(app.to_string()),
         event: Some(event.to_string()),
         detail: detail.map(|d| clip(&d)),
+        cwd: short(s("cwd")),
+        session: short(s("session_id").or_else(|| s("thread-id"))),
         ..Default::default()
     };
     let st = |state, event: &str, detail| Some(report(Some(state), false, event, detail));

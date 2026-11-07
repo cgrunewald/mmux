@@ -194,18 +194,25 @@ fn imageio_reads(p: &Path, w: u32, h: u32) {
 
 // ================================================================ real mmuxd
 
+/// `$MMUXD_BIN`, or a `mmuxd` built into its own target dir (`target/paste-e2e`). Not `target/debug`:
+/// `-p mmuxd` alone unifies features differently from a workspace build, so building there relinked
+/// the `target/debug/mmuxd` other crates' tests exec (CARGO_BIN_EXE_mmuxd) mid-run, and waited on
+/// every other build's cargo lock. Only this test builds here, so nothing relinks it under a running daemon.
 fn mmuxd_bin() -> PathBuf {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
+        if let Some(b) = std::env::var_os("MMUXD_BIN") {
+            return PathBuf::from(b);
+        }
         let root = manifest().join("../..");
+        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target")).join("paste-e2e");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let mut c = Command::new(cargo);
         if let Some(Some(h)) = ORIG_HOME.get() {
             c.env("HOME", h);
         }
-        let st = c.args(["build", "-q", "-p", "mmuxd", "--bin", "mmuxd"]).current_dir(&root).status().expect("cargo build mmuxd");
+        let st = c.args(["build", "-q", "-p", "mmuxd", "--bin", "mmuxd", "--target-dir"]).arg(&target).current_dir(&root).status().expect("cargo build mmuxd");
         assert!(st.success(), "cargo build -p mmuxd failed");
-        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
         target.join("debug/mmuxd").canonicalize().unwrap()
     })
     .clone()
@@ -239,12 +246,18 @@ impl Daemon {
             .stderr(std::fs::File::create(home.join("mmuxd.log")).unwrap())
             .spawn()
             .unwrap();
+        // up = its socket accepts; down = it exited (fail now, with its log). A freshly linked
+        // binary can sit in dyld for seconds while macOS scans it, so no tight deadline: T bounds a hang.
+        let mut d = Daemon { home, sock, child };
         let t = Instant::now();
-        while std::os::unix::net::UnixStream::connect(&sock).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(10), "mmuxd in {} did not start", home.display());
+        while std::os::unix::net::UnixStream::connect(&d.sock).is_err() {
+            if let Ok(Some(st)) = d.child.try_wait() {
+                panic!("mmuxd in {} exited before its socket came up ({st}): {}", d.home.display(), std::fs::read_to_string(d.home.join("mmuxd.log")).unwrap_or_default());
+            }
+            assert!(t.elapsed() < T, "mmuxd in {} still not listening after {T:?}", d.home.display());
             std::thread::sleep(Duration::from_millis(50));
         }
-        Daemon { home, sock, child }
+        d
     }
 
     /// This daemon's paste dir (CONTRACTS §10.1 under its HOME).
@@ -329,11 +342,13 @@ fn wait_connected(h: &H, host: &str) {
     }
 }
 
-/// `split right --host <host> --cmd <sh>`; the new pane's key once it shows `ready`.
+/// `split right --host <host> --cmd 'sh <sh>'`; the new pane's key once it shows `ready`.
+/// Run by `/bin/sh`, not exec'd: macOS holds the exec of a just-written executable (the process sits
+/// at `_dyld_start`) until syspolicyd has assessed it, and under load that took 30–60 s here.
 fn new_pane(h: &H, host: &str, sh: &Path, ready: &str) -> String {
     wait_connected(h, host);
     let before: Vec<String> = h.core.with_state(|s| s.panes.keys().map(mmux_ffi::core::pane_key).collect());
-    h.core.command(&format!("split right --host {host} --cmd {}", sh.display()));
+    h.core.command(&format!("split right --host {host} --cmd 'sh {}'", sh.display()));
     let mut key = String::new();
     until(&format!("pane on {host}"), T, || {
         let now: Vec<String> = h.core.with_state(|s| s.panes.keys().filter(|p| s.host_name(p.host_id) == host).map(mmux_ffi::core::pane_key).collect());
@@ -374,7 +389,7 @@ fn claude_pane_sh(root: &Path) -> PathBuf {
     std::fs::copy(manifest().join("../mmuxd/tests/fixtures/agents/fake-agent.py"), bin.join("claude")).unwrap();
     write_exec(&bin.join("claude"), &std::fs::read_to_string(bin.join("claude")).unwrap());
     let sh = root.join("claude-pane.sh");
-    write_exec(&sh, &format!("#!/bin/sh\nprintf '\\033[?2004h'\nexec '{}' --osc --script idle\n", bin.join("claude").display()));
+    write_exec(&sh, &format!("#!/bin/sh\nprintf '\\033[?2004h'\nexec /bin/sh '{}' --osc --script idle\n", bin.join("claude").display()));
     sh
 }
 
@@ -542,7 +557,9 @@ fn step3_clipboard_bridge_on_linux() {
     struct Cleanup(String, String);
     impl Drop for Cleanup {
         fn drop(&mut self) {
-            let _ = Command::new("docker").args(["exec", &self.0, "sh", "-c", &format!("pkill -f '{}/d.sock'; rm -rf {}", self.1, self.1)]).status();
+            // `d[.]sock`: the pattern must not match this `sh -c` itself (its argv holds the
+            // pattern), or pkill kills the shell before `rm -rf` runs
+            let _ = Command::new("docker").args(["exec", &self.0, "sh", "-c", &format!("pkill -f '{}/d[.]sock'; rm -rf {}", self.1, self.1)]).status();
         }
     }
     // a fresh daemon in the container, as if started over ssh (SSH_CONNECTION set: see docs/paste.md)
