@@ -250,6 +250,7 @@ impl Bus {
             hops: p.hops,
             // only a signal's local copy can already have gone out
             local_done: p.local_done && !request,
+            ..Default::default() // f01: BusMsg fleet fields (app, key, sig, route, pv) filled by f01b/f17
         };
         let id = msg.id.clone();
 

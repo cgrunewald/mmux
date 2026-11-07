@@ -298,7 +298,7 @@ async fn node_task(inner: Arc<Inner>, name: String) {
                 continue;
             }
         };
-        let queued = match client.call::<m::RelayAttach>(&RelayAttachParams { relay: inner.name.clone(), node: name.clone() }).await {
+        let queued = match client.call::<m::RelayAttach>(&RelayAttachParams { relay: inner.name.clone(), node: name.clone(), ..Default::default() }).await {
             Ok(r) => r.queued,
             Err(e) => {
                 tracing::warn!(node = %name, "relay.attach: {e}");
