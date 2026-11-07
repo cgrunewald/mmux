@@ -2,18 +2,34 @@
 //! panels, status items, palette commands, pane badges and the consent sheet.
 //!
 //! ```text
-//!  ffi apps.rs ─► Intent::AppsStatus{status} / AppInstance{node, ev} / AppStatusText / AppConsent
-//!  store ─► InspectorContentView::Apps(AppsModel::view())       (tab kind "apps", uri "apps:")
-//!        ─► InspectorContentView::AppPanel{app, panel}           (tab kind "app-panel", uri "app:<app>/<panel>")
+//!  ffi apps.rs ─► Intent::AppsStatus{status}      ─► AppsModel::apply_status(status, now)
+//!             ─► Intent::AppInstance{node, ev}    ─► apply_instance(node, ev, now)   (newer since_ms wins)
+//!             ─► Intent::AppStatusText{app, text} ─► apply_status_text               ([ui] status reply, ≤ 64 chars)
+//!             ─► Intent::AppSignal{node, app, topic, data} ─► apply_signal ─► badges · Effect::AppNotify
+//!             ─► Intent::AppLogs{key, result}     ─► apply_logs                      (insp.apps.logs:<key>)
+//!             ─► Intent::AppConsent{plan}         ─► consent_prompt ─► Effect::AppConsentPrompt
+//!             ─► Intent::AppConsentAnswer{..}     ─► consent_answer ─► Effect::AppAction{action: "consent"}
+//!  HostUpdate(disconnected) ─► host_gone(node)    (instances → unknown, app degraded)
+//!  Tick ─► tick(now) ─► coalesced notification summaries
+//!  store ─► InspectorContentView::Apps(view(now))   (tab kind "apps", uri "apps:")
+//!        ─► InspectorContentView::AppPanel{app, panel} (tab kind "app-panel", uri "app:<app>/<panel>")
 //!        ─► StatusView.apps (status_items) · PaneHeader.app_badges (pane_badge) · ViewModel.consent
+//!  ffi click(insp.apps.* / sheet.consent*) ─► click(id) ─► Effect::AppAction
 //!  element.rs ─► insp.apps.* · apppanel:* · status.app:* · sheet.consent* · pane.appbadge:* (§12.3)
 //! ```
 //!
-//! f01c: types and seams only; every method returns empty (`// stub: f33`).
+//! Clocks: instance `since_ms` is the daemon's wall clock (epoch ms); `now` is the store's app
+//! clock. `AppsSnapshot.wall_ms` (epoch ms when the snapshot was taken) gives the offset that
+//! turns one into the other for age text; without it `now` is taken as wall time.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use mmux_proto::fleet::{AppLogsResult, InstanceStatus};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::layout::PaneRef;
+use crate::store::Effect;
 
 /// Inspector tab kind of the Apps tab.
 pub const APPS_KIND: &str = "apps";
@@ -21,6 +37,21 @@ pub const APPS_KIND: &str = "apps";
 pub const APPS_URI: &str = "apps:";
 /// Inspector tab kind of an app web panel (uri `app:<app>/<panel>`).
 pub const APP_PANEL_KIND: &str = "app-panel";
+
+/// `[ui] status` text limit (chars, single line).
+pub const STATUS_TEXT_MAX: usize = 64;
+/// Pane badge text limit (chars).
+pub const BADGE_TEXT_MAX: usize = 16;
+/// A badge not refreshed for this long is gone.
+pub const BADGE_TTL_MS: u64 = 10 * 60_000;
+/// `[ui] status` poll floor and default.
+pub const STATUS_POLL_MIN_MS: u64 = 5_000;
+pub const STATUS_POLL_DEFAULT_MS: u64 = 10_000;
+/// Notifications: at most this many per app per window; the rest are coalesced into one.
+pub const NOTIFY_BURST: u32 = 3;
+pub const NOTIFY_WINDOW_MS: u64 = 60_000;
+/// Log lines kept per open log view.
+pub const LOG_LINES_MAX: usize = 500;
 
 /// Tab kinds built from the model (nothing to load from a host).
 pub fn is_model_kind(kind: &str) -> bool {
@@ -38,6 +69,31 @@ pub fn parse_panel_uri(uri: &str) -> Option<(String, String)> {
     (!app.is_empty() && !panel.is_empty()).then(|| (app.to_owned(), panel.to_owned()))
 }
 
+/// `<app>/<role>@<node>`.
+pub fn instance_key(app: &str, role: &str, node: &str) -> String {
+    format!("{app}/{role}@{node}")
+}
+
+/// `<app>/<role>@<node>` → (app, `<role>@<node>`).
+fn split_key(key: &str) -> Option<(&str, &str)> {
+    let (app, rest) = key.split_once('/')?;
+    (!app.is_empty() && rest.contains('@')).then_some((app, rest))
+}
+
+/// One line, control characters as spaces, runs of whitespace collapsed, at most `max`
+/// chars (an ellipsis takes the last one when cut).
+pub fn clip(text: &str, max: usize) -> String {
+    let one: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let one = one.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let mut s: String = one.chars().take(max.saturating_sub(1)).collect();
+    s.truncate(s.trim_end().len());
+    s.push('…');
+    s
+}
+
 /// `[ui] panels` entry of an app.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -46,6 +102,49 @@ pub struct PanelDecl {
     pub title: String,
     /// Path inside the bundle (`web/board.html`), loaded as `mmux-app://<app>/<entry>`.
     pub entry: String,
+}
+
+/// `[ui]` contributions besides panels (from the manifest, `mmux_fleet::types::UiDecl`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppUi {
+    /// Palette commands (`app` may be empty here; [`AppsModel::commands`] fills it).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<AppCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusDecl>,
+    /// Signal topic carrying pane badges `{pane, text, tone}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badges: Option<String>,
+    /// Signal topics (globs) shown as notifications.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notifications: Vec<String>,
+}
+
+impl AppUi {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[ui] status = {command, role?, every?}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusDecl {
+    /// Request topic.
+    pub command: String,
+    pub role: Option<String>,
+    /// Poll interval (0 = default); clamped to ≥ [`STATUS_POLL_MIN_MS`].
+    pub every_ms: u64,
+}
+
+/// One `[ui] status` request the ffi polls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusPoll {
+    pub app: String,
+    pub role: Option<String>,
+    pub topic: String,
+    pub every_ms: u64,
 }
 
 /// One instance (`<app>/<role>@<node>`).
@@ -80,6 +179,8 @@ pub struct AppRow {
     /// `[ui] status` reply text (status-bar item label).
     pub status_text: Option<String>,
     pub needs_consent: bool,
+    #[serde(skip_serializing_if = "AppUi::is_empty")]
+    pub ui: AppUi,
 }
 
 /// `Intent::AppsStatus` payload: the fleet's apps as the control plane sees them
@@ -90,63 +191,705 @@ pub struct AppsSnapshot {
     pub apps: Vec<AppRow>,
     /// Nodes whose daemon is too old for apps.
     pub old_daemons: Vec<String>,
+    /// Wall clock (epoch ms) when the snapshot was taken (0 = unknown).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub wall_ms: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+/// Which rows the Apps tab shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppsFilter {
+    #[default]
+    All,
+    /// Apps that are not `running`.
+    Problems,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BadgeEntry {
+    text: String,
+    tone: String,
+    at_ms: u64,
+}
+
+/// Per-app notification window (like the agents alert burst).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct NotifyWindow {
+    start: u64,
+    sent: u32,
+    held: Vec<String>,
 }
 
 /// The Mac's apps model (kept in `AppState.apps`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppsModel {
+    /// Sorted by name.
     pub apps: Vec<AppRow>,
     /// The consent plan waiting for an answer (`ConsentPlan` JSON, CONTRACTS §9.4).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub consent: Option<serde_json::Value>,
+    pub consent: Option<Value>,
+    /// `<node>:<grant>` the user unticked on the open sheet.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub consent_deselected: BTreeSet<String>,
+    /// Nodes whose daemon is too old for apps (banner per node).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub old_daemons: Vec<String>,
+    /// Open log views by instance key (formatted lines).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub logs: BTreeMap<String, Vec<String>>,
+    /// Wall clock − app clock (ms), from the last snapshot with `wall_ms`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_offset_ms: Option<i64>,
+    /// (app, host, pane) → badge.
+    #[serde(skip)]
+    badges: BTreeMap<(String, String, String), BadgeEntry>,
+    #[serde(skip)]
+    notify: BTreeMap<String, NotifyWindow>,
 }
 
 impl AppsModel {
     pub fn is_empty(&self) -> bool {
-        self.apps.is_empty() && self.consent.is_none()
+        self.apps.is_empty() && self.consent.is_none() && self.old_daemons.is_empty() && self.logs.is_empty()
     }
 
-    /// `Intent::AppsStatus`.
-    pub fn apply_status(&mut self, status: AppsSnapshot) {
-        let _ = status; // stub: f33
+    fn app_mut(&mut self, name: &str) -> Option<&mut AppRow> {
+        self.apps.iter_mut().find(|a| a.name == name)
     }
 
-    /// `Intent::AppInstance` (topic `app.instance` from `node`).
-    pub fn apply_instance(&mut self, node: &str, ev: mmux_proto::fleet::InstanceStatus) {
-        let _ = (node, ev); // stub: f33
+    pub fn app(&self, name: &str) -> Option<&AppRow> {
+        self.apps.iter().find(|a| a.name == name)
     }
 
-    /// `Intent::AppStatusText`.
+    /// Wall clock at app clock `now`.
+    fn wall(&self, now: u64) -> u64 {
+        match self.clock_offset_ms {
+            Some(o) => (i128::from(now) + i128::from(o)).clamp(0, i128::from(u64::MAX)) as u64,
+            None => now,
+        }
+    }
+
+    // ------------------------------------------------------------ feeds
+
+    /// `Intent::AppsStatus`: the control plane's full view. Apps and instances not in it go;
+    /// an instance we already hold with a newer `since_ms` (a later `app.instance`) is kept.
+    pub fn apply_status(&mut self, status: AppsSnapshot, now: u64) {
+        if status.wall_ms > 0 {
+            self.clock_offset_ms = Some(i64::try_from(i128::from(status.wall_ms) - i128::from(now)).unwrap_or(0));
+        }
+        let old: BTreeSet<String> = status.old_daemons.iter().cloned().collect();
+        let mut apps: Vec<AppRow> = Vec::with_capacity(status.apps.len());
+        for mut a in status.apps {
+            let prev = self.apps.iter().find(|p| p.name == a.name);
+            let mut seen = BTreeSet::new();
+            let mut insts = Vec::with_capacity(a.instances.len());
+            for mut i in std::mem::take(&mut a.instances) {
+                if i.key.is_empty() {
+                    i.key = instance_key(&a.name, &i.role, &i.node);
+                }
+                if i.state.is_empty() {
+                    i.state = "unknown".into();
+                }
+                i.old_daemon |= old.contains(&i.node);
+                if !seen.insert(i.key.clone()) {
+                    continue;
+                }
+                match prev.and_then(|p| p.instances.iter().find(|x| x.key == i.key)) {
+                    Some(p) if p.since_ms > i.since_ms => insts.push(p.clone()),
+                    _ => insts.push(i),
+                }
+            }
+            insts.sort_by(|x, y| (&x.role, &x.node).cmp(&(&y.role, &y.node)));
+            a.instances = insts;
+            if a.status_text.is_none() {
+                a.status_text = prev.and_then(|p| p.status_text.clone());
+            }
+            a.status_text = a.status_text.map(|t| clip(&t, STATUS_TEXT_MAX)).filter(|t| !t.is_empty());
+            apps.push(a);
+        }
+        apps.sort_by(|x, y| x.name.cmp(&y.name));
+        apps.dedup_by(|x, y| x.name == y.name);
+        self.apps = apps;
+        self.old_daemons = old.into_iter().collect();
+        let keys: BTreeSet<&str> = self.apps.iter().flat_map(|a| a.instances.iter().map(|i| i.key.as_str())).collect();
+        self.logs.retain(|k, _| keys.contains(k.as_str()));
+        let names: BTreeSet<&str> = self.apps.iter().map(|a| a.name.as_str()).collect();
+        self.badges.retain(|(a, _, _), _| names.contains(a.as_str()));
+        self.notify.retain(|a, _| names.contains(a.as_str()));
+    }
+
+    /// `Intent::AppInstance` (topic `app.instance` from `node`). The newer `since_ms` wins
+    /// (equal: the later message). An unknown app gets a row (`needs_consent = false`).
+    /// Returns whether the row changed.
+    pub fn apply_instance(&mut self, node: &str, ev: InstanceStatus, now: u64) -> bool {
+        let _ = now; // ordering is by the daemon's since_ms, not arrival
+        let node = if node.is_empty() { ev.node.as_str() } else { node };
+        if ev.app.is_empty() || ev.role.is_empty() || node.is_empty() {
+            return false;
+        }
+        let key = instance_key(&ev.app, &ev.role, node);
+        let pos = match self.apps.binary_search_by(|a| a.name.as_str().cmp(&ev.app)) {
+            Ok(p) => p,
+            Err(p) => {
+                let tree8: String = ev.version.chars().take(8).collect();
+                self.apps.insert(p, AppRow { name: ev.app.clone(), tree8, needs_consent: false, ..Default::default() });
+                p
+            }
+        };
+        let app = &mut self.apps[pos];
+        let row = InstanceRow {
+            key: key.clone(),
+            node: node.to_owned(),
+            role: ev.role.clone(),
+            state: ev.state.as_str().to_owned(),
+            health_ms: ev.health_ms,
+            restarts: ev.restarts,
+            version: ev.version.clone(),
+            since_ms: ev.since_ms,
+            reason: ev.reason.clone(),
+            // it speaks app.instance: not an old daemon
+            old_daemon: false,
+        };
+        match app.instances.iter_mut().find(|i| i.key == key) {
+            Some(i) if i.since_ms > ev.since_ms => return false,
+            Some(i) => *i = row,
+            None => {
+                app.instances.push(row);
+                app.instances.sort_by(|x, y| (&x.role, &x.node).cmp(&(&y.role, &y.node)));
+            }
+        }
+        true
+    }
+
+    /// The host `node` disconnected: its instances are `unknown` until it reports again.
+    pub fn host_gone(&mut self, node: &str) {
+        for i in self.apps.iter_mut().flat_map(|a| a.instances.iter_mut()).filter(|i| i.node == node) {
+            i.state = "unknown".into();
+            i.health_ms = None;
+        }
+    }
+
+    /// `Intent::AppStatusText`: `[ui] status` reply text (one line, ≤ 64 chars; None or empty
+    /// hides the item). Unknown apps are ignored.
     pub fn apply_status_text(&mut self, app: &str, text: Option<String>) {
-        let _ = (app, text); // stub: f33
+        if let Some(a) = self.app_mut(app) {
+            a.status_text = text.map(|t| clip(&t, STATUS_TEXT_MAX)).filter(|t| !t.is_empty());
+        }
     }
 
-    /// The Apps tab body.
-    pub fn view(&self) -> AppsView {
-        AppsView { header: "Apps".into(), ..Default::default() } // stub: f33
+    /// `Intent::AppLogs`: an instance's log lines (opens its log view).
+    pub fn apply_logs(&mut self, key: &str, result: &AppLogsResult) {
+        if !self.apps.iter().any(|a| a.instances.iter().any(|i| i.key == key)) {
+            return;
+        }
+        let mut lines = logs_view(key, result).lines;
+        if lines.len() > LOG_LINES_MAX {
+            lines.drain(..lines.len() - LOG_LINES_MAX);
+        }
+        self.logs.insert(key.to_owned(), lines);
     }
 
-    /// Status-bar items (`status.app:<app>`).
-    pub fn status_items(&self) -> Vec<StatusItem> {
-        Vec::new() // stub: f33
+    /// Close an instance's log view.
+    pub fn close_logs(&mut self, key: &str) -> bool {
+        self.logs.remove(key).is_some()
     }
 
-    /// Palette commands from `[ui] commands` (`<app> <command title>`).
-    pub fn commands(&self) -> Vec<AppCommand> {
-        Vec::new() // stub: f33
+    /// `Intent::AppSignal`: a signal of `app` delivered to the Mac. `[ui] badges` topic →
+    /// pane badge `{pane, text, tone}`; `[ui] notifications` topics → `Effect::AppNotify`
+    /// (≤ 3 per app per minute, the rest coalesced into one at the window's end).
+    pub fn apply_signal(&mut self, node: &str, app: &str, topic: &str, data: &Value, now: u64) -> Vec<Effect> {
+        let Some(row) = self.app(app) else { return Vec::new() };
+        let badge = row.ui.badges.as_deref() == Some(topic);
+        let notify = row.ui.notifications.iter().any(|p| crate::element::glob(p, topic));
+        self.badges.retain(|_, b| now.saturating_sub(b.at_ms) < BADGE_TTL_MS);
+        if badge {
+            self.badge(node, app, data, now);
+        }
+        let mut fx = self.roll(now);
+        if notify {
+            fx.extend(self.notify(app, topic, data, now));
+        }
+        fx
     }
 
-    /// Pane badges from `[ui] badges` topics.
-    pub fn pane_badge(&self, pane: PaneRef) -> Vec<AppBadge> {
-        let _ = pane;
-        Vec::new() // stub: f33
+    fn badge(&mut self, node: &str, app: &str, data: &Value, now: u64) {
+        let pane = match data.get("pane") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => return,
+        };
+        let pane = pane.strip_prefix("pane:").unwrap_or(&pane).to_owned();
+        let (host, pane) = match pane.split_once('/') {
+            Some((h, p)) => (h.to_owned(), p.to_owned()),
+            None => (data.get("node").and_then(Value::as_str).unwrap_or(node).to_owned(), pane),
+        };
+        if host.is_empty() || pane.is_empty() {
+            return;
+        }
+        let text = clip(data.get("text").and_then(Value::as_str).unwrap_or_default(), BADGE_TEXT_MAX);
+        let k = (app.to_owned(), host, pane);
+        if text.is_empty() {
+            self.badges.remove(&k);
+            return;
+        }
+        let tone = match data.get("tone").and_then(Value::as_str) {
+            Some(t @ ("info" | "ok" | "warn" | "error")) => t.to_owned(),
+            _ => "info".to_owned(),
+        };
+        self.badges.insert(k, BadgeEntry { text, tone, at_ms: now });
     }
 
-    /// The consent sheet for `consent`.
+    fn notify(&mut self, app: &str, topic: &str, data: &Value, now: u64) -> Vec<Effect> {
+        let (title, body) = match data {
+            Value::String(s) => (app.to_owned(), s.clone()),
+            Value::Object(o) => (
+                o.get("title").and_then(Value::as_str).map_or_else(|| app.to_owned(), str::to_owned),
+                o.get("body").or_else(|| o.get("text")).and_then(Value::as_str).map_or_else(|| topic.to_owned(), str::to_owned),
+            ),
+            _ => (app.to_owned(), topic.to_owned()),
+        };
+        let (title, body) = (clip(&title, 120), clip(&body, 400));
+        let w = self.notify.entry(app.to_owned()).or_insert_with(|| NotifyWindow { start: now, ..Default::default() });
+        if w.sent >= NOTIFY_BURST {
+            w.held.push(title);
+            return Vec::new();
+        }
+        w.sent += 1;
+        vec![Effect::AppNotify { app: app.to_owned(), title, body }]
+    }
+
+    /// End expired notification windows: one summary per app for what was held back.
+    fn roll(&mut self, now: u64) -> Vec<Effect> {
+        let done: Vec<String> = self.notify.iter().filter(|(_, w)| now.saturating_sub(w.start) >= NOTIFY_WINDOW_MS).map(|(a, _)| a.clone()).collect();
+        let mut fx = Vec::new();
+        for app in done {
+            let Some(w) = self.notify.remove(&app) else { continue };
+            if w.held.is_empty() {
+                continue;
+            }
+            let n = w.held.len();
+            let title = format!("{app}: {n} more notification{}", if n == 1 { "" } else { "s" });
+            let mut uniq: Vec<&str> = Vec::new();
+            for t in &w.held {
+                if !uniq.contains(&t.as_str()) {
+                    uniq.push(t);
+                }
+            }
+            fx.push(Effect::AppNotify { app, title, body: clip(&uniq.join(", "), 400) });
+        }
+        fx
+    }
+
+    /// `Intent::Tick`: coalesced notification summaries whose window ended; expired badges.
+    pub fn tick(&mut self, now: u64) -> Vec<Effect> {
+        self.badges.retain(|_, b| now.saturating_sub(b.at_ms) < BADGE_TTL_MS);
+        self.roll(now)
+    }
+
+    /// When the next [`Self::tick`] has work (a notification window with held messages ends).
+    pub fn next_deadline(&self) -> Option<u64> {
+        self.notify.values().filter(|w| !w.held.is_empty()).map(|w| w.start + NOTIFY_WINDOW_MS).min()
+    }
+
+    // ------------------------------------------------------------ consent
+
+    /// `Intent::AppConsent`: hold the plan for the sheet; Swift shows it.
+    pub fn consent_prompt(&mut self, plan: Value) -> Vec<Effect> {
+        self.consent = Some(plan.clone());
+        self.consent_deselected.clear();
+        vec![Effect::AppConsentPrompt { plan }]
+    }
+
+    /// Tick / untick `sheet.consent.grant:<node>:<grant>` (`<node>:<grant>`).
+    pub fn toggle_consent_grant(&mut self, node_grant: &str) -> bool {
+        let known = self.consent_view().is_some_and(|c| c.grants.iter().any(|g| format!("{}:{}", g.node, g.grant) == node_grant));
+        if !known {
+            return false;
+        }
+        if !self.consent_deselected.remove(node_grant) {
+            self.consent_deselected.insert(node_grant.to_owned());
+        }
+        true
+    }
+
+    /// `Intent::AppConsentAnswer`: close the sheet and tell the control plane
+    /// (`Effect::AppAction{app, action: "consent", target: {"approved", "version", "deselected"}}`).
+    /// An answer for an app whose sheet is not open does nothing.
+    pub fn consent_answer(&mut self, app: &str, approved: bool, deselected: Vec<String>) -> Vec<Effect> {
+        let Some(plan) = &self.consent else { return Vec::new() };
+        let plan_app = plan.get("app").and_then(Value::as_str).unwrap_or_default().to_owned();
+        if !app.is_empty() && app != plan_app {
+            return Vec::new();
+        }
+        let version = plan.get("version").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let mut d: BTreeSet<String> = std::mem::take(&mut self.consent_deselected);
+        d.extend(deselected);
+        if !approved {
+            d.clear();
+        }
+        self.consent = None;
+        let target = json!({"approved": approved, "version": version, "deselected": d}).to_string();
+        vec![Effect::AppAction { app: plan_app, action: "consent".into(), target: Some(target) }]
+    }
+
+    /// The consent sheet for `consent`: per node rows of roles / grants / talk / drivers /
+    /// secrets, each marked `added` when the plan's diff lists it.
     pub fn consent_view(&self) -> Option<ConsentView> {
-        None // stub: f33
+        let plan = self.consent.as_ref()?;
+        let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let strs = |v: Option<&Value>| -> Vec<String> {
+            match v {
+                Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect(),
+                _ => Vec::new(),
+            }
+        };
+        let app = s(plan, "app");
+        let added = strs(plan.get("added"));
+        let removed = strs(plan.get("removed"));
+        let is_added = |x: &str| added.iter().any(|a| a == x);
+        let mut machines = Vec::new();
+        let mut grants_flat = Vec::new();
+        if let Some(Value::Object(ms)) = plan.get("machines") {
+            for (node, m) in ms {
+                let grants: Vec<ConsentGrantView> = strs(m.get("grants"))
+                    .into_iter()
+                    .map(|g| {
+                        let ng = format!("{node}:{g}");
+                        ConsentGrantView {
+                            id: format!("sheet.consent.grant:{ng}"),
+                            node: node.clone(),
+                            added: is_added(&format!("{node}: {g}")),
+                            checked: !self.consent_deselected.contains(&ng),
+                            grant: g,
+                        }
+                    })
+                    .collect();
+                let talk = strs(m.get("talk")).into_iter().map(|t| ConsentLine { added: is_added(&format!("talk {t}")), text: t }).collect();
+                let drivers = match m.get("drivers") {
+                    Some(Value::Object(d)) => d
+                        .iter()
+                        .map(|(name, sha)| {
+                            let sha = sha.as_str().unwrap_or_default();
+                            let text = if sha.starts_with("sha256:") || sha.is_empty() { format!("{name} {sha}") } else { format!("{name} sha256:{sha}") };
+                            ConsentLine { added: added.iter().any(|a| a.starts_with(&format!("driver {name} "))), text: text.trim_end().to_owned() }
+                        })
+                        .collect(),
+                    other => strs(other).into_iter().map(|t| ConsentLine { added: added.iter().any(|a| a.starts_with(&format!("driver {t}"))), text: t }).collect(),
+                };
+                let secrets = strs(m.get("secrets")).into_iter().map(|x| ConsentLine { added: is_added(&format!("{node}: secrets:{x}")), text: x }).collect();
+                grants_flat.extend(grants.iter().cloned());
+                machines.push(ConsentMachineView { node: node.clone(), roles: strs(m.get("roles")), grants, talk, drivers, secrets });
+            }
+        }
+        let warnings = match plan.get("warnings") {
+            Some(Value::Array(ws)) => ws
+                .iter()
+                .filter_map(|w| match w {
+                    Value::String(t) => Some(t.clone()),
+                    Value::Object(_) => {
+                        let text = s(w, "text");
+                        let node = s(w, "node");
+                        let body = if text.is_empty() { s(w, "reason") } else { text };
+                        Some(if node.is_empty() || body.starts_with(&format!("{node}:")) { body } else { format!("{node}: {body}") })
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Some(ConsentView {
+            id: "sheet.consent".into(),
+            version: s(plan, "version"),
+            app,
+            grants: grants_flat,
+            warnings,
+            approve_id: "sheet.consent.approve".into(),
+            cancel_id: "sheet.consent.cancel".into(),
+            machines,
+            added,
+            removed,
+        })
     }
+
+    // ------------------------------------------------------------ views
+
+    /// The app's health: `consent` (waiting for approval), `failed` (an instance failed),
+    /// `degraded` (an instance not running, or none), else `running`. Old-daemon instances
+    /// (never placed) don't count.
+    pub fn health(a: &AppRow) -> &'static str {
+        if a.needs_consent {
+            return "consent";
+        }
+        let live: Vec<&InstanceRow> = a.instances.iter().filter(|i| !i.old_daemon).collect();
+        if live.iter().any(|i| i.state == "failed") {
+            "failed"
+        } else if live.is_empty() || live.iter().any(|i| i.state != "running") {
+            "degraded"
+        } else {
+            "running"
+        }
+    }
+
+    /// The Apps tab body at app clock `now`.
+    pub fn view(&self, now: u64) -> AppsView {
+        self.view_with(now, AppsFilter::All)
+    }
+
+    /// The Apps tab body, filtered.
+    pub fn view_with(&self, now: u64, filter: AppsFilter) -> AppsView {
+        let wall = self.wall(now);
+        let rows: Vec<AppRowView> = self.apps.iter().filter(|a| filter == AppsFilter::All || Self::health(a) != "running").map(|a| self.row_view(a, wall)).collect();
+        let banners = self
+            .old_daemons
+            .iter()
+            .map(|n| AppsBanner { node: n.clone(), text: format!("{n}: daemon too old for apps (update mmuxd there)") })
+            .collect();
+        let empty = rows.is_empty().then(|| match filter {
+            AppsFilter::All => AppsEmpty { title: "No apps installed".into(), detail: "Install one with `mmux apps install <dir|git-url>`.".into() },
+            AppsFilter::Problems => AppsEmpty { title: "Every app is running".into(), detail: String::new() },
+        });
+        AppsView { header: "Apps".into(), rows, empty, banners }
+    }
+
+    fn row_view(&self, a: &AppRow, wall: u64) -> AppRowView {
+        let state = Self::health(a);
+        let live = a.instances.iter().filter(|i| !i.old_daemon).count();
+        let running = a.instances.iter().filter(|i| !i.old_daemon && i.state == "running").count();
+        let mut detail = Vec::new();
+        if !a.version.is_empty() {
+            detail.push(a.version.clone());
+        }
+        if !a.tree8.is_empty() {
+            detail.push(a.tree8.clone());
+        }
+        detail.push(if state == "consent" { "waiting for consent".to_owned() } else { format!("{running}/{live} running") });
+        if let Some(t) = &a.status_text {
+            detail.push(t.clone());
+        }
+        let n = &a.name;
+        let act = |kind: &str, label: &str, command: String| ActionView { id: format!("insp.apps.action:{kind}:{n}"), label: label.into(), command };
+        let mut actions = Vec::new();
+        for (i, p) in a.panels.iter().enumerate() {
+            let label = if p.title.is_empty() { p.name.clone() } else { p.title.clone() };
+            // the first panel is `panel:<app>`, others `panel:<app>/<panel>`
+            let id = if i == 0 { format!("insp.apps.action:panel:{n}") } else { format!("insp.apps.action:panel:{n}/{}", p.name) };
+            actions.push(ActionView { id, label, command: String::new() });
+        }
+        actions.push(act("restart", "Restart", format!("apps restart {n}")));
+        actions.push(act("rollback", "Roll back", format!("apps rollback {n}")));
+        actions.push(act("rm", "Remove", String::new()));
+        let instances = a.instances.iter().map(|i| self.instance_view(a, i, wall)).collect();
+        AppRowView {
+            id: format!("insp.apps.row:{n}"),
+            app: n.clone(),
+            state: state.into(),
+            title: n.clone(),
+            detail: detail.join(" · "),
+            instances,
+            actions,
+            version: a.version.clone(),
+            tree8: a.tree8.clone(),
+            status_text: a.status_text.clone(),
+        }
+    }
+
+    fn instance_view(&self, a: &AppRow, i: &InstanceRow, wall: u64) -> InstanceView {
+        let at = i.key.split_once('/').map_or(i.key.as_str(), |(_, r)| r);
+        let age = if i.since_ms > 0 && wall >= i.since_ms { crate::agents::age(wall - i.since_ms) } else { String::new() };
+        let version: String = i.version.chars().take(8).collect();
+        let health = i.health_ms.map(|h| format!("{h} ms"));
+        let mut label = vec![format!("{}@{}", i.role, i.node)];
+        if i.old_daemon {
+            label.push("old daemon".into());
+        } else {
+            label.push(match &i.reason {
+                Some(r) if !r.is_empty() && i.state != "running" => format!("{} ({r})", i.state),
+                _ => i.state.clone(),
+            });
+            if !age.is_empty() {
+                label.push(age.clone());
+            }
+            if i.restarts > 0 {
+                label.push(format!("{} restart{}", i.restarts, if i.restarts == 1 { "" } else { "s" }));
+            }
+            if let Some(h) = &health {
+                label.push(h.clone());
+            }
+            if !version.is_empty() && version != a.tree8 {
+                label.push(version.clone());
+            }
+        }
+        let actions = if i.old_daemon {
+            Vec::new()
+        } else {
+            vec![
+                ActionView { id: format!("insp.apps.action:restart:{}", i.key), label: "Restart".into(), command: String::new() },
+                ActionView { id: format!("insp.apps.action:logs:{}", i.key), label: "Logs".into(), command: format!("apps logs {}", i.key) },
+            ]
+        };
+        let logs = self.logs.get(&i.key).map(|l| LogsView { id: format!("insp.apps.logs:{}", i.key), lines: l.clone() });
+        InstanceView {
+            id: format!("insp.apps.instance:{}", i.key),
+            key: i.key.clone(),
+            state: i.state.clone(),
+            label: label.join(" · "),
+            old_daemon: i.old_daemon,
+            actions,
+            logs,
+            role: i.role.clone(),
+            node: i.node.clone(),
+            at: at.to_owned(),
+            age,
+            restarts: i.restarts,
+            version,
+            health,
+            reason: i.reason.clone(),
+        }
+    }
+
+    // ------------------------------------------------------------ contributions
+
+    /// Status-bar items (`status.app:<app>`) for apps with `[ui] status` text; click = `apps open`.
+    pub fn status_items(&self) -> Vec<StatusItem> {
+        self.apps
+            .iter()
+            .filter_map(|a| {
+                let text = a.status_text.clone().filter(|t| !t.is_empty())?;
+                let state = Self::health(a);
+                Some(StatusItem {
+                    id: format!("status.app:{}", a.name),
+                    app: a.name.clone(),
+                    tooltip: format!("{} · {state}", a.name),
+                    label: text,
+                    command: Some("apps open".into()),
+                    state: state.into(),
+                })
+            })
+            .collect()
+    }
+
+    /// `[ui] status` requests the ffi polls (every ≥ 5 s).
+    pub fn status_polls(&self) -> Vec<StatusPoll> {
+        self.apps
+            .iter()
+            .filter(|a| !a.needs_consent)
+            .filter_map(|a| {
+                let s = a.ui.status.as_ref().filter(|s| !s.command.is_empty())?;
+                let every = if s.every_ms == 0 { STATUS_POLL_DEFAULT_MS } else { s.every_ms.max(STATUS_POLL_MIN_MS) };
+                Some(StatusPoll { app: a.name.clone(), role: s.role.clone(), topic: s.command.clone(), every_ms: every })
+            })
+            .collect()
+    }
+
+    /// Palette commands from `[ui] commands`: `<app>: <title>`, by app then title.
+    pub fn commands(&self) -> Vec<AppCommand> {
+        let mut v: Vec<AppCommand> = self
+            .apps
+            .iter()
+            .filter(|a| !a.needs_consent)
+            .flat_map(|a| {
+                a.ui.commands.iter().filter(|c| !c.topic.is_empty() && !c.title.is_empty()).map(|c| AppCommand {
+                    app: a.name.clone(),
+                    label: format!("{}: {}", a.name, c.title),
+                    title: c.title.clone(),
+                    role: c.role.clone(),
+                    topic: c.topic.clone(),
+                })
+            })
+            .collect();
+        v.sort_by(|x, y| (&x.app, &x.title).cmp(&(&y.app, &y.title)));
+        v
+    }
+
+    /// Run a palette command by its label (`<app>: <title>`).
+    pub fn run_command(&self, label: &str) -> Option<Effect> {
+        self.commands().into_iter().find(|c| c.label == label).map(|c| Effect::AppAction { app: c.app, action: "command".into(), target: Some(c.topic) })
+    }
+
+    /// Pane badges (`pane.appbadge:<app>/<host>/<pane>`) for pane `pane` on host `host`, at
+    /// app clock `now` (a badge not refreshed for 10 min is gone). By app.
+    pub fn pane_badge(&self, host: &str, pane: PaneRef, now: u64) -> Vec<AppBadge> {
+        let id = pane.pane_id.to_string();
+        self.badges
+            .iter()
+            .filter(|((_, h, p), b)| h == host && *p == id && now.saturating_sub(b.at_ms) < BADGE_TTL_MS)
+            .map(|((a, h, p), b)| AppBadge { id: format!("pane.appbadge:{a}/{h}/{p}"), app: a.clone(), label: b.text.clone(), tone: b.tone.clone() })
+            .collect()
+    }
+
+    // ------------------------------------------------------------ clicks
+
+    /// A click on an apps element (`insp.apps.action:*`, `sheet.consent*`). Logs toggles the
+    /// instance's log view (closing needs no I/O). Unknown ids do nothing.
+    pub fn click(&mut self, id: &str) -> Vec<Effect> {
+        if let Some(ng) = id.strip_prefix("sheet.consent.grant:") {
+            self.toggle_consent_grant(ng);
+            return Vec::new();
+        }
+        if id == "sheet.consent.approve" || id == "sheet.consent.cancel" {
+            return self.consent_answer("", id.ends_with("approve"), Vec::new());
+        }
+        let Some((kind, target)) = id.strip_prefix("insp.apps.action:").and_then(|r| r.split_once(':')) else { return Vec::new() };
+        let fx = |app: &str, action: &str, t: Option<&str>| vec![Effect::AppAction { app: app.to_owned(), action: action.to_owned(), target: t.map(str::to_owned) }];
+        match kind {
+            "restart" | "logs" => {
+                let (app, at) = match split_key(target) {
+                    Some((a, r)) => (a, Some(r)),
+                    None => (target, None),
+                };
+                if self.app(app).is_none() || (at.is_some() && !self.apps.iter().any(|a| a.instances.iter().any(|i| i.key == target))) {
+                    return Vec::new();
+                }
+                if kind == "logs" {
+                    let Some(at) = at else { return Vec::new() };
+                    if self.close_logs(target) {
+                        return Vec::new();
+                    }
+                    return fx(app, "logs", Some(at));
+                }
+                fx(app, "restart", at)
+            }
+            "rollback" | "rm" => match self.app(target) {
+                Some(_) => fx(target, kind, None),
+                None => Vec::new(),
+            },
+            "panel" => {
+                let (app, panel) = match target.split_once('/') {
+                    Some((a, p)) => (a, Some(p.to_owned())),
+                    None => (target, None),
+                };
+                let Some(a) = self.app(app) else { return Vec::new() };
+                let panel = panel.or_else(|| a.panels.first().map(|p| p.name.clone()));
+                match panel.filter(|p| a.panels.iter().any(|d| d.name == *p)) {
+                    Some(p) => fx(app, "open_panel", Some(&p)),
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// A log view from an `app.logs` result: `<stream> <text>` per line (`sup` = supervisor).
+pub fn logs_view(key: &str, r: &AppLogsResult) -> LogsView {
+    let mut lines: Vec<String> = Vec::with_capacity(r.lines.len() + 1);
+    if r.truncated {
+        lines.push("… earlier lines dropped".into());
+    }
+    lines.extend(r.lines.iter().map(|l| {
+        let stream = match l.stream {
+            mmux_proto::fleet::LogStream::Out => "out",
+            mmux_proto::fleet::LogStream::Err => "err",
+            mmux_proto::fleet::LogStream::Sup => "sup",
+        };
+        format!("{stream} {}", l.text.trim_end_matches(['\n', '\r']))
+    }));
+    LogsView { id: format!("insp.apps.logs:{key}"), lines }
 }
 
 /// `InspectorContentView::Apps` body.
@@ -158,6 +901,9 @@ pub struct AppsView {
     /// `insp.apps.empty` when no app is installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub empty: Option<AppsEmpty>,
+    /// One per node whose daemon is too old for apps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub banners: Vec<AppsBanner>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -165,6 +911,14 @@ pub struct AppsView {
 pub struct AppsEmpty {
     pub title: String,
     pub detail: String,
+}
+
+/// `old_daemon` banner for one node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppsBanner {
+    pub node: String,
+    pub text: String,
 }
 
 /// `insp.apps.row:<app>`.
@@ -179,6 +933,10 @@ pub struct AppRowView {
     pub detail: String,
     pub instances: Vec<InstanceView>,
     pub actions: Vec<ActionView>,
+    pub version: String,
+    pub tree8: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_text: Option<String>,
 }
 
 /// `insp.apps.instance:<app>/<role>@<node>`.
@@ -194,6 +952,20 @@ pub struct InstanceView {
     /// `insp.apps.logs:<key>` when the logs are open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logs: Option<LogsView>,
+    pub role: String,
+    pub node: String,
+    /// `<role>@<node>`.
+    pub at: String,
+    /// Time in state (`2h`), empty when unknown.
+    pub age: String,
+    pub restarts: u32,
+    /// Bundle tree sha8.
+    pub version: String,
+    /// Last health round trip (`4 ms`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `insp.apps.action:<restart|logs|rollback|rm|panel>:<app>[/<role>@<node>]`.
@@ -202,7 +974,7 @@ pub struct InstanceView {
 pub struct ActionView {
     pub id: String,
     pub label: String,
-    /// The command a click runs.
+    /// The palette command a click is equivalent to (empty: only [`AppsModel::click`]).
     pub command: String,
 }
 
@@ -219,9 +991,13 @@ pub struct LogsView {
 pub struct StatusItem {
     pub id: String,
     pub app: String,
+    /// The `[ui] status` reply text.
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    pub tooltip: String,
+    /// The app's health (`running|degraded|failed|consent`).
+    pub state: String,
 }
 
 /// A `[ui] commands` palette entry.
@@ -230,8 +1006,12 @@ pub struct StatusItem {
 pub struct AppCommand {
     pub app: String,
     pub title: String,
-    pub role: String,
+    /// Role to ask (None = the role that serves `topic`).
+    pub role: Option<String>,
     pub topic: String,
+    /// `<app>: <title>` (palette label).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
 }
 
 /// `pane.appbadge:<app>/<host>/<pane>`.
@@ -241,6 +1021,8 @@ pub struct AppBadge {
     pub id: String,
     pub app: String,
     pub label: String,
+    /// `info|ok|warn|error`.
+    pub tone: String,
 }
 
 /// The consent sheet (`sheet.consent`).
@@ -250,11 +1032,16 @@ pub struct ConsentView {
     pub id: String,
     pub app: String,
     pub version: String,
-    /// `sheet.consent.grant:<node>:<grant>`.
+    /// `sheet.consent.grant:<node>:<grant>` (every machine's, flattened).
     pub grants: Vec<ConsentGrantView>,
     pub warnings: Vec<String>,
     pub approve_id: String,
     pub cancel_id: String,
+    /// Per node rows.
+    pub machines: Vec<ConsentMachineView>,
+    /// The plan's diff vs the installed version.
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -264,6 +1051,27 @@ pub struct ConsentGrantView {
     pub node: String,
     pub grant: String,
     pub checked: bool,
+    /// New since the installed version.
+    pub added: bool,
+}
+
+/// One machine on the consent sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConsentMachineView {
+    pub node: String,
+    pub roles: Vec<String>,
+    pub grants: Vec<ConsentGrantView>,
+    pub talk: Vec<ConsentLine>,
+    pub drivers: Vec<ConsentLine>,
+    pub secrets: Vec<ConsentLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConsentLine {
+    pub text: String,
+    pub added: bool,
 }
 
 #[cfg(test)]
@@ -286,6 +1094,7 @@ mod tests {
                 ..Default::default()
             }],
             empty: None,
+            banners: Vec::new(),
         });
         let j = serde_json::to_value(&v).unwrap();
         assert_eq!(j["type"], "apps", "{j}");
