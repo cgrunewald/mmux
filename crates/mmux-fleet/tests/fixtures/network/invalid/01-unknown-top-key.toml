@@ -1,0 +1,8 @@
+# expect: 2:1 unknown key `colour`
+colour = "red"
+
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"

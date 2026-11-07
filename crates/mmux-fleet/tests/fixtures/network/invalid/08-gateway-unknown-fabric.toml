@@ -1,0 +1,10 @@
+# expect: 10:20 fabric `nope` is not a [[fabric]]
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+
+[[gateway]]
+on = "mac"
+fabrics = ["home", "nope"]

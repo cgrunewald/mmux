@@ -1,0 +1,39 @@
+# The design's two network.toml examples (harness/apps/design.html, "The network
+# is a layer below the app"), merged. The `[[link]] tailscale` block is the one
+# from CONTRACTS §9.8: the design's `[machines.omarchy] links` names it, so the
+# file needs it to validate.
+
+# ~/.config/mmux/network.toml (signed, pushed to every machine)
+[[fabric]]
+name      = "devboxes"
+machines  = ["label:devbox"]
+link      = "ws"                 # dial out only, through the egress proxy
+hub       = "wss://mmux-hub.dev.internal/bus"
+auth      = { kind = "token", env = "DEVBOX_IDENTITY_TOKEN" }
+heartbeat = "15s"
+resume    = true               # replay unacked frames after a reconnect
+
+[[hub]]                        # the relay, accepting instead of dialing
+fabric = "devboxes"
+on     = "beads-hub"          # any box the devboxes can reach
+listen = "wss://0.0.0.0:8443/bus"
+
+[[fabric]]
+name     = "home"
+machines = ["omarchy", "mac-studio", "mbp1"]
+link     = "relay-mac"          # the Mac dials each over ssh / QUIC
+hub      = "mac"
+
+[[gateway]]                    # joins fabrics; forwards between them
+on      = "mac"                # the Mac also dials the devbox hub
+fabrics = ["home", "devboxes"]
+
+[[link]]
+name = "tailscale"
+driver = "ws"
+url = "wss://beads-hub.ts.net:8443/bus"
+fabric = "devboxes"
+
+# per-machine override, wins over the fabric:
+[machines.omarchy]
+links = ["tailscale", "relay-mac"]   # try in order

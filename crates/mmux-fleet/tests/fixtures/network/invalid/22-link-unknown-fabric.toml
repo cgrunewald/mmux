@@ -1,0 +1,12 @@
+# expect: 12:10 [[link]] fabric `nope` is not a [[fabric]]
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+
+[[link]]
+name = "tailscale"
+driver = "ws"
+url = "wss://hub.example/bus"
+fabric = "nope"

@@ -1,0 +1,7 @@
+# expect: 7:1 unknown key `hubb`
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+hubb = "mac"

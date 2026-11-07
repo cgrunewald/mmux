@@ -1,0 +1,12 @@
+# expect: 7:11 hub_pin `md5:abc`
+[[fabric]]
+name = "dev"
+machines = ["label:devbox"]
+link = "ws"
+hub = "wss://hub.example/bus"
+hub_pin = "md5:abc"
+
+[[hub]]
+fabric = "dev"
+on = "hubbox"
+listen = "wss://0.0.0.0:8443/bus"
