@@ -8,121 +8,45 @@
 //!       └─ SecretStore::get(app, name) ─► seal(epk, "<app>/<from>/<name>") ─► {epk, nonce, ct, persist}
 //! ```
 
-use std::{
-    collections::BTreeMap,
-    io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::PathBuf,
-    sync::Mutex,
-};
-
 use mmux_fleet::{
-    seal::{self, SecretDocs, SecretGetParams, SecretGetReply},
+    seal::{SecretDocs, SecretGetParams, SecretGetReply},
+    secretfile::{self, SecretFileError},
     SecretDecl,
 };
-use mmux_proto::error::{ErrorCode, RpcError};
+use mmux_proto::error::RpcError;
 
 use crate::api::{CtlError, SecretStore};
 
-/// The store file under [`FileSecrets::dir`].
-pub const SECRETS_FILE: &str = "secrets.json";
+pub use mmux_fleet::secretfile::{FileSecrets, SECRETS_FILE}; // f46: the store lives in mmux_fleet (mmuxd reads it too)
 
-/// `{app: {name: value}}`.
-type Values = BTreeMap<String, BTreeMap<String, String>>;
-
-/// `0600` JSON (`secrets.json`, dir `0700`) under `dir`: the headless and test
-/// stand-in for the Keychain store (f34). A file readable by group or others
-/// is never read nor replaced.
-pub struct FileSecrets {
-    pub dir: PathBuf,
-    lock: Mutex<()>,
-}
-
-impl FileSecrets {
-    pub fn new(dir: PathBuf) -> Self { Self { dir, lock: Mutex::new(()) } }
-
-    fn path(&self) -> PathBuf { self.dir.join(SECRETS_FILE) }
-
-    fn load(&self) -> Result<Values, CtlError> {
-        let p = self.path();
-        let meta = match std::fs::metadata(&p) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Values::new()),
-            Err(e) => return Err(e.into()),
-        };
-        let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(CtlError::Other(format!("{} is mode {mode:o}; secrets need 0600", p.display())));
+impl From<SecretFileError> for CtlError {
+    fn from(e: SecretFileError) -> Self {
+        match e {
+            SecretFileError::Io(e) => e.into(),
+            e => CtlError::Other(e.to_string()),
         }
-        // the error names the file, never its contents
-        serde_json::from_slice(&std::fs::read(&p)?).map_err(|_| CtlError::Other(format!("{} is not a secrets file", p.display())))
-    }
-
-    fn store(&self, v: &Values) -> Result<(), CtlError> {
-        std::fs::create_dir_all(&self.dir)?;
-        std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o700))?;
-        let tmp = self.dir.join(format!(".{SECRETS_FILE}.{}.tmp", std::process::id()));
-        let _ = std::fs::remove_file(&tmp);
-        let body = serde_json::to_vec(v).map_err(|e| CtlError::Other(format!("encode secrets: {e}")))?;
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        f.write_all(&body)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, self.path())?;
-        if let Ok(d) = std::fs::File::open(&self.dir) {
-            let _ = d.sync_all();
-        }
-        Ok(())
     }
 }
 
 impl SecretStore for FileSecrets {
-    fn get(&self, app: &str, name: &str) -> Option<String> {
-        let _g = self.lock.lock().unwrap();
-        match self.load() {
-            Ok(v) => v.get(app).and_then(|m| m.get(name)).cloned(),
-            Err(e) => {
-                tracing::warn!(%app, %name, "secrets: {e}");
-                None
-            }
-        }
-    }
+    fn get(&self, app: &str, name: &str) -> Option<String> { FileSecrets::get(self, app, name) }
 
-    fn set(&self, app: &str, name: &str, value: &str) -> Result<(), CtlError> {
-        let _g = self.lock.lock().unwrap();
-        let mut v = self.load()?;
-        v.entry(app.to_owned()).or_default().insert(name.to_owned(), value.to_owned());
-        self.store(&v)
-    }
+    fn set(&self, app: &str, name: &str, value: &str) -> Result<(), CtlError> { Ok(FileSecrets::set(self, app, name, value)?) }
 }
 
-/// `mmux.secret.get` from `requester` (the hub-verified `msg.from`): the
-/// [`seal::authorize`] rule against the signed docs and the app's
-/// `[[secrets]]` declarations, then the value sealed with aad
-/// `"<app>/<requester>/<name>"`. Refusals are `PermissionDenied` with reason
-/// `grant_missing` / `denied`; an authorized secret with no value stored is
-/// `NotFound`. Nothing here logs a value.
+/// `mmux.secret.get` from `requester` (the hub-verified `msg.from`):
+/// [`secretfile::handle_secret_get`] over `store` (f46 moved the body to
+/// mmux_fleet so the control node's daemon answers with the same code).
+/// Refusals are `PermissionDenied` with reason `grant_missing` / `denied`; an
+/// authorized secret with no value stored is `NotFound`. Nothing here logs a value.
 pub fn handle_secret_get(store: &dyn SecretStore, docs: &SecretDocs<'_>, decls: &[SecretDecl], requester: &str, p: &SecretGetParams) -> Result<SecretGetReply, RpcError> {
-    let decl = decls.iter().find(|d| d.name == p.name);
-    if let Err(e) = seal::authorize(docs, decl, requester, p) {
-        tracing::info!(app = %p.app, name = %p.name, %requester, "secret.get refused: {}", e.message);
-        return Err(e);
-    }
-    let Some(value) = store.get(&p.app, &p.name) else {
-        return Err(RpcError::new(ErrorCode::NotFound, format!("no value is set for secret {}/{} on the control node", p.app, p.name)));
-    };
-    let aad = seal::aad(&p.app, requester, &p.name);
-    let sealed = seal::seal(&p.epk, aad.as_bytes(), value.as_bytes()).map_err(|e| RpcError::new(ErrorCode::InvalidParams, e.to_string()))?;
-    tracing::debug!(app = %p.app, name = %p.name, %requester, "secret.get: sealed");
-    Ok(SecretGetReply { sealed, persist: decl.is_some_and(|d| d.persist) })
+    secretfile::handle_secret_get(&|a, n| store.get(a, n), docs, decls, requester, p)
 }
 
 /// [`handle_secret_get`] on a bus request's JSON `data` (the shape a
 /// `mmux.secret.get` handler on the control node's bus receives).
 pub fn serve_secret_get(store: &dyn SecretStore, docs: &SecretDocs<'_>, decls: &[SecretDecl], requester: &str, data: &serde_json::Value) -> Result<serde_json::Value, RpcError> {
-    let p: SecretGetParams = serde_json::from_value(data.clone()).map_err(|e| RpcError::new(ErrorCode::InvalidParams, format!("mmux.secret.get: {e}")))?;
-    let r = handle_secret_get(store, docs, decls, requester, &p)?;
-    serde_json::to_value(r).map_err(|e| RpcError::new(ErrorCode::Internal, e.to_string()))
+    secretfile::serve_secret_get(&|a, n| store.get(a, n), docs, decls, requester, data)
 }
 
 #[cfg(test)]
@@ -131,7 +55,8 @@ mod tests {
         seal::{open, EphemeralOpenKey},
         AppPlacement, Consent, FleetPolicy, Grant, Machine, Placement, RolePlacement, Roster,
     };
-    use mmux_proto::fleet::reason_of;
+    use mmux_proto::{error::ErrorCode, fleet::reason_of};
+    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 

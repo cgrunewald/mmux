@@ -59,7 +59,7 @@ use mmux_relay::{
     accept::{HubOpts, HubTls},
     Hub, HubConfig, Nodes, Relay, RelayEvent, StaticNodes,
 };
-use mmuxd::{apps::bundles::sha256_hex, bus::BusSink, server, testclient::TestClient, Config, Daemon};
+use mmuxd::{apps::bundles::sha256_hex, server, testclient::TestClient, Config, Daemon}; // f46: BusSink no longer used here
 use serde_json::{json, Value};
 
 pub use mmux_app_sdk::QueueStats;
@@ -377,8 +377,7 @@ impl FakeFleet {
         fleet.ctl_up()?;
         if spec.mac {
             fleet.mac_side_up().await?;
-            let sink: Arc<dyn BusSink> = Arc::new(fleet::SecretSink(fleet.ctl.clone()));
-            fleet.daemon("mac").bus.set_sinks("fakefleet-secrets", vec![sink]);
+            // f46: mmux.secret.get is served by the mac daemon's own secretserve sink (fleet::SecretSink no longer registered)
         }
         fleet.docs_sync();
 
@@ -681,8 +680,9 @@ impl FakeFleet {
     fn ctl_up(&self) -> Result<()> {
         let dir = self.root().join("ctl");
         let keys = Arc::new(FileKeyProvider::new(dir.join("keys")));
-        let secrets = Arc::new(FileSecrets::new(dir.join("secrets")));
-        let c = Controller::new(self.ctl_link.clone(), keys, secrets, &dir.join("state")).map_err(|e| anyhow!("controller: {e}"))?;
+        let (sdir, state) = self.nodes.get("mac").map(|n| (n.dir.join("xdg/config/mmux/fleet"), n.dir.join("xdg/data/mmux/fleet"))).unwrap_or_else(|| (dir.join("secrets"), dir.join("state"))); // f46: the Mac's $XDG_CONFIG_HOME|$XDG_DATA_HOME/mmux/fleet (as the app), which its daemon's secretserve reads
+        let secrets = Arc::new(FileSecrets::new(sdir));
+        let c = Controller::new(self.ctl_link.clone(), keys, secrets, &state).map_err(|e| anyhow!("controller: {e}"))?;
         c.set_config(self.ctl_cfg.clone());
         c.set_wait_running(Duration::from_secs(30));
         *self.ctl.lock().unwrap() = Some(Arc::new(c));
