@@ -189,6 +189,7 @@ fn serve_with_sdk(sock: std::path::PathBuf) -> Arc<mmux_app_sdk::client::Client>
 async fn app_socket_hello_serve_and_request_round_trip() {
     let env = start().await;
     let d = env.daemon.clone();
+    d.bus.set_local_policy(Arc::new(mmuxd::bus::AllowLocal)); // f44: plumbing test without a signed Policy (fail-closed by default; see apps_localpolicy)
     // a fake relay names this node "n1" (requests to n1 short-circuit locally)
     let mut relay = env.client().await;
     relay.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "n1".into(), ..Default::default() }).await;

@@ -615,6 +615,7 @@ async fn local_paths_serve_held_roles_check_talk_and_skip_the_conn_limit() {
     let sink = Counting::new("role", &[], &["job.run"], Duration::ZERO);
     install(&env, &sink);
     bus.set_placement(Arc::new(HostsWeb));
+    bus.set_local_policy(Arc::new(mmuxd::bus::AllowLocal)); // f44: no signed Policy here (apps installs fail-closed); this test swaps in DenyApps below
     let (mut r, _) = attach(&env, "").await;
     let app = |conn| AppOrigin { app: "demo".into(), role: "web".into(), node: "alpha".into(), conn };
 
