@@ -1,0 +1,23 @@
+# f28 install fixture: demo 2.0.0 = 1.0.0 + a new grant on the worker
+# (pane.read) and a new talk line, so the plan needs the consent prompt again.
+name = "demo"
+version = "2.0.0"
+
+[roles.server]
+place = { count = 1, where = ["label:worker"] }
+service = { exec = ["/bin/sh", "serve.sh"] }
+serve = ["demo.*"]
+grants = ["secrets:TOKEN"]
+
+[roles.worker]
+place = { every = true, where = ["label:worker"] }
+service = { exec = ["/bin/sh", "serve.sh"] }
+grants = ["pane.read"]
+
+[talk]
+"worker -> server" = ["topic:demo.*"]
+"server -> worker" = ["topic:demo.ping"]
+
+[[secrets]]
+name = "TOKEN"
+roles = ["server"]
