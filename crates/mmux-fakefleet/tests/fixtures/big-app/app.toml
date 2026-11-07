@@ -1,0 +1,13 @@
+# f38: installed on a hub-only node (devbox-7) through the controller's
+# BusLink (f28 note). The test adds a > 192 KiB asset (several full chunks)
+# and `bin/fake-service` to the staged copy.
+name = "big"
+version = "0.1.0"
+
+[roles.server]
+place = { count = 1, where = ["node:devbox-7"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "echo" } }
+serve = ["echo.*"]
+
+[talk]
+"server -> server" = ["topic:echo.*"]

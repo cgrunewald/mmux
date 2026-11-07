@@ -1,0 +1,18 @@
+# f38 (f32 note): the TypeScript SDK on real daemons. `vendor/index.js` is
+# sdk/app-ts compiled by the test into the staged copy (no runtime deps).
+name = "tsapp"
+version = "0.1.0"
+
+[roles.server]
+place = { count = 1, where = ["node:atlas"] }
+service = { exec = ["node", "service.mjs"], env = { TS_MODE = "server" } }
+serve = ["ts.*"]
+queue = "tsq"
+
+[roles.worker]
+place = { count = 1, where = ["node:devbox-7"] }
+service = { exec = ["node", "service.mjs"], env = { TS_MODE = "worker" } }
+
+[talk]
+"server -> server" = ["topic:ts.*"]
+"worker -> server" = ["topic:ts.*"]

@@ -104,8 +104,7 @@ async fn worker_request_to_role_server_is_answered() {
     let mut plain = fleet.client("forge").await.unwrap();
     let p = BusPublishParams { topic: "echo.hi".into(), kind: BusKind::Request, to: Some("atlas".into()), data: Value::from(2), timeout_ms: 5_000, ..Default::default() };
     let e = plain.call::<m::BusPublish>(&p).await.unwrap().expect_err("a message with no app identity must not reach the app sink");
-    assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
-    assert!(e.message.contains("no handler"), "{e:?}");
+    assert_eq!((e.code, reason_of(&e)), (ErrorCode::PermissionDenied, Some(reason::APP_SCOPE)), "{e:?}"); // f38: the Mac relay checks the signed policy now (no relay.toml stand-in): an app rule never carries a non-app message
     let served_after = out_lines(&fleet, "atlas", "echo", "server").await.iter().filter(|l| l.starts_with("request ")).count();
     assert_eq!(served_after, served_before + 1, "only the app request reached the service");
     note(format!("plain bus.publish echo.hi → atlas (no app): {:?} {:?}", e.code, e.message));

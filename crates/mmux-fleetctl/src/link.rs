@@ -173,7 +173,7 @@ impl FleetLink for BusLink {
             topic: topics::for_method(method),
             kind: BusKind::Request,
             to: Some(node.to_owned()),
-            data: json_to_value(&params)?,
+            data: { let mut d = json_to_value(&params)?; if let Value::Map(kv) = &mut d { for (_, v) in kv.iter_mut().filter(|(k, _)| k.as_str() == Some("bytes")) { if let Value::Array(a) = v { *v = Value::Binary(a.iter().filter_map(|x| x.as_u64().map(|b| b as u8)).collect()); } } } d }, // f38: byte arrays (bundle.put chunks) as msgpack bin, not int arrays (~1.5x, a 192 KiB chunk broke MAX_BUS_DATA)
             timeout_ms: CALL_TIMEOUT.as_millis() as u64,
             ..Default::default()
         };

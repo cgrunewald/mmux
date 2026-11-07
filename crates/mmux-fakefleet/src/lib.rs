@@ -1,32 +1,43 @@
 //! Fake fleet for tests and app dev (harness/apps/CONTRACTS.md §10.1): N
-//! in-process mmuxd daemons, the Mac relay, WebSocket hubs and gateways on
-//! loopback, each daemon with its own temp dirs.
+//! in-process mmuxd daemons, the Mac (its daemon, relay and controller),
+//! accept-mode WebSocket hubs and gateways on loopback, links a test can cut.
 //!
 //! ```text
-//!  FakeFleet::start(FleetSpec) ─► daemons (temp sockets) + Relay("mac", StaticNodes) + fleet key
-//!     every daemon: fleet.enroll (pin) ─► fleet.push roster v1          relay.set_fleet(roster)
-//!  install(dir) ─► manifest ─► placement by hand ([roles.*].place node: selectors)
-//!     placed nodes: bundle.have ─► bundle.put (missing chunks) ─► bundle.commit ─► bundle.activate
-//!     every daemon: fleet.push policy + placement (signed)   relay: set_fleet + relay.toml from [talk]
-//!  wait_running(app) ─► app.status on every node
-//!  request_as(node, app, role, to, topic, data) ─► that instance's app socket ─► bus.request
+//!  /tmp/mmf<rand>/                          removed on drop (every service killed first)
+//!    <node>/run/mmuxd.sock  state/ data/    one Daemon per machine; services get <node>/home + xdg/*
+//!    <node>/mac.sock ─unix fwd─► mmuxd.sock the Mac dials relay-mac nodes through it (cut / block)
+//!    hubs/<fabric>/                         hub cert + token hashes
+//!    ctl/                                   controller: fleet key (0600), secrets, signed docs
+//!
+//!  start(spec)
+//!    daemons ─► Mac relay (StaticNodes over the unix forwarders, local = mac)
+//!    Controller(MultiLink{DirectLink, BusLink(mac daemon)}, FileKeyProvider, FileSecrets)
+//!       enroll every machine ─► roster + policy (built-ins), signed, pushed
+//!    [[hub]] ─► mmux_relay Hub on ws(s)://127.0.0.1:0/bus (self-signed, pinned) on its node's daemon
+//!    network.toml with the live URLs + pins ─► set_network (signed, pushed)
+//!    every daemon's Net dials its fabric hubs through FwdDriver ─► TCP forwarder per (node, fabric)
+//!    wait: every fabric of every node `up` in net.status (≤ 10 s)
+//!  install(dir)        stage + plan + approve all + apply (the real f28 path)
+//!  cut_link / block_link / heal_link (node, fabric)       mac_down / mac_up
+//!  request_as · net_status · queue_stats · feed (Mac relay + hub events)
 //! ```
 //!
-//! f02 (thin): start / install / wait_running / request_as / set_placement.
-//! Placement here is hand-built from `node:` selectors (`count` = the first
-//! n listed nodes, `every` = all of them); the solver, hubs, gateways, the
-//! controller, link cuts and Mac down/up are f38's. `// stub: f38`.
-//!
-//! Isolation: every node has its own temp dir (socket, state, data, plugins);
-//! the process `HOME` / `XDG_*` / `CLAUDE_CONFIG_DIR` / `CODEX_HOME` point at
-//! one temp dir per test process (set once, before the first daemon), so
-//! supervised services never see the real home.
+//! Isolation: no `std::env::set_var`. Each daemon's `Config.pane_env` carries
+//! its node's `HOME` / `XDG_*` / `CLAUDE_CONFIG_DIR` / `CODEX_HOME`, which
+//! panes and supervised services get; the test process's own home is never
+//! read or written.
+
+pub mod cut;
+pub mod fleet;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -34,27 +45,40 @@ use mmux_core::{
     conn::{Backoff, ConnectOpts, HostConn},
     connector::{local::LocalConnector, ui::NullUi, DynConnector, Ui},
 };
-use mmux_fleet::{signed::sign_doc, talk, AppManifest, AppPlacement, Consent, DocKind, FleetKey, FleetPolicy, Machine, Placement, RolePlacement, Roster};
-use mmux_fleetctl::api::{InstallReport, NodeOutcome};
+use mmux_fleet::{NetworkConfig, Placement, Topology};
+use mmux_fleetctl::{
+    docs::{CtlConfig, DocUpdate},
+    Approval, BusLink, Controller, DirectLink, FileKeyProvider, FileSecrets, FleetLink, InstallReport, MultiLink,
+};
+use mmux_link::session::SessionOpts;
 use mmux_proto::{
     error::{ErrorCode, RpcError},
-    fleet::{fleet_error, m as fm, AppLogsParams, AppLogsResult, AppStatusParams, BundleActivateParams, BundleCommitParams, BundleEntry, BundleHaveParams, BundlePutParams, FleetEnrollParams, FleetPushParams, InstanceState, InstanceStatus, CHUNK},
+    fleet::{fleet_error, m as fm, AppLogsParams, AppLogsResult, AppStatusParams, InstanceState, InstanceStatus, NetStatus},
 };
-use mmux_relay::{FleetDocs, Nodes, Relay, StaticNodes};
-use mmuxd::{server, testclient::TestClient, Config, Daemon};
+use mmux_relay::{
+    accept::{HubOpts, HubTls},
+    Hub, HubConfig, Nodes, Relay, RelayEvent, StaticNodes,
+};
+use mmuxd::{apps::bundles::sha256_hex, bus::BusSink, server, testclient::TestClient, Config, Daemon};
 use serde_json::{json, Value};
-use mmuxd::apps::bundles::sha256_hex;
+
+pub use mmux_app_sdk::QueueStats;
 
 /// Default wait for conditions.
 pub const T: Duration = Duration::from_secs(15);
+/// `start` / `mac_up`: every planned link up within this.
+pub const LINKS_UP: Duration = Duration::from_secs(10);
 
 /// The fleet to start.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FleetSpec {
     pub machines: Vec<MachineSpec>,
-    /// network.toml text; `None` = every machine on the Mac relay only.
+    /// network.toml text (hub URLs are replaced by the live ones); `None` =
+    /// every machine on the Mac relay only.
     pub network: Option<String>,
-    /// Start the Mac relay + controller.
+    /// A Mac node (`mac`): its daemon, the Mac relay and the controller's
+    /// home. Without it the controller still runs (headless) but nothing
+    /// dials relay-mac.
     pub mac: bool,
 }
 
@@ -67,52 +91,70 @@ pub struct MachineSpec {
 
 impl MachineSpec {
     pub fn new(name: &str) -> MachineSpec { MachineSpec { name: name.to_owned(), labels: Vec::new() } }
+
+    pub fn labels(name: &str, labels: &[&str]) -> MachineSpec { MachineSpec { name: name.to_owned(), labels: labels.iter().map(|s| s.to_string()).collect() } }
+}
+
+/// One event of the Mac relay or a hub.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeedItem {
+    /// `mac` or the hub's node.
+    pub relay: String,
+    /// The relay's fabric (`home` for the Mac relay).
+    pub fabric: String,
+    pub event: RelayEvent,
 }
 
 /// One in-process node.
 struct Node {
-    _dir: tempfile::TempDir,
+    dir: PathBuf,
     sock: PathBuf,
     daemon: Arc<Daemon>,
-    _conn: HostConn,
+    server: tokio::task::AbortHandle,
 }
 
-/// The docs the fake controller has signed so far.
-#[derive(Default)]
-struct Docs {
-    roster: (u64, Roster),
-    policy: (u64, FleetPolicy),
-    placement: (u64, Placement),
-    /// Installed manifests (for [talk] → policy / relay.toml).
-    manifests: BTreeMap<String, AppManifest>,
+/// One running hub.
+struct HubRun {
+    fabric: String,
+    hub: Arc<Hub>,
+}
+
+/// What the Mac holds while it is up.
+struct MacUp {
+    /// Bumps on every `mac_up`.
+    gen: u64,
+    relay: Relay,
+    /// The relay's and the controller's connections to relay-mac nodes.
+    conns: Vec<HostConn>,
 }
 
 /// A running fake fleet.
 pub struct FakeFleet {
-    daemons: BTreeMap<String, Arc<mmuxd::Daemon>>,
+    root: Option<tempfile::TempDir>,
     nodes: BTreeMap<String, Node>,
-    relay: Option<Relay>,
-    key: FleetKey,
-    docs: Mutex<Docs>,
+    daemons: BTreeMap<String, Arc<Daemon>>,
+    links: Arc<cut::Links>,
+    /// Nodes the Mac dials over relay-mac (incl. `mac`), and that fabric's name.
+    mac_nodes: Vec<String>,
+    mac_fabric: String,
+    has_mac: bool,
+    mac: Arc<Mutex<Option<MacUp>>>,
+    mac_gen: std::sync::atomic::AtomicU64,
+    ctl: fleet::CtlSlot,
+    ctl_cfg: CtlConfig,
+    direct: Arc<DirectLink>,
+    ctl_link: Arc<MultiLink>,
+    hubs: Vec<HubRun>,
+    /// The signed network doc as pushed (live URLs).
+    network: Option<NetworkConfig>,
+    feed: Arc<Mutex<Vec<FeedItem>>>,
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    startup: Duration,
+    closed: AtomicBool,
 }
 
 /// Short temp dirs: unix socket paths are limited to ~104 bytes on macOS.
 pub fn tmpdir() -> Result<tempfile::TempDir> { Ok(tempfile::Builder::new().prefix("mmf").tempdir_in("/tmp")?) }
-
-/// Point `HOME` and friends at one temp dir for this test process (once).
-fn isolate_home() -> Result<()> {
-    static HOME: OnceLock<std::result::Result<tempfile::TempDir, String>> = OnceLock::new();
-    let home = HOME.get_or_init(|| {
-        let d = tmpdir().map_err(|e| e.to_string())?;
-        for (k, sub) in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "run"), ("CLAUDE_CONFIG_DIR", "claude"), ("CODEX_HOME", "codex")] {
-            let p = d.path().join(sub);
-            std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
-            std::env::set_var(k, p);
-        }
-        Ok(d)
-    });
-    home.as_ref().map(|_| ()).map_err(|e| anyhow!("temp home: {e}"))
-}
 
 /// Poll `f` every 20 ms until it holds or `timeout` passes.
 pub async fn wait_for(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
@@ -130,13 +172,7 @@ pub async fn wait_for(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
 /// file)`, mode 0755): test apps carry the `fake-service` binary this way.
 pub fn stage(src: &Path, bins: &[(&str, &Path)]) -> Result<tempfile::TempDir> {
     let dst = tmpdir()?;
-    for rel in files_of(src)? {
-        let to = dst.path().join(&rel);
-        if let Some(p) = to.parent() {
-            std::fs::create_dir_all(p)?;
-        }
-        std::fs::copy(src.join(&rel), &to).with_context(|| format!("copy {rel}"))?;
-    }
+    copy_tree(src, dst.path())?;
     for (rel, file) in bins {
         let to = dst.path().join(rel);
         if let Some(p) = to.parent() {
@@ -147,6 +183,18 @@ pub fn stage(src: &Path, bins: &[(&str, &Path)]) -> Result<tempfile::TempDir> {
         std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(dst)
+}
+
+/// Copy every regular file under `src` into `dst` (dot-dirs skipped).
+pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    for rel in files_of(src)? {
+        let to = dst.join(&rel);
+        if let Some(p) = to.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::copy(src.join(&rel), &to).with_context(|| format!("copy {rel}"))?;
+    }
+    Ok(())
 }
 
 /// Regular files under `dir`, relative, sorted (symlinks and dot-dirs skipped).
@@ -181,239 +229,298 @@ async fn call<M: mmux_proto::methods::Method>(c: &mut TestClient, p: &M::Params)
     c.call::<M>(p).await.map_err(|e| anyhow!("{}: {e}", M::NAME))?.map_err(|e| anyhow!("{}: {:?} {}", M::NAME, e.code, e.message))
 }
 
-/// Start one daemon on a temp socket and connect to it like the app does.
-async fn start_node(name: &str) -> Result<Node> {
-    let dir = tmpdir()?;
-    let mut cfg = Config::new(dir.path().join("run/mmuxd.sock"));
-    cfg.state_dir = dir.path().join("state");
-    cfg.shell_integration_dir = Some(dir.path().join("si"));
-    cfg.plugins_dir = Some(dir.path().join("data/plugins"));
+/// Link session timers for loopback: quick redials, resume window of a minute.
+pub fn session_opts() -> SessionOpts {
+    SessionOpts { backoff_min: Duration::from_millis(50), backoff_max: Duration::from_millis(500), heartbeat: Duration::from_secs(1), resume_window: Duration::from_secs(60), handshake: Duration::from_secs(5) }
+}
+
+/// A `HostConn` to the daemon socket `sock` (reconnects with a short backoff).
+async fn host_conn(name: &str, sock: &Path, client: &str) -> Result<HostConn> {
+    let c: DynConnector = Arc::new(LocalConnector { socket: Some(sock.to_owned()), mmuxd: None });
+    let ui: Ui = Arc::new(NullUi);
+    let opts = ConnectOpts { client_name: client.to_owned(), bootstrap: None, backoff: Backoff::new(Duration::from_millis(50), Duration::from_millis(500)), ..Default::default() };
+    HostConn::connect(name, c, ui, opts).await.map_err(|e| anyhow!("connect {name}: {e}"))
+}
+
+type Tokens = Arc<Mutex<BTreeMap<String, String>>>;
+
+/// Start one daemon under `<root>/<name>`.
+async fn start_node(root: &Path, name: &str, tokens: &Tokens, links: &Arc<cut::Links>) -> Result<Node> {
+    let dir = root.join(name);
+    let mut cfg = Config::new(dir.join("run/mmuxd.sock"));
+    cfg.state_dir = dir.join("state");
+    cfg.shell_integration_dir = Some(dir.join("si"));
+    cfg.plugins_dir = Some(dir.join("data/plugins"));
+    cfg.persist = false;
+    cfg.git_watch = false;
+    // the node's own home for panes and services (CONTRACTS §2.3)
+    let mut env = Vec::new();
+    for (k, sub) in [("HOME", "home"), ("XDG_CONFIG_HOME", "xdg/config"), ("XDG_CACHE_HOME", "xdg/cache"), ("XDG_DATA_HOME", "xdg/data"), ("XDG_STATE_HOME", "xdg/state"), ("XDG_RUNTIME_DIR", "xdg/run"), ("CLAUDE_CONFIG_DIR", "claude"), ("CODEX_HOME", "codex")] {
+        let p = dir.join(sub);
+        std::fs::create_dir_all(&p)?;
+        env.push((k.to_owned(), p.to_string_lossy().into_owned()));
+    }
+    std::fs::write(dir.join("home/.zshrc"), "")?;
+    cfg.pane_env = env;
     let sock = cfg.socket.clone();
     let daemon = Daemon::new(cfg);
     let l = server::bind(&sock)?;
-    tokio::spawn(server::serve(daemon.clone(), l));
-    let c: DynConnector = Arc::new(LocalConnector { socket: Some(sock.clone()), mmuxd: None });
-    let ui: Ui = Arc::new(NullUi);
-    let opts = ConnectOpts { client_name: format!("fakefleet-{name}"), bootstrap: None, backoff: Backoff::new(Duration::from_millis(50), Duration::from_millis(500)), ..Default::default() };
-    let conn = HostConn::connect(name, c, ui, opts).await.map_err(|e| anyhow!("connect {name}: {e}"))?;
-    Ok(Node { _dir: dir, sock, daemon, _conn: conn })
-}
-
-/// The nodes a `place` puts a role on: its `node:` selectors (in order)
-/// that are fleet machines; `count = n` keeps the first n.
-fn place_by_hand(app: &str, role: &str, place: &mmux_fleet::Place, fleet: &BTreeSet<String>) -> Result<Vec<String>> {
-    let mut nodes = Vec::new();
-    for sel in &place.where_ {
-        match sel.strip_prefix("node:") {
-            Some(n) if fleet.contains(n) => nodes.push(n.to_owned()),
-            Some(n) => bail!("{app}/{role}: node:{n} is not in the fake fleet"),
-            None => bail!("{app}/{role}: the thin fake fleet places by node: selectors only, not {sel:?} (f38)"), // stub: f38 (placement::solve)
-        }
-    }
-    if let Some(n) = place.count {
-        nodes.truncate(n as usize);
-    }
-    if nodes.is_empty() {
-        bail!("{app}/{role}: no node: selector");
-    }
-    Ok(nodes)
-}
-
-/// `"a -> b"` → the two role ends.
-fn talk_ends(rule: &str) -> Option<(&str, &str)> {
-    let (a, b) = rule.split_once("->")?;
-    Some((a.trim(), b.trim()))
+    let server = tokio::spawn(server::serve(daemon.clone(), l)).abort_handle();
+    let toks = tokens.clone();
+    daemon.net.set_env(Arc::new(move |k: &str| toks.lock().unwrap_or_else(|e| e.into_inner()).get(k).cloned()));
+    daemon.net.set_driver("ws", Arc::new(cut::FwdDriver { node: name.to_owned(), links: links.clone() }));
+    daemon.net.set_session_opts(session_opts());
+    Ok(Node { dir, sock, daemon, server })
 }
 
 impl FakeFleet {
-    /// Start every machine, enroll it (pin the fleet key), push roster v1.
+    /// Start every machine (+ `mac`), the Mac relay, the controller, the
+    /// hubs; enroll everyone; push the docs; wait until every link is up.
     pub async fn start(spec: FleetSpec) -> Result<FakeFleet> {
-        isolate_home()?;
-        if spec.network.is_some() {
-            bail!("mmux-fakefleet: network.toml fleets are f38's"); // stub: f38
+        let t0 = Instant::now();
+        let root = tmpdir()?;
+        let mut machines = spec.machines.clone();
+        if spec.mac && !machines.iter().any(|m| m.name == "mac") {
+            machines.insert(0, MachineSpec::new("mac"));
         }
-        let set = StaticNodes::new();
-        let mut nodes = BTreeMap::new();
-        for m in &spec.machines {
-            let n = start_node(&m.name).await?;
-            set.insert(&m.name, n._conn.clone());
-            nodes.insert(m.name.clone(), n);
+        let names: BTreeSet<String> = machines.iter().map(|m| m.name.clone()).collect();
+        if names.len() != machines.len() {
+            bail!("duplicate machine names in {:?}", machines.iter().map(|m| &m.name).collect::<Vec<_>>());
         }
-        let relay = spec.mac.then(|| {
-            let ns: Arc<dyn Nodes> = Arc::new(set.clone());
-            Relay::start(ns, mmux_relay::RelayConfig::default(), "mac")
-        });
-        if relay.is_some() {
-            for (name, n) in &nodes {
-                let ok = wait_for(T, || n.daemon.bus.relay_conn().is_some() && n.daemon.bus.node() == *name).await;
-                if !ok {
-                    bail!("{name} never attached to the Mac relay");
+        let mut net = match &spec.network {
+            Some(t) => Some(mmux_fleet::network::parse(t).map_err(|d| anyhow!("network.toml: {}", d.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")))?),
+            None => None,
+        };
+        let labels: Vec<(String, Vec<String>)> = machines.iter().map(|m| (m.name.clone(), m.labels.clone())).collect();
+        let topo: Option<Topology> = net.as_ref().map(|n| fleet::topology(n, &labels));
+
+        // who the Mac dials: members of Mac-hub fabrics (all machines without a network doc)
+        let (mac_nodes, mac_fabric): (Vec<String>, String) = match &topo {
+            None => (if spec.mac { names.iter().cloned().collect() } else { Vec::new() }, "home".to_owned()),
+            Some(t) => {
+                let mac_fabrics: Vec<String> = net.as_ref().unwrap().fabric.iter().filter(|f| t.hub_of(&f.name).is_some_and(|h| h.mac)).map(|f| f.name.clone()).collect();
+                let mut set = BTreeSet::new();
+                if spec.mac {
+                    for f in &mac_fabrics {
+                        set.extend(t.members(f).into_iter().filter(|n| names.contains(n)));
+                    }
+                    set.insert("mac".to_owned());
                 }
+                (set.into_iter().collect(), mac_fabrics.first().cloned().unwrap_or_else(|| "home".to_owned()))
+            }
+        };
+
+        // tokens for token fabrics: the daemons' env + the hubs' hash files
+        let tokens: Tokens = Arc::default();
+        let mut token_of: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(n) = &net {
+            for (fabric, var) in fleet::token_envs(n) {
+                let tok = format!("ff-{}", &sha256_hex(format!("{}:{fabric}:{:?}", root.path().display(), t0).as_bytes())[..32]);
+                tokens.lock().unwrap().insert(var, tok.clone());
+                token_of.insert(fabric, tok);
             }
         }
-        let key = FleetKey::generate().map_err(|e| anyhow!("fleet key: {e}"))?;
-        let mut roster = Roster { fleet: key.public().as_b64().to_owned(), machines: BTreeMap::new() };
-        for (name, n) in &nodes {
-            let mut c = client(&n.sock).await?;
-            let id = call::<fm::FleetEnroll>(&mut c, &FleetEnrollParams { node: name.clone(), fleet_pub: key.public().as_b64().to_owned() }).await?;
-            let labels = spec.machines.iter().find(|m| m.name == *name).map(|m| m.labels.iter().cloned().collect()).unwrap_or_default();
-            roster.machines.insert(name.clone(), Machine { sign_pub: id.sign_pub, labels, enrolled_ms: mmuxd::now_ms(), ..Default::default() });
+
+        let links = Arc::new(cut::Links::default());
+        let mut nodes = BTreeMap::new();
+        for m in &machines {
+            nodes.insert(m.name.clone(), start_node(root.path(), &m.name, &tokens, &links).await?);
         }
         let daemons = nodes.iter().map(|(k, n)| (k.clone(), n.daemon.clone())).collect();
-        let fleet = FakeFleet { daemons, nodes, relay, key, docs: Mutex::new(Docs::default()) };
-        fleet.docs.lock().unwrap().roster = (1, roster);
-        fleet.push(&[DocKind::Roster]).await?;
+
+        // the Mac's unix forwarders (relay-mac links)
+        for n in &mac_nodes {
+            let node = &nodes[n];
+            let f = cut::Forwarder::unix(&cut::mac_sock(&node.dir), &node.sock)?;
+            links.insert(n, &mac_fabric, f);
+        }
+
+        // the controller: direct links to every daemon (the Mac's go through the forwarders;
+        // the others stand in for `mmux fleet join` on the box), bus link via its own daemon
+        let direct = Arc::new(DirectLink::new());
+        let ctl_home = mac_nodes.iter().find(|n| *n == "mac").cloned().or_else(|| names.iter().next().cloned()).ok_or_else(|| anyhow!("no machines"))?;
+        let bus = Arc::new(BusLink::new(nodes[&ctl_home].sock.clone()));
+        let ctl_link = Arc::new(MultiLink { direct: direct.clone(), bus });
+        let mut ctl_cfg = CtlConfig { control: spec.mac.then(|| "mac".to_owned()), ..Default::default() };
+        for m in &machines {
+            if !m.labels.is_empty() {
+                ctl_cfg.labels.insert(m.name.clone(), m.labels.iter().cloned().collect());
+            }
+        }
+        for (name, n) in &nodes {
+            if !mac_nodes.contains(name) {
+                direct.add(name, Arc::new(host_conn(name, &n.sock, "fakefleet-join").await?));
+            }
+        }
+
+        let mut fleet = FakeFleet {
+            root: Some(root),
+            nodes,
+            daemons,
+            links,
+            mac_nodes,
+            mac_fabric,
+            has_mac: spec.mac,
+            mac: Arc::default(),
+            mac_gen: Default::default(),
+            ctl: Arc::default(),
+            ctl_cfg,
+            direct,
+            ctl_link,
+            hubs: Vec::new(),
+            network: None,
+            feed: Arc::default(),
+            tasks: Mutex::new(Vec::new()),
+            startup: Duration::ZERO,
+            closed: AtomicBool::new(false),
+        };
+        fleet.ctl_up()?;
+        if spec.mac {
+            fleet.mac_side_up().await?;
+            let sink: Arc<dyn BusSink> = Arc::new(fleet::SecretSink(fleet.ctl.clone()));
+            fleet.daemon("mac").bus.set_sinks("fakefleet-secrets", vec![sink]);
+        }
+        fleet.docs_sync();
+
+        // enroll (mac first: the control node)
+        let ctl = fleet.ctl();
+        let mut order: Vec<String> = fleet.nodes.keys().cloned().collect();
+        order.sort_by_key(|n| n != "mac");
+        for n in &order {
+            ctl.enroll(n).await.map_err(|e| anyhow!("enroll {n}: {e}"))?;
+        }
+
+        // hubs, then the network doc with their live URLs
+        if let Some(n) = net.as_mut() {
+            for h in n.hub.clone() {
+                let Some(node) = fleet.nodes.get(&h.on) else { bail!("[[hub]] fabric {} on {}: not a machine of this fleet", h.fabric, h.on) };
+                let dir = fleet.root().join("hubs").join(&h.fabric);
+                std::fs::create_dir_all(&dir)?;
+                let tokens_file = match token_of.get(&h.fabric) {
+                    Some(tok) => {
+                        let p = dir.join("tokens");
+                        std::fs::write(&p, format!("{}\n", sha256_hex(tok.as_bytes())))?;
+                        Some(p)
+                    }
+                    None => None,
+                };
+                let tls = fleet::hub_tls(&h);
+                let cfg = HubConfig {
+                    fabric: h.fabric.clone(),
+                    listen: if tls { "wss://127.0.0.1:0/bus" } else { "ws://127.0.0.1:0/bus" }.to_owned(),
+                    tls: if tls { HubTls::SelfSigned(dir.join("tls")) } else { HubTls::Plain },
+                    local_socket: Some(node.sock.clone()),
+                    state_dir: dir.clone(),
+                    node: h.on.clone(),
+                    tokens_file,
+                };
+                let opts = HubOpts { session: session_opts(), docs_poll: Duration::from_millis(100), ..Default::default() };
+                let hub = Hub::start_with(cfg, opts).await.map_err(|e| anyhow!("hub {} on {}: {e}", h.fabric, h.on))?;
+                let addr = cut::split_url(&hub.url).and_then(|(_, a, _)| a.parse().ok()).ok_or_else(|| anyhow!("hub url {}", hub.url))?;
+                fleet.links.set_hub(&hub.url, &h.fabric, addr);
+                fleet::substitute(n, &h.fabric, &hub.url, hub.fingerprint.as_deref());
+                fleet.follow(&hub.relay, &h.on, &h.fabric);
+                fleet.hubs.push(HubRun { fabric: h.fabric.clone(), hub: Arc::new(hub) });
+            }
+            ctl.set_network(&fleet::render_network(n)).await.map_err(|e| anyhow!("set_network: {e}"))?;
+        }
+        fleet.network = net;
+        fleet.sync_relay();
+        fleet.wait_links_up(LINKS_UP).await?;
+        fleet.startup = t0.elapsed();
         Ok(fleet)
     }
+
+    fn root(&self) -> &Path { self.root.as_ref().expect("fake fleet root").path() }
+
+    /// The temp root (`/tmp/mmf…`): everything of this fleet lives under it.
+    pub fn root_dir(&self) -> PathBuf { self.root().to_owned() }
+
+    /// `start` took this long (daemons → links up).
+    pub fn startup(&self) -> Duration { self.startup }
 
     /// The in-process daemon of `node` (panics on an unknown node: a test bug).
     pub fn daemon(&self, node: &str) -> &Arc<mmuxd::Daemon> { self.daemons.get(node).unwrap_or_else(|| panic!("fake fleet has no node {node:?}")) }
 
-    /// Every node name.
+    /// Every node name (incl. `mac`).
     pub fn nodes(&self) -> Vec<String> { self.daemons.keys().cloned().collect() }
 
-    /// The Mac relay (`None` when started with `mac: false`).
-    pub fn relay(&self) -> Option<&Relay> { self.relay.as_ref() }
+    /// `node`'s daemon socket.
+    pub fn socket(&self, node: &str) -> PathBuf { self.nodes.get(node).unwrap_or_else(|| panic!("fake fleet has no node {node:?}")).sock.clone() }
+
+    /// `node`'s own home dir (what its services see as `$HOME`).
+    pub fn home(&self, node: &str) -> PathBuf { self.nodes.get(node).unwrap_or_else(|| panic!("fake fleet has no node {node:?}")).dir.join("home") }
+
+    /// The Mac relay (`None` without a Mac or while it is down).
+    pub fn relay(&self) -> Option<Relay> { self.mac.lock().unwrap().as_ref().map(|m| m.relay.clone()) }
+
+    /// The hub of `fabric`.
+    pub fn hub(&self, fabric: &str) -> Option<Arc<Hub>> { self.hubs.iter().find(|h| h.fabric == fabric).map(|h| h.hub.clone()) }
+
+    /// The hub URL of `fabric` (`wss://127.0.0.1:<port>/bus`); the Mac relay's fabric → `mac`.
+    pub fn hub_url(&self, fabric: &str) -> String {
+        if let Some(h) = self.hub(fabric) {
+            return h.url.clone();
+        }
+        if fabric == self.mac_fabric && self.has_mac {
+            return "mac".into();
+        }
+        String::new()
+    }
+
+    /// The network doc as signed (live hub URLs and pins).
+    pub fn network(&self) -> Option<&NetworkConfig> { self.network.as_ref() }
+
+    /// The controller (panics while the Mac is down).
+    pub fn ctl(&self) -> Arc<Controller> { self.ctl.lock().unwrap().clone().expect("the controller is down (mac_down)") }
+
+    /// The controller's direct links; `via_bus(node)` drops one so the
+    /// controller reaches that node through its daemon's bus (`BusLink`).
+    pub fn direct(&self) -> &Arc<DirectLink> { &self.direct }
+
+    /// Reach `node` only through the bus from now on (no direct link).
+    pub async fn via_bus(&self, node: &str) -> Result<()> {
+        self.direct.remove(node);
+        // seed the bus link's reachability (it only knows nodes it reached)
+        let end = tokio::time::Instant::now() + T;
+        loop {
+            match self.ctl_link.bus.call(node, "fleet.docs", json!({})).await {
+                Ok(_) => return Ok(()),
+                Err(e) if tokio::time::Instant::now() >= end => bail!("{node} over the bus: {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
 
     /// A raw protocol client on `node`'s daemon socket (a plain local process:
     /// no app identity).
     pub async fn client(&self, node: &str) -> Result<TestClient> { client(&self.nodes.get(node).ok_or_else(|| anyhow!("no node {node}"))?.sock).await }
 
-    /// The placement the fake controller holds (latest version, doc).
-    pub fn placement(&self) -> (u64, Placement) { self.docs.lock().unwrap().placement.clone() }
+    /// The placement the controller holds (latest version, doc).
+    pub fn placement(&self) -> (u64, Placement) { self.ctl().placement().unwrap_or_default() }
 
-    /// Sign `p` as the next placement version and push it everywhere
-    /// (`fleet.push` on every daemon, the relay's docs, relay.toml). Returns the version.
+    /// Sign `p` as the next placement version and push it everywhere. Returns the version.
     pub async fn set_placement(&self, p: Placement) -> Result<u64> {
-        let v = {
-            let mut d = self.docs.lock().unwrap();
-            d.placement = (d.placement.0 + 1, p);
-            d.placement.0
-        };
-        self.push(&[DocKind::Placement]).await?;
-        Ok(v)
-    }
-
-    /// Sign the held docs of `kinds` and push them to every daemon; then
-    /// refresh the relay's docs and its relay.toml (`[talk]` × placement).
-    async fn push(&self, kinds: &[DocKind]) -> Result<()> {
-        let (signed, relay_docs, allow) = {
-            let d = self.docs.lock().unwrap();
-            let now = mmuxd::now_ms();
-            let mut signed = Vec::new();
-            for k in kinds {
-                let doc = match k {
-                    DocKind::Roster => sign_doc(*k, d.roster.0, &d.roster.1, &self.key, now),
-                    DocKind::Policy => sign_doc(*k, d.policy.0, &d.policy.1, &self.key, now),
-                    DocKind::Placement => sign_doc(*k, d.placement.0, &d.placement.1, &self.key, now),
-                    DocKind::Network => bail!("network docs are f38's"), // stub: f38
-                };
-                signed.push(doc.map_err(|e| anyhow!("sign {}: {e}", k.as_str()))?.into());
-            }
-            let some = |v: u64| v > 0;
-            let relay_docs = FleetDocs {
-                fleet_pub: self.key.public().as_b64().to_owned(),
-                roster: some(d.roster.0).then(|| d.roster.clone()),
-                policy: some(d.policy.0).then(|| d.policy.clone()),
-                placement: some(d.placement.0).then(|| d.placement.clone()),
-                network: None,
-            };
-            (signed, relay_docs, relay_allow(&d))
-        };
-        if let Some(r) = &self.relay {
-            // relay.toml rules first: the relay must allow what the policy allows
-            // until the signed FleetPolicy is checked at the hub (f20)
-            let text = format!("allow = [{}]\n", allow.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(", "));
-            r.set_config(mmux_relay::policy::parse(&text).map_err(|e| anyhow!("relay.toml from [talk]: {e}"))?);
-            r.set_fleet(relay_docs);
+        let ctl = self.ctl();
+        let r = ctl.update_docs(DocUpdate { placement: Some(p), ..Default::default() }).await.map_err(|e| anyhow!("placement: {e}"))?;
+        if let Some((n, np)) = r.nodes.iter().find(|(_, np)| np.error.is_some()) {
+            bail!("{n} refused the placement: {}", np.error.as_deref().unwrap_or_default());
         }
-        for (name, n) in &self.nodes {
-            let mut c = client(&n.sock).await?;
-            let r = call::<fm::FleetPush>(&mut c, &FleetPushParams { docs: signed.clone() }).await?;
-            if let Some(bad) = r.docs.iter().find(|o| o.error.is_some()) {
-                bail!("{name} refused {} v{}: {}", bad.kind, bad.version, bad.error.as_deref().unwrap_or_default());
-            }
-        }
-        Ok(())
+        self.sync_relay();
+        Ok(ctl.placement().map_or(0, |p| p.0))
     }
 
     /// Stage + plan + approve everything + apply the app in `dir`.
     pub async fn install(&self, dir: &Path) -> Result<InstallReport> {
-        let manifest = mmux_fleet::manifest::load_any(dir).map_err(|d| anyhow!("{}: {}", dir.display(), d.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")))?;
-        let app = manifest.name.clone();
-        let fleet: BTreeSet<String> = self.daemons.keys().cloned().collect();
-        let mut roles = BTreeMap::new();
-        for (role, r) in &manifest.roles {
-            roles.insert(role.clone(), RolePlacement { nodes: place_by_hand(&app, role, &r.place, &fleet)?, ..Default::default() });
-        }
-        let placed: BTreeSet<String> = roles.values().flat_map(|r| r.nodes.iter().cloned()).collect();
-
-        // the bundle: chunks + entries + tree
-        let mut chunks: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        let mut files = Vec::new();
-        for rel in files_of(dir)? {
-            let path = dir.join(&rel);
-            let bytes = std::fs::read(&path)?;
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
-            let mut shas = Vec::new();
-            for c in bytes.chunks(CHUNK) {
-                let sha = sha256_hex(c);
-                chunks.entry(sha.clone()).or_insert_with(|| c.to_vec());
-                shas.push(sha);
-            }
-            files.push(BundleEntry { path: rel, mode, size: bytes.len() as u64, chunks: shas });
-        }
-        let tree = mmuxd::apps::bundles::tree_sha(&files);
-        let mut report = InstallReport { app: app.clone(), version: manifest.version.clone(), tree: tree.clone(), ..Default::default() };
-        for node in &placed {
-            let r = self.send_bundle(node, &app, &manifest.version, &files, &tree, &chunks).await;
-            report.chunks_sent += r.as_ref().copied().unwrap_or(0);
-            let outcome = match r {
-                Ok(_) => NodeOutcome { ok: true, ..Default::default() },
-                Err(e) => NodeOutcome { ok: false, error: Some(format!("{e:#}")), reason: None },
-            };
-            report.nodes.insert(node.clone(), outcome);
-        }
+        let ctl = self.ctl();
+        let staged = ctl.stage(&dir.to_string_lossy()).await.map_err(|e| anyhow!("stage {}: {e}", dir.display()))?;
+        let plan = ctl.plan(&staged).await.map_err(|e| anyhow!("plan: {e}"))?;
+        let report = ctl.apply(&plan, Approval { approved: true, deselected: Vec::new() }).await.map_err(|e| anyhow!("apply: {e}"))?;
+        self.sync_relay();
         if let Some((n, o)) = report.nodes.iter().find(|(_, o)| !o.ok) {
-            bail!("install {app} on {n}: {}", o.error.as_deref().unwrap_or_default());
+            bail!("install {} on {n}: {} (report {report:?})", report.app, o.error.as_deref().unwrap_or_default());
         }
-
-        // approve everything: consent = every role's grants on its nodes
-        {
-            let mut d = self.docs.lock().unwrap();
-            let mut grants: BTreeMap<String, BTreeSet<mmux_fleet::Grant>> = BTreeMap::new();
-            for (role, r) in &manifest.roles {
-                for n in &roles[role].nodes {
-                    grants.entry(n.clone()).or_default().extend(r.grants.iter().cloned());
-                }
-            }
-            d.manifests.insert(app.clone(), manifest.clone());
-            let mut rules = talk::builtin_rules(true);
-            for m in d.manifests.values() {
-                rules.extend(talk::compile_talk(m));
-            }
-            let mut consent = d.policy.1.consent.clone();
-            consent.insert(app.clone(), Consent { app: app.clone(), version: manifest.version.clone(), grants, ..Default::default() });
-            d.policy = (d.policy.0 + 1, FleetPolicy { rules, consent });
-            let mut p = d.placement.1.clone();
-            p.apps.insert(app.clone(), AppPlacement { bundle: tree.clone(), roles, ..Default::default() });
-            d.placement = (d.placement.0 + 1, p);
-        }
-        self.push(&[DocKind::Policy, DocKind::Placement]).await?;
         Ok(report)
-    }
-
-    /// have → put missing → commit → activate on `node`; returns chunks sent.
-    async fn send_bundle(&self, node: &str, app: &str, version: &str, files: &[BundleEntry], tree: &str, chunks: &BTreeMap<String, Vec<u8>>) -> Result<u64> {
-        let mut c = self.client(node).await?;
-        let have = call::<fm::BundleHave>(&mut c, &BundleHaveParams { chunks: chunks.keys().cloned().collect() }).await?;
-        for sha in &have.missing {
-            call::<fm::BundlePut>(&mut c, &BundlePutParams { sha: sha.clone(), bytes: chunks[sha].clone() }).await?;
-        }
-        call::<fm::BundleCommit>(&mut c, &BundleCommitParams { app: app.to_owned(), version: version.to_owned(), files: files.to_vec(), tree: tree.to_owned() }).await?;
-        call::<fm::BundleActivate>(&mut c, &BundleActivateParams { app: app.to_owned(), tree: tree.to_owned() }).await?;
-        Ok(have.missing.len() as u64)
     }
 
     /// `app.status` on `node`.
@@ -428,12 +535,17 @@ impl FakeFleet {
         call::<fm::AppLogs>(&mut c, &AppLogsParams { app: app.to_owned(), role: role.to_owned(), since_seq: 0, max_bytes: 0 }).await
     }
 
+    /// stdout lines of `app/role` on `node`.
+    pub async fn out_lines(&self, node: &str, app: &str, role: &str) -> Vec<String> {
+        self.logs(node, app, role).await.map(|l| l.lines.into_iter().filter(|l| l.stream == mmux_proto::fleet::LogStream::Out).map(|l| l.text).collect()).unwrap_or_default()
+    }
+
     /// Until every instance the placement puts on a node for `app` is
     /// `running` there (`app.status`).
     pub async fn wait_running(&self, app: &str, timeout: Duration) -> Result<()> {
         let (_, p) = self.placement();
         let ap = p.apps.get(app).ok_or_else(|| anyhow!("{app} is not placed"))?;
-        let want: Vec<(String, String)> = ap.roles.iter().flat_map(|(r, rp)| rp.nodes.iter().map(move |n| (n.clone(), r.clone()))).collect();
+        let want: Vec<(String, String)> = ap.roles.iter().filter(|(_, rp)| rp.committed).flat_map(|(r, rp)| rp.nodes.iter().map(move |n| (n.clone(), r.clone()))).collect();
         let end = tokio::time::Instant::now() + timeout;
         loop {
             let mut missing = Vec::new();
@@ -458,107 +570,316 @@ impl FakeFleet {
 
     /// A request from the instance `app/role` on `node` (through its app socket).
     pub async fn request_as(&self, node: &str, app: &str, role: &str, to: &str, topic: &str, data: Value) -> Result<Value, RpcError> {
+        let r = self.app_call(node, app, role, "bus.request", json!({"to": to, "topic": topic, "data": data, "timeout_ms": 10_000})).await?;
+        Ok(r.get("reply").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Any app-socket method as the instance `app/role` on `node`.
+    pub async fn app_call(&self, node: &str, app: &str, role: &str, method: &str, params: Value) -> Result<Value, RpcError> {
         let sock = self.daemons.get(node).ok_or_else(|| RpcError::new(ErrorCode::InvalidParams, format!("no node {node}")))?.apps.socket_path(app, role);
-        let params = json!({"to": to, "topic": topic, "data": data, "timeout_ms": 10_000});
+        let method = method.to_owned();
         let r = tokio::task::spawn_blocking(move || {
             let c = mmux_app_sdk::Client::connect(&sock)?;
-            c.call_timeout("bus.request", params, Duration::from_secs(15))
+            c.call_timeout(&method, params, Duration::from_secs(15))
         })
         .await
         .map_err(|e| RpcError::new(ErrorCode::Internal, e.to_string()))?;
-        match r {
-            Ok(v) => Ok(v.get("reply").cloned().unwrap_or(Value::Null)),
-            Err(e) => {
-                let code = serde_json::to_value(e.code).ok().and_then(|c| serde_json::from_value::<ErrorCode>(c).ok()).unwrap_or(ErrorCode::Internal);
-                Err(match e.reason {
-                    Some(r) => fleet_error(code, &r, e.message),
-                    None => RpcError::new(code, e.message),
-                })
+        r.map_err(|e| {
+            let code = serde_json::to_value(e.code).ok().and_then(|c| serde_json::from_value::<ErrorCode>(c).ok()).unwrap_or(ErrorCode::Internal);
+            match e.reason {
+                Some(r) => fleet_error(code, &r, e.message),
+                None => RpcError::new(code, e.message),
+            }
+        })
+    }
+
+    /// `net.status` of `node` (its own view of its fabrics).
+    pub fn net_status(&self, node: &str) -> NetStatus {
+        let d = self.daemon(node);
+        d.net.status(&d.bus.node())
+    }
+
+    /// `queue.stats` of `app`'s queue `queue`, on the node hosting it.
+    pub async fn queue_stats(&self, app: &str, queue: &str) -> Result<QueueStats> {
+        let ctl = self.ctl();
+        let m = ctl.apps().get(app).cloned().ok_or_else(|| anyhow!("{app} is not installed"))?;
+        let role = m.roles.iter().find(|(_, r)| r.queue.as_deref() == Some(queue)).map(|(n, _)| n.clone()).ok_or_else(|| anyhow!("{app} has no queue {queue}"))?;
+        let (_, p) = self.placement();
+        let node = p.apps.get(app).and_then(|ap| ap.roles.get(&role)).and_then(|rp| rp.nodes.first().cloned()).ok_or_else(|| anyhow!("{app}/{role} is not placed"))?;
+        let v = self.app_call(&node, app, &role, "queue.stats", json!({"queue": queue})).await.map_err(|e| anyhow!("queue.stats on {node}: {e:?}"))?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    /// Every event of the Mac relay and the hubs so far, in arrival order.
+    pub fn feed(&self) -> Vec<FeedItem> { self.feed.lock().unwrap().clone() }
+
+    /// Until an event matching `f` is in the feed.
+    pub async fn wait_feed(&self, timeout: Duration, f: impl Fn(&FeedItem) -> bool) -> Option<FeedItem> {
+        let end = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(i) = self.feed.lock().unwrap().iter().find(|i| f(i)) {
+                return Some(i.clone());
+            }
+            if tokio::time::Instant::now() >= end {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    // ------------------------------------------------------------ links
+
+    fn gate(&self, node: &str, fabric: &str) -> Arc<cut::Forwarder> {
+        let fabric = if fabric == "default" || (fabric == "home" && self.network.is_none()) { self.mac_fabric.as_str() } else { fabric };
+        self.links.get(node, fabric).unwrap_or_else(|| panic!("no link {node} → {fabric} (links: {:?})", self.links.keys()))
+    }
+
+    /// Drop `node`'s connection(s) to `fabric`'s hub: a ws link's session
+    /// redials and resumes; a relay-mac HostConn reconnects.
+    pub fn cut_link(&self, node: &str, fabric: &str) { self.gate(node, fabric).gate.cut(); }
+
+    /// Cut and refuse new connections until [`FakeFleet::heal_link`].
+    pub fn block_link(&self, node: &str, fabric: &str) {
+        let g = self.gate(node, fabric);
+        g.gate.block();
+        g.gate.cut();
+    }
+
+    pub fn heal_link(&self, node: &str, fabric: &str) { self.gate(node, fabric).gate.heal(); }
+
+    /// The forwarder of `node`'s link into `fabric` (counts, state).
+    pub fn link(&self, node: &str, fabric: &str) -> Arc<cut::Forwarder> { self.gate(node, fabric) }
+
+    /// Until every fabric in every node's `net.status` is `up` (else an error
+    /// listing each node's `net.status`).
+    pub async fn wait_links_up(&self, timeout: Duration) -> Result<()> {
+        let end = tokio::time::Instant::now() + timeout;
+        loop {
+            let mut bad = Vec::new();
+            for n in self.nodes.keys() {
+                let st = self.net_status(n);
+                let down: Vec<String> = st.fabrics.iter().filter(|f| f.state != "up").map(|f| format!("{}={}", f.fabric, f.state)).collect();
+                let unattached = self.network.is_none() && self.mac_nodes.contains(n) && self.daemon(n).bus.relay_conn().is_none();
+                if !down.is_empty() || unattached || (self.network.is_some() && self.daemon(n).bus.node() != *n) {
+                    bad.push(n.clone());
+                }
+            }
+            if bad.is_empty() {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= end {
+                let all: Vec<String> = self.nodes.keys().map(|n| format!("  {n} (bus node {:?}): {:?}", self.daemon(n).bus.node(), self.net_status(n))).collect();
+                bail!("links not up after {timeout:?} on {bad:?}; net.status:\n{}", all.join("\n"));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    // ------------------------------------------------------------ the Mac
+
+    /// The controller on its state dir (the same dir across `mac_down` / `mac_up`).
+    fn ctl_up(&self) -> Result<()> {
+        let dir = self.root().join("ctl");
+        let keys = Arc::new(FileKeyProvider::new(dir.join("keys")));
+        let secrets = Arc::new(FileSecrets::new(dir.join("secrets")));
+        let c = Controller::new(self.ctl_link.clone(), keys, secrets, &dir.join("state")).map_err(|e| anyhow!("controller: {e}"))?;
+        c.set_config(self.ctl_cfg.clone());
+        c.set_wait_running(Duration::from_secs(30));
+        *self.ctl.lock().unwrap() = Some(Arc::new(c));
+        Ok(())
+    }
+
+    /// The Mac relay over the unix forwarders + the controller's direct links to those nodes.
+    async fn mac_side_up(&self) -> Result<()> {
+        let set = StaticNodes::new();
+        let mut conns = Vec::new();
+        for n in &self.mac_nodes {
+            let path = cut::mac_sock(&self.nodes[n].dir);
+            let c = host_conn(n, &path, "fakefleet-mac-relay").await?;
+            set.insert(n, c.clone());
+            conns.push(c);
+            let cc = host_conn(n, &path, "fakefleet-mac-ctl").await?;
+            self.direct.add(n, Arc::new(cc.clone()));
+            conns.push(cc);
+        }
+        if self.mac_nodes.iter().any(|n| n == "mac") {
+            set.set_local("mac");
+        }
+        let relay = Relay::start(Arc::new(set) as Arc<dyn Nodes>, mmux_relay::RelayConfig::default(), "mac");
+        if let Some(d) = self.ctl.lock().unwrap().as_ref().and_then(|c| fleet::relay_docs(c)) {
+            relay.set_fleet(d);
+        }
+        self.follow(&relay, "mac", &self.mac_fabric);
+        let gen = self.mac_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.mac.lock().unwrap() = Some(MacUp { gen, relay, conns });
+        for n in &self.mac_nodes {
+            let d = self.daemon(n);
+            if !wait_for(T, || d.bus.relay_conn().is_some()).await {
+                bail!("{n} never attached to the Mac relay");
+            }
+        }
+        Ok(())
+    }
+
+    /// Every Mac link: relay-mac forwarders and the mac node's own hub links.
+    fn mac_links(&self) -> Vec<(String, String)> { self.links.keys().into_iter().filter(|(n, f)| *f == self.mac_fabric || n == "mac").collect() }
+
+    /// The Mac goes away: the relay, the controller, and every link of the
+    /// Mac (relay-mac conns, the mac node's hub sessions) cut and refused.
+    pub async fn mac_down(&self) {
+        assert!(self.has_mac, "mac_down on a fleet without a Mac");
+        *self.ctl.lock().unwrap() = None;
+        let up = self.mac.lock().unwrap().take();
+        if let Some(up) = up {
+            up.relay.stop().await;
+            for c in &up.conns {
+                c.close();
+            }
+        }
+        for n in &self.mac_nodes {
+            self.direct.remove(n);
+        }
+        for (n, f) in self.mac_links() {
+            self.block_link(&n, &f);
+        }
+    }
+
+    /// The Mac comes back on the same state dirs: links healed, relay and
+    /// controller restarted, docs re-pushed; waits until every link is up.
+    pub async fn mac_up(&self) -> Result<()> {
+        assert!(self.has_mac, "mac_up on a fleet without a Mac");
+        for (n, f) in self.mac_links() {
+            self.heal_link(&n, &f);
+        }
+        self.ctl_up()?;
+        self.mac_side_up().await?;
+        self.ctl().push_docs().await.map_err(|e| anyhow!("push after mac_up: {e}"))?;
+        self.sync_relay();
+        self.wait_links_up(LINKS_UP).await
+    }
+
+    /// Whether the Mac is up.
+    pub fn mac_is_up(&self) -> bool { self.mac.lock().unwrap().is_some() }
+
+    /// Hand the controller's newest docs to the Mac relay.
+    pub fn sync_relay(&self) {
+        let ctl = self.ctl.lock().unwrap().clone();
+        if let (Some(c), Some(m)) = (ctl, self.mac.lock().unwrap().as_ref()) {
+            if let Some(d) = fleet::relay_docs(&c) {
+                m.relay.set_fleet(d);
             }
         }
     }
 
-    /// Stop every supervised instance on every node (call at the end of a
-    /// test; services also exit when their app socket closes).
+    /// Keep the Mac relay's docs = the controller's (polls every 50 ms).
+    fn docs_sync(&self) {
+        if !self.has_mac {
+            return;
+        }
+        let (ctl, mac) = (self.ctl.clone(), self.mac.clone());
+        let t = tokio::spawn(async move {
+            let mut last: Option<(u64, BTreeMap<mmux_fleet::DocKind, u64>)> = None;
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let c = ctl.lock().unwrap().clone();
+                let r = mac.lock().unwrap().as_ref().map(|m| (m.gen, m.relay.clone()));
+                let (Some(c), Some((gen, r))) = (c, r) else { continue };
+                let v = fleet::doc_versions(&c);
+                if last.as_ref() != Some(&(gen, v.clone())) {
+                    if let Some(d) = fleet::relay_docs(&c) {
+                        r.set_fleet(d);
+                    }
+                    last = Some((gen, v));
+                }
+            }
+        });
+        self.tasks.lock().unwrap().push(t.abort_handle());
+    }
+
+    /// Subscribe the feed to `relay`'s events.
+    fn follow(&self, relay: &Relay, name: &str, fabric: &str) {
+        let mut rx = relay.events();
+        let (feed, name, fabric) = (self.feed.clone(), name.to_owned(), fabric.to_owned());
+        let t = tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(event) => feed.lock().unwrap().push(FeedItem { relay: name.clone(), fabric: fabric.clone(), event }),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => tracing::warn!("fakefleet feed lagged {n} events of {name}"),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+        self.tasks.lock().unwrap().push(t.abort_handle());
+    }
+
+    // ------------------------------------------------------------ shutdown
+
+    /// Stop every supervised instance, hub, relay and task (call at the end
+    /// of a test; `Drop` does it too).
     pub async fn shutdown(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
         for d in self.daemons.values() {
-            d.apps.supervisor.shutdown_all().await;
+            d.shutdown().await;
         }
-        if let Some(r) = &self.relay {
-            r.stop().await;
+        for h in &self.hubs {
+            h.hub.stop().await;
+        }
+        *self.ctl.lock().unwrap() = None;
+        let up = self.mac.lock().unwrap().take();
+        if let Some(up) = up {
+            up.relay.stop().await;
+            for c in &up.conns {
+                c.close();
+            }
+        }
+        self.close_rest();
+    }
+
+    /// Tasks, direct links, forwarders, servers.
+    fn close_rest(&self) {
+        for t in self.tasks.lock().unwrap().drain(..) {
+            t.abort();
+        }
+        for n in self.nodes.keys() {
+            if let Some(c) = self.direct.conn(n) {
+                c.close();
+            }
+            self.direct.remove(n);
+        }
+        self.links.clear();
+        for n in self.nodes.values() {
+            n.server.abort();
         }
     }
 
-    /// Drop `node`'s driver connection on `fabric` (the session must resume).
-    pub fn cut_link(&self, node: &str, fabric: &str) {
-        // stub: f38
-        let _ = (node, fabric);
-    }
-
-    pub fn heal_link(&self, node: &str, fabric: &str) {
-        // stub: f38
-        let _ = (node, fabric);
-    }
-
-    /// Stop the Mac relay + controller.
-    pub fn mac_down(&self) {
-        // stub: f38
-    }
-
-    pub fn mac_up(&self) {
-        // stub: f38
-    }
-
-    /// The hub URL of `fabric` (`wss://127.0.0.1:<port>/bus`).
-    pub fn hub_url(&self, fabric: &str) -> String {
-        // stub: f38
-        let _ = fabric;
-        String::new()
-    }
-}
-
-/// relay.toml allow lines for every installed app's `[talk]`, expanded over
-/// the placement: `"worker -> server" = ["topic:echo.*"]` → `forge -> atlas topic:echo.*`.
-fn relay_allow(d: &Docs) -> Vec<String> {
-    let mut out = BTreeSet::new();
-    for (app, m) in &d.manifests {
-        let Some(ap) = d.placement.1.apps.get(app) else { continue };
-        let all: BTreeSet<String> = ap.roles.values().flat_map(|r| r.nodes.iter().cloned()).collect();
-        let nodes_of = |end: &str| -> Vec<String> {
-            match end {
-                "mac" => vec!["mac".to_owned()],
-                "*" => all.iter().cloned().collect(),
-                r => ap.roles.get(r).map(|rp| rp.nodes.clone()).unwrap_or_default(),
-            }
-        };
-        for (rule, caps) in &m.talk {
-            let Some((a, b)) = talk_ends(rule) else { continue };
-            let topics: Vec<&str> = caps.iter().filter(|c| c.starts_with("topic:")).map(String::as_str).collect();
-            if topics.is_empty() {
-                continue;
-            }
-            for from in nodes_of(a) {
-                for to in nodes_of(b) {
-                    out.insert(format!("{from} -> {to} {}", topics.join(", ")));
+    /// Kill every instance's process group without a runtime to await on.
+    fn kill_all(&self) {
+        for d in self.daemons.values() {
+            for i in d.apps.supervisor.status() {
+                if let Some(pid) = i.pid {
+                    let _ = std::process::Command::new("/bin/kill").args(["-KILL", &format!("-{pid}")]).status();
+                    let _ = std::process::Command::new("/bin/kill").args(["-KILL", &pid.to_string()]).status();
                 }
             }
         }
     }
-    out.into_iter().collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn place_by_hand_keeps_node_selectors_in_order() {
-        let fleet: BTreeSet<String> = ["atlas", "forge"].iter().map(|s| s.to_string()).collect();
-        let place = mmux_fleet::Place { count: Some(1), where_: vec!["node:forge".into(), "node:atlas".into()], ..Default::default() };
-        assert_eq!(place_by_hand("a", "r", &place, &fleet).unwrap(), vec!["forge"]);
-        let every = mmux_fleet::Place { every: true, where_: vec!["node:atlas".into(), "node:forge".into()], ..Default::default() };
-        assert_eq!(place_by_hand("a", "r", &every, &fleet).unwrap(), vec!["atlas", "forge"]);
-        let label = mmux_fleet::Place { every: true, where_: vec!["label:gpu".into()], ..Default::default() };
-        assert!(place_by_hand("a", "r", &label, &fleet).is_err());
+impl Drop for FakeFleet {
+    fn drop(&mut self) {
+        if !self.closed.load(Ordering::SeqCst) {
+            match tokio::runtime::Handle::try_current() {
+                Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(|| h.block_on(self.shutdown())),
+                _ => {
+                    self.kill_all();
+                    self.closed.store(true, Ordering::SeqCst);
+                    self.close_rest();
+                }
+            }
+        }
+        // the root (and every socket, state dir, bundle under it) goes with the TempDir
+        drop(self.root.take());
     }
 }
