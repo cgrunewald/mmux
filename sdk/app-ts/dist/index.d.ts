@@ -195,7 +195,8 @@ export interface Queue {
 }
 /** `pane.spawn` result. */
 export interface Pane {
-    pane: number;
+    /** Pane id: a ULID string (`mmux_proto::ids::PaneId`). */
+    pane: string;
     address: string;
     session?: string;
 }
@@ -205,9 +206,9 @@ export interface Panes {
         env?: Record<string, string>;
         session?: string;
     }): Promise<Pane>;
-    write(pane: Pane | number, text: string): Promise<void>;
-    read(pane: Pane | number): Promise<{
-        pane: number;
+    write(pane: Pane | string, text: string): Promise<void>;
+    read(pane: Pane | string): Promise<{
+        pane: string;
         text: string;
         seq: number;
         cols: number;
@@ -217,7 +218,7 @@ export interface Panes {
 }
 /** `mmux_proto::agents::AgentInfo` (the fields an app reads). */
 export interface AgentInfo {
-    pane: number;
+    pane: string;
     address: string;
     app: string;
     label: string;
@@ -232,12 +233,12 @@ export interface AgentDone {
     summary: string;
 }
 export interface Agents {
-    list(pane?: Pane | number): Promise<AgentInfo[]>;
+    list(pane?: Pane | string): Promise<AgentInfo[]>;
     /** Until the pane's agent is in one of `states`; no `timeout` = wait for ever. */
-    wait(pane: Pane | number, states: Array<AgentInfo["state"]>, opts?: {
+    wait(pane: Pane | string, states: Array<AgentInfo["state"]>, opts?: {
         timeout?: Duration;
     }): Promise<AgentInfo>;
-    waitDone(pane: Pane | number, opts?: {
+    waitDone(pane: Pane | string, opts?: {
         timeout?: Duration;
     }): Promise<AgentDone>;
 }

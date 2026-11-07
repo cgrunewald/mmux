@@ -304,7 +304,7 @@ function delay(ms) {
     return new Promise((r) => setTimeout(r, Math.max(0, ms)));
 }
 function paneId(p) {
-    return typeof p === "number" ? p : p.pane;
+    return typeof p === "string" ? p : p.pane;
 }
 /** `MMUX_CONFIG_MAX_AGENTS=3` → `{max_agents: 3}` (JSON when it parses, else the string). */
 function configFromEnv(env) {

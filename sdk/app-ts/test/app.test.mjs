@@ -220,7 +220,7 @@ test("kv, queue, panes, agents, secrets, streams map onto the app socket methods
       case "queue.heartbeat": return { expires_ms: 123 };
       case "queue.stats": return { ready: 0, leased: 1, done: 0, dead: 0 };
       case "bus.request": return { reply: { id: "q-2" } };
-      case "pane.spawn": return { pane: 7, address: "t7", session: "s1" };
+      case "pane.spawn": return { pane: "01JEX0000000000000000PANE7", address: "t7", session: "s1" };
       case "agents.wait": return { agent: { pane: p.pane, state: "done", detail: "fixed the bug", address: "t7", app: "claude", label: "Claude Code" } };
       case "secret.get": return { value: "s3cret" };
       default: return undefined;
@@ -257,7 +257,7 @@ test("kv, queue, panes, agents, secrets, streams map onto the app socket methods
     assert.deepEqual(last("pane.spawn"), { argv: ["claude", "fix it"], cwd: "/src" });
     const out = await app.agents.waitDone(pane, { timeout: "1m" });
     assert.equal(out.summary, "fixed the bug");
-    assert.deepEqual([last("agents.wait").pane, last("agents.wait").states, last("agents.wait").timeout_ms], [7, ["done"], 60_000]);
+    assert.deepEqual([last("agents.wait").pane, last("agents.wait").states, last("agents.wait").timeout_ms], ["01JEX0000000000000000PANE7", ["done"], 60_000]);
     assert.equal(await app.secrets.get("DB_TOKEN"), "s3cret");
     await app.exposes.open("board");
     assert.deepEqual([last("bus.request").to, last("bus.request").topic, last("bus.request").data], ["mac", "mmux.expose.open", { name: "board" }]);
@@ -415,7 +415,7 @@ test("the design's worker runs as written: claim, renew, spawn, wait, done, then
       case "bus.request":
         if (p.topic === "beads.claim") return { reply: ++claims === 1 ? { id: "mr-1", prompt: "fix the bug", repo: "/src/app" } : null };
         return { reply: { ok: true } };
-      case "pane.spawn": return { pane: 11, address: "t11", session: "s" };
+      case "pane.spawn": return { pane: "01JEX000000000000000PANE11", address: "t11", session: "s" };
       case "agents.wait": return new Promise((r) => setTimeout(() => r({ agent: { pane: p.pane, state: "done", detail: "fixed it" } }), 300));
       default: return undefined;
     }
