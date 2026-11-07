@@ -15,16 +15,25 @@
 //! - [`policy`]: `relay.toml` → [`RelayConfig`], [`Policy`] (deny by default).
 //! - [`router`]: [`Relay`], the public face.
 //! - `bridge`, `push`: internal, driven by the router; [`read_bundle`].
+//! - Fleet apps (harness/apps/CONTRACTS.md): [`fleet`] (role resolution, fleet policy: f20),
+//!   [`accept`] (hub accept mode: f21), [`gateway`] (f23), [`streams`] (f24), [`exposes`] (f25).
 
+pub mod accept;
 pub mod bridge;
+pub mod exposes;
 pub mod feed;
+pub mod fleet;
+pub mod gateway;
 pub mod nodes;
 pub mod policy;
 pub mod push;
 pub mod router;
+pub mod streams;
 
 pub use feed::{BridgeState, Feed, FeedEntry, NodeState, RelayEvent, RelayState, FEED_LEN};
-pub use nodes::{Nodes, StaticNodes};
+pub use accept::{AcceptNodes, Hub, HubConfig};
+pub use fleet::{FleetDocs, FleetState};
+pub use nodes::{LinkKind, Nodes, StaticNodes};
 pub use policy::{BridgeSpec, Cap, NodePat, Policy, PolicyError, RelayConfig, Rule};
 pub use push::read_bundle;
 pub use router::Relay;

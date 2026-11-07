@@ -30,6 +30,9 @@
 //!
 //! [git.worktree_roots]     # per repo (main worktree path): where worktree.create puts new worktrees
 //! "~/src/app" = "~/src/app-worktrees"
+//!
+//! [apps]                   # fleet apps (harness/apps/CONTRACTS.md)
+//! enabled = true           # false: refuse app/fleet/bundle/net methods (reason old_daemon), as an old daemon would
 //! ```
 //!
 //! Restore safety (§15, §16): a `{argv}` rule re-runs the saved command line
@@ -51,6 +54,20 @@ pub struct DaemonConfig {
     pub agents: Option<mmux_proto::agents::AgentTable>,
     /// `[paste]`: retention of uploaded paste files.
     pub paste: PasteDaemonSection,
+    /// `[apps]`: fleet apps on this daemon.
+    pub apps: AppsSection,
+}
+
+/// `[apps]` in daemon.toml.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AppsSection {
+    /// `false`: app, fleet, bundle and net methods fail like on an old daemon (reason `old_daemon`).
+    pub enabled: bool,
+}
+
+impl Default for AppsSection {
+    fn default() -> Self { Self { enabled: true } }
 }
 
 /// `[paste]` in daemon.toml.
