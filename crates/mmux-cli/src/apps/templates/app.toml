@@ -1,0 +1,8 @@
+# {{name}}: a fleet app. Roles say what runs where; services address roles, never hosts.
+#   mmux apps dev .            run it on your machines, re-push on every save, stream logs
+#   mmux apps install .        print the consent plan, approve, ship it
+#   mmux apps status {{name}}  every instance on every machine
+name = "{{name}}"
+version = "0.1.0"
+description = "{{name}} ({{lang}}): roles {{role_list}}"
+{{roles}}{{talk}}
