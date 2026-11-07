@@ -264,6 +264,7 @@ async fn config_swap_takes_effect_without_restart() {
     alpha.ok::<m::BusPublish>(&signal("deploy.done", Some("beta"))).await;
     got_none(&mut on_beta).await;
 
+    while ev.try_recv().is_ok() {} // start's own ConfigLoaded (0 rules)
     relay.set_config(cfg(&["alpha -> beta topic:deploy.*"]));
     let n = next_event(&mut ev, |e| match e {
         RelayEvent::ConfigLoaded { rules, .. } => Some(*rules),
