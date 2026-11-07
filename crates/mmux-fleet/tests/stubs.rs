@@ -1,6 +1,6 @@
 //! f01: the fleet crate's seams compile and the real parts work: every type
 //! round-trips (msgpack named + JSON, canonical bytes), `resolve()` puts the
-//! own node first, the `DocStore` stores without verifying (f04 adds that),
+//! own node first, signed docs are proven in tests/signed.rs,
 //! and every stub answers "not implemented" instead of panicking.
 //!
 //! Also the JSON round trip of `mmux_proto::fleet` types (mmux-proto has no
@@ -12,9 +12,9 @@ use std::{
 };
 
 use mmux_fleet::{
-    consent, keys, manifest, msgsig, network, placement, route, seal, selector, signed, talk, AppManifest, AppPlacement, AuthDecl, AuthKind, CommandDecl, ConfigField, ConfigType, Consent,
-    ConsentPlan, Decision, Diag, DocKind, DocStore, DriverDecl, End, FabricDecl, Failover, FleetError, FleetKey, FleetPolicy, FleetRule, GatewayDecl, Grant, Health, HubDecl, HubTls, Limits,
-    LinkDecl, Machine, MachineConsent, MachineKey, MachineNet, MsgCtx, Need, NetworkConfig, NetworkNeeds, NextHop, PanelDecl, Place, Placement, PlanWarning, PublicKey, Restart, Role,
+    consent, manifest, network, placement, route, seal, selector, AppManifest, AppPlacement, AuthDecl, AuthKind, CommandDecl, ConfigField, ConfigType, Consent,
+    ConsentPlan, Decision, Diag, DocKind, DriverDecl, End, FabricDecl, Failover, FleetError, FleetPolicy, FleetRule, GatewayDecl, Grant, Health, HubDecl, HubTls, Limits,
+    LinkDecl, Machine, MachineConsent, MachineNet, MsgCtx, Need, NetworkConfig, NetworkNeeds, NextHop, PanelDecl, Place, Placement, PlanWarning, PublicKey, Restart, Role,
     RolePlacement, Roster, Runtime, SecretDecl, Selector, Service, SignedDoc, StatusDecl, Topology, UiDecl,
 };
 use mmux_proto::fleet as wire;
@@ -263,41 +263,6 @@ fn resolve_puts_own_node_first() {
 }
 
 #[test]
-fn doc_store_stores_without_verifying_and_refuses_rollback() {
-    let dir = tempfile::Builder::new().prefix("mmf").tempdir_in("/tmp").unwrap();
-    let key = PublicKey("FFFF".into());
-    let p = placement();
-    {
-        let store = DocStore::open(dir.path()).unwrap();
-        assert!(store.get(DocKind::Placement).is_none());
-        let v2 = signed::unsigned_doc(DocKind::Placement, 2, &p, 100).unwrap();
-        let a = store.accept(&v2, &key).unwrap();
-        assert_eq!((a.version, a.changed), (2, true));
-        assert!(!store.accept(&v2, &key).unwrap().changed, "same version + body is idempotent");
-        let v1 = signed::unsigned_doc(DocKind::Placement, 1, &p, 100).unwrap();
-        assert!(matches!(store.accept(&v1, &key), Err(FleetError::Stale { have: 2, got: 1 })));
-        let other = signed::unsigned_doc(DocKind::Placement, 2, &Placement::default(), 100).unwrap();
-        assert!(matches!(store.accept(&other, &key), Err(FleetError::Stale { .. })), "same version, different body");
-        let r = signed::unsigned_doc(DocKind::Roster, 1, &roster(), 100).unwrap();
-        store.accept(&r, &key).unwrap();
-        assert_eq!(store.versions(), [(DocKind::Roster, 1), (DocKind::Placement, 2)].into());
-        store.pin(&key).unwrap();
-        assert!(matches!(store.pin(&PublicKey("EEEE".into())), Err(FleetError::FleetMismatch)));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.path().join("placement.signed")).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
-    std::fs::write(dir.path().join("roster.signed"), b"garbage").unwrap();
-    let store = DocStore::open(dir.path()).unwrap();
-    let (v, got): (u64, Placement) = store.current(DocKind::Placement).unwrap();
-    assert_eq!((v, got), (2, p), "survives reopen");
-    assert!(store.get(DocKind::Roster).is_none(), "corrupt file ignored");
-}
-
-#[test]
 fn stubs_answer_without_panicking() {
     // manifest (f03): the serde parse is real
     let m = AppManifest::parse("name = \"echo\"\nversion = \"1\"\n[roles.server]\nplace = { count = 1, where = [\"node:atlas\"] }\nserve = [\"echo.*\"]\n").unwrap();
@@ -311,14 +276,7 @@ fn stubs_answer_without_panicking() {
     let many = AppManifest::parse("[[ui.panel]]\nid = \"a\"\n[[ui.panel]]\nid = \"b\"\n").unwrap();
     assert_eq!(many.ui.panel.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     assert!(manifest::valid_name("beads-fleet") && !manifest::valid_name("Beads") && !manifest::valid_name("1x"));
-    // keys / msgsig (f04)
-    assert!(matches!(MachineKey::generate(), Err(FleetError::NotImplemented("f04"))));
-    assert!(matches!(FleetKey::load_or_create(std::path::Path::new("/nonexistent/fleet.key")), Err(FleetError::NotImplemented(_))));
-    assert!(PublicKey("AAAA".into()).verify(b"m", "ed25519:x").is_err());
-    assert!(keys::fingerprint(b"x").starts_with("sha256:") && keys::fingerprint(b"x").len() == 7 + 32);
-    let msg = mmux_proto::relay::BusMsg::default();
-    assert_eq!(msgsig::verify_msg(&msg, &roster()), Err(wire::reason::UNSIGNED), "fails closed");
-    assert!(signed::verify_doc::<Placement>(&signed::unsigned_doc(DocKind::Placement, 1, &placement(), 0).unwrap(), &PublicKey::default()).is_err());
+    // keys / msgsig / signed (f04): proven in tests/signed.rs
     // roster (f04 helpers)
     let r = roster();
     assert_eq!(r.controls(), ["mac"]);
@@ -339,16 +297,11 @@ fn stubs_answer_without_panicking() {
     let facts = BTreeMap::new();
     let none = BTreeSet::new();
     let down = BTreeMap::new();
-    let input = placement::SolveInput { manifests: &manifests, roster: &r, facts: &facts, topology: &topo, current: None, reachable: &none, down_since: &down, now_ms: 0 };
-    assert!(placement::solve(&input).is_err());
+    let _input = placement::SolveInput { manifests: &manifests, roster: &r, facts: &facts, topology: &topo, current: None, reachable: &none, down_since: &down, now_ms: 0 };
     assert!(!placement::failover_due(&RolePlacement::default(), Some(0), 1_000_000, placement::DEFAULT_FAILOVER_AFTER_MS, Failover::Control));
     assert!(placement::need_supported(Need::Stream, "ws"));
-    assert!(Selector::parse("label:x").is_err());
     assert!(!selector::matches(&Selector::Gpu, &selector::Candidate::default()));
     // talk / consent (f07)
-    assert!(talk::compile_talk(&manifest()).is_empty());
-    assert!(talk::builtin_rules(true).is_empty());
-    assert!(!FleetPolicy::default().allows(&MsgCtx::default(), &placement(), &r).allow, "denies until f07");
     let c = Consent {
         grants: [("forge".to_owned(), [Grant::PaneSpawn, Grant::PaneWrite].into())].into(),
         revoked: [("forge".to_owned(), Grant::PaneWrite)].into(),

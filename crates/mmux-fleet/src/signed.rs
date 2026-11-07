@@ -1,9 +1,18 @@
 //! Signed docs with rollback protection, and the daemon's doc store
 //! (CONTRACTS §9.1; bead f04).
 //!
-//! f01 ships a real [`DocStore`] that stores **without verifying** (so the
-//! skeleton can push unsigned stand-in docs) plus the body codec; signing and
-//! verification are f04's.
+//! A doc body is `msgpack(named)` of a BTreeMap-only typed doc, so it is
+//! canonical (encode → decode → encode is byte-identical). The fleet key signs
+//! `msgpack([1, kind, version, issued_ms, sha256(body)])` (`kind` as its
+//! string, the sha as 32 raw bytes, msgpack bin).
+//!
+//! [`DocStore`] holds the newest verified doc of each kind at
+//! `<dir>/<kind>.signed` (`0600`, atomic: tmp + fsync + rename + fsync dir),
+//! and the pinned fleet key at `<dir>/fleet.pub`. Docs are accepted only after
+//! a fleet key is pinned ([`DocStore::pin`], at enrollment), only signed by
+//! that key, and only when newer than the held version (or the same version
+//! with the same body: idempotent). On open, stored docs are re-verified
+//! against the stored pin; any that fail are ignored with a warning.
 
 use std::{
     collections::BTreeMap,
@@ -11,7 +20,7 @@ use std::{
     sync::Mutex,
 };
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Serialize, Serializer};
 
 use crate::{
     error::{FleetError, Result},
@@ -22,6 +31,9 @@ use crate::{
 /// File name of a stored doc: `<kind>.signed`.
 pub fn doc_file(kind: DocKind) -> String { format!("{}.signed", kind.as_str()) }
 
+/// File name of the pinned fleet public key (base64 text).
+pub const PIN_FILE: &str = "fleet.pub";
+
 /// msgpack(named) of a typed doc: the canonical body.
 pub fn encode_body<T: Serialize>(doc: &T) -> Result<Vec<u8>> { rmp_serde::to_vec_named(doc).map_err(|e| FleetError::Encode(e.to_string())) }
 
@@ -29,33 +41,59 @@ pub fn encode_body<T: Serialize>(doc: &T) -> Result<Vec<u8>> { rmp_serde::to_vec
 pub fn decode_body<T: DeserializeOwned>(body: &[u8]) -> Result<T> { rmp_serde::from_slice(body).map_err(|e| FleetError::Decode(e.to_string())) }
 
 /// Lowercase hex sha256 of a body.
-pub fn body_sha(body: &[u8]) -> String { ring::digest::digest(&ring::digest::SHA256, body).as_ref().iter().map(|b| format!("{b:02x}")).collect() }
+pub fn body_sha(body: &[u8]) -> String { sha256(body).iter().map(|b| format!("{b:02x}")).collect() }
+
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let d = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(d.as_ref());
+    out
+}
+
+/// Serializes as msgpack `bin` (serde's bytes), not an array of ints.
+pub(crate) struct Bin<'a>(pub &'a [u8]);
+
+impl Serialize for Bin<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> { s.serialize_bytes(self.0) }
+}
 
 /// Bytes the fleet key signs: `msgpack([1, kind, version, issued_ms, sha256(body)])`.
 pub fn signing_bytes(doc: &SignedDoc) -> Vec<u8> {
-    // stub: f04
-    let _ = doc;
-    Vec::new()
+    let sha = sha256(&doc.body);
+    // A tuple of a u8, a str, two u64s and bytes cannot fail to encode.
+    rmp_serde::to_vec(&(1u8, doc.kind.as_str(), doc.version, doc.issued_ms, Bin(&sha))).unwrap_or_default()
 }
 
 /// Sign a typed doc with the fleet key.
 pub fn sign_doc<T: Serialize>(kind: DocKind, version: u64, doc: &T, key: &FleetKey, now_ms: u64) -> Result<SignedDoc> {
-    // stub: f04
-    let _ = (kind, version, doc, key, now_ms);
-    Err(FleetError::NotImplemented("f04"))
+    let mut d = SignedDoc { kind, version, issued_ms: now_ms, body: encode_body(doc)?, signer: key.public().fingerprint(), sig: String::new() };
+    d.sig = key.sign(&signing_bytes(&d));
+    Ok(d)
 }
 
-/// An unsigned stand-in doc (`sig = ""`), for the skeleton and tests until f04
-/// verification is on. Real.
+/// An unsigned stand-in doc (`sig = ""`). [`verify_doc`] and
+/// [`DocStore::accept`] reject it (`Unsigned`); kept for tests of the
+/// rejection and for tools that build a body before signing.
 pub fn unsigned_doc<T: Serialize>(kind: DocKind, version: u64, doc: &T, now_ms: u64) -> Result<SignedDoc> {
     Ok(SignedDoc { kind, version, issued_ms: now_ms, body: encode_body(doc)?, signer: String::new(), sig: String::new() })
 }
 
+/// Check `doc.sig` against `key`: `Unsigned` when there is no signature,
+/// `BadSignature` when it does not verify or `signer` names another key.
+pub fn verify_sig(doc: &SignedDoc, key: &PublicKey) -> Result<()> {
+    if doc.sig.is_empty() {
+        return Err(FleetError::Unsigned);
+    }
+    if !doc.signer.is_empty() && doc.signer != key.fingerprint() {
+        return Err(FleetError::BadSignature);
+    }
+    key.verify(&signing_bytes(doc), &doc.sig)
+}
+
 /// Verify with the pinned fleet key and decode the body.
 pub fn verify_doc<T: DeserializeOwned>(doc: &SignedDoc, key: &PublicKey) -> Result<T> {
-    // stub: f04
-    let _ = (doc, key);
-    Err(FleetError::NotImplemented("f04"))
+    verify_sig(doc, key)?;
+    decode_body(&doc.body)
 }
 
 /// Outcome of [`DocStore::accept`].
@@ -81,20 +119,50 @@ pub struct DocStore {
 }
 
 impl DocStore {
-    /// Open `dir` (created if missing) and load the stored docs. Unreadable
-    /// files are ignored with a warning.
+    /// Open `dir` (created `0700` if missing), load the pinned fleet key and
+    /// the stored docs. Docs that are unreadable, of the wrong kind, or fail
+    /// verification against the pin (or with no pin) are ignored with a warning.
     pub fn open(dir: &Path) -> Result<DocStore> {
-        std::fs::create_dir_all(dir)?;
+        if !dir.exists() {
+            let mut b = std::fs::DirBuilder::new();
+            b.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b.create(dir)?;
+        }
         let mut held = Held::default();
+        let pin_path = dir.join(PIN_FILE);
+        match std::fs::read_to_string(&pin_path) {
+            Ok(text) => {
+                let key = PublicKey(text.trim().to_owned());
+                if key.raw().is_some() {
+                    held.pinned = Some(key);
+                } else {
+                    tracing::warn!(path = %pin_path.display(), "ignoring unreadable fleet key pin");
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(path = %pin_path.display(), error = %e, "ignoring unreadable fleet key pin"),
+        }
         for kind in DocKind::ALL {
             let path = dir.join(doc_file(kind));
             let Ok(bytes) = std::fs::read(&path) else { continue };
-            // stub: f04 (re-verify against the pinned key; load the pin)
-            match rmp_serde::from_slice::<SignedDoc>(&bytes) {
-                Ok(doc) if doc.kind == kind => {
+            let doc = match rmp_serde::from_slice::<SignedDoc>(&bytes) {
+                Ok(doc) if doc.kind == kind => doc,
+                _ => {
+                    tracing::warn!(path = %path.display(), "ignoring unreadable fleet doc");
+                    continue;
+                }
+            };
+            let verified = match &held.pinned {
+                Some(key) => verify_sig(&doc, key),
+                None => Err(FleetError::Key("no fleet key pinned".into())),
+            };
+            match verified {
+                Ok(()) => {
                     held.docs.insert(kind, doc);
                 }
-                _ => tracing::warn!(path = %path.display(), "ignoring unreadable fleet doc"),
+                Err(e) => tracing::warn!(path = %path.display(), error = %e, "ignoring fleet doc that fails verification"),
             }
         }
         Ok(DocStore { dir: dir.to_owned(), held: Mutex::new(held) })
@@ -102,15 +170,24 @@ impl DocStore {
 
     pub fn dir(&self) -> &Path { &self.dir }
 
-    /// Store `doc` if it is newer than the held one (equal version + same
-    /// body = idempotent, `changed: false`; older or equal-but-different →
-    /// [`FleetError::Stale`]). Written atomically.
+    /// Verify `doc` with `key` and store it if it is newer than the held one
+    /// (equal version + same body = idempotent, `changed: false`; older or
+    /// equal-but-different → [`FleetError::Stale`]). Written atomically.
+    ///
+    /// `key` must be the pinned fleet key ([`FleetError::FleetMismatch`]
+    /// otherwise); with no pin yet → [`FleetError::Key`] (pin at enrollment
+    /// first). Unsigned → [`FleetError::Unsigned`], a bad signature →
+    /// [`FleetError::BadSignature`].
     pub fn accept(&self, doc: &SignedDoc, key: &PublicKey) -> Result<Accepted> {
-        // stub: f04 verify (signature with `key`, fsync file + dir)
-        let _ = key;
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        match &held.pinned {
+            None => return Err(FleetError::Key("no fleet key pinned; enroll first".into())),
+            Some(p) if p != key => return Err(FleetError::FleetMismatch),
+            Some(_) => {}
+        }
+        verify_sig(doc, key)?;
         if let Some(cur) = held.docs.get(&doc.kind) {
-            if doc.version < cur.version || (doc.version == cur.version && body_sha(&doc.body) != body_sha(&cur.body)) {
+            if doc.version < cur.version || (doc.version == cur.version && sha256(&doc.body) != sha256(&cur.body)) {
                 return Err(FleetError::Stale { have: cur.version, got: doc.version });
             }
             if doc.version == cur.version {
@@ -118,10 +195,7 @@ impl DocStore {
             }
         }
         let bytes = rmp_serde::to_vec_named(doc).map_err(|e| FleetError::Encode(e.to_string()))?;
-        let path = self.dir.join(doc_file(doc.kind));
-        let tmp = self.dir.join(format!(".{}.tmp", doc_file(doc.kind)));
-        write_private(&tmp, &bytes)?;
-        std::fs::rename(&tmp, &path)?;
+        write_atomic(&self.dir, &doc_file(doc.kind), &bytes)?;
         held.docs.insert(doc.kind, doc.clone());
         Ok(Accepted { kind: doc.kind, version: doc.version, changed: true })
     }
@@ -140,13 +214,19 @@ impl DocStore {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).docs.iter().map(|(k, d)| (*k, d.version)).collect()
     }
 
-    /// Pin the fleet key (first time); a different key → [`FleetError::FleetMismatch`].
+    /// Pin the fleet key (first time; persisted at `<dir>/fleet.pub`). The
+    /// same key again is a no-op; a different key → [`FleetError::FleetMismatch`];
+    /// a key that is not base64 of 32 bytes → [`FleetError::Key`].
     pub fn pin(&self, key: &PublicKey) -> Result<()> {
-        // stub: f04 (persist the pin)
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         match &held.pinned {
-            Some(p) if p != key => Err(FleetError::FleetMismatch),
-            _ => {
+            Some(p) if p == key => Ok(()),
+            Some(_) => Err(FleetError::FleetMismatch),
+            None => {
+                if key.raw().is_none() {
+                    return Err(FleetError::Key("fleet key is not a base64 Ed25519 public key".into()));
+                }
+                write_atomic(&self.dir, PIN_FILE, key.as_b64().as_bytes())?;
                 held.pinned = Some(key.clone());
                 Ok(())
             }
@@ -156,13 +236,31 @@ impl DocStore {
     pub fn pinned(&self) -> Option<PublicKey> { self.held.lock().unwrap_or_else(|e| e.into_inner()).pinned.clone() }
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+/// `<dir>/<name>` = `bytes`, `0600`: tmp + fsync + rename + fsync dir.
+fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
+    let path = dir.join(name);
+    let tmp = dir.join(format!(".{name}.tmp"));
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let mut f = o.open(path)?;
-    f.write_all(bytes)?;
-    Ok(())
+    let res = (|| -> Result<()> {
+        let mut f = o.open(&tmp)?;
+        // A leftover tmp from another umask/owner keeps its mode on reopen.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &path)?;
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
