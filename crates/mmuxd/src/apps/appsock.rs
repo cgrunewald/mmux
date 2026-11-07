@@ -128,6 +128,7 @@ pub struct AppIdent {
     /// The role's manifest `serve` / `on`: `bus.serve` / `bus.on` patterns must be within them.
     pub serve: Vec<String>,
     pub on: Vec<String>,
+    pub streams: Vec<String>, // f24: the role's manifest `streams` (stream.incoming only for these names)
 }
 
 fn rpc(code: ErrorCode, m: impl Into<String>) -> RpcError { RpcError::new(code, m) }
@@ -757,10 +758,10 @@ async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64, method: &
         m if m.starts_with("kv.") || m.starts_with("queue.") => d.apps.state.call(ident, m, p).await,
         "secret.get" => {
             let name = str_param(&p, "name")?;
-            Ok(json!({"value": d.apps.secrets.get(ident, &name).await?}))
+            Ok(json!({"value": d.apps.secrets.get(&d, ident, &name).await?})) // f26: the daemon for bus + docs
         }
         "stream.open" => {
-            let s = d.apps.streams.open(ident, &str_param(&p, "to")?, &str_param(&p, "name")?).await?;
+            let s = d.apps.streams.open(&d, ident, &str_param(&p, "to")?, &str_param(&p, "name")?).await?;
             Ok(json!({"stream": s.stream, "path": s.path}))
         }
         "stream.accept" => {
