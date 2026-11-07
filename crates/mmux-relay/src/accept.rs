@@ -618,7 +618,7 @@ impl Hub {
         let nodes = AcceptNodes::with_opts(opts.clone());
         nodes.insert(&node, local.clone(), LinkKind::RelayMac);
         nodes.set_local(&node);
-        let relay = Relay::start(Arc::new(nodes.clone()) as Arc<dyn Nodes>, opts.relay.clone(), &node);
+        let relay = Relay::start_on_fabric(Arc::new(nodes.clone()) as Arc<dyn Nodes>, opts.relay.clone(), &node, &cfg.fabric); // f22: daemons file the hub under its fabric
         relay.set_fleet(docs);
 
         let mut tasks = Vec::new();

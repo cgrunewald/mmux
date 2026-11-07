@@ -318,6 +318,7 @@ impl Daemon {
         }
         crate::wire::start(&d, git_events, plugin_ch, ext);
         d.apps.bind(&d); // f02 one-line exception: app sockets need the daemon
+        d.net.bind(&d); // f22: link sessions per fabric from the held network doc, ping handler, net.link ticker
         d.apps.reconcile(); // start the instances the newest placement puts here (f02)
         d
     }

@@ -134,6 +134,16 @@ impl mmuxd::bus::MsgSigner for BusSigner {
     fn sign(&self, msg: &mut BusMsg) { mmux_fleet::msgsig::sign_msg(msg, &self.0) }
 }
 
+/// Inbound bus messages verified against the fleet roster (f18 does this once the daemon holds the roster doc). // f22
+struct RosterCheck(Roster); // f22
+
+impl mmuxd::bus::MsgVerifier for RosterCheck { // f22
+    fn verify(&self, msg: &BusMsg, _fabric: &str) -> Result<(), RpcError> { mmux_fleet::msgsig::verify_msg(msg, &self.0).map_err(|r| mmux_proto::fleet::fleet_error(mmux_proto::error::ErrorCode::PermissionDenied, r, r)) } // f22
+} // f22
+
+/// The roster `fleet()` signed. // f22
+fn roster_of(f: &Fleet) -> Roster { mmux_fleet::signed::decode_body(&f.docs[0].body).unwrap() } // f22
+
 /// Signs the link `proof`.
 struct LinkSigner(String, MachineKey);
 
@@ -229,6 +239,7 @@ fn dial(d: &D, claim: &str, key: &MachineKey, token: Option<&str>, url: &str, pi
 fn join(d: &D, f: &Fleet, hub: &HubRt) -> Dialer {
     let key = &f.keys[d.name.as_str()];
     d.daemon.bus.set_signer(Arc::new(BusSigner(key.clone())));
+    d.daemon.bus.set_verifier(Arc::new(RosterCheck(roster_of(f)))); // f22: deliveries now arrive on fabric devboxes (not legacy): checked against the roster
     dial(d, &d.name, key, Some(TOKEN), &hub.hub.url, hub.hub.fingerprint.as_deref().unwrap())
 }
 
@@ -298,7 +309,7 @@ fn rules(rules: &[&str]) -> RelayConfig {
 fn allow(h: &HubRt, r: &[&str]) { h.hub.relay.set_config(rules(r)); }
 
 async fn wait_joined(h: &HubRt, d: &D) {
-    let ok = wait_for(T, || h.attached(&d.name) && d.daemon.bus.relay_conn().is_some() && d.daemon.bus.node() == d.name).await;
+    let ok = wait_for(T, || h.attached(&d.name) && d.daemon.bus.relay_of(FABRIC).is_some() && d.daemon.bus.node() == d.name).await; // f22: hub attaches under its fabric
     assert!(ok, "{} never attached: {:?}", d.name, h.hub.relay.state().nodes);
 }
 
@@ -505,9 +516,9 @@ async fn fifty_dial_cut_cycles_leak_no_hostconn_or_task() {
     let mut last = None;
     for i in 0..50 {
         let dl = join(&alpha, &f, &h);
-        let ok = wait_for(T, || h.attached("alpha") && alpha.daemon.bus.relay_conn().is_some_and(|c| Some(c) != last)).await;
+        let ok = wait_for(T, || h.attached("alpha") && alpha.daemon.bus.relay_of(FABRIC).is_some_and(|c| Some(c) != last)).await; // f22
         assert!(ok, "cycle {i}: alpha never re-attached");
-        last = alpha.daemon.bus.relay_conn();
+        last = alpha.daemon.bus.relay_of(FABRIC); // f22
         if i % 2 == 0 {
             dl.handle.close(); // bye: the session ends at once
         } else {
