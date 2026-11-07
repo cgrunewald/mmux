@@ -26,8 +26,22 @@ fn cfg(rules: &[&str], p: u16, q: u16) -> RelayConfig {
     policy::parse(&text).unwrap()
 }
 
-/// A free 127.0.0.1 port (bound, then released).
-fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() }
+/// A free 127.0.0.1 port (bound, then released) for the bridge to listen on, below every OS's ephemeral
+/// range (Linux 32768+, macOS 49152+). A port from `bind(:0)` is itself ephemeral: between its release and
+/// the bridge's own bind, a parallel test's `connect` could take it as a source port and the bridge then
+/// failed `listen on alpha:P` (seen on Linux CI as BridgeUp never coming).
+fn free_port() -> u16 {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = (std::process::id() % 6_000) as u16 * 2; // spread concurrent test processes
+    for _ in 0..12_000 {
+        let port = 20_000 + (start + NEXT.fetch_add(1, Ordering::Relaxed)) % 12_000;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free port in 20000..32000");
+}
 
 /// Echo server on 127.0.0.1 (stands in for a service on beta); returns its port.
 async fn echo_server() -> u16 {
