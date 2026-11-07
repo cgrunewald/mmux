@@ -46,7 +46,18 @@ impl Inst {
         for (k, v) in self.env() {
             c.env(k, v);
         }
-        let o = c.output().unwrap();
+        // ETXTBSY: a parallel test forked while our fs::copy still had the new binary open for writing;
+        // the child holds that fd until its own exec (a Linux fork/exec race), so the exec is retried
+        let mut tries = 0;
+        let o = loop {
+            match c.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                r => break r.unwrap(),
+            }
+        };
         (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     }
     fn daemon_pid(&self) -> Option<String> {
