@@ -181,6 +181,7 @@ impl Apps {
         self.supervisor.set_emit(supervisor::event_emitter(d.events.clone())); // f09: topic app.instance to subscribers
         self.supervisor.set_probe(Arc::new(SinkProbe { apps: Arc::downgrade(&d.apps) })); // f09: req:<topic> health checks
         self.bundles.recover(); // f10: boot recovery (stale staging / tmp files, GC sweep)
+        self.state.boot(d); // f19: mmux.kv.* / mmux.queue.* bus sink, 1 s queue expiry
         {
             // f10: mmux.bundle.<op> over the bus, for the roster's control node; activate → reconcile
             let (roster_of, on_act) = (Arc::downgrade(&d.apps), Arc::downgrade(&d.apps));
@@ -215,6 +216,8 @@ impl Apps {
     /// A doc was accepted by `fleet.push`: re-plan this node.
     pub fn on_docs_changed(&self) {
         // stub: f18 emits topic fleet.docs, f22 re-applies the network doc
+        self.secrets.prune(&self.state_dir, self.fleetdocs.policy().map(|(_, p)| p).as_ref(), &self.bus.node()); // f26: revoked grants drop persisted secrets
+        if let Some(d) = self.daemon.get().and_then(Weak::upgrade) { d.net.reload(); } // f22: re-apply the network doc (sessions, routes, gateway)
         self.reconcile();
     }
 
@@ -346,6 +349,7 @@ impl Apps {
                     grants: grants.clone(),
                     serve: r.serve.clone(),
                     on: r.on.clone(),
+                    streams: r.streams.clone(), // f24
                 };
                 let spec = supervisor::InstanceSpec {
                     app: app.clone(),
@@ -392,7 +396,7 @@ impl Apps {
             FleetCall::Facts => ok(&tokio::task::spawn_blocking(facts::collect).await.map_err(|e| rpc(ErrorCode::Internal, format!("fleet.facts: {e}")))?), // f08: collect can block ~500 ms
             FleetCall::AppStatus(p) => {
                 let instances = self.supervisor.status().into_iter().filter(|i| p.app.as_deref().is_none_or(|a| a == i.app)).collect();
-                ok(&AppStatusResult { instances })
+                self.state.with_queues(ok(&AppStatusResult { instances })?, p.app.as_deref()).await // f19: + queues [{app, name, stats}]
             }
             FleetCall::AppLogs(p) => {
                 let r = self.supervisor.logs(&p.app, &p.role, p.since_seq, p.max_bytes);
@@ -465,6 +469,7 @@ impl Daemon {
     /// Fleet methods (`mmux_proto::fleet`): `None` = not one of them.
     /// `[apps] enabled = false` → `UnknownMethod` reason `old_daemon`.
     pub async fn apps_call(self: &Arc<Self>, conn: &Arc<ConnCtx>, call: &Call) -> Option<Result<Value, RpcError>> {
+        if let Some(r) = self.apps.streams.relay_call(self, conn, call) { return Some(r); } // f24: relay.stream (relay-only)
         let fc = match wire::decode(call)? {
             Ok(c) => c,
             Err(e) => return Some(Err(e.to_rpc())),
