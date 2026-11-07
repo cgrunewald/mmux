@@ -579,8 +579,15 @@ impl Runtime {
                                 result = Err(d);
                                 break;
                             }
-                            self.step(base + el.as_millis() as u64);
-                            std::thread::sleep(Duration::from_millis(1));
+                            // Advance at most to the next due timer, then re-check the promise: a slow
+                            // runner's wall-clock jump must not fire timers due after close() resolved.
+                            let target = base + el.as_millis() as u64;
+                            let next = self.host.borrow().timers.next_due();
+                            let to = next.map_or(target, |d| d.max(self.now_ms()).min(target));
+                            self.step(to);
+                            if to == target {
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
                         }
                     }
                 }
