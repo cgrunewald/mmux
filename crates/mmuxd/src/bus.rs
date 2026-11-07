@@ -893,6 +893,9 @@ impl Bus {
     /// Durable messages not yet acked.
     pub fn queued(&self) -> usize { self.queue.lock().unwrap().as_ref().map_or(0, BusQueue::len) }
 
+    /// Unacked durable messages, oldest first (net.status counts them per fabric). // f22
+    pub fn pending(&self) -> Vec<BusMsg> { self.queue.lock().unwrap().as_mut().map(|q| q.pending(now_ms())).unwrap_or_default() } // f22
+
     /// The daemon state dir the durable queue lives under (`<state_dir>/bus/`).
     pub fn state_dir(&self) -> &Path { &self.state_dir }
 
