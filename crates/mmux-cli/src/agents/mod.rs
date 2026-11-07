@@ -173,11 +173,12 @@ fn tty_report(p: &AgentReportParams, say: &dyn Fn(&str)) {
         return;
     }
     let mut pid = std::os::unix::process::parent_id();
+    let mut ps_table = None;
     for _ in 0..16 {
         if pid <= 1 {
             break;
         }
-        let (tty, ppid) = proc_tty(pid);
+        let (tty, ppid) = proc_tty(pid, &mut ps_table);
         if let Some(t) = tty.filter(|t| !matches!(t.as_str(), "?" | "??")) {
             let path = if t.starts_with("/dev/") { t } else { format!("/dev/{t}") };
             if write(&path) {
@@ -193,10 +194,14 @@ fn tty_report(p: &AgentReportParams, say: &dyn Fn(&str)) {
     say("no terminal to write to");
 }
 
+/// pid → (tty, ppid) for every process, from one `ps -A` (macOS, BSD).
+type PsTable = std::collections::HashMap<u32, (Option<String>, Option<u32>)>;
+
 /// The terminal and parent of `pid`: from `/proc/<pid>/fd/{0,1,2}` and
 /// `/proc/<pid>/stat` where there is a `/proc` (Linux; BusyBox `ps` has no
-/// `-p`), else `ps -o tty= / ppid= -p` (macOS, BSD).
-fn proc_tty(pid: u32) -> (Option<String>, Option<u32>) {
+/// `-p`), else from one `ps -A -o pid=,ppid=,tty=` read on first use (macOS, BSD):
+/// two `ps` spawns per ancestor took the hook well past [`REPORT_BUDGET`] on a slow Mac.
+fn proc_tty(pid: u32, ps_table: &mut Option<PsTable>) -> (Option<String>, Option<u32>) {
     if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         // pid (comm) state ppid …: comm may hold spaces and parens
         let ppid = stat.rsplit_once(") ").and_then(|(_, r)| r.split_whitespace().nth(1)?.parse().ok());
@@ -207,11 +212,21 @@ fn proc_tty(pid: u32) -> (Option<String>, Option<u32>) {
         });
         return (tty, ppid);
     }
-    let ps = |field: &str| -> Option<String> {
-        let o = std::process::Command::new("ps").args(["-o", &format!("{field}="), "-p", &pid.to_string()]).stderr(std::process::Stdio::null()).output().ok()?;
-        Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
-    };
-    (ps("tty"), ps("ppid").and_then(|p| p.parse().ok()))
+    let table = ps_table.get_or_insert_with(|| {
+        let Ok(o) = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid=,tty="]).stderr(std::process::Stdio::null()).output() else {
+            return PsTable::new();
+        };
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split_whitespace();
+                let pid = f.next()?.parse().ok()?;
+                let ppid = f.next().and_then(|p| p.parse().ok());
+                Some((pid, (f.next().map(str::to_string), ppid)))
+            })
+            .collect()
+    });
+    table.get(&pid).cloned().unwrap_or((None, None))
 }
 
 #[derive(Default)]
