@@ -7,9 +7,9 @@ use std::{
 };
 
 use async_trait::async_trait;
-use mmux_fleet::{FleetKey, Grant};
+use mmux_fleet::FleetKey;
 use mmux_fleetctl::{
-    api::Result, status::format_status, Approval, Controller, CtlError, CtlEvent, FileKeyProvider, FileSecrets, FleetLink, FleetStatus, InstallPlan, KeyProvider, SecretStore, Staged,
+    api::Result, status::format_status, Controller, CtlError, CtlEvent, FileKeyProvider, FileSecrets, FleetLink, FleetStatus, KeyProvider, SecretStore,
 };
 use mmux_proto::{
     fleet::{exit, fleet_error, reason},
@@ -43,13 +43,6 @@ impl SecretStore for MemSecrets {
     fn set(&self, app: &str, name: &str, value: &str) -> Result<()> {
         self.0.lock().unwrap().push((app.into(), name.into(), value.into()));
         Ok(())
-    }
-}
-
-fn ni<T: std::fmt::Debug>(r: Result<T>, bead: &str) {
-    match r {
-        Err(CtlError::NotImplemented(b)) => assert_eq!(b, bead),
-        other => panic!("want NotImplemented({bead}), got {other:?}"),
     }
 }
 
