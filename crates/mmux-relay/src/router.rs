@@ -43,7 +43,9 @@ use tokio::{sync::broadcast, task::AbortHandle};
 
 use crate::{
     bridge::Bridges,
+    exposes,
     feed::{Feed, NodeState, RelayEvent, RelayState},
+    fleet::{self, FleetDocs, FleetState},
     nodes::Nodes,
     policy::{Policy, RelayConfig},
     push::Push,
@@ -79,8 +81,10 @@ struct Inner {
     attached: Mutex<BTreeMap<String, NodeState>>,
     /// Message ids being routed right now (in-flight dedupe).
     inflight: Mutex<HashSet<String>>,
-    /// Durable messages whose explicit target was offline: id → (origin, msg as received).
-    parked: Mutex<HashMap<String, (String, BusMsg)>>,
+    /// Durable messages whose explicit target was offline: (id, target node) → (origin, msg as received).
+    parked: Mutex<HashMap<(String, String), (String, BusMsg)>>,
+    /// Fleet docs (role resolution, fleet policy); empty = legacy routing only.
+    fleet: RwLock<Arc<FleetState>>,
     bridges: Bridges,
     push: Arc<Push>,
     /// Supervisor + node tasks (aborted by `stop`).
@@ -134,6 +138,21 @@ impl Inner {
     // TEST-ONLY negative control (bead 17, scripts/relay-demo.sh): MMUX_RELAY_NEGATIVE=allow-all turns the topic ACL off so the demo's denial step must fail.
     fn allows(&self, from: &str, to: &str, topic: &str) -> bool { std::env::var_os("MMUX_RELAY_NEGATIVE").is_some_and(|v| v == "allow-all") || self.policy.read().unwrap().allows_topic(from, to, topic) }
 
+    fn fleet(&self) -> Arc<FleetState> { self.fleet.read().unwrap().clone() }
+
+    /// `to` of a message → the nodes it goes to: a role target resolves
+    /// through the placement (empty: no instance); anything else is itself.
+    fn targets_of(&self, msg: &BusMsg, to: &str) -> Vec<String> {
+        if to.starts_with(mmux_proto::fleet::ROLE_PREFIX) {
+            fleet::resolve_target(&self.fleet(), msg)
+        } else {
+            vec![to.to_owned()]
+        }
+    }
+
+    /// Policy for one resolved edge (relay.toml today; + the signed fleet policy: f20).
+    fn check(&self, msg: &BusMsg, from: &str, to: &str) -> Result<(), fleet::Deny> { fleet::check(&self.fleet(), msg, from, to, self.allows(from, to, &msg.topic)) }
+
     fn push_bundles(&self, node: &str) -> Vec<PathBuf> { self.cfg.lock().unwrap().push.get(node).cloned().unwrap_or_default() }
 
     /// Install `node`'s configured bundles. Runs with an empty list too, so
@@ -170,6 +189,7 @@ impl Relay {
             attached: Mutex::new(BTreeMap::new()),
             inflight: Mutex::new(HashSet::new()),
             parked: Mutex::new(HashMap::new()),
+            fleet: RwLock::new(Arc::new(FleetState::default())),
             tasks: Mutex::new(Vec::new()),
         });
         inner.emit(RelayEvent::ConfigLoaded { rules, bridges: bridges_n });
@@ -190,11 +210,23 @@ impl Relay {
         *i.config_error.lock().unwrap() = None;
         i.emit(RelayEvent::ConfigLoaded { rules, bridges });
         i.bridges.configure(&specs);
+        exposes::sync(&i.cfg.lock().unwrap(), &i.fleet());
         let attached: Vec<String> = i.attached.lock().unwrap().values().filter(|s| s.attached).map(|s| s.name.clone()).collect();
         for n in attached {
             i.sync_push(&n);
         }
     }
+
+    /// Swap the fleet docs (role resolution, fleet policy); the next routed
+    /// message sees them.
+    pub fn set_fleet(&self, docs: FleetDocs) {
+        let i = &self.inner;
+        *i.fleet.write().unwrap() = Arc::new(FleetState::new(docs));
+        exposes::sync(&i.cfg.lock().unwrap(), &i.fleet());
+    }
+
+    /// The fleet docs in force.
+    pub fn fleet(&self) -> FleetDocs { self.inner.fleet().docs.clone() }
 
     /// The config file failed to load: keep the active config, report it
     /// (`ConfigError`, `state().config_error`) until the next `set_config`.
@@ -326,10 +358,11 @@ async fn node_task(inner: Arc<Inner>, name: String) {
 fn unpark(inner: &Arc<Inner>, node: &str) {
     let due: Vec<(String, BusMsg)> = {
         let mut p = inner.parked.lock().unwrap();
-        let ids: Vec<String> = p.iter().filter(|(_, (_, m))| m.to.as_deref() == Some(node)).map(|(id, _)| id.clone()).collect();
-        ids.into_iter().filter_map(|id| p.remove(&id)).collect()
+        let keys: Vec<(String, String)> = p.keys().filter(|(_, to)| to == node).cloned().collect();
+        keys.into_iter().filter_map(|k| p.remove(&k)).collect()
     };
-    for (from, msg) in due {
+    for (from, mut msg) in due {
+        msg.to = Some(node.to_owned()); // a parked role target goes to the node it was parked for
         tokio::spawn(route(inner.clone(), from, msg));
     }
 }
@@ -428,7 +461,7 @@ async fn reply(inner: &Inner, from: &str, id: &str, r: Result<Value, RpcError>) 
 
 /// `bus.ack{[id]}` to the origin.
 async fn ack(inner: &Inner, from: &str, id: &str) {
-    inner.parked.lock().unwrap().remove(id);
+    inner.parked.lock().unwrap().retain(|(pid, _), _| pid != id);
     let Some(c) = inner.client_of(from) else { return };
     if let Err(e) = c.call::<m::BusAck>(&BusAckParams { ids: vec![id.to_owned()] }).await {
         tracing::debug!(%id, %from, "bus.ack failed: {e}");
@@ -467,7 +500,14 @@ async fn route_msg(inner: &Arc<Inner>, from: &str, mut received: BusMsg) {
 
     let explicit = msg.to.is_some();
     let targets: Vec<String> = match &msg.to {
-        Some(t) => vec![t.clone()],
+        // `role:<app>/<role>`: every placed instance (CONTRACTS §6.2.2)
+        Some(t) => {
+            let ts = inner.targets_of(&msg, t);
+            if ts.is_empty() {
+                inner.emit(routed(&msg, t, false, 0, Some(format!("{}: no instance", mmux_proto::fleet::reason::NO_INSTANCE))));
+            }
+            ts
+        }
         // Broadcast: only edges the policy allows (no Denied per skipped node).
         None => inner.nodes.names().into_iter().filter(|n| n != from && inner.is_attached(n) && inner.allows(from, n, &msg.topic)).collect(),
     };
@@ -483,7 +523,7 @@ async fn route_msg(inner: &Arc<Inner>, from: &str, mut received: BusMsg) {
             tracing::debug!(id = %msg.id, %from, "signal to its own origin: not echoed back");
             continue;
         }
-        if explicit && !inner.allows(from, &to, &msg.topic) {
+        if explicit && inner.check(&msg, from, &to).is_err() {
             denied(inner, &msg, &to); // terminal for durable
             continue;
         }
@@ -493,7 +533,7 @@ async fn route_msg(inner: &Arc<Inner>, from: &str, mut received: BusMsg) {
             if durable {
                 let mut p = inner.parked.lock().unwrap();
                 if p.len() < MAX_PARKED {
-                    p.insert(msg.id.clone(), (from.to_owned(), received.clone()));
+                    p.insert((msg.id.clone(), to.clone()), (from.to_owned(), received.clone()));
                 }
                 all_done = false; // the origin redelivers; the target gets it on attach
             }
@@ -525,11 +565,22 @@ async fn route_msg(inner: &Arc<Inner>, from: &str, mut received: BusMsg) {
 
 /// A request: exactly one target; the outcome always goes back as `bus.reply`.
 async fn route_request(inner: &Arc<Inner>, from: &str, msg: BusMsg) {
-    let Some(to) = msg.to.clone().filter(|t| !t.is_empty()) else {
+    let Some(target) = msg.to.clone().filter(|t| !t.is_empty()) else {
         inner.emit(routed(&msg, "", false, 0, Some("a request needs `to`".into())));
         return reply(inner, from, &msg.id, Err(rpc(ErrorCode::InvalidParams, "a request needs `to`"))).await;
     };
-    if !inner.allows(from, &to, &msg.topic) {
+    if let Some(r) = crate::streams::intercept(from, &msg).await {
+        inner.emit(routed(&msg, &target, r.is_ok(), 0, r.as_ref().err().map(|e| e.message.clone())));
+        return reply(inner, from, &msg.id, r).await;
+    }
+    // a role target: the first attached instance in resolve order (CONTRACTS §6.2.2)
+    let candidates = inner.targets_of(&msg, &target);
+    let Some(to) = candidates.iter().find(|n| inner.is_attached(n)).or(candidates.first()).cloned() else {
+        let why = format!("no instance of {target}");
+        inner.emit(routed(&msg, &target, false, 0, Some(why.clone())));
+        return reply(inner, from, &msg.id, Err(mmux_proto::fleet::fleet_error(ErrorCode::NotFound, mmux_proto::fleet::reason::NO_INSTANCE, why))).await;
+    };
+    if inner.check(&msg, from, &to).is_err() {
         denied(inner, &msg, &to);
         let hint = Policy::allow_hint_topic(from, &to, &msg.topic);
         return reply(inner, from, &msg.id, Err(rpc(ErrorCode::PermissionDenied, format!("relay policy denies {from} -> {to} topic:{}; {hint}", msg.topic)))).await;

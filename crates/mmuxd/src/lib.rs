@@ -23,11 +23,15 @@
 //! - [`bus`], [`busqueue`], [`hooks`], [`rport`], [`busplugins`], [`buscli`]: the bus,
 //!   durable queue, hook bundles, bridge listeners, plugin sinks and `mmux signal|listen`
 //!   (docs/relay.html).
+//! - [`apps`], [`net`], [`buskeys`]: fleet apps (harness/apps/CONTRACTS.md): fleet docs, supervisor,
+//!   bundles, app sockets; link sessions per fabric; idempotency keys.
 
 pub mod agents;
+pub mod apps;
 pub mod bridge;
 pub mod bus;
 pub mod buscli;
+pub mod buskeys;
 pub mod busplugins;
 pub mod busqueue;
 pub mod cli;
@@ -40,6 +44,7 @@ pub mod hooks;
 pub mod journal;
 pub mod labels;
 pub mod lifecycle;
+pub mod net;
 pub mod nvim;
 pub mod open;
 pub mod osc;

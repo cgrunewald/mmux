@@ -47,6 +47,12 @@ pub fn data_dir() -> PathBuf {
     env_dir("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share")).join("mmux")
 }
 
+/// `<runtime_dir>/apps`: per-instance app sockets `<app>.<role>.sock` (CONTRACTS §7.1).
+pub fn apps_runtime_dir() -> PathBuf { runtime_dir().join("apps") }
+
+/// `<state_dir>/apps`: per-app state `<app>/data`, `<app>/state.redb` (CONTRACTS §7.1, §8).
+pub fn apps_state_dir() -> PathBuf { state_dir().join("apps") }
+
 /// Create `dir` (and parents) and force mode 0700 on it.
 pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;

@@ -138,6 +138,10 @@ pub struct Daemon {
     pub files: crate::files::Files,
     /// Clipboard bridge (`clip.*`).
     pub clip: crate::clip::Clip,
+    /// Fleet apps (harness/apps/CONTRACTS.md): fleet docs, supervisor, bundles, app sockets.
+    pub apps: Arc<crate::apps::Apps>,
+    /// Link sessions per fabric (CONTRACTS §5, f22).
+    pub net: Arc<crate::net::Net>,
 }
 
 pub(crate) fn rpc(code: ErrorCode, msg: impl Into<String>) -> RpcError { RpcError::new(code, msg) }
@@ -205,6 +209,8 @@ impl Daemon {
         // hooks live next to the plugins dir (`<data_dir>/hooks`, docs/relay.html)
         let data_dir = plugins_dir.parent().map(Path::to_path_buf).unwrap_or_else(crate::paths::data_dir);
         let bus = crate::bus::Bus::new(&cfg.state_dir);
+        let apps = crate::apps::Apps::new(&cfg, bus.clone());
+        let net = crate::net::Net::new(bus.clone());
         let agents = crate::agents::Agents::new(cfg.daemon.agents.clone());
         let hooks = crate::hooks::Hooks::load(&data_dir);
         let _ = std::fs::create_dir_all(&plugins_dir);
@@ -242,6 +248,8 @@ impl Daemon {
             agents,
             files: Default::default(),
             clip: Default::default(),
+            apps,
+            net,
         });
         d.hooks.bind(&d); // hooks.rs: MMUXD_SOCKET / MMUX_NODE for hook runs (bead 05, one-line exception)
         d.bus.set_sinks("hooks", d.hooks.sinks());
@@ -309,6 +317,7 @@ impl Daemon {
             None => {}
         }
         crate::wire::start(&d, git_events, plugin_ch, ext);
+        d.apps.reconcile(); // start the instances the newest placement puts here (f02)
         d
     }
 
@@ -345,7 +354,17 @@ impl Daemon {
 
     pub fn caps() -> Vec<String> {
         let paste = [(crate::files::IMPLEMENTED, caps::FILES), (crate::clip::IMPLEMENTED, caps::CLIP)].into_iter().filter_map(|(on, c)| on.then_some(c));
-        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY, caps::AGENTS, caps::AGENTS_ICASE].into_iter().chain(paste).map(|s| s.to_owned()).collect()
+        let fleet = [caps::FLEET, caps::APPS, caps::BUNDLES2, caps::NET];
+        [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY, caps::AGENTS, caps::AGENTS_ICASE].into_iter().chain(paste).chain(fleet).map(|s| s.to_owned()).collect()
+    }
+
+    /// [`Daemon::caps`] minus the fleet caps when `[apps] enabled = false`.
+    pub fn advertised_caps(&self) -> Vec<String> {
+        let mut c = Self::caps();
+        if !self.apps.enabled() {
+            c.retain(|c| ![caps::FLEET, caps::APPS, caps::BUNDLES2, caps::NET].contains(&c.as_str()));
+        }
+        c
     }
 
     pub fn welcome(&self) -> Welcome {
@@ -355,7 +374,7 @@ impl Daemon {
             host_id: self.host_id,
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
-            caps: Self::caps(),
+            caps: self.advertised_caps(),
             ghostty_rev: crate::ghostty_rev().to_owned(),
         }
     }
@@ -501,6 +520,7 @@ impl Daemon {
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Relaxed);
         self.plugins.shutdown_all().await;
+        self.apps.supervisor.shutdown_all().await; // app instances (f09)
         let nv: Vec<_> = self.nvims.lock().unwrap().values().cloned().collect();
         for n in nv {
             if let Some(c) = n.client() {
@@ -790,7 +810,7 @@ impl Daemon {
                 arch: std::env::consts::ARCH.to_owned(),
                 daemon_version: crate::VERSION.to_owned(),
                 ghostty_rev: crate::ghostty_rev().to_owned(),
-                caps: Self::caps(),
+                caps: self.advertised_caps(),
                 started_at: self.started_at,
             }),
             Call::HostSubscribe(p) => {
@@ -945,7 +965,11 @@ impl Daemon {
                 Some(Err(e)) => Err(e.to_rpc()),
                 None => match self.agent_call(conn, &other).or_else(|| self.label_call(&other)) {
                     Some(r) => r,
-                    None => Err(rpc(ErrorCode::UnknownMethod, format!("{} is not implemented by this mmuxd", other.method()))),
+                    // fleet apps (harness/apps/CONTRACTS.md): fleet.*, app.*, bundle.*, bus.forward, net.*
+                    None => match self.apps_call(conn, &other).await {
+                        Some(r) => r,
+                        None => Err(rpc(ErrorCode::UnknownMethod, format!("{} is not implemented by this mmuxd", other.method()))),
+                    },
                 },
             },
         }
