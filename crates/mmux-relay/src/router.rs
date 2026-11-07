@@ -3,13 +3,18 @@
 //!
 //! ```text
 //!  Nodes ──(each node)──► relay.attach ─► pump conn.events()
-//!    bus.outbound(F) ─► in-flight dedupe ─► from := F, to "mac" := local, hops+1 (> MAX_HOPS: drop)
-//!       signal  ─► targets = [to] | every attached node ≠ F the policy allows
+//!    bus.outbound(F) ─► in-flight dedupe ─► (CONTRACTS §6.7, in this order)
+//!       route ∋ this relay: drop (loop) ─► hops+1 (> MAX_HOPS: drop) ─► expiry
+//!       ─► signature (fleet::verify_arrival by F's LinkKind: from := F | the verified signer)
+//!       ─► to "mac" := local ─► role:<app>/<role> → placement (pv newer: wait ≤ 2 s)
+//!       ─► route += this relay
+//!       signal  ─► targets = [to] | every instance of a role | every attached node ≠ F the policy allows
 //!                   └─ to == F (e.g. `to: mac` from the Mac's own daemon): skipped, no echo
-//!                   └─ per target: Policy ─► bus.deliver(to) ─► Routed   (denied ─► Denied)
+//!                   └─ per target: relay.toml OR fleet policy ─► bus.deliver(to) ─► Routed   (denied ─► Denied{reason})
 //!                   └─ durable: bus.ack{[id]} to F once every target accepted / refused
-//!                      (target offline: no ack, parked until it attaches; F redelivers too)
-//!       request ─► Policy ─► bus.deliver(to) ─► bus.reply{ok|err} to F
+//!                      (target offline: no ack, parked until it attaches; F redelivers too;
+//!                       a parked role copy is re-resolved when it unparks or the placement changes)
+//!       request ─► first attached instance ─► policy ─► bus.deliver(to) ─► bus.reply{ok|err} to F
 //!                   denied ─► PermissionDenied · offline ─► RelayDown · late ─► Timeout
 //!    relay.accepted ─► Bridges::on_accepted        relay.detached ─► NodeDetached
 //! ```
@@ -31,6 +36,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mmux_proto::fleet::{fleet_error, reason};
+
 use mmux_core::conn::{Client, ConnError, HostConn};
 use mmux_proto::{
     error::{ErrorCode, RpcError},
@@ -39,13 +46,16 @@ use mmux_proto::{
     relay::{BusAckParams, BusDeliverParams, BusDeliverResult, BusKind, BusMsg, BusReplyParams, RelayAttachParams, MAX_HOPS, SIGNAL_TTL_MS},
     Value,
 };
-use tokio::{sync::broadcast, task::AbortHandle};
+use tokio::{
+    sync::{broadcast, watch},
+    task::AbortHandle,
+};
 
 use crate::{
     bridge::Bridges,
     exposes,
     feed::{Feed, NodeState, RelayEvent, RelayState},
-    fleet::{self, FleetDocs, FleetState},
+    fleet::{self, Deny, FleetDocs, FleetState, FleetVersions},
     nodes::Nodes,
     policy::{Policy, RelayConfig},
     push::Push,
@@ -59,6 +69,9 @@ const REQUEST_MARGIN: Duration = Duration::from_secs(1);
 /// Durable messages held for offline targets (beyond this the origin's
 /// redelivery tick is the only path).
 const MAX_PARKED: usize = 4096;
+/// How long a role message whose `pv` is newer than the held placement waits
+/// for `set_fleet` before `Busy stale_placement` (CONTRACTS §6.2.4).
+const PV_WAIT: Duration = Duration::from_secs(2);
 
 /// The running relay. Cheap to clone.
 #[derive(Clone)]
@@ -69,6 +82,8 @@ pub struct Relay {
 struct Inner {
     nodes: Arc<dyn Nodes>,
     name: String,
+    /// The fabric sent in `relay.attach` (`""` = the legacy Mac relay, fabric `default`).
+    fabric: String,
     cfg: Mutex<RelayConfig>,
     /// Rebuilt on `set_config` and when the local node changes; shared with bridges.
     policy: Arc<RwLock<Policy>>,
@@ -81,11 +96,15 @@ struct Inner {
     attached: Mutex<BTreeMap<String, NodeState>>,
     /// Message ids being routed right now (in-flight dedupe).
     inflight: Mutex<HashSet<String>>,
-    /// Durable messages whose explicit target was offline: (id, target node) → (origin, msg as received).
+    /// Durable messages whose explicit target was offline: (id, target node) →
+    /// (arrival node, msg exactly as received: signed fields untouched).
     parked: Mutex<HashMap<(String, String), (String, BusMsg)>>,
     /// Fleet docs (role resolution, fleet policy); empty = legacy routing only.
     fleet: RwLock<Arc<FleetState>>,
+    /// Bumped by every `set_fleet` (role messages waiting on a newer `pv`).
+    fleet_gen: watch::Sender<u64>,
     bridges: Bridges,
+    exposes: exposes::Exposes, // f25: app-owned expose bridges
     push: Arc<Push>,
     /// Supervisor + node tasks (aborted by `stop`).
     tasks: Mutex<Vec<AbortHandle>>,
@@ -124,6 +143,7 @@ impl Inner {
         // The local node may have moved to an already-attached node (no
         // attach/detach follows): `mac` bridge endpoints and rules re-resolve.
         self.bridges.recheck();
+        self.exposes.recheck();
     }
 
     /// `mac` names the local node (as in policy); with no local node it is a
@@ -140,18 +160,25 @@ impl Inner {
 
     fn fleet(&self) -> Arc<FleetState> { self.fleet.read().unwrap().clone() }
 
-    /// `to` of a message → the nodes it goes to: a role target resolves
-    /// through the placement (empty: no instance); anything else is itself.
-    fn targets_of(&self, msg: &BusMsg, to: &str) -> Vec<String> {
-        if to.starts_with(mmux_proto::fleet::ROLE_PREFIX) {
-            fleet::resolve_target(&self.fleet(), msg)
-        } else {
-            vec![to.to_owned()]
+    /// A role target's instances (placement order). `msg.pv` newer than the
+    /// held placement: wait ≤ [`PV_WAIT`] for `set_fleet`, else `stale_placement`.
+    async fn resolve_role(&self, msg: &BusMsg) -> Result<Vec<String>, &'static str> {
+        let mut gen = self.fleet_gen.subscribe();
+        let deadline = tokio::time::Instant::now() + PV_WAIT;
+        loop {
+            let st = self.fleet();
+            if msg.pv <= st.fleet_versions().placement {
+                return fleet::resolve_role(&st, msg);
+            }
+            match tokio::time::timeout_at(deadline, gen.changed()).await {
+                Ok(Ok(())) => continue,
+                _ => return Err(reason::STALE_PLACEMENT),
+            }
         }
     }
 
-    /// Policy for one resolved edge (relay.toml today; + the signed fleet policy: f20).
-    fn check(&self, msg: &BusMsg, from: &str, to: &str) -> Result<(), fleet::Deny> { fleet::check(&self.fleet(), msg, from, to, self.allows(from, to, &msg.topic)) }
+    /// Policy for one resolved edge: relay.toml OR the signed fleet policy.
+    fn check(&self, msg: &BusMsg, from: &str, to: &str) -> Result<(), Deny> { fleet::check(&self.fleet(), msg, from, to, self.allows(from, to, &msg.topic)) }
 
     fn push_bundles(&self, node: &str) -> Vec<PathBuf> { self.cfg.lock().unwrap().push.get(node).cloned().unwrap_or_default() }
 
@@ -168,7 +195,12 @@ impl Inner {
 impl Relay {
     /// Start routing between `nodes` under `cfg`; `name` is the relay's own
     /// name sent in `relay.attach` (`mac`). Must be called inside a tokio runtime.
-    pub fn start(nodes: Arc<dyn Nodes>, cfg: RelayConfig, name: &str) -> Relay {
+    pub fn start(nodes: Arc<dyn Nodes>, cfg: RelayConfig, name: &str) -> Relay { Relay::start_on_fabric(nodes, cfg, name, "") }
+
+    /// [`Relay::start`] for a hub of `fabric` (CONTRACTS §6.1 `RelayAttachParams.fabric`):
+    /// every daemon it attaches files it under that fabric, so a daemon on
+    /// both this hub and the Mac relay keeps both attachments.
+    pub fn start_on_fabric(nodes: Arc<dyn Nodes>, cfg: RelayConfig, name: &str, fabric: &str) -> Relay {
         let (events, first_events) = broadcast::channel(1024);
         // bridge.rs / push.rs emit here; a task forwards into the feed.
         let (side, side_rx) = broadcast::channel(1024);
@@ -177,9 +209,11 @@ impl Relay {
         let specs = cfg.bridges.clone();
         let inner = Arc::new(Inner {
             bridges: Bridges::new(nodes.clone(), policy.clone(), side.clone()),
+            exposes: exposes::Exposes::new(nodes.clone(), side.clone()),
             push: Arc::new(Push::new(side)),
             nodes,
             name: name.to_owned(),
+            fabric: fabric.to_owned(),
             cfg: Mutex::new(cfg),
             policy,
             config_error: Mutex::new(None),
@@ -190,6 +224,7 @@ impl Relay {
             inflight: Mutex::new(HashSet::new()),
             parked: Mutex::new(HashMap::new()),
             fleet: RwLock::new(Arc::new(FleetState::default())),
+            fleet_gen: watch::channel(0).0,
             tasks: Mutex::new(Vec::new()),
         });
         inner.emit(RelayEvent::ConfigLoaded { rules, bridges: bridges_n });
@@ -210,23 +245,46 @@ impl Relay {
         *i.config_error.lock().unwrap() = None;
         i.emit(RelayEvent::ConfigLoaded { rules, bridges });
         i.bridges.configure(&specs);
-        exposes::sync(&i.cfg.lock().unwrap(), &i.fleet());
         let attached: Vec<String> = i.attached.lock().unwrap().values().filter(|s| s.attached).map(|s| s.name.clone()).collect();
         for n in attached {
             i.sync_push(&n);
         }
     }
 
-    /// Swap the fleet docs (role resolution, fleet policy); the next routed
-    /// message sees them.
+    /// Take newer fleet docs (role resolution, signatures, fleet policy); the
+    /// next routed message sees them. Per kind, a version older than the held
+    /// one is ignored (the held doc stays); a kind left `None` keeps the held
+    /// one; docs for another fleet key are ignored entirely. Parked role
+    /// messages whose node no longer hosts the role are re-resolved.
     pub fn set_fleet(&self, docs: FleetDocs) {
         let i = &self.inner;
-        *i.fleet.write().unwrap() = Arc::new(FleetState::new(docs));
-        exposes::sync(&i.cfg.lock().unwrap(), &i.fleet());
+        {
+            let mut f = i.fleet.write().unwrap();
+            match f.merged(docs) {
+                Ok((st, stale)) => {
+                    if !stale.is_empty() {
+                        tracing::warn!(?stale, "set_fleet: older doc versions ignored");
+                    }
+                    *f = Arc::new(st);
+                }
+                Err(e) => {
+                    tracing::warn!("set_fleet ignored: {e}");
+                    return;
+                }
+            }
+        }
+        i.fleet_gen.send_modify(|g| *g += 1);
+        i.exposes.on_fleet(&i.fleet());
+        reresolve_parked(&self.inner);
     }
 
     /// The fleet docs in force.
     pub fn fleet(&self) -> FleetDocs { self.inner.fleet().docs.clone() }
+
+    /// Version of each held fleet doc (0 = none).
+    pub fn fleet_versions(&self) -> FleetVersions { self.inner.fleet().fleet_versions() }
+
+    pub(crate) fn exposes(&self) -> &exposes::Exposes { &self.inner.exposes } // f25
 
     /// The config file failed to load: keep the active config, report it
     /// (`ConfigError`, `state().config_error`) until the next `set_config`.
@@ -247,7 +305,7 @@ impl Relay {
         let i = &self.inner;
         RelayState {
             nodes: i.attached.lock().unwrap().values().cloned().collect(),
-            bridges: i.bridges.state(),
+            bridges: [i.bridges.state(), i.exposes.state()].concat(),
             feed: i.feed.lock().unwrap().entries(),
             rules: i.cfg.lock().unwrap().allow.iter().map(|r| r.text.clone()).collect(),
             config_error: i.config_error.lock().unwrap().clone(),
@@ -301,6 +359,7 @@ async fn supervise(inner: Arc<Inner>) {
             let was = inner.attached.lock().unwrap().remove(&n).is_some_and(|s| s.attached);
             if was {
                 inner.bridges.on_node_detached(&n);
+                inner.exposes.on_node_detached(&n);
                 inner.emit(RelayEvent::NodeDetached { node: n });
             }
         }
@@ -330,7 +389,7 @@ async fn node_task(inner: Arc<Inner>, name: String) {
                 continue;
             }
         };
-        let queued = match client.call::<m::RelayAttach>(&RelayAttachParams { relay: inner.name.clone(), node: name.clone(), ..Default::default() }).await {
+        let queued = match client.call::<m::RelayAttach>(&RelayAttachParams { relay: inner.name.clone(), node: name.clone(), fabric: inner.fabric.clone() }).await {
             Ok(r) => r.queued,
             Err(e) => {
                 tracing::warn!(node = %name, "relay.attach: {e}");
@@ -341,11 +400,13 @@ async fn node_task(inner: Arc<Inner>, name: String) {
         inner.set_attached(&name, true, queued);
         inner.emit(RelayEvent::NodeAttached { node: name.clone(), queued });
         inner.bridges.on_node_attached(&name);
+        inner.exposes.on_node_attached(&name);
         inner.sync_push(&name);
         unpark(&inner, &name);
         let replaced = pump(&inner, &name, &client, &mut events).await;
         inner.set_attached(&name, false, 0);
         inner.bridges.on_node_detached(&name);
+        inner.exposes.on_node_detached(&name);
         inner.emit(RelayEvent::NodeDetached { node: name.clone() });
         if replaced {
             // Another relay took this daemon over: do not fight it on this connection.
@@ -354,16 +415,45 @@ async fn node_task(inner: Arc<Inner>, name: String) {
     }
 }
 
-/// Route the durable messages parked for `node`.
+/// Is `node` still an instance of the role `msg` targets (per the held
+/// placement)? `None`: not a role message, or the role does not resolve now.
+fn still_hosts(inner: &Inner, arrival: &str, msg: &BusMsg, node: &str) -> Option<bool> {
+    if !fleet::is_role_target(msg) {
+        return None;
+    }
+    let mut m = msg.clone();
+    m.from = arrival.to_owned();
+    fleet::resolve_role(&inner.fleet(), &m).ok().map(|nodes| nodes.iter().any(|n| n == node))
+}
+
+/// Route the durable messages parked for `node`. A role copy goes to `node`
+/// only while `node` still hosts the role; otherwise it is re-resolved to the
+/// role's current instances (daemons drop ids they already saw).
 fn unpark(inner: &Arc<Inner>, node: &str) {
     let due: Vec<(String, BusMsg)> = {
         let mut p = inner.parked.lock().unwrap();
         let keys: Vec<(String, String)> = p.keys().filter(|(_, to)| to == node).cloned().collect();
         keys.into_iter().filter_map(|k| p.remove(&k)).collect()
     };
-    for (from, mut msg) in due {
-        msg.to = Some(node.to_owned()); // a parked role target goes to the node it was parked for
-        tokio::spawn(route(inner.clone(), from, msg));
+    for (arrival, msg) in due {
+        let only = match still_hosts(inner, &arrival, &msg, node) {
+            Some(false) => None,
+            _ => Some(node.to_owned()),
+        };
+        tokio::spawn(route_only(inner.clone(), arrival, msg, only));
+    }
+}
+
+/// After a placement change: parked role copies for nodes that no longer
+/// host the role go to the role's current instances instead.
+fn reresolve_parked(inner: &Arc<Inner>) {
+    let moved: Vec<(String, BusMsg)> = {
+        let mut p = inner.parked.lock().unwrap();
+        let keys: Vec<(String, String)> = p.iter().filter(|((_, node), (arrival, msg))| still_hosts(inner, arrival, msg, node) == Some(false)).map(|(k, _)| k.clone()).collect();
+        keys.into_iter().filter_map(|k| p.remove(&k)).collect()
+    };
+    for (arrival, msg) in moved {
+        tokio::spawn(route_only(inner.clone(), arrival, msg, None));
     }
 }
 
@@ -383,7 +473,7 @@ async fn pump(inner: &Arc<Inner>, name: &str, client: &Client, events: &mut broa
                 Err(err) => tracing::warn!(node = %name, "bad bus.outbound: {err}"),
             },
             Ok(e) if e.topic == t::RelayAccepted::NAME => match e.decode::<t::RelayAccepted>() {
-                Ok(acc) => inner.bridges.on_accepted(name, acc),
+                Ok(acc) => inner.exposes.on_accepted(name, acc).into_iter().for_each(|acc| inner.bridges.on_accepted(name, acc)),
                 Err(err) => tracing::warn!(node = %name, "bad relay.accepted: {err}"),
             },
             Ok(e) if e.topic == t::RelayDetached::NAME => {
@@ -404,28 +494,56 @@ impl Drop for InFlight {
     fn drop(&mut self) { self.0.inflight.lock().unwrap().remove(&self.1); }
 }
 
-/// One `bus.outbound` from node `from` (in-flight dedupe, then [`route_msg`]).
-async fn route(inner: Arc<Inner>, from: String, msg: BusMsg) {
+/// One `bus.outbound` that arrived from node `arrival` (in-flight dedupe, then [`route_msg`]).
+async fn route(inner: Arc<Inner>, arrival: String, msg: BusMsg) { route_only(inner, arrival, msg, None).await }
+
+/// [`route`], delivering only to `only` when it is one of the targets (a parked copy).
+async fn route_only(inner: Arc<Inner>, arrival: String, msg: BusMsg, only: Option<String>) {
     if !inner.inflight.lock().unwrap().insert(msg.id.clone()) {
         tracing::debug!(id = %msg.id, "already routing; duplicate dropped");
         return;
     }
     let _guard = InFlight(inner.clone(), msg.id.clone());
-    route_msg(&inner, &from, msg).await;
+    route_msg(&inner, &arrival, msg, only).await;
 }
 
-fn routed(msg: &BusMsg, to: &str, ok: bool, ms: u32, error: Option<String>) -> RelayEvent {
-    RelayEvent::Routed { id: msg.id.clone(), topic: msg.topic.clone(), kind: msg.kind, from: msg.from.clone(), to: to.to_owned(), ok, ms, error }
+fn routed(msg: &BusMsg, to: &str, ok: bool, ms: u32, error: Option<String>) -> RelayEvent { routed_as(msg, to, ok, ms, error, None) }
+
+/// `resolved`: the node a role target resolved to.
+fn routed_as(msg: &BusMsg, to: &str, ok: bool, ms: u32, error: Option<String>, resolved: Option<String>) -> RelayEvent {
+    RelayEvent::Routed { id: msg.id.clone(), topic: msg.topic.clone(), kind: msg.kind, from: msg.from.clone(), to: to.to_owned(), ok, ms, error, resolved }
 }
 
-fn denied(inner: &Inner, msg: &BusMsg, to: &str) {
+/// The line that would allow `msg` to `to`: the fleet's (`[talk]` …) or relay.toml's.
+fn hint_of(msg: &BusMsg, to: &str, d: &Deny) -> String { d.hint.clone().unwrap_or_else(|| Policy::allow_hint_topic(&msg.from, to, &msg.topic)) }
+
+fn denied(inner: &Inner, msg: &BusMsg, to: &str, d: &Deny) {
     inner.emit(RelayEvent::Denied {
         id: msg.id.clone(),
         from: msg.from.clone(),
         to: to.to_owned(),
         what: format!("topic:{}", msg.topic),
-        allow_hint: Policy::allow_hint_topic(&msg.from, to, &msg.topic),
+        allow_hint: hint_of(msg, to, d),
+        reason: Some(d.reason.clone()),
     });
+}
+
+/// `PermissionDenied` with `data = {reason, hint}`.
+fn denied_error(message: String, d: &Deny, hint: &str) -> RpcError {
+    let mut data = vec![(Value::from("reason"), Value::from(d.reason.as_str()))];
+    if !hint.is_empty() {
+        data.push((Value::from("hint"), Value::from(hint)));
+    }
+    RpcError { code: ErrorCode::PermissionDenied, message, data: Some(Value::Map(data)) }
+}
+
+/// The error code a role resolution failure travels with.
+fn resolve_code(r: &str) -> ErrorCode {
+    if r == reason::NO_INSTANCE {
+        ErrorCode::NotFound
+    } else {
+        ErrorCode::Busy
+    }
 }
 
 fn ms_since(t: Instant) -> u32 { t.elapsed().as_millis().min(u32::MAX as u128) as u32 }
@@ -468,72 +586,98 @@ async fn ack(inner: &Inner, from: &str, id: &str) {
     }
 }
 
-async fn route_msg(inner: &Arc<Inner>, from: &str, mut received: BusMsg) {
-    // `to: "mac"` = the local node (parked copies keep the resolved name so
-    // `unpark` finds them when that node attaches).
-    received.to = received.to.map(|t| inner.resolve(&t));
+async fn route_msg(inner: &Arc<Inner>, arrival: &str, received: BusMsg, only: Option<String>) {
+    let request = received.kind == BusKind::Request;
+    let durable = received.durable && !request;
     let mut msg = received.clone();
-    msg.from = from.to_owned(); // the relay is authoritative for `from`
-    msg.hops = msg.hops.saturating_add(1);
-    let request = msg.kind == BusKind::Request;
-    let durable = msg.durable && !request;
+    msg.from = arrival.to_owned(); // provisional: the signature step decides
     let to = msg.to.clone().unwrap_or_default();
 
+    // 1. loop: this relay already routed it (a gateway cycle)
+    if received.route.iter().any(|r| *r == inner.name) {
+        let why = format!("{}: already passed {} ({})", reason::LOOP, inner.name, received.route.join(" → "));
+        inner.emit(routed(&msg, &to, false, 0, Some(why.clone())));
+        return refuse(inner, arrival, &msg, request, durable, fleet_error(ErrorCode::InvalidParams, reason::LOOP, why)).await;
+    }
+    // 2. hops
+    msg.hops = msg.hops.saturating_add(1);
     if msg.hops > MAX_HOPS {
         let why = format!("dropped: more than {MAX_HOPS} hops");
         inner.emit(routed(&msg, &to, false, 0, Some(why.clone())));
-        if request {
-            reply(inner, from, &msg.id, Err(rpc(ErrorCode::InvalidParams, why))).await;
-        } else if durable {
-            ack(inner, from, &msg.id).await; // terminal: redelivering would loop again
-        }
-        return;
+        return refuse(inner, arrival, &msg, request, durable, rpc(ErrorCode::InvalidParams, why)).await;
     }
+    // 3. expiry
     if durable && msg.sent_ms.saturating_add(msg.effective_ttl_ms()) < crate::now_ms() {
         inner.emit(routed(&msg, &to, false, 0, Some("expired".into())));
-        ack(inner, from, &msg.id).await;
+        ack(inner, arrival, &msg.id).await;
         return;
     }
+    // 4. signature, on the message exactly as received (CONTRACTS §6.3.3)
+    match fleet::verify_arrival(&inner.fleet(), &received, arrival, inner.nodes.link_kind(arrival)) {
+        Ok(from) => msg.from = from,
+        Err(d) => {
+            denied(inner, &msg, &to, &d);
+            let message = format!("{}: {}", d.reason, d.hint.as_deref().unwrap_or("message refused"));
+            return refuse(inner, arrival, &msg, request, durable, denied_error(message, &d, "")).await;
+        }
+    }
+    // `to: "mac"` = the local node (parked copies keep the message as received).
+    msg.to = msg.to.map(|t| inner.resolve(&t));
+    msg.route.push(inner.name.clone());
     if request {
-        return route_request(inner, from, msg).await;
+        return route_request(inner, arrival, msg).await;
     }
 
     let explicit = msg.to.is_some();
-    let targets: Vec<String> = match &msg.to {
+    let role = fleet::is_role_target(&msg);
+    // 5. resolve
+    let mut targets: Vec<String> = match &msg.to {
         // `role:<app>/<role>`: every placed instance (CONTRACTS §6.2.2)
-        Some(t) => {
-            let ts = inner.targets_of(&msg, t);
-            if ts.is_empty() {
-                inner.emit(routed(&msg, t, false, 0, Some(format!("{}: no instance", mmux_proto::fleet::reason::NO_INSTANCE))));
+        Some(t) if role => match inner.resolve_role(&msg).await {
+            Ok(ts) => ts,
+            Err(r) => {
+                inner.emit(routed(&msg, t, false, 0, Some(format!("{r}: no instance of {t} to deliver to"))));
+                // no instance: terminal (acked); frozen / stale: the origin redelivers
+                if durable && r == reason::NO_INSTANCE {
+                    ack(inner, arrival, &msg.id).await;
+                }
+                return;
             }
-            ts
-        }
+        },
+        Some(t) => vec![t.clone()],
         // Broadcast: only edges the policy allows (no Denied per skipped node).
-        None => inner.nodes.names().into_iter().filter(|n| n != from && inner.is_attached(n) && inner.allows(from, n, &msg.topic)).collect(),
+        None => inner.nodes.names().into_iter().filter(|n| n != arrival && inner.is_attached(n) && inner.check(&msg, &msg.from, n).is_ok()).collect(),
     };
+    if let Some(o) = only.filter(|o| targets.contains(o)) {
+        targets = vec![o];
+    }
     let msg = Arc::new(msg);
     let mut all_done = true;
     let mut set = tokio::task::JoinSet::new();
     for to in targets {
-        if to == from && msg.local_done {
+        if to == arrival && msg.local_done {
             // No echo: the origin already dispatched this copy locally (the Mac's
             // daemon sending `agent.state` to `mac`). Durable: counts as done.
             // Without `local_done` (e.g. `mmux signal X --to mac` on the Mac's own
             // daemon) the origin gets it back like any other target.
-            tracing::debug!(id = %msg.id, %from, "signal to its own origin: not echoed back");
+            tracing::debug!(id = %msg.id, %arrival, "signal to its own origin: not echoed back");
             continue;
         }
-        if explicit && inner.check(&msg, from, &to).is_err() {
-            denied(inner, &msg, &to); // terminal for durable
-            continue;
+        // 6. policy
+        if explicit {
+            if let Err(d) = inner.check(&msg, &msg.from, &to) {
+                denied(inner, &msg, &to, &d); // terminal for durable
+                continue;
+            }
         }
+        let resolved = role.then(|| to.clone());
         let Some(client) = inner.client_of(&to) else {
             let why = if inner.nodes.get(&to).is_some() { format!("{to} is not connected") } else { format!("unknown node {to}") };
-            inner.emit(routed(&msg, &to, false, 0, Some(why)));
+            inner.emit(routed_as(&msg, &to, false, 0, Some(why), resolved));
             if durable {
                 let mut p = inner.parked.lock().unwrap();
                 if p.len() < MAX_PARKED {
-                    p.insert((msg.id.clone(), to.clone()), (from.to_owned(), received.clone()));
+                    p.insert((msg.id.clone(), to.clone()), (arrival.to_owned(), received.clone()));
                 }
                 all_done = false; // the origin redelivers; the target gets it on attach
             }
@@ -551,44 +695,71 @@ async fn route_msg(inner: &Arc<Inner>, from: &str, mut received: BusMsg) {
                     terminal(e)
                 }
             };
-            inner.emit(routed(&msg, &to, r.is_ok(), ms, r.err().map(|e| e.message)));
+            inner.emit(routed_as(&msg, &to, r.is_ok(), ms, r.err().map(|e| e.message), resolved));
             done
         });
     }
     while let Some(r) = set.join_next().await {
         all_done &= r.unwrap_or(false);
     }
-    if durable && all_done {
-        ack(inner, from, &msg.id).await;
+    // Copies still parked for other targets keep the origin's copy alive.
+    let still_parked = inner.parked.lock().unwrap().keys().any(|(id, _)| *id == msg.id);
+    if durable && all_done && !still_parked {
+        ack(inner, arrival, &msg.id).await;
     }
 }
 
-/// A request: exactly one target; the outcome always goes back as `bus.reply`.
-async fn route_request(inner: &Arc<Inner>, from: &str, msg: BusMsg) {
+/// A refused message: requests get `e`, durable signals are acked (terminal:
+/// redelivering would be refused again), plain signals are dropped.
+async fn refuse(inner: &Inner, arrival: &str, msg: &BusMsg, request: bool, durable: bool, e: RpcError) {
+    if request {
+        reply(inner, arrival, &msg.id, Err(e)).await;
+    } else if durable {
+        ack(inner, arrival, &msg.id).await;
+    }
+}
+
+/// A request: exactly one target; the outcome always goes back to the
+/// arrival node as `bus.reply`.
+async fn route_request(inner: &Arc<Inner>, arrival: &str, msg: BusMsg) {
     let Some(target) = msg.to.clone().filter(|t| !t.is_empty()) else {
         inner.emit(routed(&msg, "", false, 0, Some("a request needs `to`".into())));
-        return reply(inner, from, &msg.id, Err(rpc(ErrorCode::InvalidParams, "a request needs `to`"))).await;
+        return reply(inner, arrival, &msg.id, Err(rpc(ErrorCode::InvalidParams, "a request needs `to`"))).await;
     };
-    if let Some(r) = crate::streams::intercept(from, &msg).await {
+    if let Some(r) = match crate::streams::intercept(&msg.from, &msg).await { None => inner.exposes.intercept(&msg.from, &msg).await, r => r } {
         inner.emit(routed(&msg, &target, r.is_ok(), 0, r.as_ref().err().map(|e| e.message.clone())));
-        return reply(inner, from, &msg.id, r).await;
+        return reply(inner, arrival, &msg.id, r).await;
     }
     // a role target: the first attached instance in resolve order (CONTRACTS §6.2.2)
-    let candidates = inner.targets_of(&msg, &target);
+    let role = fleet::is_role_target(&msg);
+    let candidates = if role {
+        match inner.resolve_role(&msg).await {
+            Ok(c) => c,
+            Err(r) => {
+                let why = format!("{r}: no instance of {target} to deliver to");
+                inner.emit(routed(&msg, &target, false, 0, Some(why.clone())));
+                return reply(inner, arrival, &msg.id, Err(fleet_error(resolve_code(r), r, why))).await;
+            }
+        }
+    } else {
+        vec![target.clone()]
+    };
     let Some(to) = candidates.iter().find(|n| inner.is_attached(n)).or(candidates.first()).cloned() else {
         let why = format!("no instance of {target}");
         inner.emit(routed(&msg, &target, false, 0, Some(why.clone())));
-        return reply(inner, from, &msg.id, Err(mmux_proto::fleet::fleet_error(ErrorCode::NotFound, mmux_proto::fleet::reason::NO_INSTANCE, why))).await;
+        return reply(inner, arrival, &msg.id, Err(fleet_error(ErrorCode::NotFound, reason::NO_INSTANCE, why))).await;
     };
-    if inner.check(&msg, from, &to).is_err() {
-        denied(inner, &msg, &to);
-        let hint = Policy::allow_hint_topic(from, &to, &msg.topic);
-        return reply(inner, from, &msg.id, Err(rpc(ErrorCode::PermissionDenied, format!("relay policy denies {from} -> {to} topic:{}; {hint}", msg.topic)))).await;
+    let resolved = role.then(|| to.clone());
+    if let Err(d) = inner.check(&msg, &msg.from, &to) {
+        denied(inner, &msg, &to, &d);
+        let hint = hint_of(&msg, &to, &d);
+        let message = format!("relay policy denies {} -> {to} topic:{} ({}); {hint}", msg.from, msg.topic, d.reason);
+        return reply(inner, arrival, &msg.id, Err(denied_error(message, &d, &hint))).await;
     }
     let Some(client) = inner.client_of(&to) else {
         let why = format!("{to} is not connected");
-        inner.emit(routed(&msg, &to, false, 0, Some(why.clone())));
-        return reply(inner, from, &msg.id, Err(rpc(ErrorCode::RelayDown, why))).await;
+        inner.emit(routed_as(&msg, &to, false, 0, Some(why.clone()), resolved));
+        return reply(inner, arrival, &msg.id, Err(rpc(ErrorCode::RelayDown, why))).await;
     };
     let started = Instant::now();
     let r = deliver(&client, &msg, Duration::from_millis(msg.effective_ttl_ms()) + REQUEST_MARGIN).await;
@@ -596,15 +767,15 @@ async fn route_request(inner: &Arc<Inner>, from: &str, msg: BusMsg) {
     match r {
         Ok(res) if res.duplicate => {
             // Already served under this id (the first route replied).
-            inner.emit(routed(&msg, &to, true, ms, Some("duplicate".into())));
+            inner.emit(routed_as(&msg, &to, true, ms, Some("duplicate".into()), resolved));
         }
         Ok(res) => {
-            inner.emit(routed(&msg, &to, true, ms, None));
-            reply(inner, from, &msg.id, Ok(res.reply.unwrap_or(Value::Nil))).await;
+            inner.emit(routed_as(&msg, &to, true, ms, None, resolved));
+            reply(inner, arrival, &msg.id, Ok(res.reply.unwrap_or(Value::Nil))).await;
         }
         Err(e) => {
-            inner.emit(routed(&msg, &to, false, ms, Some(e.message.clone())));
-            reply(inner, from, &msg.id, Err(e)).await;
+            inner.emit(routed_as(&msg, &to, false, ms, Some(e.message.clone()), resolved));
+            reply(inner, arrival, &msg.id, Err(e)).await;
         }
     }
 }

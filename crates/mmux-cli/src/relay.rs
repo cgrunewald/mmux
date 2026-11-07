@@ -344,14 +344,14 @@ fn push_rm(path: &Path, dir: &Path, hosts: &[String]) -> i32 {
 /// One human line per event.
 pub fn event_line(e: &RelayEvent) -> String {
     match e {
-        RelayEvent::Routed { id, topic, kind, from, to, ok, ms, error } => {
+        RelayEvent::Routed { id, topic, kind, from, to, ok, ms, error, .. } => {
             let k = format!("{kind:?}").to_lowercase();
             match (ok, error) {
                 (true, _) => format!("routed  {k} {topic}  {from} -> {to}  {ms} ms  [{id}]"),
                 (false, e) => format!("failed  {k} {topic}  {from} -> {to}  {}  [{id}]", e.as_deref().unwrap_or("not delivered")),
             }
         }
-        RelayEvent::Denied { id, from, to, what, allow_hint } => format!("denied  {what}  {from} -> {to}  [{id}]  allow it: {allow_hint}"),
+        RelayEvent::Denied { id, from, to, what, allow_hint, .. } => format!("denied  {what}  {from} -> {to}  [{id}]  allow it: {allow_hint}"),
         RelayEvent::NodeAttached { node, queued } => format!("node    {node} attached ({queued} queued)"),
         RelayEvent::NodeDetached { node } => format!("node    {node} detached"),
         RelayEvent::BridgeUp { id } => format!("bridge  {id} up"),
