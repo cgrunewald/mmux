@@ -1,0 +1,25 @@
+[package]
+name = "mmux-fakefleet"
+description = "Fake fleet for tests and app dev: N in-process mmuxd daemons, a Mac relay, WebSocket hubs and gateways on loopback (harness/apps/CONTRACTS.md §10)"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mmuxd = { path = "../mmuxd" }
+mmux-core = { path = "../mmux-core" }
+mmux-proto = { path = "../mmux-proto" }
+mmux-relay = { path = "../mmux-relay" }
+mmux-link = { path = "../mmux-link" }
+mmux-fleet = { path = "../mmux-fleet" }
+mmux-fleetctl = { path = "../mmux-fleetctl" }
+mmux-app-sdk = { path = "../mmux-app-sdk" }
+anyhow = { workspace = true }
+rcgen = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

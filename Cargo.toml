@@ -34,6 +34,19 @@ serde_bytes = "0.11"
 boa_engine = "0.22"
 boa_gc = "0.22"
 taffy = "0.16"
+# fleet apps (harness/apps/CONTRACTS.md §11). All MIT/Apache-2.0 (ring: Apache-2.0 AND ISC).
+# ring, not aws-lc-rs: no cmake/C++ toolchain for the static musl daemon (same as mmux-quic).
+ring = "0.17"
+base64 = "0.22"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+rustls-native-certs = "0.8"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
+# WebSocket framing only: TCP, HTTP CONNECT proxy and TLS are done by mmux-link itself.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+redb = "5"
+sha2 = "0.10"
+async-trait = "0.1"
 
 # Shipped mmuxd binaries (scripts/dist.sh): size-optimised release. panic stays unwind (the default) —
 # tokio relies on it to isolate a panicking task. MMUX_DIST_OPT=<level> in dist.sh overrides opt-level.

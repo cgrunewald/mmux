@@ -1,0 +1,18 @@
+[package]
+name = "mmux-app-sdk"
+description = "Rust SDK for fleet app services: the app socket (JSON-RPC, Content-Length framing), roles, requests with keys, serve, keepAlive, KV, queue (harness/apps/CONTRACTS.md §7)"
+version.workspace = true
+edition.workspace = true
+license = "MIT"  # SDK exception, like mmux-plugin-sdk (see LICENSE §5)
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mmux-plugin-sdk = { path = "../mmux-plugin-sdk" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ulid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

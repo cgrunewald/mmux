@@ -1,0 +1,33 @@
+[package]
+name = "mmux-link"
+description = "Fleet link layer: LinkDriver trait, resumable link sessions, WebSocket client/server drivers, stdio custom drivers (harness/apps/CONTRACTS.md §5)"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+rcgen = { workspace = true }
+rmp-serde = { workspace = true }
+rustls = { workspace = true }
+rustls-native-certs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# session tests run the real mmux protocol over a link (f13)
+mmuxd = { path = "../mmuxd" }
+mmux-core = { path = "../mmux-core" }
+mmux-proto = { path = "../mmux-proto" }
+tempfile = { workspace = true }

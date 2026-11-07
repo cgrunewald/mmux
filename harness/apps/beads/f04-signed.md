@@ -1,0 +1,15 @@
+# signed (N4 core): machine/fleet keys, signed docs with rollback protection, roster, message signatures
+Owns: `crates/mmux-fleet/src/keys.rs`, `crates/mmux-fleet/src/signed.rs`, `crates/mmux-fleet/src/roster.rs`, `crates/mmux-fleet/src/msgsig.rs`, `crates/mmux-fleet/tests/signed.rs`
+Deps: f01-interfaces
+
+Contract: CONTRACTS §6.3, §9.1, §9.2, §0 planner 5 and 7; preflight `crates/mmux-fleet/tests/preflight_crypto.rs` shows the ring calls.
+
+Goal: everything that signs or verifies, pure and synchronous, ring only.
+1. `keys.rs`: `MachineKey::load_or_create(path)` / `FleetKey::load_or_create(path)` (pkcs8 file, created `0600` with `O_EXCL`, parent `0700`; a world-readable existing key → error, not silently used), `::generate()`, `::from_pkcs8`, `.public() -> PublicKey`, `.sign(&[u8]) -> String` (`"ed25519:<b64 std no pad>"`); `PublicKey(String b64)` with `verify(msg, sig) -> Result<(), FleetError::BadSignature>`, `fingerprint() -> "sha256:<32 hex>"`. Sig strings with another prefix or bad b64 → `BadSignature`, never panic.
+2. `signed.rs`: `sign_doc<T: Serialize>(kind, version, &T, &FleetKey, now_ms) -> SignedDoc`; `verify_doc<T: DeserializeOwned>(&SignedDoc, &PublicKey) -> Result<T>`; canonical bytes per §9.1 (msgpack named, BTreeMap-only bodies; prove canonical: encode → decode → encode is byte-identical). `DocStore::open(dir)`: `accept(&SignedDoc, &PublicKey) -> Result<Accepted{kind, version, changed: bool}>` = verify, then `version > current` or equal-and-same-sha (idempotent, `changed:false`), else `FleetError::Stale{have, got}`; writes `<dir>/<kind>.signed` atomically (tmp + fsync + rename + fsync dir); `current<T>(kind) -> Option<(u64, T)>`; `get(kind) -> Option<SignedDoc>`; `open` re-verifies stored docs and ignores (with a warning) any that fail. Fleet key pinning: `DocStore::pin(&PublicKey)` first time; a different key → `FleetError::FleetMismatch`; `pinned()`.
+3. `roster.rs`: `Roster::{machine(name), key_of(name), controls(), hubs()}`, version bump helpers for the controller (`with_machine`, `without_machine`, `set_labels`).
+4. `msgsig.rs`: `signing_bytes(&BusMsg)` per §6.3.1, `sign_msg(&mut BusMsg, &MachineKey)`, `verify_msg(&BusMsg, &Roster) -> Result<(), &'static str /* reason */>` returning `unsigned` / `not_in_roster` / `bad_signature`.
+
+Prove: `cargo test -p mmux-fleet --test signed`: sign/verify docs of every kind; tampered body / version / kind / issued_ms → rejected; a doc signed by another fleet key → `bad_signature`; `accept` v3 then v2 → `Stale` (rollback), v3 again → `changed:false`, v4 → changed; store survives reopen; a corrupted stored file is ignored on open; key file created `0600`, a `0644` existing key refused; `verify_msg`: every signed field (id, app, topic, kind, from, to, data, durable, ttl, sent_ms, key, pv) flipped one at a time → `bad_signature`, while `hops`/`route` changes still verify; unknown signer → `not_in_roster`; signatures are deterministic (same key + msg → same sig); proptest: random `BusMsg` round-trips sign→verify. Break: leave `key` out of `signing_bytes`; the flipped-`key` case must fail. Restore.
+
+Done: green, clippy clean.

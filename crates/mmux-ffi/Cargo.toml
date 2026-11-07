@@ -18,6 +18,8 @@ path = "src/bin/mmux-ctl.rs"
 [dependencies]
 sha2 = "0.10"
 mmux-relay = { path = "../mmux-relay" }
+mmux-fleet = { path = "../mmux-fleet" }
+mmux-fleetctl = { path = "../mmux-fleetctl" }
 mmux-model = { path = "../mmux-model" }
 mmux-herdr = { path = "../mmux-herdr" }
 mmux-proto = { path = "../mmux-proto" }
@@ -37,4 +39,5 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+mmux-fakefleet = { path = "../mmux-fakefleet" }
 tempfile = { workspace = true }
