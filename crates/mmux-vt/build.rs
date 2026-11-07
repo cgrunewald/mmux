@@ -79,6 +79,21 @@ fn zig_command() -> Command {
     }
 }
 
+/// Explicit `-Dversion-string` for Ghostty's build: without it, its build.zig runs `git describe
+/// --exact-match --tags` from vendor/ghostty, which resolves to *this* repo, and panics ("tagged releases
+/// must be in vX.Y.Z format matching build.zig") whenever the mmux commit being built carries a tag
+/// such as v0.2.0. Ghostty's own version from build.zig.zon + the pinned rev keeps it fixed per pin.
+fn ghostty_version(ghostty: &Path) -> String {
+    let zon = std::fs::read_to_string(ghostty.join("build.zig.zon")).expect("vendor/ghostty/build.zig.zon");
+    let ver = zon
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(".version = \"")?.strip_suffix("\","))
+        .expect("no .version in vendor/ghostty/build.zig.zon");
+    let rev = std::fs::read_to_string(ghostty.join("MMUX_PINNED_REV")).unwrap_or_default();
+    let rev: String = rev.trim().chars().take(7).collect();
+    if rev.is_empty() { ver.to_string() } else { format!("{ver}+{rev}") }
+}
+
 fn build_with_zig(ghostty: &Path, rust_target: &str, prefix: &Path) {
     let zt = zig_target(rust_target);
     let mut cmd = zig_command();
@@ -87,6 +102,7 @@ fn build_with_zig(ghostty: &Path, rust_target: &str, prefix: &Path) {
         "-Demit-lib-vt",
         "-Doptimize=ReleaseFast",
         &format!("-Dtarget={zt}"),
+        &format!("-Dversion-string={}", ghostty_version(ghostty)),
         "-Demit-xcframework=false",
         "--prefix",
     ]);
