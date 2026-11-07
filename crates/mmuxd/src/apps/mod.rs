@@ -32,6 +32,7 @@ pub mod bundles;
 pub mod compat;
 pub mod facts;
 pub mod fleetdocs;
+pub mod localpolicy; // f44
 pub mod secrets;
 pub mod state;
 pub mod streams;
@@ -178,6 +179,7 @@ impl Apps {
     pub fn bind(&self, d: &Arc<Daemon>) {
         let _ = self.daemon.set(Arc::downgrade(d));
         self.fleetdocs.boot(d); // f18: bus signer, verifier, mmux.fleet.* topics
+        localpolicy::install(&self.bus, &self.fleetdocs); // f44: signed Policy + Placement on the bus (local talk check, fence); none → app messages denied
         self.supervisor.set_emit(supervisor::event_emitter(d.events.clone())); // f09: topic app.instance to subscribers
         self.supervisor.set_probe(Arc::new(SinkProbe { apps: Arc::downgrade(&d.apps) })); // f09: req:<topic> health checks
         self.bundles.recover(); // f10: boot recovery (stale staging / tmp files, GC sweep)
@@ -216,6 +218,7 @@ impl Apps {
     /// A doc was accepted by `fleet.push`: re-plan this node.
     pub fn on_docs_changed(&self) {
         // stub: f18 emits topic fleet.docs, f22 re-applies the network doc
+        localpolicy::install(&self.bus, &self.fleetdocs); // f44: new Policy / Placement versions apply to local delivery at once
         self.secrets.prune(&self.state_dir, self.fleetdocs.policy().map(|(_, p)| p).as_ref(), &self.bus.node()); // f26: revoked grants drop persisted secrets
         if let Some(d) = self.daemon.get().and_then(Weak::upgrade) { d.net.reload(); } // f22: re-apply the network doc (sessions, routes, gateway)
         self.reconcile();
