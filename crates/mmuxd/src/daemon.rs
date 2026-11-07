@@ -317,6 +317,7 @@ impl Daemon {
             None => {}
         }
         crate::wire::start(&d, git_events, plugin_ch, ext);
+        d.apps.bind(&d); // f02 one-line exception: app sockets need the daemon
         d.apps.reconcile(); // start the instances the newest placement puts here (f02)
         d
     }
@@ -549,6 +550,7 @@ impl Daemon {
     pub(crate) async fn begin_handoff(&self) {
         self.shutting_down.store(true, Ordering::Relaxed);
         self.plugins.shutdown_all().await;
+        self.apps.supervisor.shutdown_all().await; // f02 one-line exception (f09): app instances stop before execv
     }
 
     pub(crate) fn scrollback_overrides(&self) -> Vec<(SessionId, bool)> {
