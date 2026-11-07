@@ -696,6 +696,10 @@ pub enum Intent {
     AppConsent { plan: serde_json::Value },
     /// The sheet's answer; `deselected` = `<node>:<grant>` the user unticked.
     AppConsentAnswer { app: String, approved: bool, deselected: Vec<String> },
+    /// A signal of `app` from `node` delivered to the Mac (`[ui] badges` / `notifications` topics).
+    AppSignal { node: String, app: String, topic: String, data: serde_json::Value },
+    /// `app.logs` result for instance `key` (`<app>/<role>@<node>`): opens its log view.
+    AppLogs { key: String, result: mmux_proto::fleet::AppLogsResult },
     /// A web panel bridge call `{id, op, args}` from panel `panel` of `app` (§12.2).
     AppPanelEvent { app: String, panel: String, json: serde_json::Value },
     /// `agent.list` from a host (on connect / reconnect).
@@ -1349,7 +1353,7 @@ impl AppState {
 
     fn inspector_content(&self, t: &InspectorTab, color: Color) -> InspectorContentView {
         if t.resource.kind == crate::apps::APPS_KIND {
-            return InspectorContentView::Apps(self.apps.view());
+            return InspectorContentView::Apps(self.apps.view(self.now_ms));
         }
         if t.resource.kind == crate::apps::APP_PANEL_KIND {
             let (app, panel) = crate::apps::parse_panel_uri(&t.resource.uri).unwrap_or_default();
@@ -3443,7 +3447,7 @@ impl AppState {
                             }
                             let diagnostics = info.nvim.as_ref().map(|n| n.diagnostics).filter(|d| *d != Default::default());
                             let agent = self.agents.pane_badge(p);
-                            let app_badges = self.apps.pane_badge(p);
+                            let app_badges = self.apps.pane_badge(&hn, p, self.now_ms);
                             PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics, agent, app_badges }
                         },
                         exited: info.exited,
@@ -4045,11 +4049,12 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 }
                 TickResult::ShowWhichKey | TickResult::Nothing => {}
             }
-            if let Some(at) = [s.engine.next_deadline(&km), s.paste.next_deadline()].into_iter().flatten().min() {
+            if let Some(at) = [s.engine.next_deadline(&km), s.paste.next_deadline(), s.apps.next_deadline()].into_iter().flatten().min() {
                 fx.push(Effect::ScheduleTick { at_ms: at });
             }
             let now = s.now_ms;
             fx.extend(s.agents.tick(now));
+            fx.extend(s.apps.tick(now));
             crate::paste::tick(s, now);
         }
         Intent::Viewport { window, w, h, cell_w, cell_h } => {
@@ -4098,6 +4103,9 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             }
         }
         Intent::HostUpdate { host_id, name, state, latency_ms, local } => {
+            if matches!(state, ConnState::Disconnected | ConnState::Failed) {
+                s.apps.host_gone(&name);
+            }
             if state == ConnState::Connected {
                 s.host_retry.remove(&host_id);
                 // connected is the end of that machine's sheet, whichever path got there (a
@@ -4186,17 +4194,16 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             }
         }
         Intent::AppActive { active } => s.agents.app_active = active,
-        Intent::AppsStatus { status } => s.apps.apply_status(status),
-        Intent::AppInstance { node, ev } => s.apps.apply_instance(&node, ev),
+        Intent::AppsStatus { status } => s.apps.apply_status(status, s.now_ms),
+        Intent::AppInstance { node, ev } => _ = s.apps.apply_instance(&node, ev, s.now_ms),
         Intent::AppStatusText { app, text } => s.apps.apply_status_text(&app, text),
-        Intent::AppConsent { plan } => {
-            // stub: f33 (sheet from the plan; Effect::AppConsentPrompt for Swift)
-            s.apps.consent = Some(plan);
+        Intent::AppSignal { node, app, topic, data } => {
+            fx.extend(s.apps.apply_signal(&node, &app, &topic, &data, s.now_ms));
+            fx.extend(s.apps.next_deadline().map(|at_ms| Effect::ScheduleTick { at_ms }));
         }
-        Intent::AppConsentAnswer { app, approved, deselected } => {
-            let _ = (app, approved, deselected); // stub: f33 (answer → Effect::AppAction)
-            s.apps.consent = None;
-        }
+        Intent::AppLogs { key, result } => s.apps.apply_logs(&key, &result),
+        Intent::AppConsent { plan } => fx.extend(s.apps.consent_prompt(plan)),
+        Intent::AppConsentAnswer { app, approved, deselected } => fx.extend(s.apps.consent_answer(&app, approved, deselected)),
         Intent::AppPanelEvent { app, panel, json } => {
             let _ = (app, panel, json); // stub: f34 (bridge calls → Effect::AppPanelReply)
         }
