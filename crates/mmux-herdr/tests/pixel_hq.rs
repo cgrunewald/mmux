@@ -111,6 +111,21 @@ impl World {
         // mods read agent files under $HOME (~/.codex, ~/.claude): an empty home, never the user's
         std::fs::create_dir_all(d.join("home")).unwrap();
         std::env::set_var("HOME", d.join("home"));
+        // company-agents polls Codex vitals from ~/.codex/sessions (CODEX_VITALS_PY) and relabels the pane with
+        // what it read, an empty agent.context when it finds no rollout. Whether that poll lands before the
+        // HP assertions was timing (scanCodex runs every 8 s; Linux CI got there first): give the codex
+        // agent the rollout a real Codex writes, agreeing with its 75% label.
+        std::env::remove_var("CODEX_HOME");
+        let rollout = d.join("home/.codex/sessions/2026/01/01");
+        std::fs::create_dir_all(&rollout).unwrap();
+        std::fs::write(
+            rollout.join("rollout-pixel-hq.jsonl"),
+            concat!(
+                r#"{"type":"session_meta","payload":{"model":"gpt-5-codex"}}"#, "\n",
+                r#"{"type":"token_count","payload":{"info":{"last_token_usage":{"total_tokens":75},"model_context_window":100}}}"#, "\n",
+            ),
+        )
+        .unwrap();
 
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
