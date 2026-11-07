@@ -273,7 +273,17 @@ fn pixel_hq_hermes_announce_reads_hc_get() {
     e.spawn(&[vec![h.clone()], sv(&["/bin/sh", "-c", "sleep 60"]), sv(&["/bin/sh", "-c", &format!("set -m; {h}; true")])]);
     let script = e.path("hermes-announce.sh");
     std::fs::write(&script, pixel_hq("mods/company-agents/hermes-announce.sh")).unwrap();
-    let g = e.json(&["get", "t1"]);
+    // until hermes is in front: on a fresh macOS runner `/usr/bin/python3` is the xcrun shim, which
+    // first runs `xcodebuild -license check`, so the pane's foreground is nameless for a while
+    // (where processes are not visible at all, pid stays null: then this just runs out its time)
+    let t = Instant::now();
+    let g = loop {
+        let g = e.json(&["get", "t1"]);
+        if g["foreground"]["name"] == "hermes" || t.elapsed() > Duration::from_secs(5) {
+            break g;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     assert!(g["status"].is_null() && g["state"] == "live", "{g}");
     let o = e.cmd(Path::new("/bin/sh")).arg(&script).args(["t1", "t2", "t3", "t9"]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
