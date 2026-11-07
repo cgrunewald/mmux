@@ -126,12 +126,14 @@ For those with a written agreement (see [License](#license)).
 scripts/dist.sh            # mmux binaries for all platforms (needs zig + cargo-zigbuild for Linux)
 scripts/build-app.sh       # mmux.app (release) → app/build/mmux.app
 scripts/package-dmg.sh     # signed app + styled DMG → dist/ (NOTARY_PROFILE=… to notarize)
+scripts/release.sh 0.2.0   # cut a release: bump, tag, DMG, push, upload (docs/RELEASING.md)
 cargo test --workspace     # Rust tests
 scripts/e2e-up.sh && e2e/matrix/run.sh   # multi-machine tests on docker hosts
 scripts/vm-run.sh 'scripts/ui-test.sh'   # UI tests: GUI tests run only inside a macOS VM
 ```
 
-Build notes and the build log are in [`docs/BUILD.md`](docs/BUILD.md). The core's C API is documented in
+Build notes and the build log are in [`docs/BUILD.md`](docs/BUILD.md); cutting a release (tag → CI, or the local
+script) is in [`docs/RELEASING.md`](docs/RELEASING.md). The core's C API is documented in
 [`docs/ffi-api.md`](docs/ffi-api.md).
 
 ## License
