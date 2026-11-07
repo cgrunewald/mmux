@@ -1,0 +1,89 @@
+# CI: lint + test the Rust workspace on Linux and macOS, and build the (unsigned) macOS app.
+# Tests that need Docker, real ssh hosts, a VM, the GUI or a real agent CLI stay behind their env gates
+# (MMUX_DOCKER, MMUX_SSH, MMUX_AGENTS_REAL, ...): none of those are set here.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.95.0"
+  ZIG_VERSION: "0.16.0"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  linux:
+    name: Linux (clippy + test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends tmux screen zsh fish neovim netcat-openbsd
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+      - name: git identity for tests
+        run: |
+          git config --global user.name "mmux ci"
+          git config --global user.email "ci@mmux.invalid"
+          git config --global init.defaultBranch main
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --workspace --no-fail-fast
+
+  macos:
+    name: macOS (build + test + app)
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test tools
+        run: brew install tmux screen neovim || true
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-apple-darwin
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+      - name: git identity for tests
+        run: |
+          git config --global user.name "mmux ci"
+          git config --global user.email "ci@mmux.invalid"
+          git config --global init.defaultBranch main
+      - name: cargo build
+        run: cargo build --workspace --all-targets
+      - name: cargo test
+        run: cargo test --workspace --no-fail-fast
+      - name: Build mmux.app (unsigned, ad-hoc)
+        env:
+          REBUILD_CORE: "1"
+          PROFILE: debug
+          CONFIG: debug
+        run: scripts/build-app.sh
