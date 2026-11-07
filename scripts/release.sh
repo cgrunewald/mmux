@@ -55,7 +55,7 @@ stage() {
   mkdir -p "$out"
   [[ -f "dist/mmux-$ver.dmg" ]] || die "no dist/mmux-$ver.dmg (run scripts/package-dmg.sh)"
   cp "dist/mmux-$ver.dmg" "$out/"
-  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' RETURN
+  tmp=$(mktemp -d)
   for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
     case "$t" in
       *-apple-darwin) src=app/build/mmux.app/Contents/Resources/bin/mmux ;;  # the app's signed copy (embeds SHA256SUMS)
@@ -65,6 +65,7 @@ stage() {
     rm -rf "${tmp:?}/$t"; mkdir -p "$tmp/$t"; cp "$src" LICENSE "$tmp/$t/"
     tar -C "$tmp/$t" -czf "$out/mmux-$ver-$t.tar.gz" mmux LICENSE
   done
+  rm -rf "$tmp"
   ls -l "$out"
 }
 
