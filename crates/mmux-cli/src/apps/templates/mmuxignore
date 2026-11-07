@@ -1,0 +1,4 @@
+# Not shipped in the bundle (`mmux apps install` / `dev`).
+target/
+node_modules/.cache/
+*.log
