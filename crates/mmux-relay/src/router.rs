@@ -72,6 +72,8 @@ struct Inner {
     policy: Arc<RwLock<Policy>>,
     config_error: Mutex<Option<String>>,
     events: broadcast::Sender<RelayEvent>,
+    /// Subscribed before `start` emits anything; the first `events()` call gets it.
+    first_events: Mutex<Option<broadcast::Receiver<RelayEvent>>>,
     feed: Mutex<Feed>,
     /// Every node the relay knows, attached or not.
     attached: Mutex<BTreeMap<String, NodeState>>,
@@ -148,7 +150,7 @@ impl Relay {
     /// Start routing between `nodes` under `cfg`; `name` is the relay's own
     /// name sent in `relay.attach` (`mac`). Must be called inside a tokio runtime.
     pub fn start(nodes: Arc<dyn Nodes>, cfg: RelayConfig, name: &str) -> Relay {
-        let (events, _) = broadcast::channel(1024);
+        let (events, first_events) = broadcast::channel(1024);
         // bridge.rs / push.rs emit here; a task forwards into the feed.
         let (side, side_rx) = broadcast::channel(1024);
         let policy = Arc::new(RwLock::new(Policy::new(&cfg, nodes.local().as_deref())));
@@ -163,6 +165,7 @@ impl Relay {
             policy,
             config_error: Mutex::new(None),
             events,
+            first_events: Mutex::new(Some(first_events)),
             feed: Mutex::new(Feed::new()),
             attached: Mutex::new(BTreeMap::new()),
             inflight: Mutex::new(HashSet::new()),
@@ -200,8 +203,12 @@ impl Relay {
         self.inner.emit(RelayEvent::ConfigError { message: message.to_owned() });
     }
 
-    /// Live events (each also lands in `state().feed`).
-    pub fn events(&self) -> broadcast::Receiver<RelayEvent> { self.inner.events.subscribe() }
+    /// Live events (each also lands in `state().feed`). The first call also gets what `start` emitted
+    /// (`ConfigLoaded`, a `Denied` bridge, …): subscribing after `start` returned raced the forward task,
+    /// which could deliver those before anyone listened.
+    pub fn events(&self) -> broadcast::Receiver<RelayEvent> {
+        self.inner.first_events.lock().unwrap().take().unwrap_or_else(|| self.inner.events.subscribe())
+    }
 
     /// Snapshot for the UI.
     pub fn state(&self) -> RelayState {
