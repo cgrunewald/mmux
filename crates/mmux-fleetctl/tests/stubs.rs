@@ -66,16 +66,6 @@ async fn controller_constructs_and_stubs_answer() {
     assert_eq!(ctl.secrets().get("beads-fleet", "DB_TOKEN").as_deref(), Some("s3cret"));
     assert!(ctl.keys().fleet_key().is_err());
 
-    // f28
-    ni(ctl.stage("./apps/beads-fleet").await, "f28");
-    let plan = InstallPlan { staged: Staged::default(), ..Default::default() };
-    ni(ctl.plan(&plan.staged).await, "f28");
-    ni(ctl.apply(&plan, Approval { approved: true, deselected: vec![("forge".into(), Grant::PaneSpawn)] }).await, "f28");
-    ni(ctl.remove("beads-fleet").await, "f28");
-    ni(ctl.rollback("beads-fleet", "3f2a91c0").await, "f28");
-    ni(ctl.rollout("beads-fleet", &["forge".into()]).await, "f28");
-    ni(mmux_fleetctl::push::push_bundle(link.as_ref(), "atlas", &plan.staged).await, "f28");
-    assert_eq!(mmux_fleetctl::stage::tree_sha(&[]), "");
     let _feed = ctl.watch();
     assert_eq!(format_status(&FleetStatus::default()), "");
     assert!(link.calls.lock().unwrap().is_empty(), "stubs call nothing");
