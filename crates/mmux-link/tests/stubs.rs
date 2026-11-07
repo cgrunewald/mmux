@@ -8,8 +8,8 @@ use bytes::Bytes;
 use mmux_link::{
     frame::LinkMsg,
     mem::{self, MemDriver},
-    session::{self, SessionClient, SessionServer},
-    DialTarget, HelloSpec, LinkConn, LinkDriver, LinkError, LinkListener, LinkState, Roots, ServerTls, WsClientConfig, WsDriver, WsListener, MAX_LINK_FRAME,
+    session,
+    DialTarget, LinkConn, LinkDriver, LinkError, LinkListener, Roots, WsClientConfig, WsDriver, MAX_LINK_FRAME,
 };
 use tokio::time::timeout;
 
@@ -105,40 +105,17 @@ async fn driver_dials_listener_by_url_and_redials_after_cut() {
     assert!(matches!(driver.dial(&DialTarget::new("mem://nowhere", "x")).await, Err(LinkError::Dial(_))));
 }
 
-struct NoSigner;
-impl session::Signer for NoSigner {
-    fn node(&self) -> String { "devbox-7".into() }
-    fn sign(&self, _: &[u8]) -> String { String::new() }
-}
-
-struct AllowAll;
-impl session::Authenticator for AllowAll {
-    fn verify(&self, _: &session::AuthAttempt) -> Result<(), String> { Ok(()) }
-}
-
 #[tokio::test]
-async fn stubs_construct_and_answer_not_implemented() {
-    // session (f13)
-    let d = MemDriver::new();
-    let (mut streams, handle) = SessionClient::start(Arc::new(d.clone()), DialTarget::new("mem://hub", "hub"), HelloSpec { node: "devbox-7".into(), fabric: "devboxes".into(), token: None }, Arc::new(NoSigner));
-    assert!(timeout(WAIT, streams.recv()).await.unwrap().is_none(), "stub yields no stream");
-    assert_eq!(*handle.state().borrow(), LinkState::Closed);
-    handle.close();
-    let server = SessionServer::new(Arc::new(d.listen("mem://hub")), Arc::new(AllowAll), session::RESUME_WINDOW);
-    assert_eq!(server.local_url(), "mem://hub");
-    assert!(server.accept().await.is_err());
+async fn seams_hold() {
+    // Behaviour is proven in tests/session.rs (f13), ws.rs (f14), stdio.rs (f15);
+    // this keeps only the wire facts other beads rely on.
     let t = session::transcript(&[1; 32], &[2; 32], "devbox-7", "devboxes", "s1");
     assert!(t.starts_with(b"mmux-link-v1\0") && t.ends_with(b"devbox-7\0devboxes\0s1"));
     assert_eq!(t.len(), 13 + 64 + 8 + 1 + 8 + 1 + 2);
-    assert!(LinkMsg::Ack { ack: 1 }.encode().is_err());
     assert!(LinkMsg::decode(b"x").is_err());
-    // ws (f14)
     let ws = WsDriver::new(WsClientConfig { roots: Roots::PinOnly, user_agent: "mmux".into() });
     assert_eq!(ws.name(), "ws");
     assert!(ws.dial(&DialTarget::new("wss://127.0.0.1:1/bus", "hub")).await.is_err());
-    assert!(WsListener::bind("ws://127.0.0.1:0/bus", ServerTls::Plain).await.is_err());
-    assert!(mmux_link::testproxy::CONNECTProxy::start().await.is_err());
-    // stdio (f15)
     assert!(mmux_link::StdioDriver::spawn(mmux_link::DriverSpec::default()).await.is_err());
     assert_eq!(LinkError::not_implemented("f13").code(), "protocol");
 }
