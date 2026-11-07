@@ -810,8 +810,7 @@ impl Daemon {
                 ok(&self.create_session(p.name, p.worktree, cwd))
             }
             Call::SessionRename(p) => {
-                self.with_session(p.session, |s| s.name = p.name)?;
-                self.session_changed(p.session);
+                self.update_session(p.session, |s| s.name = p.name)?;
                 ok(&Empty {})
             }
             Call::SessionKill(p) => {
@@ -866,8 +865,7 @@ impl Daemon {
                 ok(&LayoutGetResult { blob })
             }
             Call::LayoutPut(p) => {
-                self.with_session(p.session, |s| s.layout_blob = Some(p.blob))?;
-                self.session_changed(p.session);
+                self.update_session(p.session, |s| s.layout_blob = Some(p.blob))?;
                 ok(&Empty {})
             }
 
@@ -991,10 +989,17 @@ impl Daemon {
         out
     }
 
-    fn with_session(&self, id: SessionId, f: impl FnOnce(&mut Session)) -> Result<(), RpcError> {
-        let mut s = self.sessions.lock().unwrap();
-        let s = s.get_mut(&id).ok_or_else(|| rpc(ErrorCode::NotFound, format!("no session {id}")))?;
-        f(s);
+    /// Change a session and emit its `session.changed` under the same lock, then journal it. Snapshotting
+    /// after the lock was released let two racing writes (layout.put from two clients) both emit the
+    /// second value: a client saw the final blob before the other write's event arrived.
+    fn update_session(&self, id: SessionId, f: impl FnOnce(&mut Session)) -> Result<(), RpcError> {
+        {
+            let mut ss = self.sessions.lock().unwrap();
+            let s = ss.get_mut(&id).ok_or_else(|| rpc(ErrorCode::NotFound, format!("no session {id}")))?;
+            f(s);
+            emit(&self.events, EventData::SessionChanged(events::SessionChanged { id, session: Some(s.clone()) }));
+        }
+        self.journal_session(id);
         Ok(())
     }
 

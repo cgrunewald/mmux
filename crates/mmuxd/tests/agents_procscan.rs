@@ -270,7 +270,8 @@ fn env_nohup_wrapped_agent_resolves_to_the_script() {
         fg.argv
     );
     assert!(
-        fg.argv[0].rsplit('/').next().unwrap().starts_with("python"),
+        // the macOS /usr/bin/python3 shim can land in Python.app's `…/MacOS/Python`
+        fg.argv[0].rsplit('/').next().unwrap().to_ascii_lowercase().starts_with("python"),
         "{:?}",
         fg.argv
     );
@@ -320,9 +321,10 @@ fn launched_follows_the_foreground_group_down() {
     let fg = p.wait_fg("python launcher", |f| f.as_ref().is_some_and(|f| f.argv.get(1).map(String::as_str) == Some("-c"))).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     let l = loop {
-        // (macOS's /usr/bin/python3 shim runs xcodebuild first, as a short-lived child)
+        // (macOS's /usr/bin/python3 shim runs `xcodebuild -license check` as a short-lived child, which can
+        // still be in the group next to the script: wait for it to go)
         let l = launched(fg.pid);
-        if l.first().is_some_and(|f| f.argv.last() == Some(&script)) || Instant::now() > end {
+        if (l.len() == 1 && l[0].argv.last() == Some(&script)) || Instant::now() > end {
             break l;
         }
         std::thread::sleep(Duration::from_millis(25));
