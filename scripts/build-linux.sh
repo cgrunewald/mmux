@@ -46,7 +46,8 @@ zig_cands=(); [ -n "${MMUX_ZIG:-}" ] && zig_cands+=("$MMUX_ZIG"); zig_cands+=(zi
 zigbuild() {  # zigbuild <cargo zigbuild args...>; sets ZIG to the working runner
   local c err rc
   for c in "${zig_cands[@]}"; do
-    if [ "$c" = path ]; then command -v zig >/dev/null || continue; ZIG=(); else ZIG=(mise exec "$c" --); fi
+    if [ "$c" = path ]; then command -v zig >/dev/null || continue; ZIG=()
+    else command -v mise >/dev/null || continue; ZIG=(mise exec "$c" --); fi  # CI: no mise, zig on PATH
     err=$(mktemp)
     rc=0; ${ZIG[@]+"${ZIG[@]}"} cargo zigbuild "$@" 2>"$err" || rc=$?
     if [ $rc -ne 0 ] && grep -q 'Failed to find zig' "$err"; then

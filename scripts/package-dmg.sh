@@ -2,7 +2,10 @@
 # Release package: signed daemons → core (embeds their hashes) → signed mmux.app (+ bundled dist) → styled DMG.
 #   scripts/package-dmg.sh                      # → dist/mmux-<version>.dmg
 #   MMUX_SIGN_ID=<sha1|name>                    # default: first Developer ID Application identity (by SHA-1)
+#   MMUX_SIGN_ID=-                              # ad-hoc: unsigned daemons, ad-hoc app + no DMG signature (CI without certs)
 #   NOTARY_PROFILE=<name>                       # notarize + staple (xcrun notarytool store-credentials <name>)
+#   NOTARY_KEYCHAIN=<path>                      # keychain holding that profile (default: the default keychain)
+#   MMUX_SKIP_ICON=1                            # use the committed icns/background (CI: no rsvg-convert/magick)
 # Builds only; never launches the app (GUI checks run in the VM: scripts/vm-run.sh).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
@@ -13,8 +16,14 @@ VER="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' app/Resourc
 DMGPY="${DMGBUILD:-$(command -v dmgbuild || true)}"
 [[ -n "$DMGPY" ]] || { echo "dmgbuild missing: python3 -m venv .venv-dmg && .venv-dmg/bin/pip install dmgbuild; DMGBUILD=.venv-dmg/bin/dmgbuild" >&2; exit 1; }
 
-echo "== 1/6 icon + background"; scripts/make-icon.sh
-echo "== 2/6 daemons (signed before hashing)"; MMUX_SIGN_ID="$ID" scripts/dist.sh 2>&1 | grep -E '^dist: (signed|universal|staged)|ambiguous|error'
+# sign <path>: Developer ID + hardened runtime + timestamp, or ad-hoc when ID is "-"
+sign() { if [[ "$ID" == - ]]; then codesign --force --sign - "$1"; else codesign --force --options runtime --timestamp --sign "$ID" "$1"; fi; }
+if [[ "$ID" == - ]]; then echo "note: ad-hoc build (MMUX_SIGN_ID=-): unsigned daemons, ad-hoc app, unsigned DMG"; fi
+
+if [[ "${MMUX_SKIP_ICON:-0}" == 1 ]]; then echo "== 1/6 icon + background: committed (MMUX_SKIP_ICON=1)"
+else echo "== 1/6 icon + background"; scripts/make-icon.sh; fi
+DIST_SIGN="$ID"; [[ "$ID" == - ]] && DIST_SIGN=""   # ad-hoc: the linker's own signature; nothing to re-sign before hashing
+echo "== 2/6 daemons (signed before hashing)"; MMUX_SIGN_ID="$DIST_SIGN" scripts/dist.sh 2>&1 | grep -E '^dist: (signed|universal|staged)|ambiguous|error'
 echo "== 3/6 core + app"; cargo build -q --release -p mmux-ffi --bin mmux-ctl; REBUILD_CORE=1 scripts/build-app.sh 2>&1 | grep -vE 'libmmux_ffi.a\[|was built for newer|^ld: warning' | tail -3
 APP="$ROOT/app/build/mmux.app"
 echo "== 4/6 bundle daemons"
@@ -24,9 +33,9 @@ mkdir -p "$APP/Contents/Resources/dist"
 ( cd target/dist && for f in */mmux SHA256SUMS; do [ "${f%%/*}" = host ] && continue; mkdir -p "$APP/Contents/Resources/dist/$(dirname "$f")"; cp "$f" "$APP/Contents/Resources/dist/$f"; done )
 [ -x "$APP/Contents/Resources/bin/mmux" ] || { echo "no Resources/bin/mmux (dist.sh host build failed?)" >&2; exit 1; }
 echo "== 5/6 sign app"
-codesign --force --options runtime --timestamp --sign "$ID" "$APP/Contents/MacOS/mmux-ctl"
-codesign --force --options runtime --timestamp --sign "$ID" "$APP/Contents/Resources/bin/mmux"
-codesign --force --options runtime --timestamp --sign "$ID" "$APP"
+sign "$APP/Contents/MacOS/mmux-ctl"
+sign "$APP/Contents/Resources/bin/mmux"
+sign "$APP"
 codesign --verify --deep --strict "$APP"
 # the bundled darwin daemons must still match the hashes compiled into the core
 ( cd "$APP/Contents/Resources/dist" && shasum -a 256 -c SHA256SUMS >/dev/null ) || { echo "bundled daemons != embedded hashes" >&2; exit 1; }
@@ -34,9 +43,9 @@ echo "== 6/6 dmg"
 mkdir -p dist; DMG="$ROOT/dist/mmux-$VER.dmg"; rm -f "$DMG"
 "$DMGPY" -s scripts/dmg-settings.py -D app="$APP" -D bg="$ROOT/app/Resources/brand/dmg-background.tiff" \
   -D icon="$ROOT/app/Resources/mmux.icns" "mmux $VER" "$DMG" >/dev/null
-codesign --force --timestamp --sign "$ID" "$DMG"
-if [[ -n "${NOTARY_PROFILE:-}" ]]; then
-  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+[[ "$ID" == - ]] || codesign --force --timestamp --sign "$ID" "$DMG"
+if [[ -n "${NOTARY_PROFILE:-}" && "$ID" != - ]]; then
+  xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" ${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"} --wait
   xcrun stapler staple "$DMG"
 else
   echo "note: not notarized (set NOTARY_PROFILE); Gatekeeper will warn on other Macs"
