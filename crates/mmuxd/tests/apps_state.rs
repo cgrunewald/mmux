@@ -468,7 +468,7 @@ async fn queue_survives_a_daemon_restart() {
     let server = sdk(&app_sock);
     assert_eq!(call(&server, "queue.stats", json!({})).await.unwrap(), json!({"ready": 2, "leased": 1, "done": 0, "dead": 0}));
     // the lease survived; the idempotency key too (same key → same id, no new item)
-    assert_eq!(call(&server, "queue.heartbeat", json!({"lease": lease})).await.unwrap()["expires_ms"].as_u64().is_some(), true);
+    assert!(call(&server, "queue.heartbeat", json!({"lease": lease})).await.unwrap()["expires_ms"].as_u64().is_some());
     let again = call(&server, "queue.put", json!({"data": 0, "key": "k0"})).await.unwrap();
     assert_eq!(again["id"], l[0]["id"]);
     call(&server, "queue.ack", json!({"lease": lease})).await.unwrap();
