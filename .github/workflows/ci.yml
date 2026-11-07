@@ -22,6 +22,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
+  # ~80 test binaries with full debuginfo filled the Linux runner's disk (ld: Bus error mid-link)
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   linux:
@@ -55,6 +58,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --workspace --no-fail-fast
+      - name: disk after build
+        if: always()
+        run: df -h / && du -sh target
 
   macos:
     name: macOS (build + test + app)
