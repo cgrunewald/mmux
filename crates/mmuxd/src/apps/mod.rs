@@ -30,6 +30,7 @@
 pub mod appsock;
 pub mod bundles;
 pub mod compat;
+pub mod controlsink; // f45
 pub mod facts;
 pub mod fleetdocs;
 pub mod localpolicy; // f44
@@ -184,6 +185,7 @@ impl Apps {
         self.supervisor.set_probe(Arc::new(SinkProbe { apps: Arc::downgrade(&d.apps) })); // f09: req:<topic> health checks
         self.bundles.recover(); // f10: boot recovery (stale staging / tmp files, GC sweep)
         self.state.boot(d); // f19: mmux.kv.* / mmux.queue.* bus sink, 1 s queue expiry
+        controlsink::serve(d); // f45: mmux.app.status|logs|restart|start|stop, mmux.net.status|path, mmux.fleet.identity over the bus (control node only; never fleet.enroll)
         {
             // f10: mmux.bundle.<op> over the bus, for the roster's control node; activate → reconcile
             let (roster_of, on_act) = (Arc::downgrade(&d.apps), Arc::downgrade(&d.apps));
