@@ -414,20 +414,21 @@ export interface Queue {
 
 /** `pane.spawn` result. */
 export interface Pane {
-  pane: number;
+  /** Pane id: a ULID string (`mmux_proto::ids::PaneId`). */
+  pane: string;
   address: string;
   session?: string;
 }
 
 export interface Panes {
   spawn(argv: string[], opts?: { cwd?: string; env?: Record<string, string>; session?: string }): Promise<Pane>;
-  write(pane: Pane | number, text: string): Promise<void>;
-  read(pane: Pane | number): Promise<{ pane: number; text: string; seq: number; cols: number; rows: number; truncated: boolean }>;
+  write(pane: Pane | string, text: string): Promise<void>;
+  read(pane: Pane | string): Promise<{ pane: string; text: string; seq: number; cols: number; rows: number; truncated: boolean }>;
 }
 
 /** `mmux_proto::agents::AgentInfo` (the fields an app reads). */
 export interface AgentInfo {
-  pane: number;
+  pane: string;
   address: string;
   app: string;
   label: string;
@@ -444,10 +445,10 @@ export interface AgentDone {
 }
 
 export interface Agents {
-  list(pane?: Pane | number): Promise<AgentInfo[]>;
+  list(pane?: Pane | string): Promise<AgentInfo[]>;
   /** Until the pane's agent is in one of `states`; no `timeout` = wait for ever. */
-  wait(pane: Pane | number, states: Array<AgentInfo["state"]>, opts?: { timeout?: Duration }): Promise<AgentInfo>;
-  waitDone(pane: Pane | number, opts?: { timeout?: Duration }): Promise<AgentDone>;
+  wait(pane: Pane | string, states: Array<AgentInfo["state"]>, opts?: { timeout?: Duration }): Promise<AgentInfo>;
+  waitDone(pane: Pane | string, opts?: { timeout?: Duration }): Promise<AgentDone>;
 }
 
 export interface Secrets {
@@ -507,8 +508,8 @@ function delay(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, Math.max(0, ms)));
 }
 
-function paneId(p: Pane | number): number {
-  return typeof p === "number" ? p : p.pane;
+function paneId(p: Pane | string): string {
+  return typeof p === "string" ? p : p.pane;
 }
 
 /** `MMUX_CONFIG_MAX_AGENTS=3` → `{max_agents: 3}` (JSON when it parses, else the string). */
@@ -951,7 +952,7 @@ export class App {
   }
 
   get agents(): Agents {
-    const wait = async (pane: Pane | number, states: Array<AgentInfo["state"]>, o: { timeout?: Duration } = {}): Promise<AgentInfo> => {
+    const wait = async (pane: Pane | string, states: Array<AgentInfo["state"]>, o: { timeout?: Duration } = {}): Promise<AgentInfo> => {
       const deadline = o.timeout === undefined ? Infinity : Date.now() + ms(o.timeout, "timeout");
       for (;;) {
         const left = deadline - Date.now();
