@@ -7,7 +7,9 @@
       "tree8": "5f2c9a1e",
       "installed_ms": 1767225600000,
       "status_text": "3 ready · 2 claimed",
-      "panels": [{"name": "board", "title": "Board", "entry": "web/board.html"}],
+      "panels": [{"name": "board", "title": "Board", "entry": "index.html"}],
+      "files": "apps/board",
+      "ui": {"status": {"command": "beads.summary", "role": "server", "every_ms": 10000}, "commands": [{"title": "Sync now", "role": "server", "topic": "beads.sync"}], "notifications": ["beads.done"]},
       "instances": [
         {"role": "server", "node": "atlas", "state": "running", "health_ms": 4, "restarts": 0, "since_ms": 1767225600000},
         {"role": "worker", "node": "forge", "state": "running", "health_ms": 11, "restarts": 1, "since_ms": 1767229200000},
@@ -27,7 +29,13 @@
           "sup start pid 9177"
         ]
       },
+      "script": [
+        {"after_ms": 1500, "role": "worker", "node": "forge", "state": "backoff", "restarts": 2, "reason": "exit 1"},
+        {"after_ms": 3000, "role": "worker", "node": "forge", "state": "running", "restarts": 2, "health_ms": 9}
+      ],
       "replies": {
+        "server beads.summary": {"text": "3 ready · 2 claimed"},
+        "server beads.sync": "synced 6 beads",
         "server board.list": {
           "columns": [
             {"name": "ready", "items": [{"id": "mr-7aa", "title": "Docs: apps.md"}, {"id": "mr-7ab", "title": "Hub TLS pinning"}, {"id": "mr-7ac", "title": "KV watch"}]},

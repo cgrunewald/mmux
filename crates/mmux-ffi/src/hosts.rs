@@ -325,9 +325,10 @@ pub fn connect_host_with(
                 if live {
                     crate::autoconnect::on_state(&i, &name, local, ConnState::Connected);
                 }
-                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string(), mmux_proto::files::TOPICS[0].to_string(), mmux_proto::agents::TOPICS[0].to_string()]).await;
+                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string(), mmux_proto::files::TOPICS[0].to_string(), mmux_proto::agents::TOPICS[0].to_string(), mmux_fleetctl::status::TOPIC.to_string()]).await; // f34: + app.instance
                 watch_host(&i, h.clone(), latency_ms);
                 crate::agents::on_connect(&i, &h);
+                crate::apps::on_connect(&i, &h); // f34
                 attach_restored(&i, &h).await;
                 crate::services::reload_host(&i, &h);
             }
@@ -521,7 +522,7 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
                 crate::clip::on_clip_request(i, h, req);
             }
         }
-        other => crate::agents::on_event(i, h, &other),
+        other => { crate::apps::on_event(i, h, &other); crate::agents::on_event(i, h, &other) } // f34: + apps
     }
 }
 

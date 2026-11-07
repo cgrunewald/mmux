@@ -464,7 +464,8 @@ async fn run(
         "state" => i.readstate(s(a, "path")),
         "agents" => Ok(crate::agents::ctl_agents(i, a)),
         // harness/apps/CONTRACTS.md §12: `apps [--json]`, `apps {"consent": "approve"|"cancel"}`
-        "apps" => crate::apps::ctl_apps(i, a),
+        "apps" => crate::apps::ctl_apps(i, a).await, // f34: async (install / consent / panel calls)
+        c if c.starts_with("apps.") => crate::apps::ctl_verb(i, c, a).await, // f34: f30's `mmux apps|net|fleet` ctl verbs
         "paste-image" => paste_image(i, a).await,
         // test-only (fixture mode): approve a `[ctl] require_approval` group up front, so a
         // run whose approval sheet is off screen (VM journeys) can still be driven

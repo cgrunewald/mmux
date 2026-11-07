@@ -1,0 +1,15 @@
+# tests/apps_ffi.rs: an echo server on atlas the Mac may ask (`mac -> server`), with a web
+# panel. `bin/fake-service` (mmux-fakefleet) is added to a staged copy by the test.
+name = "echo-a"
+version = "1.0.0"
+
+[roles.server]
+place = { count = 1, where = ["node:atlas"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "echo" } }
+serve = ["echo.*"]
+
+[talk]
+"mac -> server" = ["topic:echo.*"]
+
+[ui]
+panel = { id = "board", kind = "web", entry = "web/index.html", title = "Board" }

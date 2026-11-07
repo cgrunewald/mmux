@@ -1,0 +1,12 @@
+# tests/apps_ffi.rs: the same echo server, but no `mac -> server` talk rule: the fleet
+# policy denies the Mac's requests to it. Its panel tries to claim echo-a's identity.
+name = "echo-b"
+version = "1.0.0"
+
+[roles.server]
+place = { count = 1, where = ["node:atlas"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "echo" } }
+serve = ["echo.*"]
+
+[ui]
+panel = { id = "board", kind = "web", entry = "web/index.html", title = "Board" }
