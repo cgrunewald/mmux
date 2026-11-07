@@ -1,5 +1,7 @@
 # mmux build log (orchestration state)
 
+CI: `.github/workflows/ci.yml` (Linux + macOS build/test, unsigned app). Releases: [RELEASING.md](RELEASING.md).
+
 Goal: build everything in docs/design.html; prove every feature with tests/e2e; track proof in docs/proof.js
 (+ docs/proof/*.txt); adversarial spec-review agents per wave; final UX review agents.
 
