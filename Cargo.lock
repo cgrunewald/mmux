@@ -3029,6 +3029,7 @@ dependencies = [
  "mmux-proto",
  "mmuxd",
  "rcgen",
+ "ring",
  "rmp-serde",
  "rustls",
  "rustls-native-certs",
