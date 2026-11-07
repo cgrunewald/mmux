@@ -339,7 +339,7 @@ impl Apps {
                     tracing::warn!(%app, %role, "apps: placed role is not in the active bundle's manifest");
                     continue;
                 };
-                let mut env = r.service.env.clone();
+                let mut env: BTreeMap<String, String> = self.daemon.get().and_then(Weak::upgrade).map(|d| d.cfg.pane_env.iter().cloned().chain(r.service.env.clone()).collect()).unwrap_or_else(|| r.service.env.clone()); // f38: Config.pane_env (in-process test daemons: own HOME/XDG) under the manifest env
                 for (k, v) in &config {
                     env.insert(format!("MMUX_CONFIG_{}", k.to_uppercase()), v.as_str().map_or_else(|| v.to_string(), str::to_owned));
                 }
@@ -425,9 +425,12 @@ impl Apps {
                 ok(&Empty {})
             }
             FleetCall::AppUiRequest(p) => {
-                // stub: f16 (bus request with app set, from = mac)
-                let _ = p;
-                Err(rpc(ErrorCode::Internal, "app.ui.request is not implemented yet (f16)"))
+                // f34: a bus request to role:<app>/<role> as app `p.app`, from this node; only on the roster's control node (the Mac)
+                let node = self.bus.node();
+                if !bundles::is_control(self.fleetdocs.roster().as_ref().map(|(_, r)| r), &node) { return Err(fleet_error(ErrorCode::PermissionDenied, reason::DENIED, "app.ui.request is for the fleet's control node")); } // f34
+                let bp = mmux_proto::relay::BusPublishParams { topic: p.topic, kind: mmux_proto::relay::BusKind::Request, to: Some(format!("{}{}/{}", wire::ROLE_PREFIX, p.app, p.role)), data: p.data, timeout_ms: p.timeout_ms, key: p.key, ..Default::default() }; // f34
+                let r = self.bus.publish_app(crate::bus::AppOrigin { app: p.app, role: String::new(), node, conn: conn.id }, bp).await?; // f34
+                ok(&wire::AppUiRequestResult { reply: r.reply.unwrap_or(Value::Nil) }) // f34
             }
             FleetCall::BundleHave(p) => ok(&self.bundles.have(&p)?),
             FleetCall::BundlePut(p) => {

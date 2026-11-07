@@ -1,0 +1,38 @@
+# The design topology on the fake fleet (CONTRACTS §9.8, §10.1; design.html
+# "The network is a layer below the app"): mac, omarchy, atlas, beads-hub,
+# devbox-7. The hub URLs here are placeholders: FakeFleet::start starts the
+# [[hub]] on 127.0.0.1:0 and signs the live URL and cert pin into the doc.
+
+[[fabric]]
+name      = "devboxes"
+machines  = ["label:devbox"]
+link      = "ws"
+hub       = "wss://mmux-hub.dev.internal/bus"
+auth      = { kind = "token", env = "DEVBOX_IDENTITY_TOKEN" }
+heartbeat = "1s"
+resume    = true
+
+[[hub]]
+fabric = "devboxes"
+on     = "beads-hub"
+listen = "wss://0.0.0.0:8443/bus"
+tls    = "self-signed"
+
+[[fabric]]
+name     = "home"
+machines = ["omarchy", "atlas"]
+link     = "relay-mac"
+hub      = "mac"
+
+[[gateway]]
+on      = "mac"
+fabrics = ["home", "devboxes"]
+
+[[link]]
+name   = "tailscale"
+driver = "ws"
+url    = "wss://beads-hub.ts.net:8443/bus"
+fabric = "devboxes"
+
+[machines.omarchy]
+links = ["tailscale", "relay-mac"]

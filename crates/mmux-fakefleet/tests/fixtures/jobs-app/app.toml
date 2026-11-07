@@ -1,0 +1,24 @@
+# f38: a queue server at home (atlas) and a queue worker on a devbox
+# (devbox-7): the worker's claims cross devboxes hub → mac gateway → Mac relay.
+# `bin/fake-service` is added by `mmux_fakefleet::stage`.
+name = "jobs"
+version = "0.1.0"
+
+[roles.server]
+place = { count = 1, where = ["node:atlas"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "queue-server" } }
+serve = ["echo.*", "q.put"]
+queue = "jobs"
+grants = ["secrets:TOKEN"]
+
+[roles.worker]
+place = { count = 1, where = ["node:devbox-7"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "queue-worker" } }
+
+[talk]
+"server -> server" = ["topic:q.put"]
+"worker -> server" = ["topic:echo.*"]
+
+[[secrets]]
+name = "TOKEN"
+roles = ["server"]
