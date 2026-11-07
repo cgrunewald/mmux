@@ -114,7 +114,7 @@ async fn allowed_signal_is_delivered_and_denied_one_is_not() {
     let mut on_beta = listener(net.node("beta"), &["**"]).await;
     let bad = alpha.ok::<m::BusPublish>(&signal("secret.x", Some("beta"))).await;
     let (what, hint) = next_event(&mut ev, |e| match e {
-        RelayEvent::Denied { id, from, to, what, allow_hint } if *id == bad.id => {
+        RelayEvent::Denied { id, from, to, what, allow_hint, .. } if *id == bad.id => {
             assert_eq!((from.as_str(), to.as_str()), ("alpha", "beta"));
             Some((what.clone(), allow_hint.clone()))
         }
