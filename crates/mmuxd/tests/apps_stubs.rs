@@ -193,7 +193,7 @@ async fn app_socket_hello_serve_and_request_round_trip() {
     let mut relay = env.client().await;
     relay.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "n1".into(), ..Default::default() }).await;
 
-    let ident = |role: &str| AppIdent { app: "demo".into(), role: role.into(), version: "abcd1234".into(), config: json!({"n": 2}), ..Default::default() };
+    let ident = |role: &str| AppIdent { app: "demo".into(), role: role.into(), version: "abcd1234".into(), config: json!({"n": 2}), serve: vec!["demo.*".into()], ..Default::default() };
     let server = AppSocket::bind(Arc::downgrade(&d), ident("server"), &d.apps.socket_path("demo", "server")).unwrap();
     let worker = AppSocket::bind(Arc::downgrade(&d), ident("worker"), &d.apps.socket_path("demo", "worker")).unwrap();
     use std::os::unix::fs::PermissionsExt;
