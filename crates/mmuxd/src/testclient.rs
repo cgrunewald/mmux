@@ -277,6 +277,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TestClient<S> {
 
     pub fn text(&self, ch: ChannelId) -> String { String::from_utf8_lossy(&self.chan(ch).data).into_owned() }
 
+    /// `needle` in the last `tail` bytes of the channel, without copying it: a `wait_until` predicate over
+    /// `text()` clones the whole buffer per frame, which is quadratic over a multi-MiB flood.
+    pub fn tail_has(&self, ch: ChannelId, needle: &str, tail: usize) -> bool {
+        self.chans.get(&ch).is_some_and(|c| {
+            let d = &c.data[c.data.len().saturating_sub(tail)..];
+            d.windows(needle.len()).any(|w| w == needle.as_bytes())
+        })
+    }
+
     pub fn has_event(&self, topic: &str, pred: impl Fn(&Event) -> bool) -> bool {
         self.events.iter().any(|e| e.topic == topic && pred(e))
     }

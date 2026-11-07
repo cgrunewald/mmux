@@ -230,7 +230,9 @@ async fn relay_demo_journey_in_process() {
     assert!(q.queued, "relay down: the durable signal must be queued");
     let (set, _conns) = connect(&nodes).await;
     let relay = Relay::start(Arc::new(set) as Arc<dyn Nodes>, relay_toml(pg, bp), "mac");
-    let ev = wait_event(&relay, "the durable message routed", 30, |e| matches!(e, RelayEvent::Routed { id, .. } if *id == q.id)).await;
+    // if forge redelivers before atlas attaches, the relay first reports `atlas is not connected` and
+    // parks the message; atlas gets it on attach
+    let ev = wait_event(&relay, "the durable message routed", 30, |e| matches!(e, RelayEvent::Routed { id, ok: true, .. } if *id == q.id)).await;
     assert!(matches!(ev, RelayEvent::Routed { ok: true, .. }), "{ev:?}");
     on_atlas.wait_until(Duration::from_secs(3), |_| false).await; // a second delivery would land here
     let got: Vec<BusMsg> = inbound(&on_atlas).into_iter().filter(|m| m.id == q.id).collect();

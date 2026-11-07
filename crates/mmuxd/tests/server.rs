@@ -195,7 +195,8 @@ async fn lagging_client_is_resynced() {
     // b never grants credit and stops reading
     b.auto_credit = false;
     a.input(p.channel, b"go\r").await.unwrap();
-    assert!(a.wait_until(Duration::from_secs(30), |c| c.text(p.channel).contains("FLOOD-DONE")).await, "a (fast) must not be blocked by b");
+    // tail_has, not text(): text() copies all 2.5 MiB per frame, which took a debug build past 30 s on CI
+    assert!(a.wait_until(Duration::from_secs(30), |c| c.tail_has(p.channel, "FLOOD-DONE", 64 * 1024)).await, "a (fast) must not be blocked by b");
     // `a` reads as fast as it can; if the PTY still outran it (fast Linux PTY vs
     // a debug-build client) it was resynced rather than the PTY being stalled.
     let a_resynced = !a.chan(p.channel).resyncs.is_empty();
@@ -216,7 +217,7 @@ async fn lagging_client_is_resynced() {
     assert!(b.has_event("pane.resync", |_| true));
     a.input(p.channel, b"now\r").await.unwrap();
     assert!(b.wait_until(T, |c| c.text(rb.channel).contains("AFTER-now")).await);
-    assert!(a.wait_until(T, |c| c.text(p.channel).contains("AFTER-now")).await);
+    assert!(a.wait_until(T, |c| c.tail_has(p.channel, "AFTER-now", 64 * 1024)).await);
     assert_eq!(b.chan(rb.channel).gaps, 0, "DATA after resync continues at the snapshot seq");
     if !a_resynced {
         let bdata = b.chan(rb.channel).data;
@@ -239,7 +240,7 @@ async fn lagging_client_gets_final_resync_when_pane_exits() {
     let rb = b.ok::<m::PaneAttach>(&PaneAttachParams { pane: p.pane.id, resume_seq: None }).await;
     b.auto_credit = false; // b lags: > 1 MiB unsent -> queue dropped, resync pending
     a.input(p.channel, b"go\r").await.unwrap();
-    assert!(a.wait_until(Duration::from_secs(30), |c| c.text(p.channel).contains("FLOOD-DONE")).await);
+    assert!(a.wait_until(Duration::from_secs(30), |c| c.tail_has(p.channel, "FLOOD-DONE", 64 * 1024)).await);
     assert!(b.wait_until(T, |c| c.chan(rb.channel).closed.is_some()).await, "b's channel closes when the pane exits");
     let ch = b.chan(rb.channel);
     let (rseq, snap) = ch.resyncs.last().cloned().expect("a final resync before CLOSE");
@@ -278,7 +279,7 @@ async fn resume_seq_within_and_outside_ring() {
 
     // push > 256 KiB through the ring, then resume from the old seq -> snapshot
     c.input(r.channel, b"big\r").await.unwrap();
-    assert!(c.wait_until(Duration::from_secs(30), |c| c.text(r.channel).contains("BIG-DONE")).await);
+    assert!(c.wait_until(Duration::from_secs(30), |c| c.tail_has(r.channel, "BIG-DONE", 64 * 1024)).await);
     let mut d = env.client().await;
     let r = d.ok::<m::PaneAttach>(&PaneAttachParams { pane: p.pane.id, resume_seq: Some(seen) }).await;
     let AttachStart::Snapshot(snap) = r.start else { panic!("resume outside ring must snapshot") };
