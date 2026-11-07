@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fleet health</title>
+<style>
+  /* Colors come from the Mac's theme (mmux.app.theme → --mmux-* variables, set by board.js);
+     the fallbacks are system colors, so the page stays readable with no theme at all. */
+  :root {
+    color-scheme: light dark;
+    --bg: var(--mmux-bg, Canvas);
+    --fg: var(--mmux-fg, CanvasText);
+    --muted: var(--mmux-muted, GrayText);
+    --rule: var(--mmux-border, color-mix(in srgb, CanvasText 16%, transparent));
+    --row: var(--mmux-surface, color-mix(in srgb, CanvasText 5%, transparent));
+    --ok: var(--mmux-ok, #2f9e5b);
+    --warn: var(--mmux-warn, #c98a12);
+    --bad: var(--mmux-error, #d6453d);
+    --focus: var(--mmux-accent, Highlight);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 12px 16px 16px;
+    font: 13px/1.4 -apple-system, system-ui, sans-serif;
+    background: var(--bg); color: var(--fg);
+  }
+  header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+  h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  #summary { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #summary.stale { color: var(--fg); }
+  #refresh {
+    margin-left: auto; font: inherit; font-size: 12px; color: var(--fg);
+    background: transparent; border: 1px solid var(--rule); border-radius: 6px; padding: 3px 10px; cursor: default;
+  }
+  #refresh:focus-visible, tbody tr:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  @media (hover: hover) and (pointer: fine) { #refresh:hover { background: var(--row); } }
+  #refresh:active { transform: translateY(1px); }
+  #refresh[aria-busy="true"] { color: var(--muted); }
+  .wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th {
+    text-align: left; font-size: 11px; font-weight: 600; color: var(--muted);
+    padding: 4px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap;
+  }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+  th.n, td.n { text-align: right; }
+  td.node { font-weight: 600; }
+  tr.stale td { background: var(--row); }
+  tr.stale td.age { color: var(--fg); font-weight: 600; }
+  td.age, td .sub { color: var(--muted); }
+  .state { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+  .stale .dot { background: var(--bad); }
+  .bar { display: inline-block; width: 44px; height: 4px; margin-left: 6px; vertical-align: middle; border-radius: 2px; background: var(--rule); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--muted); }
+  .bar i.hi { background: var(--warn); }
+  .bar i.full { background: var(--bad); }
+  #empty, #error { margin: 24px 0; color: var(--muted); }
+  #error { color: var(--bad); }
+  @media (max-width: 480px) { .wide { display: none; } }
+  @media (prefers-reduced-motion: reduce) { #refresh:active { transform: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fleet health</h1>
+  <span id="summary" aria-live="polite">Loading…</span>
+  <button id="refresh" type="button" title="Ask every machine for a report now">Refresh</button>
+</header>
+<div class="wrap">
+  <table id="table" hidden>
+    <thead>
+      <tr>
+        <th scope="col">Machine</th>
+        <th scope="col">Status</th>
+        <th scope="col" class="n">Load (1 min)</th>
+        <th scope="col" class="n">Memory used</th>
+        <th scope="col" class="n">Disk free</th>
+        <th scope="col" class="n wide">Uptime</th>
+        <th scope="col" class="n">Last report</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<p id="empty" hidden>No machine has reported yet. Reports arrive every few seconds once the app runs on a machine.</p>
+<p id="error" role="alert" hidden></p>
+<script src="board.js"></script>
+</body>
+</html>

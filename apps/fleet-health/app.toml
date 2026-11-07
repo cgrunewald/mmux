@@ -1,0 +1,48 @@
+# fleet-health: every machine reports its health; one board aggregates it for the Mac.
+#
+#   reporter (every machine) ──signal health.report──► board (one machine, fleet KV `node/<name>`)
+#   Mac status item ──app.ui.request health.summary every 30s──► board   → "4 up · 1 stale"
+#   Mac web panel   ──mmux.app.request('board', 'health.get')──► board   → table of nodes
+#   board ──signal health.alert──► mac (a notification) when a node stops reporting
+name = "fleet-health"
+version = "0.1.0"
+description = "Every machine reports health; one board aggregates it for the Mac"
+
+[roles.reporter]
+place = { every = true }
+service = { exec = ["node", "reporter.mjs"], restart = "always" }
+on = ["health.tick"]
+
+[roles.board]
+place = { count = 1, prefer = ["label:always-on", "power:ac"] }
+service = { exec = ["node", "board.mjs"], restart = "always", health = "req:health.get", limits = { memory_mb = 256 } }
+serve = ["health.get", "health.summary"]
+on = ["health.report"]
+kv = true
+failover = "control"
+failover_after = "90s"
+
+[talk]
+"reporter -> board" = ["topic:health.report"]
+"board -> reporter" = ["topic:health.tick"]
+"board -> mac" = ["topic:health.alert"]
+"mac -> board" = ["topic:health.get", "topic:health.summary"]
+
+[network]
+needs = ["request", "signal"]
+
+[ui]
+status = { role = "board", command = "health.summary", every = "30s" }
+notifications = ["health.alert"]
+
+[[ui.panel]]
+id = "board"
+kind = "web"
+entry = "web/index.html"
+title = "Fleet health"
+
+[config]
+report_every = { type = "string", default = "15s", description = "How often each reporter sends (one idempotency key per node per interval)" }
+check_every = { type = "string", default = "10s", description = "How often the board looks for stale nodes" }
+stale_after_s = { type = "int", default = 60, min = 1, max = 3600, description = "A node with no report for this long is stale" }
+disk_path = { type = "string", default = "/", description = "The filesystem whose free space is reported" }
