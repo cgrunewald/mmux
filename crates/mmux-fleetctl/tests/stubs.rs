@@ -94,7 +94,6 @@ fn file_stores_and_links_construct() {
     assert!(matches!(keys.fleet_key(), Err(CtlError::NotImplemented("f27"))));
     let secrets = FileSecrets::new(tmp.path().to_owned());
     assert_eq!(secrets.get("a", "b"), None);
-    assert!(matches!(secrets.set("a", "b", "c"), Err(CtlError::NotImplemented("f26"))));
     let direct = mmux_fleetctl::DirectLink::new();
     assert!(direct.reachable().is_empty());
     let multi = mmux_fleetctl::MultiLink { direct: Arc::new(direct), bus: Arc::new(mmux_fleetctl::BusLink::new(tmp.path().join("mmuxd.sock"))) };

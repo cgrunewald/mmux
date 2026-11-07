@@ -301,9 +301,7 @@ fn stubs_answer_without_panicking() {
     let plan = consent::plan(&manifest(), &placement().apps["beads-fleet"], &r, None);
     assert_eq!(plan.app, "beads-fleet");
     let _ = consent::approve(&plan, &[]);
-    // seal (f26)
-    assert!(matches!(seal::EphemeralOpenKey::new(), Err(FleetError::NotImplemented("f26"))));
-    assert!(seal::seal("epk", b"a/b/c", b"v").is_err());
+    // seal (f26): proven in tests/seal.rs
     // diagnostics
     let d = Diag::at("a = 1\nbé = x\n", 10, "bad");
     assert_eq!((d.line, d.col), (2, 4));
