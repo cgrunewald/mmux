@@ -54,7 +54,7 @@ fn ident(role: &str) -> AppIdent {
     }
 }
 
-fn bind(env: &Env, role: &str) -> AppSocket { AppSocket::bind(Arc::downgrade(&env.daemon), ident(role), &env.daemon.apps.socket_path("demo", role)).unwrap() }
+fn bind(env: &Env, role: &str) -> AppSocket { env.daemon.bus.set_local_policy(Arc::new(mmuxd::bus::AllowLocal)); /* f44: plumbing tests without a signed Policy */ AppSocket::bind(Arc::downgrade(&env.daemon), ident(role), &env.daemon.apps.socket_path("demo", role)).unwrap() }
 
 fn connect(s: &AppSocket) -> Client { Client::connect(s.path()).unwrap() }
 
