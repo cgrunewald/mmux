@@ -66,12 +66,6 @@ async fn controller_constructs_and_stubs_answer() {
     assert_eq!(ctl.secrets().get("beads-fleet", "DB_TOKEN").as_deref(), Some("s3cret"));
     assert!(ctl.keys().fleet_key().is_err());
 
-    // f27
-    ni(ctl.enroll("atlas").await, "f27");
-    ni(ctl.push_docs().await, "f27");
-    ni(ctl.tick(0).await, "f27");
-    ni(ctl.set_labels("atlas", BTreeSet::new()).await, "f27");
-    ni(ctl.set_network("").await, "f27");
     // f28
     ni(ctl.stage("./apps/beads-fleet").await, "f28");
     let plan = InstallPlan { staged: Staged::default(), ..Default::default() };
@@ -91,7 +85,7 @@ async fn controller_constructs_and_stubs_answer() {
 fn file_stores_and_links_construct() {
     let tmp = tempfile::Builder::new().prefix("mmf").tempdir_in("/tmp").unwrap();
     let keys = FileKeyProvider::new(tmp.path().to_owned());
-    assert!(matches!(keys.fleet_key(), Err(CtlError::NotImplemented("f27"))));
+    keys.fleet_key().expect("f27: creates the fleet key (0600) on first use");
     let secrets = FileSecrets::new(tmp.path().to_owned());
     assert_eq!(secrets.get("a", "b"), None);
     let direct = mmux_fleetctl::DirectLink::new();
