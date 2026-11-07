@@ -121,6 +121,12 @@ impl Client {
         reply?.map_err(|e| AppError::from_rpc(&e))
     }
 
+    /// Shut the socket down: the reader ends, waiting calls fail `RelayDown`.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = lock(&self.writer).shutdown(std::net::Shutdown::Both);
+    }
+
     /// Send a notification (no response).
     pub fn notify(&self, method: &str, params: Value) -> Result<(), AppError> { self.send(&Message::notification(method, params)) }
 
