@@ -83,7 +83,7 @@ impl RolePlacement for Signed {
         if node.is_empty() {
             return None;
         }
-        Some(p.apps.get(app).and_then(|a| a.roles.get(role)).is_some_and(|rp| rp.nodes.iter().any(|n| *n == node)))
+        Some(p.apps.get(app).and_then(|a| a.roles.get(role)).is_some_and(|rp| rp.nodes.contains(&node)))
     }
 }
 
