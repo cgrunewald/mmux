@@ -10,6 +10,8 @@
 //! pane.write / INPUT frames ─▶ agents_on_input ─────────┘
 //! 250 ms task ─▶ agents_tick ─▶ Engine::tick  (+ panes that exited / closed ─▶ gone)
 //! pane exit / removal ─▶ agents_pane_gone ─▶ Engine::remove ─▶ gone at once
+//! scan: ssh / tmux / screen in front, nothing behind ─▶ probe (watch the screen)
+//!   ─▶ agents_on_screen: fingerprint::identify(tail) ─▶ Obs::Seen{app} (presence, source screen)
 //! ```
 //!
 //! Screen watching: a pane is watched (`PaneHandle::agent_watch(Some)`, so its
@@ -17,7 +19,8 @@
 //! there: on the first emitted change of any source, off on `gone`, retimed on
 //! `agent.configure`, and re-sent to the new actors after a handoff adopt.
 //!
-//! Layout: [`engine`] (a03), [`procscan`] (a04), [`screen`] (a06), [`bus`] (a15);
+//! Layout: [`engine`] (a03), [`procscan`] (a04), [`screen`] (a06), [`bus`] (a15),
+//! [`nested`] (ssh / tmux / screen), [`fingerprint`] (known UIs on the screen);
 //! this file is the registry and glue (a02).
 //!
 //! The engine decides; this file only feeds it and turns every [`engine::Change`]
@@ -27,6 +30,7 @@
 
 pub mod bus;
 pub mod engine;
+pub mod fingerprint;
 pub mod nested;
 pub mod procscan;
 pub mod screen;
@@ -118,6 +122,15 @@ struct Inner {
     fg_via: HashMap<PaneId, (Option<String>, Option<String>)>,
     /// Panes whose actor was told to watch (`PaneHandle::agent_watch`), with what.
     watched: HashMap<PaneId, Watch>,
+    /// Panes with ssh / mosh / et / tmux / screen in front and no agent found by the
+    /// scan: watched so their screen is matched against the known UIs (`fingerprint`).
+    probe: std::collections::HashSet<PaneId>,
+    /// The tmux-passthrough hint a pane's row shows ([`nested::PASSTHROUGH_HINT`]).
+    hints: HashMap<PaneId, String>,
+    /// tmux servers already hinted (once per server).
+    hinted: std::collections::HashSet<String>,
+    /// Report session / thread ids and the pane each was matched to ([`Daemon::agent_report_pane`]).
+    sessions: HashMap<(String, String), PaneId>,
 }
 
 /// The daemon's agent registry.
@@ -303,7 +316,11 @@ impl Daemon {
             seq,
             pid: c.agent.pid,
             cwd,
-            detail: c.agent.detail.clone().or(note).map(|d| cut(d, agents::MAX_DETAIL)),
+            detail: match (c.agent.detail.clone().or(note), g.hints.get(&c.pane)) {
+                (Some(d), Some(h)) => Some(format!("{d} · {h}")),
+                (d, h) => d.or_else(|| h.cloned()),
+            }
+            .map(|d| cut(d, agents::MAX_DETAIL)),
             address,
             session: if live.is_some() { session } else { old.map(|o| o.session).unwrap_or_default() },
             via,
@@ -379,26 +396,69 @@ impl Daemon {
     /// The pane a report from `conn` is really about. A hook carries the
     /// environment of whoever started the process that runs it: Codex runs its
     /// hooks and `notify` from a shared app-server daemon that the first Codex
-    /// started (reparented, still in that pane's session), so `$MMUX_PANE` names
-    /// that first pane, long after Codex left it. A report (no explicit address)
-    /// from a process that doesn't descend from the named pane's program, for a
-    /// pane that doesn't run the app, goes to the one pane that does (with none
-    /// or several, to the pane it names, as before).
+    /// started (its child while it runs, reparented after), so `$MMUX_PANE`
+    /// names that first pane for every Codex. A report without an explicit
+    /// address, for an app that runs in other panes too, goes to:
+    ///
+    /// 1. the pane its session / thread id was matched to before;
+    /// 2. one app pane: the named one if the reporter descends from its program
+    ///    or it runs the app, else that one pane (the first Codex left);
+    /// 3. several: the only one with no session matched yet, for a new session
+    ///    (`SessionStart` of the Codex that just started);
+    /// 4. the only one whose agent's cwd is the report's `cwd`;
+    /// 5. of those (or of all), the most recently active one (output or OSC).
+    ///    Not the named one: the shared server descends from the first pane's
+    ///    Codex, so descent can't tell whose turn it is.
+    ///
+    /// The id is remembered for the pane it went to (steps 2–4).
     fn agent_report_pane(&self, conn: &ConnCtx, id: PaneId, p: &AgentReportParams) -> PaneId {
-        let (Some(app), None, Some(peer)) = (p.app.as_deref().filter(|a| !a.is_empty()), &p.address, conn.peer) else { return id };
-        let running = self.agents.engine.lock().unwrap().running(app);
-        let [only] = running[..] else { return id };
-        if only == id {
-            return id;
+        let (Some(app), None) = (p.app.as_deref().filter(|a| !a.is_empty()), &p.address) else { return id };
+        let session = p.session.as_deref().filter(|s| !s.is_empty()).map(|s| (app.to_owned(), s.to_owned()));
+        let eng = self.agents.engine.lock().unwrap();
+        let running = eng.running(app);
+        let mut g = self.agents.inner.lock().unwrap();
+        g.sessions.retain(|_, pane| self.panes.lock().unwrap().contains_key(pane));
+        if let Some(pane) = session.as_ref().and_then(|s| g.sessions.get(s)).copied().filter(|p| running.contains(p)) {
+            if running.len() > 1 || pane != id {
+                tracing::info!(from = %id, to = %pane, why = "session", "agent.report {app}: routed");
+            }
+            return pane;
         }
-        // the agent's own hook descends from the pane's program; Codex's app-server was
-        // reparented (it may still be in the first pane's session, so not `of_pane`)
         let root = self.pane(id).and_then(|h| h.info.lock().unwrap().pane.pid);
-        if root.is_some_and(|r| crate::peer::descends_from(peer.pid, r as i32)) {
-            return id;
+        let from_named = conn.peer.as_ref().is_some_and(|peer| root.is_some_and(|r| crate::peer::descends_from(peer.pid, r as i32)));
+        let bound: std::collections::HashSet<PaneId> = g.sessions.values().copied().collect();
+        let cwd_of = |pane: &PaneId| g.fg_cwd.get(pane).map(String::as_str);
+        // One Codex known: the report is its. Bind the session only when the cwd agrees and the
+        // pane has none yet: a second Codex's first hooks can land before the scan sees it.
+        let learn_one = |pane: PaneId| p.cwd.is_some() && cwd_of(&pane) == p.cwd.as_deref() && !bound.contains(&pane);
+        let (to, learn, why) = match running[..] {
+            [] => (id, false, "none runs it"),
+            [only] if only == id || from_named => (id, learn_one(id), "the one"),
+            [only] => (only, learn_one(only), "the one"),
+            _ => {
+                let fresh: Vec<PaneId> = running.iter().copied().filter(|p| !bound.contains(p)).collect();
+                let by_cwd: Vec<PaneId> = match p.cwd.as_deref() {
+                    Some(c) => running.iter().copied().filter(|pane| cwd_of(pane) == Some(c)).collect(),
+                    None => Vec::new(),
+                };
+                if let ([one], true) = (&fresh[..], session.is_some() && p.event.as_deref() == Some("SessionStart")) {
+                    (*one, true, "new session")
+                } else if let [one] = by_cwd[..] {
+                    (one, true, "cwd")
+                } else {
+                    let pool = if by_cwd.is_empty() { &running } else { &by_cwd };
+                    let recent = pool.iter().copied().max_by_key(|pane| eng.last_active(*pane)).unwrap_or(id);
+                    (recent, false, "most recently active")
+                }
+            }
+        };
+        if let (Some(s), true) = (session, learn && running.contains(&to)) {
+            g.sessions.insert(s, to);
         }
-        tracing::debug!(from = %id, to = %only, "agent.report from outside the panes: {app} runs in the other pane");
-        only
+        if running.len() > 1 || to != id {
+            tracing::info!(from = %id, to = %to, why, "agent.report {app}: routed");
+        }
+        to
     }
 
     fn agent_configure(&self, p: AgentConfigureParams) -> Result<AgentConfigureResult, RpcError> {
@@ -459,9 +519,22 @@ impl Daemon {
 
     /// Output activity + screen tail of pane `pane` (`PaneNote::AgentScreen`);
     /// `output_bytes` = non-echo output bytes in the last `active_window_ms`.
+    /// A probed pane (ssh / tmux / screen in front, no agent) whose screen shows a
+    /// known agent UI gets that agent first ([`fingerprint::identify`]).
     pub fn agents_on_screen(&self, pane: PaneId, output_bytes: u64, last_output_ms: u64, last_input_ms: u64, tail: Vec<String>) {
         if !self.agents.engine.lock().unwrap().table().heuristics || !self.agent_pane_live(pane) {
             return;
+        }
+        let probe = self.agents.inner.lock().unwrap().probe.contains(&pane);
+        if probe {
+            let seen = {
+                let eng = self.agents.engine.lock().unwrap();
+                if eng.get(pane).is_some() { None } else { fingerprint::identify(eng.table(), &tail) }
+            };
+            if let Some(app) = seen {
+                tracing::debug!(%pane, "agent UI on screen: {app}");
+                self.agent_observe(pane, Obs::Seen { app });
+            }
         }
         self.agent_observe(pane, Obs::Screen { output_bytes, last_output_ms, last_input_ms, tail });
     }
@@ -559,6 +632,50 @@ impl Daemon {
                 .collect();
             let table = self.agents.engine.lock().unwrap().table().clone();
             let scans: Vec<(PaneId, Option<nested::Found>)> = roots.into_iter().map(|(id, pid)| (id, nested::detect(&table, pid))).collect();
+            let fp_any = table.enabled && table.heuristics && fingerprint::KNOWN.iter().any(|a| table.programs.get(*a).is_some_and(|r| fingerprint::on(a, r)));
+            let mut rehint = Vec::new();
+            {
+                let eng = self.agents.engine.lock().unwrap();
+                let mut g = self.agents.inner.lock().unwrap();
+                // ssh / mosh / et / tmux / screen in front and nothing found behind it: watch its
+                // screen for a known agent UI (agents_on_screen); stop when that's over
+                let probes: std::collections::HashSet<PaneId> = scans
+                    .iter()
+                    .filter(|(_, f)| fp_any && f.as_ref().is_some_and(|f| f.app.is_none() && (f.via.is_some() || !f.path.is_empty())))
+                    .map(|(id, _)| *id)
+                    .collect();
+                let w = Watch::from(&table.timing);
+                let old: Vec<PaneId> = g.probe.difference(&probes).copied().collect();
+                for id in old {
+                    if eng.get(id).is_none() && g.watched.remove(&id).is_some() {
+                        if let Some(h) = self.pane(id) {
+                            h.agent_watch(None);
+                        }
+                    }
+                }
+                for id in &probes {
+                    if !g.watched.contains_key(id) && self.pane(*id).is_some_and(|h| h.agent_watch(Some(w))) {
+                        g.watched.insert(*id, w);
+                    }
+                }
+                g.probe = probes;
+                // a local tmux with passthrough off in front of ssh to an agent: hint once per server
+                for (id, fg) in &scans {
+                    let off = fg.as_ref().and_then(|f| f.no_passthrough.clone().filter(|_| f.app.is_some() || eng.get(*id).is_some()));
+                    match off {
+                        Some(key) => {
+                            if !g.hints.contains_key(id) && g.hinted.insert(key) {
+                                tracing::info!(pane = %id, "agent behind ssh in a tmux without allow-passthrough: hinting");
+                                g.hints.insert(*id, nested::PASSTHROUGH_HINT.to_owned());
+                                rehint.push(*id);
+                            }
+                        }
+                        None => {
+                            g.hints.remove(id);
+                        }
+                    }
+                }
+            }
             {
                 let mut g = self.agents.inner.lock().unwrap();
                 for (id, fg) in &scans {
@@ -579,7 +696,18 @@ impl Daemon {
                     None => Obs::Process { app: None, pid: None },
                 };
                 if let Some(c) = eng.observe(id, obs, now_ms) {
+                    rehint.retain(|p| *p != id);
                     out.push(self.agent_emit(&eng, c, now_ms));
+                }
+            }
+            // the hint is new on a row already shown: show it now (same state; not into an
+            // alerting state, which the next change carries anyway)
+            for id in rehint {
+                let shown = self.agents.inner.lock().unwrap().entries.get(&id).map(|e| e.state);
+                if let (Some(a), Some(prev)) = (eng.get(id).cloned(), shown) {
+                    if matches!(a.state, AgentState::Idle | AgentState::Working) && a.state == prev {
+                        out.push(self.agent_emit(&eng, Change { pane: id, agent: a, prev: Some(prev), gone: false }, now_ms));
+                    }
                 }
             }
         }
@@ -598,8 +726,8 @@ impl Daemon {
         {
             // registry state of panes that are gone for good
             let mut g = self.agents.inner.lock().unwrap();
-            let Inner { entries, reports, fg_cwd, fg_via, watched, .. } = &mut *g;
-            let known: Vec<PaneId> = reports.keys().chain(fg_cwd.keys()).chain(fg_via.keys()).chain(entries.keys()).chain(watched.keys()).copied().collect();
+            let Inner { entries, reports, fg_cwd, fg_via, watched, probe, hints, .. } = &mut *g;
+            let known: Vec<PaneId> = reports.keys().chain(fg_cwd.keys()).chain(fg_via.keys()).chain(entries.keys()).chain(watched.keys()).chain(probe.iter()).chain(hints.keys()).copied().collect();
             for p in known {
                 if self.pane(p).is_none() {
                     entries.remove(&p);
@@ -607,6 +735,8 @@ impl Daemon {
                     fg_cwd.remove(&p);
                     fg_via.remove(&p);
                     watched.remove(&p);
+                    probe.remove(&p);
+                    hints.remove(&p);
                 }
             }
         }

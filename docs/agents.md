@@ -23,7 +23,7 @@ States: **working** · **needs you** (`blocked`) · **done** · **idle**.
 | --- | --- | --- | --- |
 | `osc` | the agent (or its hook) prints `ESC ] 7501 ; state=<s>:app=<app> BEL` | exact | state; wins over everything |
 | `hook` | Claude Code / Codex hooks run `mmux agents report` (§4) | exact | state + detail (`permission: Bash`) |
-| `screen` | output activity, then the last 8 screen lines after a quiet spell | a guess (drawn dimmer, `~`) | state |
+| `screen` | output activity, then the last 8 screen lines after a quiet spell; the prompt box of a known UI (§2.2) | a guess (drawn dimmer, `~`) | state; presence behind a plain `ssh box` (§2.2) |
 | `process` | the pane's foreground program matches the table (also through ssh / tmux / screen, §2.1) | sure it's there | presence only (idle) |
 
 Rules:
@@ -32,10 +32,14 @@ Rules:
    agent, a lower one never overrides it (until the program is restarted).
 2. **Screen heuristic**: ≥ 16 bytes of output in 2 s = working; quiet for
    `quiet_ms` (4 s) → the screen tail decides: a blocked pattern → needs you,
-   an idle pattern after ≥ `min_work_ms` of work → done. No pattern: needs you
+   an idle pattern, or a known UI's prompt box back with no working indicator
+   (§2.2), after ≥ `min_work_ms` of work → done (idle if Esc / Ctrl-C ended
+   it). No pattern: needs you
    → idle (the prompt went, `quiet_ms` after the last keys), working → idle (at once after a short draw of
    < `min_work_ms`, such as a launch; after 3 × `quiet_ms` of quiet after real
-   work; never done). A trickle of output (< 256 B/s: Claude Code blinks the `●`
+   work; never done). Output of a known UI that shows its prompt box and no
+   working indicator is a redraw, not work (Claude Code's footer ~9 s after
+   launch). A trickle of output (< 160 B/s: Claude Code blinks the `●`
    of a tool waiting for permission) with a blocked pattern on screen is needs
    you, and so is any output under that prompt until a key is typed. Typing echo (output within 300 ms of input) is ignored.
 3. **Typing** in a `done` pane turns it idle. **Esc or Ctrl-C** alone in a
@@ -84,16 +88,29 @@ machine or under the tmux server. Each path:
    (also its `mosh-client`), `et -c CMD host`: when CMD starts a table program
    (`claude`, `cd x && exec codex resume`, `bash -lc 'claude'`), the pane shows
    it as `process`, idle, labelled `ssh box` (`via: "box"`, no local cwd).
-   An interactive `ssh box` names nothing: only OSC finds the agent there.
+   An interactive `ssh box` names nothing: OSC (hooks on box) or the agent's
+   UI on the screen (§2.2) finds it there.
 3. **tmux in a pane** (presence). The pane's program is a tmux client: mmuxd asks
    that client's server (same user; the client's `-S` / `-L` socket or the
    default one in its `TMUX_TMPDIR`, with the client's own tmux binary, ≤ 500 ms)
    which pane the client shows, and scans that pane's process. Another window or
    a detached session is not seen; switching windows moves the row.
+   - That pane runs ssh / mosh / et to an agent (command line or UI) and this
+     tmux has `allow-passthrough` off (tmux's default): the remote hooks' OSC
+     can't get through, and the row says so once per tmux server: `… · this tmux
+     drops the agent's OSC: tmux set -g allow-passthrough on`. mmux never
+     changes the setting (add the line to that tmux's config, or run it).
 4. **GNU screen in a pane** (presence): the screen client that started the
-   session has the `SCREEN` process as its child (setuid root on macOS, like
-   the `login` each window runs under, so it is walked by pid, not by name);
-   every window's processes are scanned and the first agent found wins.
+   session has the `SCREEN` process as its child (setuid root on some systems,
+   like the `login` each window runs under, so it is walked by pid, not by
+   name); every window's processes are scanned and the first agent found wins.
+   `screen -r` / `-x` to an older session: the session's socket
+   (`<server pid>.<name>` in `$SCREENDIR`, else `/run/screen/S-$USER`,
+   `$TMPDIR/.screen`, `/tmp/screens/S-$USER`) names the server, attached
+   sessions first; several left → the one holding the client's tty (Linux).
+   macOS's screen wipes its processes' environment, so a `$SCREENDIR` set only
+   for screen can't be read back: there the `SCREEN` processes are matched by
+   the `$STY` (`pid.name`) their windows run with.
 5. **Screen heuristic on the outer pane**: once 2–4 found the agent, the pane is
    watched like any agent pane (what the outer terminal shows is the remote UI),
    so working / needs you come from §2 rule 2 unless OSC speaks.
@@ -103,6 +120,34 @@ machine or under the tmux server. Each path:
    ignored) is hidden until the remote one goes. Hooks avoid it at the source:
    `mmux agents report` talks to the remote's mmuxd when it runs in an mmux pane
    there and writes OSC only when it can't.
+
+### 2.2 Known UIs on the screen
+
+Claude Code, Codex and Gemini CLI are also recognised by what they draw (the
+layouts of the real CLIs, `scripts/agents-real`):
+
+```text
+ Claude Code  ──────────── (≥ 20, same width) / ❯ input / ────────────   (older: ╭──╮ │ > │ ╰──╯)
+ Codex        ──────────── / › input / ────────────
+ Gemini CLI   ▄▄▄▄▄▄▄▄▄▄▄▄ / > input / ▀▀▀▀▀▀▀▀▀▀▀▀
+              no truecolor (ssh doesn't pass COLORTERM): ▄/▀ become blank coloured
+              rows, so ──────────── / ≤ 1 hint line / " > input" (no rule after it)
+ working indicator: "esc to interrupt" (Claude Code, Codex), "esc to cancel" (Gemini CLI)
+```
+
+1. **Presence behind a plain `ssh box`** (also mosh, et, a tmux or screen
+   client with nothing found behind it): the pane's screen is watched, and the
+   prompt box of one of them makes the agent (source `screen`, `via` the
+   host). It goes when its UI has been off a quiet screen for 3 × `quiet_ms`
+   with no typing (it exited there), or when ssh leaves the pane. A layout, not
+   a word: `cat`-ing a file that says "Claude Code" or "? for shortcuts" is no
+   agent. Its states then come from §2 rule 2 (and OSC, if box has hooks).
+2. **Done** on screen-only panes: the prompt box back, no working indicator,
+   no blocked pattern, after ≥ `min_work_ms` of work (one alert per turn).
+3. **Redraws**: output that leaves the prompt box with no working indicator on
+   screen is not work.
+4. Off for one app: `[agents.programs.claude] fingerprint = false` (all three);
+   `heuristics = false` turns every screen guess off.
 
 `pi`, `omp` and `crush` are also common names for personal scripts, so their built-in rules have
 `screen = false`: a program by that name shows as present (idle), but only OSC 7501 or hooks set its
@@ -144,6 +189,8 @@ screen = true                     # it really is the Pi agent: screen heuristic 
 [agents.programs.my-script]
 match = ["my-script"]
 screen = false                    # presence only; states only from OSC / hooks
+[agents.programs.gemini]
+fingerprint = false               # don't recognise Gemini CLI by its UI (§2.2)
 ```
 
 Patterns are literal, case-sensitive substrings of the last 8 non-blank
@@ -183,7 +230,9 @@ mmux agents hooks install claude --ssh box      # --tty hooks on box, over plain
    one). tmux / screen wrapping as §2.1. `MMUX_AGENTS_TTY=0` turns that off.
 3. **`--tty`**: dependency-free hooks, one per event, each a POSIX `sh` line
    (`printf '\033]7501;state=working:app=claude\007' >` the terminal as above,
-   found with `ps`; tmux / screen DCS by `$TMUX` / `$STY`), ending in
+   found in `/proc/<pid>/fd/{0,1,2}`, walking the ppid in `/proc/<pid>/stat`,
+   where there is a `/proc` (Linux, BusyBox too), else with `ps -o tty= -p`
+   (macOS, BSD); tmux / screen DCS by `$TMUX` / `$STY`), ending in
    `#mmux-agents`. A remote box needs no mmux binary. No detail text (the
    command can't read the hook JSON): Claude Code's Notification gets two groups
    by `notification_type` matcher (`permission_prompt|elicitation_dialog|
@@ -205,9 +254,14 @@ mmux agents hooks install claude --ssh box      # --tty hooks on box, over plain
    reports. Codex (0.174) also prints OSC 7501 itself (idle, working, blocked
    for approvals and its hook-trust dialog, done), which outranks its hooks.
    Codex runs hooks and `notify` from a shared app-server daemon that the first
-   Codex started, so their `$MMUX_PANE` names that first pane; mmuxd sends such
-   a report (from a process that doesn't descend from the named pane's program,
-   for a pane that doesn't run Codex) to the one pane that runs Codex. If
+   Codex started (its child while it runs), so their `$MMUX_PANE` names that
+   first pane for every Codex. mmuxd routes a report by what it carries:
+   (1) its session / thread id (`session_id`, `notify`'s `thread-id`) once
+   matched to a pane; (2) one Codex pane: that one (its session is matched
+   only when the cwd agrees and the pane has none yet, since a second Codex's
+   first hooks can arrive before the scan sees it); (3) a new session
+   (`SessionStart`): the Codex pane with no session yet; (4) the only Codex
+   pane whose cwd is the report's `cwd`; (5) the most recently active one. If
    `notify` is already set to another program, mmux changes nothing and exits 3
    with the line to chain (`mmux agents report --from codex "$JSON"`).
 
@@ -282,30 +336,35 @@ the current mmuxd).
 
 ## 9. Limits
 
-1. Screen states are guesses: an agent that prints nothing while it thinks
-   looks idle-then-working; a prompt that isn't in the patterns reads as working,
-   then idle once quiet (no needs-you); Claude Code redraws its footer ~9 s after
-   it starts (a ≤ 4 s screen "working"). Use hooks or OSC for exact states.
-2. Behind ssh / tmux / screen (§2.1): an interactive `ssh box` with no hooks on
-   box shows nothing (the command line names no agent); install the hooks there
-   (`--ssh box`). tmux: only the pane the client shows, and OSC only with
-   `allow-passthrough on`; a tmux *on this machine* in front of `ssh box` drops
-   the remote OSC (the remote hook doesn't know about the outer tmux): the
-   command line and the screen still work there. screen: only a session the
-   client started (`screen -r` to an older one: not seen). `--tty` hooks need
-   `ps` on the remote (procps / BSD ps; busybox `ps` lacks `-o tty`) when the
-   hook has no `/dev/tty`. One agent per pane: tmux's other windows aren't listed.
-3. Codex has no permission-request hook in `notify`; needs-you for Codex comes
-   from its lifecycle hooks, OSC or the screen.
-4. A resize (and the redraw it causes, ≤ 1 s) is not activity: the real CLIs on
+What can't be done, and why:
+
+1. **Screen states are guesses** where no hook or OSC speaks: an agent that
+   prints nothing while it thinks looks idle, then working; a prompt in no
+   pattern reads as working, then idle (no needs-you). Done needs a known UI
+   (§2.2) or an idle pattern: other agents end idle. The screen holds no more
+   than that; hooks / OSC are exact.
+2. **Unknown UIs behind a plain `ssh box`**: only Claude Code, Codex and Gemini
+   CLI are known by their layout (§2.2); for any other agent there, nothing on
+   this machine names it (the command line is `ssh box`, its processes are on
+   box): install hooks there or have it print OSC 7501.
+3. **tmux shows one pane**: only the pane the client shows is scanned (one
+   agent per pane); tmux's other windows have no screen here to read.
+4. **OSC through a tmux with `allow-passthrough` off** is dropped by tmux
+   itself; mmux hints the line (§2.1) but never changes your tmux config.
+5. **`screen -r` with several attached sessions of the same name prefix on
+   macOS**: the server's open terminals can't be read there (no `/proc`), so
+   the session is not picked (Linux picks by tty).
+6. Codex has no permission-request event in `notify`; needs-you for Codex
+   comes from its lifecycle hooks, OSC or the screen.
+7. A resize (and the redraw it causes, ≤ 1 s) is not activity: the real CLIs on
    Linux redraw within 0–90 ms (Claude Code once at ~0.9 s). An `mmuxd
    upgrade` (re-exec) keeps every agent's state and source.
-5. Detail text is cut to 256 B; `agent.report` is limited to 20 per second per
+8. Detail text is cut to 256 B; `agent.report` is limited to 20 per second per
    pane. Pane output is never logged above `trace`. A report is accepted only
    from a process of that pane (hooks are children of the agent) or the app's
    own connection; a process of another pane forging `$MMUX_PANE` gets
    `PermissionDenied` (docs/paste.md §3 "Who may ask" has the exact rule).
-6. Process detection needs macOS or Linux (`/proc`); elsewhere only OSC and
+9. Process detection needs macOS or Linux (`/proc`); elsewhere only OSC and
    hooks work.
 
 ## 10. Proof
@@ -316,6 +375,12 @@ gate (build, clippy, tests, the demo, and the demo's negative control
 `MMUX_AGENTS_NEGATIVE=flat`, which must fail at its precedence step).
 `scripts/agents-real.sh` (check stage 8, `CHECK_REAL=1`) runs the real Claude
 Code, Codex and Gemini CLI in mmuxd panes against a mock model API
-(`scripts/agents-real/mockapi.py`) in a container with no network: every
-state from idle to gone, with and without hooks, and the recorded states
-through the app's alert policy (`crates/mmux-model/tests/agents_real.rs`).
+(`scripts/agents-real/mockapi.py`) in a container with no route out (an
+internal docker network shared only with a BusyBox sshd): every state from
+idle to gone, with and without hooks; two Codex panes on one app-server; the
+CLIs typed at a plain `ssh box` with no hooks (found by their UI), a file about
+Claude Code `cat`-ed there (no agent); a local tmux with passthrough off in
+front of ssh (the hint); `screen -r` to an older session; `--tty` hooks on
+BusyBox; each CLI's output rates against the trickle threshold
+(`scripts/agents-real/rates.py`); and the recorded states through the app's
+alert policy (`crates/mmux-model/tests/agents_real.rs`).

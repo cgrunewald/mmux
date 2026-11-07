@@ -8,8 +8,13 @@
 //! Screen (heuristics on, the app's rule has screen on, no higher tier spoke):
 //!   ≥ 16 B in active_window_ms, not echo (≤ 300 ms after input) ─▶ working
 //!   quiet ≥ quiet_ms ─▶ screen_match(tail): blocked │ idle → done iff worked ≥ min_work_ms │
+//!     known UI ready (fingerprint: prompt box, no working indicator) → done iff worked ≥
+//!     min_work_ms and no interrupt, else idle │
 //!     no match: blocked → idle (the prompt went) │ working → idle (worked < min_work_ms: a
 //!     draw, at once; else once quiet ≥ QUIET_IDLE × quiet_ms)
+//!   active but a known UI ready (or a UI-found agent's UI gone), not working: a redraw, nothing
+//! Seen (its UI on a probed pane's screen) ─▶ idle, source screen, anchored to the program in
+//!   front; gone when a quiet screen lacks the UI for FP_LOST × quiet_ms with no typing
 //! Input: done ─▶ idle (any tier)        pid change: tiers reset, state idle
 //! Interrupt (Esc / Ctrl-C alone) while working or blocked, then a quiet screen with no blocked
 //!   pattern and no report since ─▶ idle (any tier: agents report nothing when interrupted)
@@ -20,6 +25,7 @@
 
 use std::collections::BTreeMap;
 
+use super::fingerprint;
 use mmux_proto::{
     agents::{AgentSource, AgentState, AgentTable, ProgramRule},
     agents_match::screen_match,
@@ -35,6 +41,10 @@ pub const ACTIVE_BYTES: u64 = 16;
 pub const QUIET_IDLE: u64 = 3;
 /// An interrupt that no quiet screen confirmed within this long is dropped.
 pub const INTERRUPT_MS: u64 = 30_000;
+/// A UI-found agent ([`Obs::Seen`]) goes when a quiet screen hasn't shown its
+/// UI for this many `quiet_ms` (at least `gone_ms`) and nobody typed meanwhile:
+/// a menu under the prompt box can push the box out of the tail for a while.
+pub const FP_LOST: u64 = 3;
 /// The screen's input time may trail the interrupt's `now_ms` by this much
 /// (the pane actor stamps it when it writes the bytes).
 const INTERRUPT_SKEW_MS: u64 = 500;
@@ -56,6 +66,9 @@ pub enum Obs {
     Input,
     /// The user pressed Esc or Ctrl-C alone (sent right after its `Input`).
     Interrupt,
+    /// The screen shows `app`'s UI (`fingerprint::identify`, a pane with ssh /
+    /// tmux / screen in front and no agent): presence, source screen.
+    Seen { app: String },
 }
 
 /// An agent the engine tracks.
@@ -131,6 +144,13 @@ struct Pane {
     interrupted: Option<u64>,
     /// The agent that just left (for the `gone` change).
     gone: Option<Agent>,
+    /// Found by its UI on the screen ([`Obs::Seen`]): it goes once its UI has been
+    /// off a quiet screen for [`FP_LOST_MS`]-ish (or its anchor leaves).
+    fp: bool,
+    /// Since when a quiet screen hasn't shown the UI (`fp` agents).
+    fp_lost: Option<u64>,
+    /// Last output or OSC seen on the pane, whatever the tier (most recently active, for reports).
+    active_ms: u64,
     /// Last emitted state (`None` = nothing emitted yet) and when.
     emitted: Option<AgentState>,
     last_emit: Option<u64>,
@@ -211,6 +231,9 @@ impl Engine {
         self.panes.iter().filter(|(_, p)| runs(p)).map(|(id, _)| *id).collect()
     }
 
+    /// Last output or OSC seen on `pane` (0 = none): the most recently active of several.
+    pub fn last_active(&self, pane: PaneId) -> u64 { self.panes.get(&pane).map_or(0, |p| p.active_ms) }
+
     /// Every agent, by pane.
     pub fn agents(&self) -> impl Iterator<Item = (PaneId, &Agent)> {
         self.panes.iter().filter_map(|(p, s)| Some((*p, s.agent.as_ref()?)))
@@ -284,7 +307,17 @@ impl Engine {
                     }
                 }
             }
+            Obs::Seen { app } => {
+                if !enabled || !heuristics || p.agent.is_some() {
+                    return None;
+                }
+                let fg = p.fg;
+                p.create(app, None, AgentState::Idle, AgentSource::Screen, now_ms);
+                p.anchor = fg;
+                p.fp = true;
+            }
             Obs::Osc { state, app } => {
+                p.active_ms = now_ms;
                 ensure(p, app, now_ms);
                 if p.speak(state, AgentSource::Osc, now_ms) {
                     p.interrupted = None;
@@ -308,6 +341,7 @@ impl Engine {
                 }
             }
             Obs::Screen { output_bytes, last_output_ms, last_input_ms, tail } => {
+                p.active_ms = p.active_ms.max(last_output_ms);
                 if !enabled || !heuristics || p.agent.is_none() {
                     return None;
                 }
@@ -343,16 +377,39 @@ impl Engine {
                 let steady = std::mem::replace(&mut p.was_active, active);
                 p.tail_quiet = if active { None } else { p.last_output_ms };
                 let r = rule(&self.table, p.agent.as_ref());
-                let prompt = active && screen_match(&r, &p.tail) == Some(AgentState::Blocked);
+                let on_screen = screen_match(&r, &p.tail);
+                let prompt = active && on_screen == Some(AgentState::Blocked);
                 let trickle = steady && crate::agents::screen::trickle(output_bytes, t.active_window_ms);
+                let (app, state) = p.agent.as_ref().map(|a| (a.app.clone(), a.state)).expect("agent");
+                let fpo = fingerprint::on(&app, &r);
                 // blocked on screen, the prompt still there, no key since: a redraw, not an answer
                 let unanswered = p.agent.as_ref().is_some_and(|a| a.state == AgentState::Blocked && a.source == AgentSource::Screen && p.last_input_ms < a.at);
-                if prompt && (trickle || unanswered) {
+                // a known UI drawing its prompt box with no working indicator (Claude Code's
+                // footer ~9 s after launch, a clock) while idle or done: not work (after an
+                // answered prompt it is: the turn goes on, maybe too fast to see a spinner)
+                // (a UI-found agent: output without its UI on screen isn't its work either; it
+                // has left, or a full-screen view is up)
+                let redraw = active
+                    && fpo
+                    && on_screen != Some(AgentState::Blocked)
+                    && matches!(state, AgentState::Idle | AgentState::Done)
+                    && (fingerprint::ready(&app, &p.tail) || (p.fp && !fingerprint::shows(&app, &p.tail)));
+                if p.fp {
+                    let lost = !active && on_screen != Some(AgentState::Blocked) && state != AgentState::Blocked && !fingerprint::shows(&app, &p.tail);
+                    if !lost {
+                        p.fp_lost = None;
+                    } else if p.tail_quiet.is_some() {
+                        p.fp_lost.get_or_insert(now_ms);
+                    }
+                }
+                if redraw {
+                } else if prompt && (trickle || unanswered) {
                     // a prompt on screen and only a trickle of output (a blinking glyph): blocked
                     p.speak(AgentState::Blocked, AgentSource::Screen, now_ms);
                 } else if active {
                     let was = p.agent.as_ref().map(|a| a.state);
-                    if p.speak(AgentState::Working, AgentSource::Screen, now_ms) && was != Some(AgentState::Working) {
+                    // the turn's work goes on after an answered prompt: its start stays
+                    if p.speak(AgentState::Working, AgentSource::Screen, now_ms) && !matches!(was, Some(AgentState::Working | AgentState::Blocked)) {
                         p.work_start = Some(now_ms);
                     }
                 } else {
@@ -390,6 +447,13 @@ impl Engine {
             }
             if p.interrupted.is_some_and(|at| now_ms.saturating_sub(at) >= INTERRUPT_MS) {
                 p.interrupted = None;
+            }
+            // a UI-found agent whose UI left the screen (it exited on the other end of ssh)
+            if let Some(since) = p.fp_lost.filter(|_| p.fp && p.agent.is_some()) {
+                let hold = t.gone_ms.max(t.quiet_ms.saturating_mul(FP_LOST));
+                if now_ms.saturating_sub(since) >= hold && now_ms.saturating_sub(p.last_input_ms) >= hold {
+                    p.leave();
+                }
             }
             if heuristics && p.agent.is_some() && p.top <= rank(AgentSource::Screen) {
                 let r = rule(&self.table, p.agent.as_ref());
@@ -443,8 +507,9 @@ fn quiet(p: &mut Pane, rule: std::borrow::Cow<'_, ProgramRule>, quiet_ms: u64, m
     if now_ms.saturating_sub(last) < quiet_ms {
         return;
     }
-    let Some(state) = p.agent.as_ref().map(|a| a.state) else { return };
+    let Some((state, app)) = p.agent.as_ref().map(|a| (a.state, a.app.clone())) else { return };
     let sampled = p.tail_quiet == Some(last);
+    let fp_ready = fingerprint::on(&app, &rule) && fingerprint::ready(&app, &p.tail);
     match screen_match(&rule, &p.tail) {
         Some(AgentState::Blocked) => {
             p.speak(AgentState::Blocked, AgentSource::Screen, now_ms);
@@ -456,9 +521,23 @@ fn quiet(p: &mut Pane, rule: std::borrow::Cow<'_, ProgramRule>, quiet_ms: u64, m
                 p.work_start = None;
             }
         }
+        // a known UI with its prompt box back and no working indicator after real work: the
+        // turn is over (done; idle after a short draw or an Esc / Ctrl-C)
+        None if state == AgentState::Working && sampled && fp_ready => {
+            let worked = p.work_start.map_or(0, |s| last.saturating_sub(s));
+            let to = if worked >= min_work_ms && p.interrupted.is_none() { AgentState::Done } else { AgentState::Idle };
+            if p.speak(to, AgentSource::Screen, now_ms) {
+                p.work_start = None;
+                p.interrupted = None;
+            }
+        }
         // the prompt that made it blocked is gone (answered, cancelled) and nothing else shows
         None | Some(AgentState::Idle) if state == AgentState::Blocked && sampled && now_ms.saturating_sub(p.last_input_ms) >= quiet_ms => {
-            p.speak(AgentState::Idle, AgentSource::Screen, now_ms);
+            // no fall-through when it does not speak: the arm is chosen by the screen alone
+            let spoke = p.speak(AgentState::Idle, AgentSource::Screen, now_ms);
+            if spoke {
+                p.interrupted = None;
+            }
         }
         // quiet with nothing recognisable on screen: not working (a setup screen, a prompt
         // that isn't in the patterns, a launch's first draw); never `done`, nothing says it

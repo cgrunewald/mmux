@@ -485,6 +485,13 @@ fn a_trickle_with_a_prompt_on_screen_is_blocked() {
     steps.push((T + 3000, screen(1500, T + 2900, 0, &prompt)));
     let got = summarize(&run(table(), steps, 1000));
     assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen))], "a spinner is work");
+    // Claude Code's spinner in a 100×30 pane: 199–209 B/s (rates.py), here 200 B/s over the
+    // 2 s window with a prompt line still in the tail: work, not a blink (≤ 110 B/s)
+    let mut steps = appear();
+    steps.push((T + 1000, active(T + 1000)));
+    steps.push((T + 3000, screen(400, T + 2900, 0, &prompt)));
+    let got = summarize(&run(table(), steps, 1000));
+    assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen))], "the slowest real spinner is work");
 }
 
 /// Real Claude Code, screen only: at a permission prompt it sometimes redraws more than a
@@ -503,4 +510,135 @@ fn a_burst_under_an_unanswered_screen_prompt_stays_blocked() {
     steps.push((T + 11_000, screen(1500, T + 10_900, T + 10_000, &["⠋ Running…"])));
     let got = summarize(&run(table(), steps, 1000));
     assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 5000, Want::S(Blocked, Screen)), (T + 11_000, Want::S(Working, Screen))]);
+}
+
+// ---- known UIs on the screen (agents::fingerprint; screens of the real CLIs) -------------
+
+const RULE: &str = "────────────────────────────────────────────────────────────────────────────────";
+
+fn claude_tail(footer: &str, above: &str) -> Vec<String> { vec![above.into(), RULE.into(), "❯".into(), RULE.into(), format!("  ⏸ manual mode on · {footer}")] }
+fn gemini_tail(spinner: &str) -> Vec<String> {
+    vec![spinner.into(), "▄".repeat(80), " >   Type your message or @path/to/file".into(), "▀".repeat(80), " ~/work   no sandbox   Auto".into()]
+}
+fn scr(bytes: u64, last_out: u64, tail: &[String]) -> Step { Step::O(Obs::Screen { output_bytes: bytes, last_output_ms: last_out, last_input_ms: 0, tail: tail.to_vec() }) }
+fn real_table() -> AgentTable { mmux_proto::agents_match::default_table() }
+
+/// Screen-only Claude Code / Gemini CLI: real work (≥ min_work_ms, its working indicator on
+/// screen), then a quiet screen with the prompt box back and no indicator → done (once). A
+/// short draw or an Esc during the work → idle. Without the fingerprint: idle, never done.
+#[test]
+fn known_ui_ready_after_real_work_is_done() {
+    let claude_work = claude_tail("esc to interrupt", "✽ Finagling…");
+    let claude_ready = claude_tail("? for shortcuts", "● Done: created the files.");
+    let gemini_work = gemini_tail(" ⠴ Thinking... (esc to cancel, 0s)");
+    let gemini_ready = gemini_tail("✦ Done: created the files.");
+    for (app, work, ready) in [("claude", &claude_work, &claude_ready), ("gemini", &gemini_work, &gemini_ready)] {
+        let appear = vec![(T, proc_(Some(app), 1)), (T + 500, proc_(Some(app), 1))];
+        let mut steps = appear.clone();
+        for t in [1000, 2500, 4000, 5000] {
+            steps.push((T + t, scr(600, T + t, work)));
+        }
+        steps.push((T + 9000, scr(0, T + 5000, ready)));
+        steps.push((T + 12_000, scr(0, T + 5000, ready)));
+        let got = summarize(&run(real_table(), steps.clone(), 20_000));
+        assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 9000, Want::S(Done, Screen))], "{app}: done once");
+        // opted out: the old rule (no pattern → idle after QUIET_IDLE × quiet_ms, never done)
+        let mut t = real_table();
+        t.programs.get_mut(app).unwrap().fingerprint = Some(false);
+        let got = summarize(&run(t, steps, 20_000));
+        assert_eq!(got, vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 17_000, Want::S(Idle, Screen))], "{app}: opted out");
+        // interrupted (Esc) during the work: idle, not done
+        let mut steps = appear.clone();
+        for t in [1000, 2500, 4000] {
+            steps.push((T + t, scr(600, T + t, work)));
+        }
+        steps.push((T + 4500, input()));
+        steps.push((T + 4500, interrupt()));
+        steps.push((T + 9000, scr(0, T + 4000, ready)));
+        let got = summarize(&run(real_table(), steps, 20_000));
+        assert_eq!(got.last(), Some(&(T + 9000, Want::S(Idle, Screen))), "{app}: interrupted");
+        // a blocked dialog on screen wins
+        let mut steps = appear;
+        for t in [1000, 2500, 4000, 5000] {
+            steps.push((T + t, scr(600, T + t, work)));
+        }
+        let mut dialog = ready.clone();
+        dialog.push("Do you want to proceed?".into());
+        steps.push((T + 9000, scr(0, T + 5000, &dialog)));
+        let got = summarize(&run(real_table(), steps, 20_000));
+        assert_eq!(got.last(), Some(&(T + 9000, Want::S(Blocked, Screen))), "{app}: prompt");
+    }
+}
+
+/// Claude Code redraws its footer ~9 s after launch (and Gemini its clock): output, but the
+/// screen shows the prompt box with no working indicator. That is not work (no 4 s
+/// "working" on screen-only panes). The same bytes with the indicator are.
+#[test]
+fn known_ui_redraw_without_working_indicator_is_not_work() {
+    let ready = claude_tail("? for shortcuts", " ▝▝   ▝▝   ~/work");
+    let mut steps = appear();
+    steps.push((T + 9000, scr(900, T + 9000, &ready)));
+    steps.push((T + 9300, scr(400, T + 9300, &ready)));
+    steps.push((T + 14_000, scr(0, T + 9300, &ready)));
+    assert_eq!(summarize(&run(real_table(), steps, 20_000)), vec![APPEARED], "a redraw");
+    let work = claude_tail("esc to interrupt", "✽ Finagling…");
+    let mut steps = appear();
+    steps.push((T + 9000, scr(900, T + 9000, &work)));
+    assert_eq!(summarize(&run(real_table(), steps, 0)), vec![APPEARED, (T + 9000, Want::S(Working, Screen))], "work");
+}
+
+/// A plain `ssh box` (no hooks there, nothing on its command line): the screen shows Claude
+/// Code's UI → the agent is there (source screen), states follow the screen; it goes when its
+/// UI has left a quiet screen for QUIET_IDLE-ish × quiet_ms, or when ssh leaves the front.
+#[test]
+fn ui_seen_behind_ssh_is_present_until_it_leaves() {
+    let ssh = |t| (t, proc_(None, 42));
+    let shell = |t| (t, Step::O(Obs::Process { app: None, pid: None }));
+    let seen = |t| (t, Step::O(Obs::Seen { app: "claude".into() }));
+    let idle = claude_tail("? for shortcuts", " ▝▝   ▝▝   ~/work");
+    let work = claude_tail("esc to interrupt", "✽ Finagling…");
+    let prompt: Vec<String> = vec!["dev@box:~$ exit".into(), "dev@box:~$".into()];
+    let mut steps = vec![ssh(T), seen(T + 100), (T + 100, scr(800, T + 100, &idle)), ssh(T + 1000)];
+    for t in [2000, 3500, 5000, 6000] {
+        steps.push((T + t, scr(600, T + t, &work)));
+    }
+    steps.push((T + 10_000, scr(0, T + 6000, &idle)));
+    steps.push((T + 11_000, ssh(T + 11_000).1));
+    // claude exits on box: the shell prompt, quiet; ssh still in front
+    steps.push((T + 20_000, scr(300, T + 20_000, &prompt)));
+    steps.push((T + 25_000, scr(0, T + 20_000, &prompt)));
+    let got = summarize(&run(real_table(), steps, 20_000));
+    assert_eq!(
+        got,
+        vec![(T + 100, Want::S(Idle, Screen)), (T + 2000, Want::S(Working, Screen)), (T + 10_000, Want::S(Done, Screen)), (T + 37_000, Want::Gone)],
+        "UI-found agent"
+    );
+    // ssh leaves the front: gone after gone_ms
+    let steps = vec![ssh(T), seen(T + 100), (T + 100, scr(800, T + 100, &idle)), shell(T + 2000), shell(T + 3000)];
+    assert_eq!(summarize(&run(real_table(), steps, 0)), vec![(T + 100, Want::S(Idle, Screen)), (T + 3000, Want::Gone)]);
+}
+
+/// Real Claude Code, screen only: the last prompt answered, the tool and the final answer take
+/// ~1.5 s, so the next activity note may already show the prompt box back (no spinner). After
+/// an answered prompt that output is the turn going on (not a redraw), and the quiet ready
+/// screen is done: the turn's work counts from its start, not from the answer.
+#[test]
+fn work_after_an_answered_prompt_ends_done() {
+    let work = claude_tail("esc to interrupt", "✽ Finagling…");
+    let ready = claude_tail("? for shortcuts", "● Done: created the files.");
+    let mut dialog = work.clone();
+    dialog.push("Do you want to proceed?".into());
+    let mut steps = appear();
+    for t in [1000, 2500] {
+        steps.push((T + t, scr(600, T + t, &work)));
+    }
+    steps.push((T + 7000, scr(0, T + 2500, &dialog)));
+    steps.push((T + 10_000, input()));
+    steps.push((T + 11_000, Step::O(Obs::Screen { output_bytes: 900, last_output_ms: T + 11_000, last_input_ms: T + 10_000, tail: ready.clone() })));
+    steps.push((T + 15_500, Step::O(Obs::Screen { output_bytes: 0, last_output_ms: T + 11_000, last_input_ms: T + 10_000, tail: ready.clone() })));
+    let got = summarize(&run(real_table(), steps, 5000));
+    assert_eq!(
+        got,
+        vec![APPEARED, (T + 1000, Want::S(Working, Screen)), (T + 7000, Want::S(Blocked, Screen)), (T + 11_000, Want::S(Working, Screen)), (T + 15_500, Want::S(Done, Screen))]
+    );
 }

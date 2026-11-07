@@ -133,6 +133,8 @@ match = "python3"
 argv = ["-m aider"]
 idle = ["^> "]
 working = ["Thinking$"]
+[agents.programs.claude]
+fingerprint = false
 "#,
     );
     assert!(d.is_empty(), "{}", render(&d));
@@ -156,6 +158,8 @@ working = ["Thinking$"]
     assert_eq!(r.argv, vec!["-m aider"]);
     assert_eq!(r.idle, vec!["^> "]);
     assert_eq!(r.working, vec!["Thinking$"]);
+    assert_eq!(a.programs["claude"].fingerprint, Some(false));
+    assert_eq!(a.programs["aider"].fingerprint, None);
     let t = a.table();
     assert!(!t.enabled && !t.heuristics);
     assert_eq!(t.timing.coalesce_ms, 7);

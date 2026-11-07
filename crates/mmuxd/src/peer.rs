@@ -2,37 +2,187 @@
 //! process of a pane (CONTRACTS §12 item 6, §14: `clip.get`, `agent.report`).
 //!
 //! ```text
-//! accept ─▶ Peer { pid (SO_PEERCRED / LOCAL_PEEREPID), start (proc start time) }
-//!   request that names a pane ─▶ Peer::current()? ── start time changed / gone ─▶ refused (pid reused)
+//! accept ─▶ Peer { pid, id: kernel identity of the process that connect()ed }
+//!             macOS: LOCAL_PEERTOKEN audit token → pid + pidversion (Ident::Version)
+//!             Linux: SO_PEERPIDFD (≥ 6.5) → a pidfd (Ident::PidFd); older: start time (Ident::Start)
+//!   request that names a pane ─▶ Peer::current()? ── version changed / pidfd dead / start changed ─▶ refused
 //!                               └▶ of_pane(pid, pane shell pid):
 //!                                    same session ∨ same controlling tty ∨ pane shell among ppid ancestors
+//!                               └▶ Peer::current() again (the walk read state by pid)
 //! ```
 //!
-//! None of the three can be faked by another process of the same user: a
+//! The token and the pidfd are taken by the kernel at `connect()`, so a pid
+//! reused between connect and accept can't pass for the peer: pidversion is
+//! bumped for every new process (never shared by two processes with the same
+//! pid), and a pidfd names one process for its lifetime (it never follows the
+//! pid to a new process). The start-time fallback is read at accept, so it
+//! still trusts the pid for that short window.
+//!
+//! None of the three pane relations can be faked by another process of the same user: a
 //! session is joined only by being born into it, a terminal that is already a
 //! session's controlling terminal can't be taken without root, and a parent is
 //! chosen by the kernel at fork. A pane process that double-forks and lets its
 //! child be reparented (to init / launchd) *and* calls `setsid` loses all three.
 
+use std::os::fd::BorrowedFd;
+#[cfg(target_os = "linux")]
+use std::{
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    sync::Arc,
+};
+
 use mmux_proto::{error::ErrorCode, ids::PaneId, RpcError};
 
 use crate::{daemon::rpc, server::ConnCtx};
 
+/// What names one process for its whole life, unlike its pid.
+#[derive(Debug, Clone)]
+pub enum Ident {
+    /// macOS pidversion (`audit_token_t` val\[7\], `proc_uniqidentifierinfo.p_idversion`).
+    #[cfg(target_os = "macos")]
+    Version(i32),
+    /// Linux pidfd (`SO_PEERPIDFD` or `pidfd_open`): signal 0 through it fails once the process is gone.
+    #[cfg(target_os = "linux")]
+    PidFd(Arc<OwnedFd>),
+    /// [`start_time`] read at accept (no kernel identity here).
+    Start(u64),
+    /// Nothing known: never current.
+    Unknown,
+}
+
+impl PartialEq for Ident {
+    fn eq(&self, o: &Self) -> bool {
+        match (self, o) {
+            #[cfg(target_os = "macos")]
+            (Ident::Version(a), Ident::Version(b)) => a == b,
+            #[cfg(target_os = "linux")]
+            (Ident::PidFd(a), Ident::PidFd(b)) => Arc::ptr_eq(a, b),
+            (Ident::Start(a), Ident::Start(b)) => a == b,
+            (Ident::Unknown, Ident::Unknown) => true,
+            _ => false,
+        }
+    }
+}
+impl Eq for Ident {}
+
 /// A local socket's peer process, taken at accept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
     pub pid: i32,
-    /// [`start_time`] of `pid` at accept (`None`: it was already gone, or unknown here).
-    pub start: Option<u64>,
+    /// The identity of that process (what [`Peer::current`] checks).
+    pub id: Ident,
 }
 
 impl Peer {
-    /// The peer `pid`, with its start time read now (call right at accept).
-    pub fn at_accept(pid: Option<i32>) -> Option<Peer> { pid.filter(|p| *p > 0).map(|pid| Peer { pid, start: start_time(pid) }) }
+    /// The peer of the connected unix socket `sock` (`pid`: `SO_PEERCRED` /
+    /// `LOCAL_PEEREPID`, used when the kernel gives no identity). Call right at accept.
+    pub fn of_socket(sock: BorrowedFd<'_>, pid: Option<i32>) -> Option<Peer> {
+        #[cfg(target_os = "macos")]
+        if let Some((pid, v)) = peer_token(sock) {
+            return (pid > 0).then_some(Peer { pid, id: Ident::Version(v) });
+        }
+        #[cfg(target_os = "linux")]
+        if let (Some(pid), Some(fd)) = (pid.filter(|p| *p > 0), peer_pidfd(sock)) {
+            return Some(Peer { pid, id: Ident::PidFd(Arc::new(fd)) });
+        }
+        let _ = sock;
+        Peer::at_accept(pid)
+    }
 
-    /// `pid` still names the process that connected: alive with the same
-    /// start time. False once it exited, even if the pid was reused since.
-    pub fn current(&self) -> bool { self.start.is_some() && start_time(self.pid) == self.start }
+    /// The process `pid` is now (no socket: tests, or a kernel without
+    /// socket identities); the identity read now, so the pid is trusted until then.
+    pub fn at_accept(pid: Option<i32>) -> Option<Peer> {
+        let pid = pid.filter(|p| *p > 0)?;
+        #[cfg(target_os = "macos")]
+        if let Some(v) = pid_version(pid) {
+            return Some(Peer { pid, id: Ident::Version(v) });
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = pidfd_open(pid) {
+            return Some(Peer { pid, id: Ident::PidFd(Arc::new(fd)) });
+        }
+        Some(Peer { pid, id: start_time(pid).map_or(Ident::Unknown, Ident::Start) })
+    }
+
+    /// `pid` still names the process that connected. False once it exited,
+    /// even if the pid was reused since.
+    pub fn current(&self) -> bool {
+        match &self.id {
+            #[cfg(target_os = "macos")]
+            Ident::Version(v) => pid_version(self.pid) == Some(*v),
+            #[cfg(target_os = "linux")]
+            Ident::PidFd(fd) => pidfd_alive(fd),
+            Ident::Start(s) => start_time(self.pid) == Some(*s),
+            Ident::Unknown => false,
+        }
+    }
+}
+
+/// `LOCAL_PEERTOKEN`: the peer's audit token as the kernel saved it at
+/// `connect()` → (pid = val\[5\], pidversion = val\[7\]).
+#[cfg(target_os = "macos")]
+fn peer_token(sock: BorrowedFd<'_>) -> Option<(i32, i32)> {
+    use std::os::fd::AsRawFd;
+    let mut t = [0u32; 8];
+    let mut len = std::mem::size_of_val(&t) as libc::socklen_t;
+    // SAFETY: `t` is a writable audit_token_t-sized buffer and `len` says so.
+    let r = unsafe { libc::getsockopt(sock.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERTOKEN, t.as_mut_ptr().cast(), &mut len) };
+    (r == 0 && len as usize == std::mem::size_of_val(&t)).then_some((t[5] as i32, t[7] as i32))
+}
+
+/// `struct proc_uniqidentifierinfo` (<sys/proc_info.h>; not in the libc crate).
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct UniqIdentifierInfo {
+    uuid: [u8; 16],
+    uniqueid: u64,
+    puniqueid: u64,
+    idversion: i32,
+    orig_ppidversion: i32,
+    reserve2: u64,
+    reserve3: u64,
+}
+
+#[cfg(target_os = "macos")]
+const PROC_PIDUNIQIDENTIFIERINFO: libc::c_int = 17;
+
+/// `pid`'s pidversion now (the audit token's val\[7\]); `None`: gone.
+#[cfg(target_os = "macos")]
+pub fn pid_version(pid: i32) -> Option<i32> {
+    // SAFETY: plain-old-data, all zeroes is valid.
+    let mut u: UniqIdentifierInfo = unsafe { std::mem::zeroed() };
+    let sz = std::mem::size_of::<UniqIdentifierInfo>() as i32;
+    // SAFETY: `u` is a properly sized, writable proc_uniqidentifierinfo.
+    let r = unsafe { libc::proc_pidinfo(pid, PROC_PIDUNIQIDENTIFIERINFO, 0, (&mut u as *mut UniqIdentifierInfo).cast(), sz) };
+    (r == sz).then_some(u.idversion)
+}
+
+/// `SO_PEERPIDFD` (Linux ≥ 6.5): a pidfd for the process that `connect()`ed.
+#[cfg(target_os = "linux")]
+fn peer_pidfd(sock: BorrowedFd<'_>) -> Option<OwnedFd> {
+    let mut fd: libc::c_int = -1;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `fd` is a writable c_int and `len` says so.
+    let r = unsafe { libc::getsockopt(sock.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERPIDFD, (&mut fd as *mut libc::c_int).cast(), &mut len) };
+    // SAFETY: on success the kernel installed a new fd that we now own.
+    (r == 0 && fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// `pidfd_open(pid)` (Linux ≥ 5.3).
+#[cfg(target_os = "linux")]
+fn pidfd_open(pid: i32) -> Option<OwnedFd> {
+    // SAFETY: no memory arguments; a new fd on success.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    // SAFETY: on success the kernel installed a new fd that we now own.
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
+}
+
+/// The process behind `fd` has not been reaped (its pid can't name another process yet).
+#[cfg(target_os = "linux")]
+fn pidfd_alive(fd: &OwnedFd) -> bool {
+    // SAFETY: signal 0 = existence check only; null siginfo is allowed.
+    let r = unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), 0, std::ptr::null::<libc::siginfo_t>(), 0) };
+    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// Whether process `caller` is a process of the pane whose shell (session
@@ -141,7 +291,7 @@ impl crate::Daemon {
             tracing::info!(%pane, "{method} refused: {who} {why}");
             Err(rpc(ErrorCode::PermissionDenied, format!("{method}: {who} {why}; $MMUX_PANE alone is not trusted")))
         };
-        let Some(p) = conn.peer else {
+        let Some(p) = &conn.peer else {
             return match (others, conn.internal) {
                 (Others::App, false) => Ok(()),
                 (_, true) => deny("a plugin".into(), &format!("is not a process of pane {pane}")),
@@ -213,21 +363,136 @@ mod tests {
         unsafe { libc::kill(orphan, libc::SIGKILL) };
     }
 
-    /// The start time is stable for a live process and differs (or is gone)
-    /// once the pid names something else.
-    #[test]
-    fn peer_current_follows_start_time() {
-        let me = Peer::at_accept(Some(std::process::id() as i32)).unwrap();
-        assert!(me.start.is_some() && me.current(), "{me:?}");
-        assert!(!Peer { start: me.start.map(|s| s + 1), ..me }.current(), "another process under the same pid");
-        assert!(!Peer { start: None, ..me }.current(), "start unknown at accept");
+    /// A child that is started, identified, then killed and reaped: its identity
+    /// (whatever kind this platform uses) names a process that is gone.
+    fn dead_ident() -> Ident {
         let mut c = Command::new("sleep").arg("5").spawn().unwrap();
         let p = Peer::at_accept(Some(c.id() as i32)).unwrap();
-        assert!(p.current());
+        assert!(p.current(), "{p:?}");
         c.kill().unwrap();
         c.wait().unwrap();
-        assert!(!p.current(), "exited");
+        assert!(!p.current(), "exited and reaped: {p:?}");
+        p.id
+    }
+
+    /// The identity is stable for a live process and fails once the pid names
+    /// something else (here: our pid with another process's identity).
+    #[test]
+    fn peer_current_follows_the_process_not_the_pid() {
+        let me = Peer::at_accept(Some(std::process::id() as i32)).unwrap();
+        assert!(me.current(), "{me:?}");
+        #[cfg(target_os = "macos")]
+        assert!(matches!(me.id, Ident::Version(_)), "kernel identity on macOS: {me:?}");
+        #[cfg(target_os = "linux")]
+        assert!(matches!(me.id, Ident::PidFd(_) | Ident::Start(_)), "{me:?}");
+        assert!(!Peer { id: dead_ident(), ..me.clone() }.current(), "another process under the same pid");
+        assert!(!Peer { id: Ident::Unknown, ..me.clone() }.current(), "nothing known");
+        let st = start_time(me.pid).unwrap();
+        assert!(Peer { id: Ident::Start(st), ..me.clone() }.current(), "start-time fallback, same process");
+        assert!(!Peer { id: Ident::Start(st + 1), ..me.clone() }.current(), "start-time fallback, other process");
         assert_eq!(Peer::at_accept(Some(0)), None);
         assert_eq!(Peer::at_accept(None), None);
+    }
+
+    /// This test binary, re-run as [`connect_helper`]: connects to `sock`, prints `MMUX-PEER-CONNECTED`, sleeps `secs`, exits.
+    fn connect_from_child(sock: &std::path::Path, secs: u32) -> std::process::Child {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "peer::tests::connect_helper", "--nocapture", "--test-threads=1"])
+            .env("MMUX_PEER_HELPER", sock)
+            .env("MMUX_PEER_HELPER_SECS", secs.to_string())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Not a test on its own: the child of [`connect_from_child`] (no perl / nc on minimal Linux images).
+    #[test]
+    fn connect_helper() {
+        let Some(sock) = std::env::var_os("MMUX_PEER_HELPER") else { return };
+        let secs: u64 = std::env::var("MMUX_PEER_HELPER_SECS").unwrap().parse().unwrap();
+        let _s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+        use std::io::Write;
+        let mut o = std::io::stdout();
+        o.write_all(b"\nMMUX-PEER-CONNECTED\n").unwrap();
+        o.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        std::process::exit(0);
+    }
+
+    /// The kernel's identity of the process that connect()ed: right for a live
+    /// peer, and not current for a peer that exited before the accept (macOS
+    /// audit token, Linux ≥ 6.5 pidfd; the start-time fallback sees it gone too).
+    #[test]
+    fn of_socket_names_the_connecting_process() {
+        use std::{os::fd::AsFd, os::unix::net::UnixListener};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        let l = UnixListener::bind(&path).unwrap();
+        // live peer: same pid as the child, current
+        let mut live = connect_from_child(&path, 5);
+        read_c(&mut live);
+        let (s, _) = l.accept().unwrap();
+        let p = Peer::of_socket(s.as_fd(), Some(live.id() as i32)).unwrap();
+        assert_eq!(p.pid, live.id() as i32, "{p:?}");
+        assert!(p.current(), "{p:?}");
+        #[cfg(target_os = "macos")]
+        assert!(matches!(p.id, Ident::Version(_)), "LOCAL_PEERTOKEN: {p:?}");
+        #[cfg(target_os = "linux")]
+        {
+            // a kernel ≥ 6.5 must give SO_PEERPIDFD (the fallback would hide a broken getsockopt)
+            let rel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+            let v: Vec<u32> = rel.split(|c: char| !c.is_ascii_digit()).take(2).filter_map(|x| x.parse().ok()).collect();
+            if v.len() == 2 && (v[0], v[1]) >= (6, 5) {
+                assert!(linux_peerpidfd(), "kernel {rel}: SO_PEERPIDFD");
+            }
+            if linux_peerpidfd() {
+                assert!(matches!(p.id, Ident::PidFd(_)), "SO_PEERPIDFD: {p:?}");
+            }
+        }
+        // the identity comes from the kernel's record of connect(), not from the pid we pass
+        let me = std::process::id() as i32;
+        let q = Peer::of_socket(s.as_fd(), Some(me)).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(q.pid, live.id() as i32, "LOCAL_PEERTOKEN names the connecting process: {q:?}");
+        #[cfg(target_os = "linux")]
+        if let Ident::PidFd(fd) = &q.id {
+            let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).unwrap();
+            let pid = info.lines().find_map(|l| l.strip_prefix("Pid:")).map(|v| v.trim().parse::<i32>().unwrap());
+            assert_eq!(pid, Some(live.id() as i32), "SO_PEERPIDFD names the connecting process: {info}");
+        }
+        live.kill().unwrap();
+        live.wait().unwrap();
+        assert!(!p.current(), "exited after accept: {p:?}");
+        // a peer that connected and was reaped before the accept
+        let mut gone = connect_from_child(&path, 0);
+        read_c(&mut gone);
+        let gpid = gone.id() as i32;
+        gone.wait().unwrap();
+        let (s, _) = l.accept().unwrap();
+        let p = Peer::of_socket(s.as_fd(), Some(gpid));
+        assert!(!p.as_ref().is_some_and(Peer::current), "exited before accept: {p:?}");
+    }
+
+    /// Wait for the helper's `MMUX-PEER-CONNECTED` line (it connected); the test harness may print before it.
+    fn read_c(c: &mut std::process::Child) {
+        use std::io::BufRead;
+        let out = c.stdout.as_mut().unwrap();
+        let mut r = std::io::BufReader::new(out);
+        let mut l = String::new();
+        while r.read_line(&mut l).unwrap() > 0 {
+            if l.contains("MMUX-PEER-CONNECTED") {
+                return;
+            }
+            l.clear();
+        }
+        panic!("helper exited without connecting");
+    }
+
+    /// The kernel here has `SO_PEERPIDFD` (≥ 6.5).
+    #[cfg(target_os = "linux")]
+    fn linux_peerpidfd() -> bool {
+        use std::os::fd::AsFd;
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        peer_pidfd(a.as_fd()).is_some()
     }
 }

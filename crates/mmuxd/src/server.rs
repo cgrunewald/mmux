@@ -119,7 +119,7 @@ pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener) -> io::Result<()
             drop(stream);
             continue;
         }
-        let peer = crate::peer::Peer::at_accept(pid);
+        let peer = crate::peer::Peer::of_socket(std::os::fd::AsFd::as_fd(&stream), pid);
         let d = daemon.clone();
         tokio::spawn(async move { handle_conn_from(d, stream, peer).await });
     }

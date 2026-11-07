@@ -19,15 +19,25 @@ const HOST: HostId = HostId::from_u128(0x0C);
 /// Per scenario (drive.sh session names): (needs-you alerts, finished alerts).
 ///   claude-*: two prompts in the turn, a third answered with Esc
 ///   codex-hooks / codex-stale-shell: Codex's own "Hooks need review" dialog is a needs-you too
-///   screen sources: no done pattern for claude / gemini (they end idle)
+///   screen sources: done when the agent's prompt box comes back after the work (one finished)
+///   codex-two-a: the other pane's turn alerts nothing here
+///   ssh-*: found by the UI behind a plain `ssh box`; alpine-tty: one `--tty` hook (blocked)
 const WANT: &[(&str, usize, usize)] = &[
     ("claude-hooks", 3, 1),
-    ("claude-screen", 3, 0),
+    ("claude-screen", 3, 1),
     ("codex-hooks", 4, 1),
     ("codex-plain", 2, 1),
     ("codex-stale-shell", 1, 0),
     ("codex-stale", 2, 1),
-    ("gemini-screen", 2, 0),
+    ("codex-two-a", 0, 0),
+    ("codex-two-b", 2, 1),
+    ("gemini-screen", 2, 1),
+    ("ssh-claude", 2, 1),
+    ("ssh-gemini", 2, 1),
+    ("ssh-cat", 0, 0),
+    ("tmux-ssh", 0, 0),
+    ("screen-r", 0, 0),
+    ("alpine-tty", 1, 0),
 ];
 
 fn state(v: &Value) -> Option<AgentState> { v.as_str().and_then(AgentState::parse) }

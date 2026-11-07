@@ -299,3 +299,65 @@ async fn report_from_a_reparented_process_of_a_pane_goes_to_the_pane_running_the
     let r = hook.ok::<am::AgentReport>(&AgentReportParams { state: Some(AgentState::Working), ..report.clone() }).await;
     assert_eq!(r.pane, a, "{r:?}");
 }
+
+/// Two Codex panes share one app-server (it is a child of the first Codex), so every hook and
+/// `notify` names the first pane in `$MMUX_PANE`. The report goes by what it carries: its
+/// session / thread id once matched, the agent's cwd, a new session to the pane that has none
+/// yet, else the most recently active Codex pane.
+#[tokio::test(flavor = "multi_thread")]
+async fn report_with_two_codex_panes_goes_by_session_cwd_and_activity() {
+    let env = start().await;
+    let codex = fake_agent(env.dir.path(), "codex");
+    let (d1, d2) = (env.dir.path().join("w1"), env.dir.path().join("w2"));
+    std::fs::create_dir_all(&d1).unwrap();
+    std::fs::create_dir_all(&d2).unwrap();
+    let (d1, d2) = (d1.canonicalize().unwrap(), d2.canonicalize().unwrap());
+    let mut c = env.client().await;
+    subscribe(&mut c, &["agent.state"]).await;
+    let _ = c.ok::<am::AgentConfigure>(&AgentConfigureParams { table: fast_table() }).await;
+    let s = session(&mut c, None).await;
+    let run = |d: &std::path::Path, script: &str| sh(&format!("cd '{}' && exec '{}' --script {script}", d.display(), codex.display()));
+    let a = spawn(&mut c, s, run(&d1, "idle"), (80, 24)).await.pane.id;
+    wait_agent(&mut c, a, "codex from the process scan", |x| x.app == "codex").await;
+    // B's first hook lands before the scan sees B: it goes to A (the only one) but must not
+    // bind B's thread to A
+    let early = AgentReportParams {
+        pane: a,
+        state: Some(AgentState::Idle),
+        app: Some("codex".into()),
+        cwd: Some(d2.to_string_lossy().into_owned()),
+        session: Some("thread-b".into()),
+        event: Some("SessionStart".into()),
+        ..Default::default()
+    };
+    assert_eq!(c.ok::<am::AgentReport>(&early).await.pane, a);
+    let b = spawn(&mut c, s, run(&d2, "sleep:2,work:2,idle"), (80, 24)).await.pane.id;
+    wait_agent(&mut c, b, "codex from the process scan", |x| x.app == "codex").await;
+    // B's work makes it the most recently active one
+    wait_agent(&mut c, b, "B working on screen", |x| x.state == AgentState::Working).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let rep = |state: AgentState, cwd: Option<&std::path::Path>, session: Option<&str>, event: Option<&str>| AgentReportParams {
+        pane: a, // the shared app-server's $MMUX_PANE: always the first Codex's pane
+        state: Some(state),
+        app: Some("codex".into()),
+        cwd: cwd.map(|d| d.to_string_lossy().into_owned()),
+        session: session.map(str::to_owned),
+        event: event.map(str::to_owned),
+        ..Default::default()
+    };
+    // the agent's cwd: B (the app-server's pane is A)
+    let r = c.ok::<am::AgentReport>(&rep(AgentState::Blocked, Some(&d2), Some("thread-b"), Some("PermissionRequest"))).await;
+    assert_eq!(r.pane, b, "by cwd: {r:?}");
+    // the same thread, no cwd (Codex notify's thread-id): B
+    let r = c.ok::<am::AgentReport>(&rep(AgentState::Done, None, Some("thread-b"), None)).await;
+    assert_eq!(r.pane, b, "by session: {r:?}");
+    // a new session starts: the Codex pane with no session yet
+    let r = c.ok::<am::AgentReport>(&rep(AgentState::Idle, None, Some("thread-a"), Some("SessionStart"))).await;
+    assert_eq!(r.pane, a, "new session → the pane without one: {r:?}");
+    let r = c.ok::<am::AgentReport>(&rep(AgentState::Working, Some(&d2), Some("thread-a"), None)).await;
+    assert_eq!(r.pane, a, "a matched session wins over cwd: {r:?}");
+    // nothing to go by: the most recently active one
+    let r = c.ok::<am::AgentReport>(&rep(AgentState::Working, None, None, None)).await;
+    assert_eq!(r.pane, b, "most recently active: {r:?}");
+}

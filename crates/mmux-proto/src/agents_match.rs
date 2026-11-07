@@ -107,6 +107,9 @@ fn merge_rule(r: &mut ProgramRule, o: &ProgramRule) {
     if o.screen.is_some() {
         r.screen = o.screen;
     }
+    if o.fingerprint.is_some() {
+        r.fingerprint = o.fingerprint;
+    }
 }
 
 fn merge_timing(b: &AgentTiming, o: &AgentTiming) -> AgentTiming {

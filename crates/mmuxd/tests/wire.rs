@@ -263,7 +263,8 @@ async fn command_finished_refreshes_git() {
         })
         .await;
     c.credit(r.channel, c.window).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    // the shell's first prompt (its precmd sends OSC 7): hooks are in, the line runs under them
+    assert!(c.wait_until(T, |c| has::<t::PaneCwd>(c, r.pane.id, |_| true)).await, "first prompt (OSC 7): {:?}", c.text(r.channel));
     c.events.clear();
     c.input(r.channel, b"echo x >> notes.txt\r").await.unwrap();
     assert!(

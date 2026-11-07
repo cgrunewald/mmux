@@ -1,7 +1,7 @@
 //! Who may send `agent.report` / `clip.get` for a pane (CONTRACTS §12 item 6, §14):
 //!
 //! ```text
-//! caller (unix socket peer, start time re-checked)      agent.report{B}   clip.get{B}
+//! caller (unix socket peer, identity re-checked)      agent.report{B}   clip.get{B}
 //!   a process of pane B (session / tty / descendant)       ok               served
 //!   a process of pane A, $MMUX_PANE=B forged                PermissionDenied PermissionDenied
 //!   outside every pane (the app, its ssh bridge, ctl)       ok               PermissionDenied
@@ -115,8 +115,8 @@ async fn a_setsid_child_is_still_of_its_pane() {
     assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
 }
 
-/// pid reuse: the peer pid is checked against the start time taken at accept.
-/// A connection whose recorded start time no longer matches (the process that
+/// pid reuse: the peer pid is checked against the identity taken at accept
+/// (macOS pidversion, Linux pidfd, else start time). A connection whose identity no longer matches (the process that
 /// connected is gone and the pid names another one) is refused, though the pid
 /// is the pane's own shell; the same pid with its real start time is served.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -132,11 +132,19 @@ async fn a_reused_peer_pid_is_refused() {
         TestClient::new(mine)
     };
     let real = Peer::at_accept(Some(b.pid)).unwrap();
-    let mut same = conn(real);
+    let mut same = conn(real.clone());
     same.hello().await.unwrap();
     send(&mut same, &report(b.id, AgentState::Blocked)).await.expect("the pane shell itself");
 
-    let reused = Peer { start: real.start.map(|s| s.wrapping_sub(1)), ..real };
+    // the identity of a process that is gone (its pid free to be reused) under B's pid
+    let dead = {
+        let mut c = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let p = Peer::at_accept(Some(c.id() as i32)).unwrap();
+        c.kill().unwrap();
+        c.wait().unwrap();
+        p
+    };
+    let reused = Peer { pid: real.pid, id: dead.id };
     let mut other = conn(reused);
     other.hello().await.unwrap();
     let msg = denied(send(&mut other, &report(b.id, AgentState::Idle)).await, "a reused pid");

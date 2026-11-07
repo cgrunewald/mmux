@@ -30,10 +30,13 @@ pub const ECHO_MS: u64 = 300;
 pub const RESIZE_MS: u64 = 1000;
 /// Bytes within the active window that make a pane active.
 pub const ACTIVE_BYTES: u64 = 16;
-/// Output slower than this (bytes per second) is a trickle, not work: Claude
-/// Code blinks the `●` of a tool waiting for permission (~64 B every 600 ms,
-/// ~110 B/s) while its spinner when working writes 400–900 B/s (engine).
-pub const LOW_RATE_BPS: u64 = 256;
+/// Output slower than this (bytes per second) is a trickle, not work. At a
+/// permission prompt the real CLIs write ≤ 110 B/s (Claude Code 2.1 blinks the
+/// waiting tool's `●`: 23–84 B/s, once ~110; Codex 0.174: 52 B/s; Gemini CLI
+/// 0.72: 0); working, ≥ 199 B/s (Claude Code's spinner 199–209 B/s in a 100×30
+/// pane, 400–900 elsewhere; Codex 1091–2199; Gemini 9588–11186). Measured in 1 s
+/// windows by scripts/agents-real/rates.py; between the two, with room both ways.
+pub const LOW_RATE_BPS: u64 = 160;
 /// While quiet, the screen is re-sampled at most this often.
 pub const QUIET_RESAMPLE_MS: u64 = 2000;
 /// Output is counted in buckets of this many ms (bounds memory).

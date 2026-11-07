@@ -374,6 +374,11 @@ fn parse_programs(cx: &mut Cx, t: &dyn TableLike, ks: &Span, out: &mut BTreeMap<
                         r.screen = Some(b);
                     }
                 }
+                "fingerprint" => {
+                    if let Some(b) = bool_of(cx, v, &ks2, &what) {
+                        r.fingerprint = Some(b);
+                    }
+                }
                 "match" | "argv" | "blocked" | "idle" | "working" => {
                     if let Some(p) = patterns(cx, v, &ks2, &what) {
                         match k.as_str() {

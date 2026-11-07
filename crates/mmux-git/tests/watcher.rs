@@ -176,8 +176,10 @@ async fn over_budget_falls_back_to_polling() {
         .await
         .expect("polled git.changed");
     assert_eq!(s.unstaged, 1);
+    // Two poll intervals plus slack for a loaded host (the full workspace
+    // run saw 1.38 s); still well under the 3 s event wait above.
     assert!(
-        t0.elapsed() <= Duration::from_millis(900),
+        t0.elapsed() <= Duration::from_millis(2500),
         "{:?}",
         t0.elapsed()
     );
