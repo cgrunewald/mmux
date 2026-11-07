@@ -30,6 +30,9 @@ pub enum RelayEvent {
         error: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resolved: Option<String>,
+        /// The gateway node it was handed to with `bus.forward` (f23), `None` = delivered directly.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>, // f23
     },
     /// The policy (or the signature check) refused an edge. `what` =
     /// `topic:deploy.done` | `port:5432`; `allow_hint` = `mmux relay allow
@@ -155,6 +158,7 @@ mod tests {
             ms: 3,
             error: None,
             resolved: None,
+            via: None, // f23
         })
         .unwrap();
         assert_eq!(v["type"], "routed");
@@ -173,7 +177,7 @@ mod tests {
         assert_eq!(reason, None);
         let ev = RelayEvent::Denied { id: "1".into(), from: "a".into(), to: "b".into(), what: "topic:x".into(), allow_hint: "h".into(), reason: Some("app_scope".into()) };
         assert_eq!(serde_json::to_value(&ev).unwrap()["reason"], "app_scope");
-        let v = serde_json::to_value(RelayEvent::Routed { id: "1".into(), topic: "t".into(), kind: BusKind::Request, from: "a".into(), to: "b".into(), ok: true, ms: 0, error: None, resolved: None }).unwrap();
+        let v = serde_json::to_value(RelayEvent::Routed { id: "1".into(), topic: "t".into(), kind: BusKind::Request, from: "a".into(), to: "b".into(), ok: true, ms: 0, error: None, resolved: None, via: None }).unwrap(); // f23
         assert!(v.get("resolved").is_none(), "{v}");
     }
 }
