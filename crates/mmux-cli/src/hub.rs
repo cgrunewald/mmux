@@ -20,8 +20,6 @@ use mmux_relay::{
     policy, Hub, HubConfig,
 };
 
-pub const VERBS: &[&str] = &["run"];
-
 pub const USAGE: &str = "usage: mmux hub run --fabric F --listen wss://HOST:PORT/bus [--tls-cert F --tls-key F | --self-signed DIR] [--json]
        [--node NAME] [--socket PATH (local daemon)] [--config relay.toml] [--tokens FILE (default $MMUX_HUB_TOKENS_FILE)]
        ws:// (no TLS) listens on loopback only";

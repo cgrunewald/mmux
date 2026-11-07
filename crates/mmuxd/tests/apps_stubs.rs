@@ -83,9 +83,9 @@ async fn role_target_passes_validation_and_needs_a_relay() {
     assert_eq!(e.code, ErrorCode::InvalidParams, "malformed role target: {e:?}");
     let e = c.call::<m::BusPublish>(&BusPublishParams { key: "bad key!".into(), ..req("role:x/y") }).await.unwrap().unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidParams, "bad idempotency key: {e:?}");
-    // bus.forward is routed to the bus (stub until f17)
+    // bus.forward is real (f17): only an attached relay may forward
     let e = c.call::<fm::BusForward>(&fleet::BusForwardParams::default()).await.unwrap().unwrap_err();
-    assert_eq!(e.code, ErrorCode::UnknownMethod);
+    assert_eq!(e.code, ErrorCode::PermissionDenied, "non-relay forward: {e:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
