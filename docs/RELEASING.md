@@ -19,7 +19,7 @@ scripts/release.sh --no-upload 0.2.0   # bump, commit "release v0.2.0", tag, loc
 # or, by hand: scripts/release.sh --bump-only 0.2.0, commit, `git tag -a v0.2.0`, `git push origin main v0.2.0`
 ```
 
-The tag push starts `.github/workflows/release.yml` (macos-15). It builds everything,
+The tag push starts `.github/workflows/release.yml` (macos-26, newest Xcode). It builds everything,
 signs and notarizes when the secrets below exist, and creates the release.
 
 - No signing secrets: the DMG is ad-hoc signed and the release notes say so.

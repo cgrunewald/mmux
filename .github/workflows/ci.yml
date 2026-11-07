@@ -64,10 +64,15 @@ jobs:
 
   macos:
     name: macOS (build + test + app)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          x=$(printf '%s\n' /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$x"
+          printf '%s\n' /Applications/Xcode_*.app; xcodebuild -version; swift --version
       - name: Install test tools
         run: brew install tmux screen neovim || true
       - uses: dtolnay/rust-toolchain@master
