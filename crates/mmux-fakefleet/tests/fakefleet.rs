@@ -231,18 +231,21 @@ async fn install_to_a_hub_only_node_over_the_bus() {
     let blob: Vec<u8> = (0..600 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
     std::fs::write(dir.path().join("blob.bin"), &blob).unwrap();
     let ctl = f.ctl();
-    ctl.set_wait_running(Duration::from_secs(2)); // the app.status gap below: do not wait 30 s for it
     let staged = ctl.stage(&dir.path().to_string_lossy()).await.unwrap();
     let plan = ctl.plan(&staged).await.unwrap();
     let report = ctl.apply(&plan, mmux_fleetctl::Approval { approved: true, deselected: Vec::new() }).await.expect("apply over the bus");
     assert_eq!(report.nodes.keys().cloned().collect::<Vec<_>>(), ["devbox-7"]);
     assert!(report.chunks_sent >= 4, "{report:?}");
-    // GAP (bead note): no daemon sink serves mmux.app.status on the bus, so apply's
-    // wait-running step can't see a bus-only node; everything before it must have worked
-    let o = &report.nodes["devbox-7"];
-    assert!(o.ok || o.error.as_deref().is_some_and(|e| e.contains("mmux.app.status")), "{report:?}");
+    // f45 serves mmux.app.status on the bus, so apply's wait-running step sees the bus-only node
+    assert!(report.nodes["devbox-7"].ok, "{report:?}");
     f.sync_relay();
     f.wait_running("big", T).await.unwrap();
+    // running ≠ serving: wait until the service has registered echo.* before requesting
+    let deadline = tokio::time::Instant::now() + T;
+    while !f.out_lines("devbox-7", "big", "server").await.iter().any(|l| l.contains("serving echo.*")) {
+        assert!(tokio::time::Instant::now() < deadline, "big/server@devbox-7 never printed 'serving echo.*'");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let r = f.request_as("devbox-7", "big", "server", "role:big/server", "echo.big", json!(1)).await.unwrap();
     assert_eq!(r["node"], "devbox-7");
     let bundle = f.daemon("devbox-7").apps.bundles.bundle_dir("big", &report.tree);
