@@ -11,6 +11,7 @@
 //! mmux forget <host>:<session>              delete a session and everything saved for it
 //! mmux snapshot <host>:<pane|session> [--text]  daemon's screen snapshot (raw VT bytes, or rendered text)
 //! mmux skill install [--dir D] [--print]    write SKILL.md for agents (generated from the registry)
+//! mmux commands [--json] [--source S]     the command registry: builtins with typed args + app/plugin/user commands (f62)
 //! mmux open <path|url>                      (inside a pane) open it in the app's inspector (R-OPEN)
 //! mmux signal <topic> [json|-] [--to N] …     publish on the bus (docs/relay.html)
 //! mmux listen <pattern>… [--once] [--json]   print bus messages
@@ -32,6 +33,7 @@ mod agents;
 mod app;
 mod apps;
 mod attach;
+mod commands; // f62: `mmux commands [--json] [--source …]`
 mod clipshim;
 mod fleet;
 mod herdr;
@@ -201,6 +203,7 @@ fn multi_call(args: &[String]) -> Option<i32> {
         "net" => Some(net::run(&args[2..])),
         "fleet" => Some(fleet::run(&args[2..])),
         "hub" => Some(hub::run(&args[2..])),
+        "commands" => Some(commands::run(&args[2..])), // f62: the command registry (CONTRACTS §19.1)
         // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
         "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,

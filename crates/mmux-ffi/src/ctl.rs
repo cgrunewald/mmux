@@ -752,24 +752,11 @@ async fn run(
             let r = s(a, "pane").ok_or("send-keys <pane> <keys>")?;
             let n = s(a, "keys").ok_or("send-keys <pane> <keys>")?;
             let p = i.resolve_pane_err(r)?;
-            let h = i.pane(&p).ok_or("pane not attached")?;
-            let chords = parse_ctl_keys(n).map_err(|e| e.to_string())?;
-            let mut bytes = Vec::new();
-            {
-                let mut t = h.term.lock().unwrap();
-                for c in chords {
-                    let k = KeyInput::from_model(&MKeyEvent::from_chord(c), true);
-                    let e = crate::panes::vt_key(&k);
-                    let mut out = t.term.encode_key(&e);
-                    if out.is_empty() {
-                        out = c.legacy_bytes();
-                    }
-                    bytes.extend(out);
-                }
-            }
-            let n = bytes.len();
-            let _ = h.ops.send(crate::core::PaneOp::Input(bytes));
-            Ok(json!({"hit": format!("pane:{r}"), "bytes": n, "state_after": after(i).await}))
+            // f62: the `send-keys --pane` command (same encoding: Effect::SendKeys → encode_keys)
+            let (_, bytes) = i.encode_keys(&p, n)?;
+            let c = mmux_model::command::Command::SendKeysTo { pane: crate::core::pane_key(&p), keys: n.to_string() };
+            i.apply(Intent::Commands { commands: vec![c] });
+            Ok(json!({"hit": format!("pane:{r}"), "bytes": bytes.len(), "state_after": after(i).await}))
         }
         "click" | "hover" | "move" | "drag" | "scroll" => pointer(i, cmd, a, w, agent).await,
         "shot" => shot(i, a, w).await,
@@ -800,39 +787,41 @@ async fn run(
             msg.map_err(|_| "cancelled".to_string())
         }
         "say" => {
-            let t = s(a, "text").map(str::to_string).filter(|x| !x.is_empty());
-            let set = t.is_some();
-            i.apply(Intent::Say { text: t });
-            // M4: `say` text expires (default 6 s, `--ttl_ms`); a newer say restarts it
-            let n = i.say_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            if set {
-                let ttl = a
-                    .get("ttl_ms")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(SAY_TTL_MS);
-                let wk = Arc::downgrade(i);
-                i.spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(ttl)).await;
-                    if let Some(i) = wk.upgrade() {
-                        if i.say_seq.load(Ordering::SeqCst) == n {
-                            i.apply(Intent::Say { text: None });
-                        }
-                    }
-                });
-            }
+            // M4: `say` text expires (default 6 s, `--ttl_ms`); a newer say restarts it.
+            // f62: the `say --ttl <ms> <text>` / `say --clear` commands (the model keeps the sequence)
+            use mmux_model::command::Command as C;
+            let c = match s(a, "text").map(str::to_string).filter(|x| !x.is_empty()) {
+                Some(text) => C::SayTtl { text, ttl_ms: a.get("ttl_ms").and_then(|v| v.as_u64()).unwrap_or(SAY_TTL_MS) },
+                None => C::Say(String::new()),
+            };
+            i.apply(Intent::Commands { commands: vec![c] });
             Ok(json!({"state_after": after(i).await}))
         }
         "notify" => {
             let t = s(a, "text").ok_or("notify --text T")?;
-            i.effect(mmux_model::store::Effect::Notify { text: t.into() });
+            // f62: `notify --system <text>`
+            i.apply(Intent::Commands { commands: vec![mmux_model::command::Command::NotifySystem(t.into())] });
             Ok(json!({}))
         }
         "message" => {
             // what the app sends on ⌃S a after the user typed a message (also usable by tests)
-            let t = s(a, "text").map(str::to_string);
-            let p = i.focused_pane();
-            i.deliver_message(p, t);
+            // f62: `talk <text>` (no text = `talk`)
+            use mmux_model::command::Command as C;
+            let c = match s(a, "text").map(str::to_string) {
+                Some(t) => C::TalkText(t),
+                None => C::Talk,
+            };
+            i.apply(Intent::Commands { commands: vec![c] });
             Ok(json!({}))
+        }
+        "commands" => {
+            // f62: the command registry (builtin + runtime), `--source builtin|app:<n>|plugin:<id>|user`
+            let src = match s(a, "source") {
+                Some(x) => Some(x.parse::<mmux_model::registry::Source>()?),
+                None => None,
+            };
+            let list = i.st.lock().unwrap().app.commands.list(src.as_ref());
+            Ok(serde_json::to_value(list).unwrap_or_default())
         }
         "" => Err("missing cmd".into()),
         other => Err(format!("unknown command `{other}` (try help)")),

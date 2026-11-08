@@ -1091,6 +1091,25 @@ equal = "balance-sizes"
 esc = "mode main"
 enter = "mode main"
 
+# f62: the keys of the palette, the resource picker and the sheets (rebindable; CONTRACTS §19)
+[mode.palette.binding]
+esc = "palette close"
+enter = "palette accept"
+up = "palette move -1"
+down = "palette move +1"
+
+[mode.picker.binding]
+esc = "picker close"
+enter = "picker accept"
+up = "picker move -1"
+down = "picker move +1"
+
+[mode.sheet.binding]
+esc = "connect cancel"
+
+[mode.consent.binding]
+esc = "apps consent cancel"
+
 [mode.service.binding]
 esc = ["reload-config", "mode main"]
 r   = ["flatten-tab", "mode main"]

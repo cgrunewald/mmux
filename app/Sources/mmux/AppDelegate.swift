@@ -73,16 +73,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let appItem = NSMenuItem()
         main.addItem(appItem)
         let app = NSMenu(title: "mmux")
-        app.addItem(withTitle: "About mmux", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        // f62: About / Quit run the `about` / `quit` commands (the core answers with mmux-event:app)
+        let about = NSMenuItem(title: "About mmux", action: #selector(aboutCommand(_:)), keyEquivalent: "")
+        about.target = self
+        app.addItem(about)
         app.addItem(.separator())
         let install = NSMenuItem(title: "Install Command-Line Tool…", action: #selector(installCommandLineTool(_:)), keyEquivalent: "")
         install.target = self
         app.addItem(install)
         app.addItem(.separator())
-        app.addItem(withTitle: "Quit mmux", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "") // ⌘Q stays with the core keymap
+        let quit = NSMenuItem(title: "Quit mmux", action: #selector(quitCommand(_:)), keyEquivalent: "") // ⌘Q stays with the core keymap
+        quit.target = self
+        app.addItem(quit)
         appItem.submenu = app
         NSApp.mainMenu = main
     }
+
+    @objc func aboutCommand(_ sender: Any?) { bridge.dispatch(Intents.about) } // f62
+    @objc func quitCommand(_ sender: Any?) { bridge.dispatch(Intents.quit) } // f62
 
     @objc func installCommandLineTool(_ sender: Any?) {
         bridge.dispatch(#"{"intent":"command","text":"install-cli"}"#)
@@ -115,8 +123,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func installAgentAlerts() {
         AgentAlerts.shared.offscreen = args.offscreen
         AgentAlerts.shared.onClick = { [weak self] key in
-            guard let self, let k = try? JSONEncoder().encode(key) else { return }
-            self.bridge.dispatch(#"{"intent":"agent_alert_clicked","key":\#(String(decoding: k, as: UTF8.self))}"#)
+            guard let self else { return }
+            self.bridge.dispatch(Intents.agentsFocus(key)) // f62: `agents focus <key>`
             NSApp.activate(ignoringOtherApps: true)
             self.window.makeKeyAndOrderFront(nil)
         }

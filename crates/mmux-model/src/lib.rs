@@ -36,6 +36,7 @@ pub mod paste;
 pub mod relay;
 pub mod skill;
 pub mod pluginview;
+pub mod registry; // f62: typed command registry + runtime layer, click routes, field modes (CONTRACTS §19)
 pub mod store;
 pub mod theme;
 pub mod theme_herdr;

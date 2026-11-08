@@ -1221,6 +1221,50 @@ impl Inner {
             Effect::DockBadge { text } => self.send(Out::DockBadge(text)),
             // `paste image`: Swift reads the pasteboard and calls `mmux_paste` (CONTRACTS §11)
             Effect::PasteImage { pane } => self.send(Out::Url(crate::capi::event_url(crate::capi::EVENT_PASTE_IMAGE, &json!({ "pane": pane.map(|p| pane_key(&p)) }).to_string()))),
+            // f62 (CONTRACTS §19): the I/O side of the new commands
+            Effect::HostReconnect { name } => {
+                if let Err(e) = crate::hosts::reconnect(self, &name) {
+                    self.toast(e, "warn");
+                }
+            }
+            Effect::Copy { text } => {
+                self.emit_event(json!({"type": "copy", "bytes": text.len()}));
+                self.send(Out::Url(crate::capi::event_url(crate::capi::EVENT_COPY, &json!({ "text": text }).to_string())));
+            }
+            Effect::PaneOpen { pane, target } => self.open_from_click(pane, target),
+            Effect::SendKeys { pane, keys } => match self.encode_keys(&pane, &keys) {
+                Ok((h, bytes)) => {
+                    let _ = h.ops.send(PaneOp::Input(bytes));
+                }
+                Err(e) => self.toast(format!("send-keys: {e}"), "error"),
+            },
+            Effect::SayExpire { ttl_ms, seq } => {
+                let wk = Arc::downgrade(self);
+                self.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(ttl_ms)).await;
+                    if let Some(i) = wk.upgrade() {
+                        // a newer say (any) replaced this line: leave it
+                        if i.st.lock().unwrap().app.say_seq == seq {
+                            i.apply(Intent::Say { text: None });
+                        }
+                    }
+                });
+            }
+            Effect::Message { pane, text } => self.deliver_message(pane, Some(text)),
+            Effect::AppUi { action } => {
+                self.emit_event(json!({"type": "app_ui", "action": action}));
+                self.send(Out::Url(crate::capi::event_url(crate::capi::EVENT_APP, &json!({ "action": action }).to_string())));
+            }
+            Effect::RunRegistered { name, source, handler, .. } => {
+                // stub: f63 (Handler::Bus: the app's role/topic request), f64 (Handler::Js: the Boa runtime)
+                self.emit_event(json!({"type": "command_run", "name": name, "source": source}));
+                let kind = match handler {
+                    mmux_model::registry::Handler::Bus { .. } => "app",
+                    mmux_model::registry::Handler::Js { .. } => "js",
+                    _ => "this kind of",
+                };
+                self.toast(format!("{name}: {kind} commands can't run in this build yet"), "error");
+            }
             Effect::AgentConfigure { host_id } => crate::agents::configure_host(self, host_id),
             Effect::AgentSessionCall { host_id, method, params } => crate::agent_sessions::call(self, host_id, method, params), // f52
             e @ (Effect::AppAction { .. } | Effect::AppConsentPrompt { .. } | Effect::AppNotify { .. } | Effect::AppPanelReply { .. }) => {
@@ -1247,6 +1291,27 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// f62: ctl-notation keys (`<C-c>x`) encoded for `pane`'s terminal modes (kitty keyboard, …),
+    /// legacy bytes where the terminal encodes nothing. `send-keys --pane` and `ctl send-keys`.
+    pub fn encode_keys(&self, pane: &PaneRef, keys: &str) -> Result<(Arc<PaneHandle>, Vec<u8>), String> {
+        let h = self.pane(pane).ok_or("pane not attached")?;
+        let chords = mmux_model::keys::parse_ctl_keys(keys).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        {
+            let mut t = h.term.lock().unwrap();
+            for c in chords {
+                let k = crate::types::KeyInput::from_model(&mmux_model::keys::KeyEvent::from_chord(c), true);
+                let e = crate::panes::vt_key(&k);
+                let mut out = t.term.encode_key(&e);
+                if out.is_empty() {
+                    out = c.legacy_bytes();
+                }
+                bytes.extend(out);
+            }
+        }
+        Ok((h, bytes))
     }
 
     /// `wait-message`: hand the user's message + context to waiting agents.
@@ -1424,11 +1489,14 @@ impl Inner {
         let consent_app = self.st.lock().unwrap().app.apps.consent.as_ref().map(|p| {
             p.get("app").and_then(|a| a.as_str()).unwrap_or_default().to_owned()
         }); // f37
-        if let Some(app) = consent_app {
-            // f37
-            if k.keycode == 53 {
-                let deselected = Vec::new(); // f37
-                self.apply(Intent::AppConsentAnswer { app, approved: false, deselected }); // f37
+        if consent_app.is_some() {
+            // f37; f62: its keys are `[mode.consent.binding]` (default esc = `apps consent cancel`)
+            let cmds = {
+                let s = self.st.lock().unwrap();
+                mmux_model::registry::field_key_commands(&s.app, "consent", &k.model_event())
+            }; // f62
+            if let Some(commands) = cmds {
+                self.apply(Intent::Commands { commands }); // f62
             }
             return KeyOutcome::Consumed; // f37
         } // f37
@@ -1499,13 +1567,32 @@ impl Inner {
         {
             return Some(KeyOutcome::Ignored);
         }
+        // f62 (CONTRACTS §19): the palette / picker / sheet keys are bindings of a field mode
+        // (`[mode.palette.binding]` …, defaults esc / enter / up / down); typing stays text editing
+        let mode = match focus {
+            FocusArea::Palette => Some("palette"),
+            FocusArea::Picker => Some("picker"),
+            FocusArea::Sheet => Some("sheet"),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            let cmds = {
+                let s = self.st.lock().unwrap();
+                mmux_model::registry::field_key_commands(&s.app, mode, &k.model_event())
+            };
+            if let Some(commands) = cmds {
+                if !k.synthetic && mode != "sheet" {
+                    self.apply(Intent::UserInput);
+                }
+                self.apply(Intent::Commands { commands });
+                return Some(KeyOutcome::Consumed);
+            }
+        }
+        let close = |c: &str| Intent::Commands { commands: mmux_model::command::parse_chain(c).unwrap_or_default() }; // f62
         match focus {
             FocusArea::Palette => {
                 let i = match (k.keycode, plain) {
-                    (53, _) => Intent::PaletteClose,
-                    (36 | 76, true) => Intent::PaletteAccept,
-                    (126, true) => Intent::PaletteMove { delta: -1 },
-                    (125, true) => Intent::PaletteMove { delta: 1 },
+                    (53, _) => close("palette close"), // f62: esc with modifiers (plain esc is a binding)
                     (51, true) => {
                         let mut q = self.st.lock().unwrap().app.palette.query.clone();
                         q.pop();
@@ -1556,13 +1643,13 @@ impl Inner {
                             }
                         } else if palette_key {
                             // the palette key toggles it closed
-                            Intent::PaletteClose
+                            close("palette close") // f62
                         } else {
                             // m6: any other global chord closes the palette first, then runs
                             if !k.synthetic {
                                 self.apply(Intent::UserInput);
                             }
-                            self.apply(Intent::PaletteClose);
+                            self.apply(close("palette close")); // f62
                             return None;
                         }
                     }
@@ -1575,10 +1662,7 @@ impl Inner {
             }
             FocusArea::Picker => {
                 let i = match (k.keycode, plain) {
-                    (53, _) => Intent::PickerClose,
-                    (36 | 76, true) => Intent::PickerAccept,
-                    (126, true) => Intent::PickerMove { delta: -1 },
-                    (125, true) => Intent::PickerMove { delta: 1 },
+                    (53, _) => close("picker close"), // f62: esc with modifiers (plain esc is a binding)
                     (51, true) => {
                         let mut q = self
                             .st
@@ -1619,7 +1703,7 @@ impl Inner {
                 Some(KeyOutcome::Consumed)
             }
             FocusArea::Sheet if k.keycode == 53 => {
-                self.apply(Intent::ConnectCancel);
+                self.apply(close("connect cancel")); // f62: esc with modifiers (plain esc is a binding)
                 Some(KeyOutcome::Consumed)
             }
             _ => None,
@@ -1711,11 +1795,11 @@ impl Inner {
             };
             let inside = |pre: &str| hit_id.as_deref().is_some_and(|h| h.starts_with(pre));
             if pal && !inside("palette") {
-                self.apply(Intent::PaletteClose);
+                self.apply(Intent::Commands { commands: vec![mmux_model::command::Command::PaletteOp(mmux_model::command::PaletteCmd::Close)] }); // f62
                 return;
             }
             if pick && !inside("picker") {
-                self.apply(Intent::PickerClose);
+                self.apply(Intent::Commands { commands: vec![mmux_model::command::Command::Picker(mmux_model::command::PickerCmd::Close)] }); // f62
                 return;
             }
             // R2 N1: a click inside the palette / picker belongs to it — run the row, never
@@ -1973,351 +2057,20 @@ impl Inner {
     }
 
     /// Click with a click count (2 = double-click).
+    /// f62 (CONTRACTS §19.2): every element id routes to commands through
+    /// `mmux_model::registry::ROUTES` (the coverage test walks that table); nothing else runs here.
     pub fn click_element_n(self: &Arc<Self>, id: &str, count: u8) {
-        use mmux_model::command::{Command as C, GitCmd, GitUnit, InspectorCmd};
-        use mmux_model::store::FocusArea;
-        let diff_cmds = |sel: Option<String>, then: Vec<C>| {
-            let mut v = vec![];
-            if let Some(sel) = sel {
-                v.push(C::Inspector(InspectorCmd::Select(sel)));
-            }
-            v.extend(then);
-            v
+        let (cmds, history) = {
+            let s = self.st.lock().unwrap();
+            (mmux_model::registry::route_click(&s.app, id, count), mmux_model::registry::route_of(id).is_some_and(|r| r.history))
         };
-        let diff = |cmds: Vec<C>| {
-            self.apply(Intent::FocusArea {
-                area: FocusArea::Inspector("diff".into()),
-            });
-            self.apply(Intent::Commands { commands: cmds });
-        };
-        // resource picker (UX-1 C6)
-        if let Some(h) = id.strip_prefix("picker.host:") {
-            let cur = self
-                .st
-                .lock()
-                .unwrap()
-                .app
-                .picker
-                .as_ref()
-                .and_then(|p| p.host);
-            let same = cur.is_some_and(|c| self.st.lock().unwrap().app.host_name(c) == h);
-            return self.apply(Intent::PickerHost {
-                host: (!same).then(|| h.to_string()),
-            });
-        }
-        if let Some(n) = id
-            .strip_prefix("picker.item:")
-            .and_then(|n| n.parse::<i64>().ok())
-        {
-            let cur = self
-                .st
-                .lock()
-                .unwrap()
-                .app
-                .picker
-                .as_ref()
-                .map(|p| p.selected as i64)
-                .unwrap_or(0);
-            self.apply(Intent::PickerMove {
-                delta: (n - cur) as i32,
-            });
-            return self.apply(Intent::PickerAccept);
-        }
-        if let Some(h) = id.strip_prefix("insp.diff.hunk:") {
-            // N3: clicking a hunk opens it in nvim on the diff's host; R2 N4: a single click
-            // leaves the keyboard on the diff (s/u/d act on it), a double click goes to nvim
-            self.st.lock().unwrap().app.nvim_keep_focus = count < 2;
-            return diff(diff_cmds(
-                Some(format!("hunk:{h}")),
-                vec![C::NvimOpen(Some(GitUnit::Hunk))],
-            ));
-        }
-        if let Some(p) = id.strip_prefix("insp.diff.file:") {
-            let then = if count >= 2 {
-                vec![C::NvimOpen(Some(GitUnit::File))]
-            } else {
-                vec![]
-            };
-            return diff(diff_cmds(Some(format!("file:{p}")), then));
-        }
-        for (pre, unit, g) in [
-            ("insp.diff.stage:", "hunk", GitCmd::Stage(GitUnit::Hunk)),
-            ("insp.diff.unstage:", "hunk", GitCmd::Unstage(GitUnit::Hunk)),
-            ("insp.diff.discard:", "hunk", GitCmd::Discard(GitUnit::Hunk)),
-            (
-                "insp.diff.file_stage:",
-                "file",
-                GitCmd::Stage(GitUnit::File),
-            ),
-            (
-                "insp.diff.file_unstage:",
-                "file",
-                GitCmd::Unstage(GitUnit::File),
-            ),
-            (
-                "insp.diff.file_discard:",
-                "file",
-                GitCmd::Discard(GitUnit::File),
-            ),
-        ] {
-            if let Some(x) = id.strip_prefix(pre) {
-                return diff(diff_cmds(Some(format!("{unit}:{x}")), vec![C::Git(g)]));
-            }
-        }
-        if id == "insp.diff.stage_all" {
-            return diff(vec![C::Git(GitCmd::StageAll)]);
-        }
-        if id == "insp.diff.unstage_all" {
-            return diff(vec![C::Git(GitCmd::UnstageAll)]);
-        }
-        // S→R6: the invalid-view card's text actions
-        if id == "plugin.reload" || id == "plugin.open_manifest" {
-            let res = self
-                .st
-                .lock()
-                .unwrap()
-                .app
-                .workspace()
-                .and_then(|w| w.inspector.tabs.get(w.inspector.active))
-                .map(|t| t.resource.clone());
-            let Some(res) = res else { return };
-            if id == "plugin.reload" {
-                crate::services::open_resource(self, res.host_id, res.kind, res.uri);
-            } else if let Some((plugin, _)) = mmux_model::pluginview::split_kind(&res.kind) {
-                // §X1 manifest location on the plugin's host
-                let host = self.st.lock().unwrap().app.host_name(res.host_id);
-                self.apply(Intent::Command { text: format!("inspector open file {host}:~/.local/share/mmux/plugins/{plugin}/plugin.toml") });
-            }
-            return;
-        }
-        if let Some(n) = id.strip_prefix("plugin.act:") {
-            if let Ok(action) = n.parse() {
-                self.apply(Intent::PluginAction {
-                    action,
-                    values: None,
-                });
-            }
-            return;
-        }
-        if id.starts_with("plugin.item:") || id.starts_with("plugin.row:") {
-            let act = {
-                let s = self.st.lock().unwrap();
-                s.app.active_plugin_view().and_then(|(_, m)| match &m.body {
-                    mmux_model::pluginview::PluginBody::Tree { rows }
-                    | mmux_model::pluginview::PluginBody::List { rows } => rows
-                        .iter()
-                        .find(|r| r.id == id)
-                        .and_then(|r| r.action.clone()),
-                    mmux_model::pluginview::PluginBody::Table { rows, .. } => rows
-                        .iter()
-                        .find(|r| r.id == id)
-                        .and_then(|r| r.action.clone()),
-                    _ => None,
-                })
-            };
-            if let Some(a) =
-                act.and_then(|a| a.strip_prefix("plugin.act:").and_then(|n| n.parse().ok()))
-            {
-                self.apply(Intent::PluginAction {
-                    action: a,
-                    values: None,
-                });
-            }
-            return;
-        }
-        if let Some(name) = id.strip_prefix("sidebar.host:") {
-            let off = {
-                let s = self.st.lock().unwrap();
-                s.app
-                    .host_by_name(name)
-                    .and_then(|h| s.app.hosts.get(&h))
-                    .is_some_and(|h| matches!(h.state, ConnState::Disconnected | ConnState::Failed))
-            };
-            if off {
-                if let Err(e) = crate::hosts::reconnect(self, name) {
-                    self.toast(e, "warn");
-                }
-            }
-            return;
-        }
-        if let Some(n) = id.strip_prefix("sidebar.ws:") {
-            // double-click a workspace heading: rename it (the first click already switched;
-            // a second `workspace n` could bounce back-and-forth)
-            let text = if count >= 2 {
-                "workspace rename".to_string()
-            } else {
-                format!("workspace {n}")
-            };
+        let Some(commands) = cmds else { return };
+        // as typed (palette history, `repeat`) when the route says so and the text round-trips
+        let text = commands.iter().map(|c| c.to_string()).collect::<Vec<_>>().join("; ");
+        if history && mmux_model::command::parse_chain(&text).is_ok_and(|v| v == commands) {
             self.apply(Intent::Command { text });
-        } else if count >= 2 && id.starts_with("sidebar.session:") {
-            // double-click a session row: rename it (the first click opened it)
-            self.apply(Intent::Command {
-                text: "session rename".into(),
-            });
-        } else if let Some(n) = id.strip_prefix("tab:") {
-            self.apply(Intent::Command {
-                text: format!("tab {n}"),
-            });
-        } else if let Some(n) = id.strip_prefix("status.hint:") {
-            // a status-bar hint does what its key does (`⌘K commands` → palette, `⌃S keys` → the prefix)
-            let cmd = {
-                let s = self.st.lock().unwrap();
-                n.parse::<usize>().ok().and_then(|i| s.app.view().status.hints.get(i).and_then(|h| h.command.clone()))
-            };
-            match cmd.as_deref() {
-                Some("@prefix") => {
-                    let prefix = self.st.lock().unwrap().app.active.keymap.prefix;
-                    let k = crate::types::KeyInput::from_model(&mmux_model::keys::KeyEvent::from_chord(prefix), true);
-                    self.key_event(&k);
-                }
-                Some(c) => {
-                    self.apply(Intent::Command { text: c.to_string() });
-                }
-                None => {}
-            }
-        } else if id.starts_with("insp.relay.kill:") {
-            // bead 16: a Relay bridge row's ×: the command the model bound to it (`relay kill-bridge <id>`)
-            let cmd = {
-                let s = self.st.lock().unwrap();
-                match &s.app.view().inspector.content {
-                    Some(mmux_model::view::InspectorContentView::Relay(r)) => {
-                        r.bridges.iter().find(|b| b.kill_id == id).map(|b| b.kill_command.clone())
-                    }
-                    _ => None,
-                }
-            };
-            if let Some(text) = cmd {
-                self.apply(Intent::Command { text });
-            }
-        } else if id.starts_with("insp.apps.") || id.starts_with("status.app:") || id.starts_with("sheet.consent") {
-            // harness/apps/CONTRACTS.md §12.3: Apps tab buttons, app status items, the consent sheet
-            crate::apps::click(self, id);
-        } else if id == "status.agents" {
-            // a10: the status bar's agents item opens the Agents tab
-            self.apply(Intent::Command { text: "agents open".into() });
-        } else if (id.starts_with("insp.agents.") || id.starts_with("pane.agentrelease:")) && crate::agent_sessions::click(self, id) { // f52: session chips / Release
-        } else if let Some(f) = id.strip_prefix("insp.agents.filter:").and_then(mmux_model::agents::AgentFilter::parse) {
-            // a11: an Agents tab filter pill (rows: AgentsView.swift → Intent::AgentAlertClicked)
-            self.mutate(|s| s.agents.filter = f);
-        } else if id == "status.relay" {
-            // bead 16: the status bar's relay item opens the Relay tab
-            self.apply(Intent::Command { text: "relay open".into() });
-        } else if id == "insp.close" {
-            // the active inspector tab's ×
-            self.apply(Intent::Command { text: "inspector close".into() });
-        } else if id == "insp.add" {
-            // "+": the resource picker (same as ⌃S o)
-            self.apply(Intent::Command { text: "inspector picker".into() });
-        } else if id == "insp.collapse" || id == "insp.expand" {
-            self.apply(Intent::Command { text: "inspector toggle".into() });
-        } else if id.starts_with("insp.tab:") {
-            let idx = self
-                .st
-                .lock()
-                .unwrap()
-                .app
-                .view()
-                .inspector
-                .tabs
-                .iter()
-                .position(|t| t.id == id);
-            if let Some(index) = idx {
-                self.apply(Intent::InspectorSelect { index });
-            }
-        } else if let Some(n) = id.strip_prefix("palette.item:") {
-            if let Ok(n) = n.parse::<i64>() {
-                let cur = self.st.lock().unwrap().app.palette.selected as i64;
-                self.apply(Intent::PaletteMove {
-                    delta: (n - cur) as i32,
-                });
-                self.apply(Intent::PaletteAccept);
-            }
-        } else if let Some(n) = id.strip_prefix("toast:") {
-            if let Ok(id) = n.parse() {
-                self.apply(Intent::ToastDismiss { id });
-            }
-        } else if let Some(name) = id.strip_prefix("sidebar.session:") {
-            let p = {
-                let s = self.st.lock().unwrap();
-                let mine: Vec<_> = s
-                    .app
-                    .all_panes()
-                    .into_iter()
-                    .filter(|p| s.app.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name))
-                    .collect();
-                // already on this row: step to its next view (a row can hold several — same-named
-                // sessions on two machines, or a session shown twice), so every view stays reachable
-                // without a tab bar
-                let here = s.app.focused_pane().filter(|f| mine.contains(f));
-                match (here, s.app.tab()) {
-                    (Some(f), Some(t)) => {
-                        let at = mine.iter().position(|x| *x == f).unwrap_or(0);
-                        (1..mine.len())
-                            .map(|k| mine[(at + k) % mine.len()])
-                            .find(|c| !t.layout.contains(*c))
-                            .or(Some(f))
-                    }
-                    _ => mine.first().copied(),
-                }
-            };
-            if let Some(pane) = p {
-                self.apply(Intent::Focus { pane });
-            } else {
-                // M11: a session with no pane here opens: switch to its workspace and attach
-                // (its layout, or a fresh shell in the session)
-                let target = {
-                    let s = self.st.lock().unwrap();
-                    let cur = s.app.ws_index();
-                    let mut c: Vec<_> = s
-                        .app
-                        .sessions
-                        .iter()
-                        .filter(|x| x.name == name)
-                        .cloned()
-                        .collect();
-                    c.sort_by_key(|x| s.app.session_workspace(x).as_deref() != Some(cur.as_str()));
-                    c.into_iter().next().map(|x| {
-                        (
-                            x.host_id,
-                            s.app.session_workspace(&x),
-                            s.app.host_off(x.host_id),
-                        )
-                    })
-                };
-                match target {
-                    Some((_, _, true)) => {
-                        self.toast(format!("{name}: its machine isn't connected"), "warn")
-                    }
-                    Some((host, ws, false)) => {
-                        if let Some(ws) = ws {
-                            self.apply(Intent::Command {
-                                text: format!("workspace {ws}"),
-                            });
-                        }
-                        crate::services::session_attach(self, host, name.to_string());
-                    }
-                    None => {}
-                }
-            }
-        } else if let Some(r) = id.strip_prefix("pane.restart:") {
-            // V6: the exited / dead pane's "⏎ restart"
-            if let Some(pane) = self.resolve_pane(r) {
-                self.apply(Intent::Focus { pane });
-                self.apply(Intent::Command {
-                    text: "pane respawn".into(),
-                });
-            }
-        } else if let Some(r) = id.strip_prefix("pane.close:") {
-            if let Some(pane) = self.resolve_pane(r) {
-                self.apply(Intent::Focus { pane });
-                self.apply(Intent::Command {
-                    text: "pane close".into(),
-                });
-            }
-        } else if id == "palette.input" {
-            self.apply(Intent::FocusArea {
-                area: mmux_model::store::FocusArea::Palette,
-            });
+        } else {
+            self.apply(Intent::Commands { commands });
         }
     }
 

@@ -155,10 +155,9 @@ final class Wave7Tests: XCTestCase {
         root.pluginClick("plugin.field:done")
         root.pluginClick("plugin.field:list")
         root.pluginClick(InspectorContentView.formSubmitId)
-        let sent = try XCTUnwrap(sink.intents.last { $0.contains("plugin_action") })
+        let sent = try XCTUnwrap(sink.intents.last { $0.contains("plugin_view") })
         XCTAssertEqual(sink.intents.last, Intents.textFieldFocus(nil), "submit drops field focus")
-        let o = try JSONSerialization.jsonObject(with: Data(sent.utf8)) as! [String: Any]
-        XCTAssertEqual(o["intent"] as? String, "plugin_action")
+        let o = try pluginActionSent(sent) // f62: the `plugin action` command
         XCTAssertEqual(o["action"] as? Int, 2)
         let v = o["values"] as! [String: Any]
         XCTAssertEqual(v["title"] as? String, "Buy milk")
@@ -316,8 +315,22 @@ final class Wave7Tests: XCTestCase {
     }
 
     func testPluginActionIntent() throws {
-        let o = try JSONSerialization.jsonObject(with: Data(Intents.pluginAction(3, values: ["a": 1]).utf8)) as! [String: Any]
-        XCTAssertEqual(o["intent"] as? String, "plugin_action"); XCTAssertEqual(o["action"] as? Int, 3)
+        // f62: `plugin action <n> --values <json>` as a typed command
+        let raw = try JSONSerialization.jsonObject(with: Data(Intents.pluginAction(3, values: ["a": 1]).utf8)) as! [String: Any]
+        XCTAssertEqual(raw["intent"] as? String, "commands")
+        let o = try pluginActionSent(Intents.pluginAction(3, values: ["a": 1]))
+        XCTAssertEqual(o["action"] as? Int, 3)
         XCTAssertEqual((o["values"] as? [String: Int])?["a"], 1)
     }
+}
+
+/// f62: a sent `plugin action` command → `{"action": n, "values": {…}}` (the pre-f62 intent's shape).
+func pluginActionSent(_ sent: String) throws -> [String: Any] {
+    let o = try JSONSerialization.jsonObject(with: Data(sent.utf8)) as! [String: Any]
+    let c = try XCTUnwrap((o["commands"] as? [[String: Any]])?.first)
+    XCTAssertEqual(c["cmd"] as? String, "plugin_view")
+    let a = try XCTUnwrap(((c["args"] as? [String: Any])?["action"]) as? [String: Any])
+    var out: [String: Any] = ["action": a["index"] as Any]
+    if let v = a["values"] as? String { out["values"] = try JSONSerialization.jsonObject(with: Data(v.utf8)) }
+    return out
 }
