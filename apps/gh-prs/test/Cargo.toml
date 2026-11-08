@@ -1,0 +1,26 @@
+# gh-prs's fleet test: outside the workspace (the empty [workspace] table), built with the
+# workspace's Cargo.lock copied in (run.sh), so it reuses the workspace build of mmux-fakefleet.
+#   cargo nextest run --manifest-path apps/gh-prs/test/Cargo.toml --retries 0
+[package]
+name = "gh-prs-test"
+version = "0.1.0"
+edition = "2021"
+publish = false
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[workspace]
+
+[[test]]
+name = "gh_prs"
+path = "gh_prs.rs"
+
+[dev-dependencies]
+mmux-fakefleet = { path = "../../../crates/mmux-fakefleet" }
+mmux-proto = { path = "../../../crates/mmux-proto" }
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tempfile = "3"

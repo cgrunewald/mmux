@@ -41,6 +41,7 @@ pub const VERBS: &[&str] = &["new", "dev", "install", "status", "logs", "rollout
 /// Usage text (`mmux apps --help`).
 pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed on machines, supervised services
   new <name> [--role R]… [--ts|--rust] [--dir D]   scaffold app.toml + a service into an empty dir (default ./<name>)
+  new <name> --template cli-tool [--role R]       one role wrapping a CLI tool (execFile, cache, panel, test; see apps/gh-prs)
   dev <dir> [--on a,b]                           install on those machines (auto-approved), re-push on change, stream logs
   install <dir|git+…#sha> [--yes] [--json]       print the consent plan, ask y/N (a tty), --yes approves it; else exit 7
   status [<app>] [--node N] [--json]             every instance on every machine (--node: only N's)

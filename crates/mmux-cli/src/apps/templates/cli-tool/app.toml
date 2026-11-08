@@ -1,0 +1,41 @@
+# {{name}}: one role that wraps a command-line tool (scaffold --template cli-tool; the full
+# reference is apps/gh-prs). The role runs on the machine where the tool and its credentials
+# are, runs the tool itself (execFile, an argv array, never a shell string) and serves the result
+# on the bus; the Mac's panel and status item, and other machines, ask the role.
+#
+#   {{role}} (one machine, prefers label:{{name}}) ── execFile <bin> list --json <target>
+#   Mac status item ── {{name}}.summary every 60s ──► {{role}}
+#   Mac web panel   ── mmux.app.request('{{role}}', '{{name}}.list') ──► {{role}}
+#
+#   mmux fleet label <machine> {{name}}   the machine where the tool is installed and logged in
+#   mmux apps dev .                       run it on your machines, re-push on every save
+#   node --test test/                     the unit tests (a fake tool on PATH)
+name = "{{name}}"
+version = "0.1.0"
+description = "{{name}}: wraps a CLI tool on the machine that has it"
+
+[roles.{{role}}]
+place = { count = 1, prefer = ["label:{{name}}"] }
+service = { exec = ["node", "service.mjs"], restart = "always", limits = { memory_mb = 256 } }
+serve = ["{{name}}.list", "{{name}}.summary"]
+
+[talk]
+"mac -> {{role}}" = ["topic:{{name}}.list", "topic:{{name}}.summary"]
+
+[network]
+needs = ["request"]
+
+[ui]
+status = { role = "{{role}}", command = "{{name}}.summary", every = "60s" }
+
+[[ui.panel]]
+id = "main"
+kind = "web"
+entry = "web/index.html"
+title = "{{name}}"
+
+[config]
+bin = { type = "string", default = "{{name}}", description = "The tool to run (a name on the service's PATH, or an absolute path)" }
+targets = { type = "string", default = "", description = "What to ask the tool about, comma or space separated" }
+cache_s = { type = "int", default = 30, min = 0, max = 3600, description = "Seconds a target's result is reused" }
+timeout_s = { type = "int", default = 15, min = 1, max = 300, description = "Seconds one run may take before it is killed" }

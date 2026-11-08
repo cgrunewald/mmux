@@ -26,6 +26,7 @@ from a file a passing test installs or asserts; the test is named next to it.
 11. [Reading `mmux net status`](#11-reading-mmux-net-status)
 12. [Trying it: the fake fleet](#12-trying-it-the-fake-fleet)
 13. [Agent sessions: `app.agents`](#13-agent-sessions-appagents)
+14. [Wrapping a CLI tool (gh, kubectl, bd…)](#14-wrapping-a-cli-tool-gh-kubectl-bd) <!-- f61 -->
 
 ## 1. Write an app
 
@@ -429,3 +430,45 @@ and `rawTags` holds a user's bare keys.
 `app.agents.waitDone(pane)` (Rust `agents_list` / `agents_wait` / `agents_wait_done`, or
 `agents().list/wait/wait_done`) still work on panes the engine sees. New code should use the
 session calls above.
+
+<!-- f61 -->
+## 14. Wrapping a CLI tool (gh, kubectl, bd…)
+
+The rule: **run the tool inside a role, on the machine that has the tool and its credentials.**
+The role runs it and serves the result on the bus; the Mac's panel and status item, and other
+machines, ask the role. Nobody else needs the tool, its login or a token. `apps/gh-prs` is the
+reference: pull requests from `gh` on the machine where `gh auth login` was run.
+
+```toml
+# apps/gh-prs/app.toml (excerpt)
+[roles.prs]
+place   = { count = 1, prefer = ["label:gh"] }   # mmux fleet label <machine> gh
+service = { exec = ["node", "prs.mjs"], restart = "always" }
+serve   = ["prs.list", "prs.summary"]
+
+[talk]
+"mac -> prs" = ["topic:prs.list", "topic:prs.summary"]
+
+[ui]
+status = { role = "prs", command = "prs.summary", every = "60s" }   # "4 open · 1 failing"
+```
+
+1. **argv arrays, never shell strings**: `execFile("gh", ["pr", "list", "-R", repo, "--json", …])`,
+   not ``exec(`gh pr list -R ${repo}`)``.
+2. **Validate before argv**: gh-prs takes only `^[\w.-]+/[\w.-]+$` without a leading `-`, so
+   `a/b;rm -rf x` or `--help` is an `invalid_repo` row and gh never sees it.
+3. **Bound it**: a timeout (killed), an output cap, a few runs at a time.
+4. **Typed errors that say what to do and where**: `gh_missing`, `gh_auth` ("run `gh auth login`
+   on ghbox"), `rate_limited` (with the reset time), `repo_not_found`, `timeout`; one bad repo is
+   its own error row, the others still answer.
+5. **Cache** per input for a few seconds, one run in flight per key: the status item, the panel
+   and other machines share one run instead of hammering the service behind the tool.
+6. **Credentials stay put**: the machine's own login, or a fleet secret (§7) handed to the tool's
+   env (`GH_TOKEN`); never logged, never in a reply. Never log the tool's output.
+
+Another role, on any machine, asks the same way the panel does: `app.request({ role: "prs" },
+"prs.list", { repos: ["acme/web"] })` (§6.2; requests to roles are location-free). The fleet test
+`apps/gh-prs/test/gh_prs.rs` checks all of the above with a fake `gh` first on PATH (the real one
+never runs). `mmux apps new <name> --template cli-tool` scaffolds this shape for any tool: one
+role, `lib.mjs` with `toolArgs`/`parse` to edit, a panel stub, and `node --test test/` with a
+fake tool on PATH (test `crates/mmux-cli/tests/scaffold_cli_tool.rs`).
