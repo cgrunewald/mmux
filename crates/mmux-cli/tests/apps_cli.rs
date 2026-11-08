@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use mmux_core::{
@@ -33,10 +33,15 @@ use support::mmux_bin;
 
 fn tmp(prefix: &str) -> tempfile::TempDir { tempfile::Builder::new().prefix(prefix).tempdir_in("/tmp").unwrap() }
 
+/// The HOME this process started with (f65: the nested `cargo build` needs the real toolchain
+/// config: under a temp HOME the sccache/mise rustc wrapper refuses an untrusted config).
+static ORIG_HOME: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
+
 /// Services started by the in-process daemons inherit this process's env:
 /// point HOME / XDG_* at a temp dir once.
 fn isolate_process_home() {
     static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+    ORIG_HOME.get_or_init(|| std::env::var_os("HOME")); // f65
     HOME.get_or_init(|| {
         let d = tmp("mfh");
         for (k, sub) in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "run"), ("CLAUDE_CONFIG_DIR", "claude"), ("CODEX_HOME", "codex")] {
@@ -135,15 +140,69 @@ fn host_toml(n: &str, sock: &Path) -> String {
     format!("[hosts.{n}]\nconnect = \"{n}\"\n[connectors.{n}]\nkind = \"command\"\nstream = \"'{}' daemon bridge --socket '{}'\"\nexec = \"sh -c {{cmd}}\"\n", mmux_bin().display(), sock.display())
 }
 
-/// The fake-service binary next to `mmux` (built on demand).
+/// f65: the ceiling of a wait on a condition a loaded machine only slows down (each wait returns
+/// as soon as its condition holds).
+const LOAD: Duration = Duration::from_secs(45);
+
+/// f65: `$FAKE_SERVICE_BIN`, else `fake-service` built into `<target>/cli-bins` (its own target dir:
+/// a `-p` build never relinks the `target/debug` binaries other tests exec, nor waits on their
+/// lock), with the HOME this process started with; one builder at a time (flock), cargo only when
+/// the binary is older than a source its dep-info names or a manifest (as mmux-ffi's
+/// tests/common `bin` + apps_ffi `fake_service_bin`, f48/f59). `MMUX_TEST_REBUILD=1` forces it.
+/// Then one exec, so macOS's first-exec assessment of a fresh build is not inside a service start.
 fn fake_service() -> PathBuf {
-    let p = mmux_bin().with_file_name("fake-service");
-    if !p.exists() {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let ok = Command::new(cargo).args(["build", "-p", "mmux-fakefleet", "--bin", "fake-service"]).status().map(|s| s.success()).unwrap_or(false);
-        assert!(ok && p.exists(), "build the fake service: cargo build -p mmux-fakefleet --bin fake-service");
+    if let Some(b) = std::env::var_os("FAKE_SERVICE_BIN") {
+        return PathBuf::from(b);
     }
-    p
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = mmux_bin().parent().and_then(Path::parent).expect("<target>/debug/mmux").join("cli-bins");
+    std::fs::create_dir_all(&target).unwrap();
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(target.join(".lock")).unwrap();
+    // SAFETY: a valid open fd; the lock is released when `lock` drops (end of this fn).
+    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) }, 0, "flock");
+    let out = target.join("debug/fake-service");
+    if std::env::var_os("MMUX_TEST_REBUILD").is_some() || !fresh(&root, &out) {
+        let t = Instant::now();
+        let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        if let Some(h) = ORIG_HOME.get_or_init(|| std::env::var_os("HOME")) {
+            c.env("HOME", h);
+        }
+        let st = c.args(["build", "-q", "-p", "mmux-fakefleet", "--bin", "fake-service", "--target-dir"]).arg(&target).current_dir(&root).status().expect("cargo build fake-service");
+        assert!(st.success(), "cargo build -p mmux-fakefleet --bin fake-service --target-dir {} failed", target.display());
+        eprintln!("f65: built fake-service into {} in {:.1}s", target.display(), t.elapsed().as_secs_f64());
+    }
+    let st = Command::new(&out).env_remove("MMUX_APP_SOCKET").env("FAKE_SERVICE", "warm").stdout(Stdio::null()).stderr(Stdio::null()).status().expect("fake-service");
+    assert_eq!(st.code(), Some(2), "fake-service without an app socket exits 2");
+    out.canonicalize().unwrap()
+}
+
+/// `bin` exists and is newer than every path its dep-info (`<bin>.d`) names that exists, and than
+/// every manifest and the lockfile (mmux-ffi tests' check, f48/f59).
+fn fresh(root: &Path, bin: &Path) -> bool {
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let (Some(built), Ok(d)) = (mtime(bin), std::fs::read_to_string(bin.with_extension("d"))) else { return false };
+    let Some((_, deps)) = d.lines().next().and_then(|l| l.split_once(": ")) else { return false };
+    let deps = deps.replace("\\ ", "\0");
+    let mut paths: Vec<PathBuf> = deps.split(' ').filter(|x| !x.is_empty()).map(|x| PathBuf::from(x.replace('\0', " "))).collect();
+    if paths.is_empty() {
+        return false;
+    }
+    paths.extend([root.join("Cargo.toml"), root.join("Cargo.lock")]);
+    paths.extend(std::fs::read_dir(root.join("crates")).into_iter().flatten().flatten().map(|e| e.path().join("Cargo.toml")));
+    paths.iter().all(|p| !p.exists() || mtime(p).is_some_and(|m| m <= built))
+}
+
+/// f65: `mmux <args>` again (every 200 ms, ≤ [`LOAD`]) until its stdout contains `needle`
+/// (a service's own line reaches its log after `running`).
+async fn cli_until(home: &Arc<Home>, args: &[&str], needle: &str) -> (i32, String, String) {
+    let end = Instant::now() + LOAD;
+    loop {
+        let r = cli(home, args, None).await;
+        if r.1.contains(needle) || Instant::now() >= end {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 fn echo_fixture() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mmux-fakefleet/tests/fixtures/echo-app") }
@@ -166,8 +225,8 @@ fn running(status: &Value, app: &str, role: &str, node: &str) -> bool { instance
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn install_consent_status_logs_rollback_secrets_new_rm() {
+    let fake = fake_service(); // f65: before the process HOME moves (the nested cargo needs the real one)
     isolate_process_home();
-    let fake = fake_service();
     let names = ["atlas", "forge", "gamma"];
     let mut nodes = Vec::new();
     for n in names {
@@ -252,10 +311,10 @@ async fn install_consent_status_logs_rollback_secrets_new_rm() {
     assert_eq!(cli(&home, &["apps", "status", "nope"], None).await.0, 6, "unknown app → no instance");
 
     // ---- logs: the service's own line
-    let (c, out, err) = cli(&home, &["apps", "logs", "echo/server"], None).await;
+    let (c, out, err) = cli_until(&home, &["apps", "logs", "echo/server"], "serving echo.*").await; // f65: a condition wait
     assert_eq!(c, 0, "{err}");
     assert!(out.contains("serving echo.*"), "{out}");
-    let (c, out, _) = cli(&home, &["apps", "logs", "echo/worker", "--on", "forge"], None).await;
+    let (c, out, _) = cli_until(&home, &["apps", "logs", "echo/worker", "--on", "forge"], "hello echo/worker on forge").await; // f65
     assert_eq!(c, 0);
     assert!(out.contains("hello echo/worker on forge"), "{out}");
 
@@ -308,7 +367,7 @@ async fn install_consent_status_logs_rollback_secrets_new_rm() {
     let st = json(&out);
     assert!(instances(&st).iter().any(|i| i.1 == "server" && i.3 == "running"), "{out}");
     assert_eq!(instances(&st).iter().filter(|i| i.1 == "worker" && i.3 == "running").count(), 3, "worker on every machine: {out}");
-    let (c, out, _) = cli(&home, &["apps", "logs", "demo/server"], None).await;
+    let (c, out, _) = cli_until(&home, &["apps", "logs", "demo/server"], "serving demo.* as server").await; // f65: a condition wait
     assert_eq!(c, 0);
     assert!(out.contains("serving demo.* as server"), "{out}");
 

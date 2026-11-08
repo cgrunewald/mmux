@@ -28,7 +28,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -89,7 +89,7 @@ fn launch(opts: &LaunchOpts, resume: Option<&str>) -> Result<Launch, String> {
         valid_harness_session(h)?;
     }
     let bin = find_bin("MMUX_CLAUDE_BIN", "claude")?;
-    check_version(&bin, "Claude Code", MIN_VERSION)?;
+    check_version(&bin, "Claude Code", MIN_VERSION, &opts.node)?; // f65: node
     let session = opts.session.as_str();
     if session.is_empty() {
         return Err("no agent session id".into());
@@ -226,34 +226,111 @@ pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
 
 type Version = (u64, u64, u64);
 type VersionKey = (PathBuf, Option<std::time::SystemTime>, u64);
-type VersionCache = HashMap<VersionKey, Result<Version, String>>;
+type VersionCache = HashMap<VersionKey, Version>; // f65: successes only
 
-/// `<bin> --version` names `product` at `min` or later (cached per binary path + mtime + size).
-pub(super) fn check_version(bin: &Path, product: &str, min: (u64, u64, u64)) -> Result<(u64, u64, u64), String> {
-    static CACHE: Mutex<Option<VersionCache>> = Mutex::new(None);
-    let meta = std::fs::metadata(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let key = (bin.to_owned(), meta.modified().ok(), meta.len());
-    if let Some(r) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key).cloned()) {
-        return r;
-    }
-    let r = version_of(bin).and_then(|out| {
-        let v = parse_version(&out).ok_or_else(|| format!("{}: unrecognised --version output", bin.display()))?;
-        if !out.to_ascii_lowercase().contains(&product.to_ascii_lowercase()) {
-            return Err(format!("{}: --version does not name {product}", bin.display()));
-        }
-        if v < min {
-            return Err(format!("{product} {}.{}.{} is not supported (mmux needs {}.{}.{} or later); update it", v.0, v.1, v.2, min.0, min.1, min.2));
-        }
-        Ok(v)
-    });
-    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, r.clone());
-    r
+/// Deadlines of the `--version` probe's tries. A first exec under load (macOS assesses a // f65
+/// new binary; a busy machine) can pass 5 s; the next try is usually fast. Total (15.25 s) // f65
+/// stays well under what a client waits for `agents.start` (CLI 30 s, test client 20 s). // f65
+const PROBE_DEADLINES: &[Duration] = &[Duration::from_secs(10), Duration::from_secs(5)]; // f65
+/// Pause before try n+1 (doubles each time). // f65
+const PROBE_BACKOFF: Duration = Duration::from_millis(250); // f65
+
+/// `<bin> --version` names `product` at `min` or later. Only a success is cached (per binary // f65
+/// path + mtime + size): a probe that failed (slow, busy, too old) is run again next start. // f65
+pub(super) fn check_version(bin: &Path, product: &str, min: (u64, u64, u64), node: &str) -> Result<(u64, u64, u64), String> { // f65: + node
+    check_version_with(bin, product, min, node, PROBE_DEADLINES) // f65
 }
 
-/// The first line of `<bin> --version` (5 s at most).
-fn version_of(bin: &Path) -> Result<String, String> {
+fn check_version_with(bin: &Path, product: &str, min: Version, node: &str, deadlines: &[Duration]) -> Result<Version, String> { // f65
+    static CACHE: Mutex<Option<VersionCache>> = Mutex::new(None);
+    let on = if node.is_empty() { String::new() } else { format!(" on {node}") }; // f65
+    let meta = std::fs::metadata(bin).map_err(|e| format!("{product}{on}: {}: {e}", bin.display()))?;
+    let key = (bin.to_owned(), meta.modified().ok(), meta.len());
+    if let Some(v) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key).copied()) {
+        return Ok(v);
+    }
+    let out = off_runtime(|| shared_probe(&key, bin, deadlines)).map_err(|e| format!("{product}{on}: {e}"))?; // f65
+    let v = parse_version(&out).ok_or_else(|| format!("{product}{on}: {}: unrecognised --version output", bin.display()))?;
+    if !out.to_ascii_lowercase().contains(&product.to_ascii_lowercase()) {
+        return Err(format!("{product}{on}: {}: --version does not name {product}", bin.display()));
+    }
+    if v < min {
+        return Err(format!("{product} {}.{}.{} is not supported{on} (mmux needs {}.{}.{} or later); update it", v.0, v.1, v.2, min.0, min.1, min.2));
+    }
+    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, v); // f65: successes only
+    Ok(v)
+}
+
+/// Run blocking `f` without holding up the daemon's runtime: on a multi-thread tokio worker // f65
+/// (`agents.start` runs `launch` inside a request task) the worker hands its other tasks to // f65
+/// the runtime first (`block_in_place`); elsewhere (tests, a current-thread runtime) plain. // f65
+fn off_runtime<T>(f: impl FnOnce() -> T) -> T { // f65
+    match tokio::runtime::Handle::try_current() { // f65
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f), // f65
+        _ => f(), // f65
+    } // f65
+} // f65
+
+/// One in-flight probe per binary (path + mtime + size): concurrent `agents.start`s of the // f65
+/// same harness wait for it and share its answer (success or failure) instead of each // f65
+/// exec'ing `--version`. // f65
+#[derive(Default)] // f65
+struct Flight { // f65
+    done: Mutex<Option<Result<String, String>>>, // f65
+    cv: Condvar, // f65
+} // f65
+
+fn shared_probe(key: &VersionKey, bin: &Path, deadlines: &[Duration]) -> Result<String, String> { // f65
+    static FLIGHTS: Mutex<Option<HashMap<VersionKey, Arc<Flight>>>> = Mutex::new(None); // f65
+    let (flight, leader) = { // f65
+        let mut m = FLIGHTS.lock().unwrap(); // f65
+        let m = m.get_or_insert_with(HashMap::new); // f65
+        match m.get(key) { // f65
+            Some(f) => (f.clone(), false), // f65
+            None => { // f65
+                let f = Arc::new(Flight::default()); // f65
+                m.insert(key.clone(), f.clone()); // f65
+                (f, true) // f65
+            } // f65
+        } // f65
+    }; // f65
+    if !leader { // f65
+        let mut g = flight.done.lock().unwrap(); // f65
+        while g.is_none() { // f65
+            g = flight.cv.wait(g).unwrap(); // f65
+        } // f65
+        return g.clone().unwrap(); // f65
+    } // f65
+    let r = probe(bin, deadlines); // f65
+    *flight.done.lock().unwrap() = Some(r.clone()); // f65
+    FLIGHTS.lock().unwrap().as_mut().map(|m| m.remove(key)); // f65: the next start (after a failure) probes again
+    flight.cv.notify_all(); // f65
+    r // f65
+} // f65
+
+/// [`version_of`] with one try per deadline and a backoff between them (a spawn error or a // f65
+/// timeout is retried; an answer, even a wrong one, is final). // f65
+fn probe(bin: &Path, deadlines: &[Duration]) -> Result<String, String> { // f65
+    let mut pause = PROBE_BACKOFF; // f65
+    let mut last = String::new(); // f65
+    for (i, &limit) in deadlines.iter().enumerate() { // f65
+        if i > 0 { // f65
+            std::thread::sleep(pause); // f65
+            pause *= 2; // f65
+        } // f65
+        match version_of(bin, limit) { // f65
+            Ok(out) => return Ok(out), // f65
+            Err(e) => last = e, // f65
+        } // f65
+    } // f65
+    let total: Duration = deadlines.iter().sum(); // f65
+    Err(format!("{last} ({} tries, {:.0} s; the machine may be busy: try again)", deadlines.len(), total.as_secs_f64())) // f65
+} // f65
+
+/// The first line of `<bin> --version` (`limit` at most).
+fn version_of(bin: &Path, limit: Duration) -> Result<String, String> { // f65: limit
     let mut child = Command::new(bin).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + limit; // f65
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -282,6 +359,44 @@ mod tests {
         assert_eq!(parse_version("codex-cli 0.173.0"), Some((0, 173, 0)));
         assert_eq!(parse_version("codex-cli v0.173.0-alpha"), Some((0, 173, 0)));
         assert_eq!(parse_version("nothing here"), None);
+    }
+
+    /// A fake `--version` (warmed once: no first-exec assessment inside the probe) that answers // f65
+    /// only once `<dir>/ready` exists and is slow (`exec sleep 30`) before that; with `once`, // f65
+    /// its first probe creates `ready` itself before sleeping (slow exactly once). // f65
+    fn slow_fake(once: bool) -> (tempfile::TempDir, PathBuf, PathBuf) { // f65
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new().prefix("mmf65").tempdir_in("/tmp").unwrap();
+        let (bin, ready) = (dir.path().join("fake-claude"), dir.path().join("ready"));
+        let r = ready.display();
+        let first = if once { format!(": > '{r}'; ") } else { String::new() };
+        std::fs::write(&bin, format!("#!/bin/sh\n[ -n \"$WARM\" ] && exit 0\n[ -e '{r}' ] || {{ {first}exec sleep 30; }}\necho '2.1.0 (Claude Code)'\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Command::new(&bin).env("WARM", "1").status().unwrap().success());
+        (dir, bin, ready)
+    }
+
+    /// f65: a probe slow once (a busy machine) is retried within the same start. // f65
+    #[test]
+    fn f65_slow_once_probe_is_retried() {
+        let (_dir, bin, _) = slow_fake(true);
+        let t = Instant::now();
+        let r = check_version_with(&bin, "Claude Code", MIN_VERSION, "n1", &[Duration::from_secs(2), Duration::from_secs(30)]);
+        assert_eq!(r, Ok((2, 1, 0)), "second try answers");
+        assert!(t.elapsed() >= Duration::from_secs(2), "the first try timed out: {:?}", t.elapsed());
+    }
+
+    /// f65: a failed probe is not cached for the daemon's life; the error names harness + node. // f65
+    #[test]
+    fn f65_failed_probe_is_not_cached() {
+        let (_dir, bin, ready) = slow_fake(false);
+        let short = [Duration::from_millis(300), Duration::from_millis(300)];
+        let e = check_version_with(&bin, "Claude Code", MIN_VERSION, "n1", &short).unwrap_err();
+        assert!(e.starts_with("Claude Code on n1: ") && e.contains("--version did not answer") && e.contains("2 tries"), "{e}");
+        std::fs::write(&ready, "").unwrap();
+        assert_eq!(check_version_with(&bin, "Claude Code", MIN_VERSION, "n1", &[Duration::from_secs(30)]), Ok((2, 1, 0)), "the next start probes again");
+        std::fs::remove_file(&ready).unwrap(); // a probe now would sleep past 300 ms
+        assert_eq!(check_version_with(&bin, "Claude Code", MIN_VERSION, "n1", &short), Ok((2, 1, 0)), "a success is cached");
     }
 
     #[test]

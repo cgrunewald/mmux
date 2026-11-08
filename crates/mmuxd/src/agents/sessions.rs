@@ -752,6 +752,7 @@ impl Sessions {
         opts.session = id.clone();
         let dir = harness::session_dir(&d.cfg.socket, &id); // f50: short enough for its sockets (long HOME → a hashed dir)
         opts.daemon_socket = d.cfg.socket.clone(); // f50
+        opts.node = node_name(d); // f65: harness errors name the node
         crate::paths::ensure_private_dir(&dir).map_err(|e| rpc(ErrorCode::Internal, format!("agent session dir: {e}")))?;
         opts.runtime_dir = dir.clone();
         let cleanup = |e: RpcError| {

@@ -54,6 +54,8 @@ pub struct LaunchOpts {
     pub mmuxd: PathBuf,
     /// The daemon's socket (hooks and the MCP bridge get it as `--socket`). // f50
     pub daemon_socket: PathBuf, // f50
+    /// This node's name (errors name it: a probe failed on which machine). // f65
+    pub node: String, // f65
 }
 
 /// The pane's program, its extra env and the files it needs.

@@ -120,7 +120,7 @@ fn launch(opts: &LaunchOpts, resume: Option<&str>) -> Result<Launch, String> {
         valid_harness_session(h)?;
     }
     let bin = find_bin("MMUX_CODEX_BIN", "codex")?;
-    check_version(&bin, "codex", MIN_VERSION)?;
+    check_version(&bin, "codex", MIN_VERSION, &opts.node)?; // f65: node
     if opts.session.as_str().is_empty() {
         return Err("no agent session id".into());
     }
