@@ -33,10 +33,10 @@ use sha2::{Digest, Sha256};
 
 use crate::core::{HostHandle, Inner};
 
-/// A Ctrl+V into the pane opens the bridge for this long.
-pub const CTRL_V_WINDOW_MS: u64 = 3000;
-/// At most one image per pane per this long.
-pub const IMAGE_EVERY_MS: u64 = 2000;
+/// A Ctrl+V into the pane opens the bridge for this long (default of `[paste] ctrl_v_window_ms`).
+pub const CTRL_V_WINDOW_MS: u64 = mmux_model::paste::CTRL_V_WINDOW_MS; // f48
+/// At most one image per pane per this long (default of `[paste] image_every_ms`).
+pub const IMAGE_EVERY_MS: u64 = mmux_model::paste::IMAGE_EVERY_MS; // f48
 /// The image type the bridge serves.
 pub const PNG: &str = "image/png";
 
@@ -111,13 +111,19 @@ impl Gate {
     /// `list` = types only; `mime` = the wanted type (`None` = png). An image grant counts
     /// against the pane's rate limit right away (two concurrent requests can't both pass).
     pub fn check(&self, pane: PaneRef, list: bool, mime: Option<&str>, bridge: bool, now: u64) -> Grant {
+        self.check_timed(pane, list, mime, bridge, now, CTRL_V_WINDOW_MS, IMAGE_EVERY_MS) // f48
+    }
+
+    /// [`Gate::check`] with the window and rate limit from `[paste]` (ms). // f48
+    #[allow(clippy::too_many_arguments)] // f48
+    pub fn check_timed(&self, pane: PaneRef, list: bool, mime: Option<&str>, bridge: bool, now: u64, window_ms: u64, image_every_ms: u64) -> Grant {
         if !bridge {
             return Grant::Refuse("clipboard bridge is off ([paste] clipboard_bridge)".into());
         }
         let mut ps = self.panes.lock().unwrap();
         let g = ps.entry(pane).or_default();
-        // the window: no Ctrl+V into this pane, or one older than 3 s → refused
-        if g.ctrl_v_at.is_none_or(|t| now.saturating_sub(t) > CTRL_V_WINDOW_MS) {
+        // the window: no Ctrl+V into this pane, or one older than 3 s (the window) → refused
+        if g.ctrl_v_at.is_none_or(|t| now.saturating_sub(t) > window_ms) { // f48
             return Grant::Refuse("no Ctrl+V in this pane".into());
         }
         if list {
@@ -126,8 +132,8 @@ impl Gate {
         if mime.is_some_and(|m| m != PNG) {
             return Grant::Refuse(format!("only {PNG}"));
         }
-        if g.image_at.is_some_and(|t| now.saturating_sub(t) < IMAGE_EVERY_MS) {
-            return Grant::Refuse("rate limited (1 image per 2 s)".into());
+        if g.image_at.is_some_and(|t| now.saturating_sub(t) < image_every_ms) { // f48
+            return Grant::Refuse(rate_limited(image_every_ms)); // f48
         }
         g.image_at = Some(now);
         let staged = g.staged.take().filter(|p| crate::paste::mime_for_name(p) == PNG);
@@ -136,6 +142,14 @@ impl Gate {
 
     /// True the first time only (the "Sent clipboard image" toast).
     fn first_serve(&self) -> bool { !self.toasted.swap(true, Ordering::SeqCst) }
+}
+
+/// The rate-limit refusal: `rate limited (1 image per 2 s)` (whole seconds), else in ms. // f48
+pub fn rate_limited(every_ms: u64) -> String {
+    match every_ms % 1000 {
+        0 => format!("rate limited (1 image per {} s)", every_ms / 1000),
+        _ => format!("rate limited (1 image per {every_ms} ms)"),
+    }
 }
 
 /// Pane input on its way to the daemon (core.rs pane_task): a Ctrl+V opens the bridge window.
@@ -152,11 +166,12 @@ pub fn note_input(i: &Inner, pane: PaneRef, bytes: &[u8]) {
 pub fn on_clip_request(i: &Arc<Inner>, h: &HostHandle, req: ClipRequest) {
     let Some(h) = i.hosts.lock().unwrap().get(&h.id).cloned() else { return };
     let pane = PaneRef::new(h.id, req.pane);
-    let bridge = {
+    let (bridge, window, every) = {
         let st = i.st.lock().unwrap();
-        st.app.paste.bridge_on(&st.app.active.config.paste)
+        let c = &st.app.active.config.paste;
+        (st.app.paste.bridge_on(c), c.ctrl_v_window_ms, c.image_every_ms) // f48
     };
-    let grant = i.clip.check(pane, req.list, req.mime.as_deref(), bridge, i.now_ms());
+    let grant = i.clip.check_timed(pane, req.list, req.mime.as_deref(), bridge, i.now_ms(), window, every); // f48
     tracing::debug!(id = req.id, pane = %crate::core::pane_key(&pane), list = req.list, ?grant, "clip.request");
     let i = i.clone();
     i.rt.clone().spawn(async move {
@@ -267,5 +282,28 @@ mod tests {
         assert_eq!(g.check(p, false, None, true, 5010), Grant::Image { staged: None });
         // other panes never see it
         assert!(matches!(g.check(pane(3), true, None, true, 5010), Grant::Refuse(_)));
+    }
+
+    /// f48: production defaults unchanged; the configured timers move both edges.
+    #[test]
+    fn gate_defaults_and_configured_timers() {
+        assert_eq!((CTRL_V_WINDOW_MS, IMAGE_EVERY_MS), (3000, 2000));
+        assert_eq!(rate_limited(IMAGE_EVERY_MS), "rate limited (1 image per 2 s)");
+        assert_eq!(rate_limited(600), "rate limited (1 image per 600 ms)");
+        let g = Gate::default();
+        let p = pane(4);
+        g.ctrl_v(p, None, 1000);
+        assert_eq!(g.check(p, false, None, true, 4000), Grant::Image { staged: None }, "3 s after: still open (default)");
+        assert_eq!(g.check(p, true, None, true, 4001), Grant::Refuse("no Ctrl+V in this pane".into()), "past 3 s: closed");
+        g.ctrl_v(p, None, 5000);
+        assert_eq!(g.check(p, false, None, true, 5500), Grant::Refuse("rate limited (1 image per 2 s)".into()), "1.5 s after the last image");
+        // short timers: 400 ms window, 300 ms rate limit
+        let g = Gate::default();
+        g.ctrl_v(p, None, 0);
+        assert_eq!(g.check_timed(p, false, None, true, 400, 400, 300), Grant::Image { staged: None });
+        assert_eq!(g.check_timed(p, true, None, true, 401, 400, 300), Grant::Refuse("no Ctrl+V in this pane".into()));
+        g.ctrl_v(p, None, 500);
+        assert_eq!(g.check_timed(p, false, None, true, 650, 400, 300), Grant::Refuse(rate_limited(300)));
+        assert_eq!(g.check_timed(p, false, None, true, 700, 400, 300), Grant::Image { staged: None });
     }
 }

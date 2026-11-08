@@ -284,7 +284,7 @@ fn render(d: &[Diagnostic]) -> String { d.iter().map(|x| x.to_string()).collect:
 fn config_example_parses_clean() {
     let (c, d) = parse("[paste]\nenabled = false\nmax_edge = 2048\nclipboard_bridge = true\nagent_ctrl_v = true\n");
     assert!(d.is_empty(), "{}", render(&d));
-    assert_eq!(c, PasteConfig { enabled: false, max_edge: 2048, clipboard_bridge: true, agent_ctrl_v: true });
+    assert_eq!(c, PasteConfig { enabled: false, max_edge: 2048, clipboard_bridge: true, agent_ctrl_v: true, ..PasteConfig::default() }); // f48: + timer fields
     let (c, d) = parse("");
     assert!(d.is_empty());
     assert_eq!(c, PasteConfig::default());
