@@ -6,7 +6,8 @@
 //!  service ── secret.get{name} ──► appsock (grant secrets:<name>) ──► Secrets::get
 //!    ├─ grant secrets:<name> for this node in the signed consent? no ─► grant_missing
 //!    ├─ persisted <state_dir>/apps/<app>/secrets/<name> (0600)? ─► served from it
-//!    └─ EphemeralOpenKey::new() ─► request mmux.secret.get{app, role, name, epk} to `mac`
+//!    └─ EphemeralOpenKey::new() ─► request mmux.secret.get{app, role, name, epk} to the
+//!         roster's control node (f41: [`control_node`]; `mac` without a roster)
 //!         (signed by the bus once enrolled; 10 s timeout) ─► {epk, nonce, ct, persist}
 //!         ─► open(key, aad "<app>/<node>/<name>") ─► value to the service
 //!            persist ─► write 0600 (dir 0700), atomically; else memory only, no cache
@@ -49,6 +50,13 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 pub const SECRETS_CONN: u64 = u64::MAX - 26;
 /// Persisted secrets: `<state_dir>/apps/<app>/<SECRETS_DIR>/<name>`.
 pub const SECRETS_DIR: &str = "secrets";
+
+/// f41: where `mmux.secret.get` goes: the held roster's control node (the
+/// machine marked `control`), whatever it is called; `mac` with no roster or
+/// no control node (the legacy Mac relay resolves `mac` to its local node).
+pub fn control_node(d: &Daemon) -> String {
+    d.apps.fleetdocs.roster().and_then(|(_, r)| r.machines.into_iter().find(|(_, m)| m.control).map(|(n, _)| n)).unwrap_or_else(|| "mac".to_owned())
+}
 
 /// The daemon side of secret delivery.
 #[derive(Debug, Default)]
@@ -116,7 +124,7 @@ impl Secrets {
         let params = SecretGetParams { app: ident.app.clone(), role: ident.role.clone(), name: name.to_owned(), epk };
         let data = json_to_mp(&serde_json::to_value(&params).map_err(|e| internal(&e.to_string()))?);
         self.requests.fetch_add(1, Ordering::SeqCst);
-        let publish = BusPublishParams { topic: topics::SECRET_GET.into(), kind: BusKind::Request, to: Some("mac".into()), data, timeout_ms: TIMEOUT.as_millis() as u64, ..Default::default() };
+        let publish = BusPublishParams { topic: topics::SECRET_GET.into(), kind: BusKind::Request, to: Some(control_node(d)), data, timeout_ms: TIMEOUT.as_millis() as u64, ..Default::default() }; // f41: the roster's control node, not a node named `mac`
         let r = d.bus.publish(SECRETS_CONN, publish).await.inspect_err(|e| tracing::debug!(app = %ident.app, %name, "secret.get: control node: {}", e.message))?;
         let reply: SecretGetReply = serde_json::from_value(r.reply.as_ref().map(mp_to_json).unwrap_or_default()).map_err(|_| internal("secret.get: the control node's reply is not a sealed secret"))?;
         let aad = seal::aad(&ident.app, &node, name);

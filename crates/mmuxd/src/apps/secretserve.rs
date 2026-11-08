@@ -25,8 +25,9 @@
 //! resolves `MMUX_KEYS`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `HOME` from it
 //! only; a real daemon from its process environment, as the app and the CLI
 //! do (mmux-ffi `apps::providers`, mmux-cli `apps::ctx`). `MMUX_KEYS=keychain`
-//! puts the values where only the app can read them: every request is then
-//! `NotFound` (warned).
+//! puts the values where only the app can read them: unsupported for
+//! services (f41 decision): every authorized request is `NotFound` with
+//! [`keychain_unsupported`]'s message (and warned).
 
 use std::{
     path::PathBuf,
@@ -106,6 +107,13 @@ fn xdg(d: &Daemon, var: &str, fallback: &str) -> PathBuf {
     }
 }
 
+/// f41: the refusal a service gets for an authorized `secret.get` while the
+/// control node keeps its secrets in the Keychain (`MMUX_KEYS=keychain`):
+/// unsupported for services (docs/apps.md, "Secrets").
+pub fn keychain_unsupported(app: &str, name: &str) -> String {
+    format!("secret {app}/{name}: this fleet keeps its secrets in the Mac's Keychain ({ENV_KEYS}=keychain), which the control node's daemon cannot read, so services cannot get them; keep fleet secrets in the file store (unset {ENV_KEYS}) and set them again")
+}
+
 impl SecretServe {
     fn get(&self, msg: &BusMsg) -> Result<Value, RpcError> {
         let d = self.daemon.upgrade().ok_or_else(|| rpc(ErrorCode::Internal, "daemon is shutting down"))?;
@@ -130,7 +138,12 @@ impl SecretServe {
                 None
             }
         };
-        let reply = secretfile::serve_secret_get(&lookup, &SecretDocs { roster: &roster, placement: &placement, policy: &policy }, &decls, &msg.from, &data)?;
+        let reply = secretfile::serve_secret_get(&lookup, &SecretDocs { roster: &roster, placement: &placement, policy: &policy }, &decls, &msg.from, &data);
+        // f41: Keychain mode is not supported for service secrets: say so to the service (authorized requests only)
+        let reply = match reply {
+            Err(e) if store.is_none() && e.code == ErrorCode::NotFound => Err(rpc(ErrorCode::NotFound, keychain_unsupported(app, data.get("name").and_then(|n| n.as_str()).unwrap_or_default()))),
+            r => r,
+        }?;
         Ok(json_to_mp(&reply))
     }
 }

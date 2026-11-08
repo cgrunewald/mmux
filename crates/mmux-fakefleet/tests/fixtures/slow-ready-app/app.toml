@@ -1,0 +1,25 @@
+# f41: a server that waits 3 s after hello before it serves (the supervisor's
+# ready gate: `starting` until its first bus.serve). The worker
+# declares nothing, so it is `running` at spawn. `bin/fake-service` is added by
+# `mmux_fakefleet::stage`.
+name = "slowready"
+version = "0.1.0"
+
+[roles.server]
+place = { count = 1, where = ["node:atlas"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "echo", FAKE_SERVE_DELAY_MS = "3000" } }
+serve = ["echo.*"]
+
+[roles.worker]
+place = { count = 1, where = ["node:forge"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "worker" } }
+
+# declares serve but never calls bus.serve: `starting` until ready_wait_ms (5 s), then `running`
+[roles.mute]
+place = { count = 1, where = ["node:forge"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "worker" } }
+serve = ["mute.*"]
+
+[talk]
+"worker -> server" = ["topic:echo.*"]
+"server -> server" = ["topic:echo.*"]

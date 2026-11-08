@@ -128,6 +128,7 @@ fn main() -> ExitCode {
         }
     };
     println!("hello {}/{} on {} mode {mode}", app.app(), app.role(), app.node());
+    if let Some(ms) = std::env::var("FAKE_SERVE_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) { println!("delaying serve {ms} ms"); std::thread::sleep(Duration::from_millis(ms)); } // f41: a service slow to serve (supervisor ready gate)
     let arg = |p: &str| mode.strip_prefix(p).and_then(|v| v.parse::<u64>().ok());
     let r = match mode.as_str() {
         "echo" => echo(&app, Duration::ZERO, None),

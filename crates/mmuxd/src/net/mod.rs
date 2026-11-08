@@ -217,7 +217,7 @@ impl Net {
     /// Apply a topology for node `me` (CONTRACTS §5.5): route table, gateway
     /// check, one session per dialed fabric; sessions of plans that are gone
     /// or changed are closed.
-    pub fn apply(&self, topo: &Topology, me: &str) { self.apply_versioned(topo, me, self.sh.view.read().unwrap().as_ref().map_or(0, |v| v.version)) }
+    pub fn apply(&self, topo: &Topology, me: &str) { let v = self.sh.view.read().unwrap().as_ref().map_or(0, |v| v.version); self.apply_versioned(topo, me, v) } // f41: the read guard no longer lives through apply_versioned (it deadlocked on the view's write lock)
 
     fn apply_versioned(&self, topo: &Topology, me: &str, version: u64) {
         let sh = &self.sh;

@@ -49,6 +49,7 @@ use mmux_proto::{
     relay::{BusDeliverParams, BusKind, BusMsg, RelayAttachParams},
     value::Value,
 };
+use mmux_fleetctl::{Controller, DirectLink, FileKeyProvider}; // f41: Controller::serve_secret_get comparison (dev-dependency)
 use mmux_relay::{FleetDocs, Nodes, Relay, RelayConfig, StaticNodes};
 use mmuxd::{
     apps::{
@@ -260,6 +261,26 @@ fn reference(mac: &Env, roster: &Roster, from: &str, data: &serde_json::Value) -
     outcome(secretfile::serve_secret_get(&|a, n| store.get(a, n), &SecretDocs { roster, placement: &placement, policy: &policy }, &decls, from, data).map(|j| json_to_mp(&j)))
 }
 
+/// f41: a real `mmux_fleetctl::Controller` on the control node's controller
+/// state dir (`$XDG_DATA_HOME/mmux/fleet`: the registered manifests the daemon
+/// reads too), holding the same signed roster / placement / policy v1, with
+/// the same file store. Call after `registry` / `controller_files`.
+fn controller(mac: &Env, fk: &FleetKey, roster: &Roster) -> Controller {
+    let dir = ctl_dir(mac);
+    let store = mmux_fleet::DocStore::open(&dir.join("docs")).unwrap();
+    store.pin(&fk.public()).unwrap();
+    for d in [sign_doc(DocKind::Roster, 1, roster, fk, 1), sign_doc(DocKind::Placement, 1, &placement(), fk, 1), sign_doc(DocKind::Policy, 1, &policy(), fk, 1)] {
+        store.accept(&d.unwrap(), &fk.public()).unwrap();
+    }
+    drop(store);
+    let c = Controller::new(Arc::new(DirectLink::new()), Arc::new(FileKeyProvider::new(dir.join("keys"))), Arc::new(FileSecrets::new(keys_dir(mac))), &dir).unwrap();
+    assert_eq!(c.apps().keys().collect::<Vec<_>>(), ["demo", "other"], "the controller sees the registered manifests");
+    c
+}
+
+/// f41: `Controller::serve_secret_get` itself on the same request.
+fn controller_says(c: &Controller, from: &str, data: &serde_json::Value) -> Outcome { outcome(c.serve_secret_get(from, data).map(|j| json_to_mp(&j))) }
+
 /// Open a sealed reply for `from`.
 fn open(o: &Outcome, key: EphemeralOpenKey, app: &str, from: &str, name: &str) -> (String, bool) {
     let r: SecretGetReply = serde_json::from_value(mp_to_json(o.as_ref().expect("sealed reply"))).unwrap();
@@ -373,10 +394,12 @@ async fn same_answers_as_the_controller_handler() {
 
     // missing file → NotFound (authorized, no value), same as the controller
     registry(&mac);
+    let ctl = controller(&mac, &fk, &ro); // f41
     let (_k, p) = params("demo", "server", "DB");
     let got = deliver(&mut r, req("n1", &p)).await;
     assert_refused(&got, ErrorCode::NotFound, None, "no secrets.json");
     assert_eq!(got, reference(&mac, &ro, "n1", &p));
+    assert_eq!(got, controller_says(&ctl, "n1", &p), "Controller::serve_secret_get"); // f41
 
     controller_files(&mac, V);
     // granted: sealed for n1, opens to the value, persist from [[secrets]]
@@ -386,6 +409,8 @@ async fn same_answers_as_the_controller_handler() {
     let (k2, p2) = params("demo", "server", "DB");
     let refr = reference(&mac, &ro, "n1", &p2);
     assert_eq!(open(&refr, k2, "demo", "n1", "DB"), (V.to_owned(), true), "the controller's handler: the same value and persist");
+    let (k3, p3) = params("demo", "server", "DB");
+    assert_eq!(open(&controller_says(&ctl, "n1", &p3), k3, "demo", "n1", "DB"), (V.to_owned(), true), "Controller::serve_secret_get: the same value and persist"); // f41
     // empty role = any role n1 hosts for it
     let (k, p) = params("demo", "", "DB");
     assert_eq!(open(&deliver(&mut r, req("n1", &p)).await, k, "demo", "n1", "DB").0, V);
@@ -404,6 +429,7 @@ async fn same_answers_as_the_controller_handler() {
         let got = deliver(&mut r, req(from, &p)).await;
         assert_refused(&got, *code, *why, what);
         assert_eq!(got, reference(&mac, &ro, from, &p), "{what}: same as the controller");
+        assert_eq!(got, controller_says(&ctl, from, &p), "{what}: same as Controller::serve_secret_get"); // f41
     }
     // an app message (a service publishing mmux.secret.get itself): refused, even for a granted node
     let (_k, p) = params("demo", "server", "DB");
@@ -415,6 +441,7 @@ async fn same_answers_as_the_controller_handler() {
     let got = deliver(&mut r, req("n1", &bad)).await;
     assert_refused(&got, ErrorCode::InvalidParams, None, "bad data");
     assert_eq!(got, reference(&mac, &ro, "n1", &bad));
+    assert_eq!(got, controller_says(&ctl, "n1", &bad), "bad data: same as Controller::serve_secret_get"); // f41
 
     // no cache: a changed store and a removed value take effect on the next request
     FileSecrets::new(keys_dir(&mac)).set("demo", "DB", &format!("{V}-new")).unwrap();
@@ -443,12 +470,14 @@ async fn a_world_readable_store_is_refused_unread() {
     let mut r = relay_conn(&mac, &wire).await;
     assert!(wait(|| secretserve::is_control_node(&mac.daemon)).await);
     controller_files(&mac, V);
+    let ctl = controller(&mac, &fk, &ro); // f41
     let store = keys_dir(&mac).join("secrets.json");
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
     let (_k, p) = params("demo", "server", "DB");
     let got = deliver(&mut r, req("n1", &p)).await;
     assert_refused(&got, ErrorCode::NotFound, None, "0644 store");
     assert_eq!(got, reference(&mac, &ro, "n1", &p), "the controller refuses it the same way");
+    assert_eq!(got, controller_says(&ctl, "n1", &p), "Controller::serve_secret_get refuses it the same way"); // f41
     assert!(logged("mode 644; secrets need 0600"), "the refusal is warned");
     // not read: garbage in a 0644 file is the same mode refusal, not a parse error
     std::fs::write(&store, "garbage-not-json").unwrap();
@@ -524,6 +553,52 @@ async fn paths_follow_the_apps_overrides() {
     let mut r = relay_conn(&e, &wire).await;
     assert!(wait(|| secretserve::is_control_node(&e.daemon)).await);
     let (_k, p) = params("demo", "server", "DB");
-    assert_refused(&deliver(&mut r, req("n1", &p)).await, ErrorCode::NotFound, None, "keychain");
+    let got = deliver(&mut r, req("n1", &p)).await;
+    assert_refused(&got, ErrorCode::NotFound, None, "keychain");
     assert!(logged("MMUX_KEYS=keychain"));
+    // f41 decision: Keychain mode is unsupported for service secrets, and the service is told so
+    let Err((_, _, msg)) = &got else { unreachable!() };
+    assert_eq!(*msg, secretserve::keychain_unsupported("demo", "DB"), "{msg}");
+    assert!(msg.contains("MMUX_KEYS=keychain") && msg.contains("services cannot get them"), "{msg}");
+    // not authorized → the authorization refusal, never the keychain hint
+    let (_k, p) = params("demo", "server", "DB");
+    assert_refused(&deliver(&mut r, req("n3", &p)).await, ErrorCode::PermissionDenied, Some(reason::GRANT_MISSING), "keychain, no grant");
+}
+
+/// f41 (from f46): requesting daemons send `mmux.secret.get` to the roster's
+/// control node, whatever it is called. Here it is `studio`, behind a relay
+/// with no local node, so nothing named `mac` exists anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_control_node_need_not_be_called_mac() {
+    const V: &str = "pg-studio-Kd52-served";
+    let (studio, n1) = (daemon(&[]).await, daemon(&[]).await);
+    let fk = FleetKey::generate().unwrap();
+    let (si, ni) = (enroll(&studio, "studio", &fk).await, enroll(&n1, "n1", &fk).await);
+    let ro = Roster { fleet: fk.public().0.clone(), machines: [("studio".to_owned(), machine(&si.sign_pub, true)), ("n1".to_owned(), machine(&ni.sign_pub, false))].into() };
+    for e in [&studio, &n1] {
+        push(e, vec![signed(DocKind::Roster, 1, &ro, &fk), signed(DocKind::Placement, 1, &placement(), &fk), signed(DocKind::Policy, 1, &policy(), &fk)]).await;
+    }
+    controller_files(&studio, V);
+    assert_eq!(mmuxd::apps::secrets::control_node(&n1.daemon), "studio", "n1 resolves the control node from its roster");
+
+    // a hub with no local node: `mac` names nothing here
+    let set = StaticNodes::new();
+    let conns = [host_conn("studio", &studio.sock).await, host_conn("n1", &n1.sock).await];
+    set.insert("studio", conns[0].clone());
+    set.insert("n1", conns[1].clone());
+    let relay = Relay::start(Arc::new(set) as Arc<dyn Nodes>, RelayConfig::default(), "hub");
+    relay.set_fleet(FleetDocs { fleet_pub: fk.public().0.clone(), roster: Some((1, ro.clone())), policy: Some((1, policy())), placement: Some((1, placement())), network: None });
+    assert!(wait(|| studio.daemon.bus.relay_conn().is_some() && n1.daemon.bus.relay_conn().is_some()).await, "both attached");
+    assert!(wait(|| secretserve::is_control_node(&studio.daemon)).await, "studio knows it is the control node");
+
+    let ident = AppIdent { app: "demo".into(), role: "server".into(), node: "n1".into(), version: "abcd1234".into(), config: json!({}), ..Default::default() };
+    let sock = AppSocket::bind(Arc::downgrade(&n1.daemon), ident, &n1.daemon.apps.socket_path("demo", "server")).unwrap();
+    assert_eq!(sdk_get(&sock, "DB").await.expect("secret.get from a control node named studio"), V);
+
+    relay.stop().await;
+    for c in &conns {
+        c.close();
+    }
+    drop(sock);
+    assert_not_logged(V);
 }

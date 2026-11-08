@@ -12,12 +12,14 @@
 //! Tests share process env (HOME, MMUX_*): each takes [`ENV`] first.
 
 mod common;
+#[path = "support/reap.rs"]
+mod reap; // f41: no orphaned mmuxd (watchdog), 60 s start wait, nothing left under the test root
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration; // f41: Instant moved into support/reap.rs
 
 use common::*;
 use mmux_ffi::CoreMode;
@@ -191,6 +193,7 @@ struct Daemon {
     home: PathBuf,
     sock: PathBuf,
     child: Child,
+    watch: reap::Watchdog, // f41
 }
 
 impl Daemon {
@@ -207,12 +210,10 @@ impl Daemon {
             .stderr(std::fs::File::create(home.join("mmuxd.log")).unwrap())
             .spawn()
             .unwrap();
-        let t = Instant::now();
-        while std::os::unix::net::UnixStream::connect(&sock).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(10), "mmuxd {name} did not start");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Daemon { home, sock, child }
+        let mut child = child;
+        let watch = reap::Watchdog::start(child.id(), &home); // f41: killed with the test process, whatever kills it
+        reap::wait_socket(&sock, &mut child, name, &home.join("mmuxd.log")); // f41: 60 s + ps state on failure
+        Daemon { home, sock, child, watch }
     }
 
     /// `mmuxd <args>` against this daemon (a local process on that node).
@@ -232,6 +233,7 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.watch.stop(); // f41
     }
 }
 
@@ -274,6 +276,7 @@ fn live_relay_routes_and_follows_relay_toml() {
     let _env = env_lock();
     let dir = tempfile::Builder::new().prefix("mmr15").tempdir_in("/tmp").unwrap();
     let root = dir.path().to_path_buf();
+    let _reap = Reap(root.clone()); // f41: runs last (declared first): nothing left under root, even on a panic
     let a = Daemon::start(&root, "a");
     let b = Daemon::start(&root, "b");
     let local = mmux_ffi::hosts::local_name();
@@ -379,4 +382,13 @@ fn live_relay_routes_and_follows_relay_toml() {
     assert_eq!((tab.resource.kind.as_str(), tab.resource.uri.as_str()), ("file", relay_cfg.display().to_string().as_str()));
     assert_eq!(h.core.with_state(|s| s.hosts.get(&tab.resource.host_id).map(|x| x.name.clone())), Some(local));
     h.core.shutdown();
+    drop((a, b)); // f41: then `_reap` asserts nothing is left under root
+}
+
+/// f41: on drop (after the daemons, declared before them), nothing naming the
+/// test root runs any more (`pgrep -f`), else it is killed and the test fails.
+struct Reap(PathBuf);
+
+impl Drop for Reap {
+    fn drop(&mut self) { reap::assert_none_under(&self.0); }
 }
