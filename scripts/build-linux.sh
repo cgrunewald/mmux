@@ -2,7 +2,9 @@
 # Build the workspace's Linux binaries as static musl (default aarch64, for the e2e containers).
 #   scripts/build-linux.sh [--target <triple>]... [-p <pkg>]... [--debug | --profile <name>]
 # Default packages: mmuxd if it exists, else every workspace package with a binary target.
-# Missing crates are skipped, not errors. Output: target/<triple>/release/<bin>
+# Missing crates are skipped, not errors. Output: <target dir>/<triple>/<profile>/<bin>, where the target
+# dir is cargo's (honours CARGO_TARGET_DIR / build.target-dir; default ./target). Prints each binary's
+# size and path on stdout; exits 0 when the build succeeded.
 # Needs: cargo-zigbuild + a zig it can drive (auto-picked; see zigbuild() below).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
@@ -61,18 +63,20 @@ zigbuild() {  # zigbuild <cargo zigbuild args...>; sets ZIG to the working runne
 installed=$(rustup target list --installed)
 for t in "${targets[@]}"; do grep -qx "$t" <<<"$installed" || rustup target add "$t"; done
 
+# cargo's target dir (CARGO_TARGET_DIR, .cargo/config build.target-dir, else ./target)
+tdir=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 pflags=(); for p in "${pkgs[@]}"; do pflags+=(-p "$p"); done
 for t in "${targets[@]}"; do
   echo "build-linux: ${pkgs[*]} -> $t" >&2
   zigbuild ${profile:+"$profile"} --target "$t" "${pflags[@]}"
-  dir="target/$t/$pdir"
+  dir="$tdir/$t/$pdir"
   for p in "${pkgs[@]}"; do
     for b in $(cargo metadata --no-deps --format-version 1 | python3 -c '
 import json,sys
 for p in json.load(sys.stdin)["packages"]:
     if p["name"]==sys.argv[1]:
         print(" ".join(t["name"] for t in p["targets"] if "bin" in t["kind"]))' "$p"); do
-      [ -f "$dir/$b" ] && printf '%s  %s\n' "$(du -h "$dir/$b" | cut -f1)" "$dir/$b"
+      if [ -f "$dir/$b" ]; then printf '%s  %s\n' "$(du -h "$dir/$b" | cut -f1)" "$dir/$b"; fi
     done
   done
 done

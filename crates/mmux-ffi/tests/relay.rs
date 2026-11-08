@@ -9,29 +9,22 @@
 //!  fixture: three-hosts.json + "relay": fixtures/relay.json ─► golden Relay tab view
 //! ```
 //!
-//! Tests share process env (HOME, MMUX_*): each takes [`ENV`] first.
+//! Tests share process env (HOME, MMUX_*): each takes [`env_lock`] first. Live daemons come from
+//! `tests/common` (f59): `bin("mmuxd")` is built once per nextest run (not a `cargo build` per test
+//! process), `spawn_daemon` / `kill_daemon` + f41's reaper (no orphaned mmuxd, nothing left under the root).
 
 mod common;
-#[path = "support/reap.rs"]
-mod reap; // f41: no orphaned mmuxd (watchdog), 60 s start wait, nothing left under the test root
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration; // f41: Instant moved into support/reap.rs
+use std::time::Duration;
 
 use common::*;
 use mmux_ffi::CoreMode;
 use mmux_model::relay::RelayView;
 use mmux_model::view::{InspectorContentView, ViewModel};
 use serde_json::{json, Value};
-
-static ENV: Mutex<()> = Mutex::new(());
-
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    ENV.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -171,20 +164,9 @@ fn fixture_without_relay_has_no_relay_state() {
 
 // =================================================================== live
 
-/// `target/debug/mmuxd` (built once, like the relay tests' nested build).
+/// The live tests' `mmuxd` (f59: [`common::bin`], built at most once per nextest run).
 fn mmuxd_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let root = manifest().join("../..");
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let st = Command::new(cargo).args(["build", "-q", "-p", "mmuxd", "--bin", "mmuxd"]).current_dir(&root).status().expect("cargo build mmuxd");
-        assert!(st.success(), "cargo build -p mmuxd failed");
-        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
-        let bin = target.join("debug/mmuxd").canonicalize().unwrap();
-        assert!(bin.exists(), "{} missing", bin.display());
-        bin
-    })
-    .clone()
+    bin("mmuxd")
 }
 
 /// A real `mmuxd serve` on a temp socket, HOME = its own dir (with
@@ -193,7 +175,7 @@ struct Daemon {
     home: PathBuf,
     sock: PathBuf,
     child: Child,
-    watch: reap::Watchdog, // f41
+    watch: reap::Watchdog, // f41: killed with the test process, whatever kills it
 }
 
 impl Daemon {
@@ -202,17 +184,11 @@ impl Daemon {
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
         std::os::unix::fs::symlink(mmuxd_bin(), home.join(".local/bin/mmuxd")).unwrap();
         let sock = home.join("d.sock");
-        let child = clean(Command::new(mmuxd_bin()), &home)
-            .args(["serve", "--socket"])
-            .arg(&sock)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(home.join("mmuxd.log")).unwrap())
-            .spawn()
-            .unwrap();
-        let mut child = child;
-        let watch = reap::Watchdog::start(child.id(), &home); // f41: killed with the test process, whatever kills it
-        reap::wait_socket(&sock, &mut child, name, &home.join("mmuxd.log")); // f41: 60 s + ps state on failure
+        let log = home.join("mmuxd.log");
+        let mut cmd = clean(Command::new(mmuxd_bin()), &home);
+        cmd.args(["serve", "--socket"]).arg(&sock).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&log).unwrap());
+        // f41 watchdog + 60 s socket wait (ps state + log on failure)
+        let (child, watch) = spawn_daemon(cmd, &home, &sock, &log);
         Daemon { home, sock, child, watch }
     }
 
@@ -231,9 +207,7 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        self.watch.stop(); // f41
+        kill_daemon(&mut self.child, &mut self.watch);
     }
 }
 

@@ -4,6 +4,12 @@
 //! atlas) is `autoconnect_e2e.rs`.
 //!
 //! One test fn: it points HOME / MMUX_SOCKET away from any real daemon.
+//!
+//! f59: every wait is on the condition itself, with a deadline ([`LOAD`]) that only matters when
+//! the machine is starved (a 10 s deadline failed under a concurrent build); the cadence under test
+//! is the production timer `[ui] auto_connect_retry` / `auto_connect_max`, already configurable
+//! (1 s / 2 s here). What must NOT happen (vpnbox / manual retried) is checked after the retry
+//! driver has demonstrably run again, not after a fixed sleep.
 
 mod common;
 
@@ -12,6 +18,10 @@ use std::time::Duration;
 use common::*;
 use mmux_ffi::CoreMode;
 use serde_json::Value;
+
+/// Deadline for waits on progress (an attempt, a state, a reload): returns as soon as the
+/// condition holds, so it costs nothing on a healthy run.
+const LOAD: Duration = Duration::from_secs(45);
 
 fn label(h: &H, name: &str) -> Option<String> {
     h.core.with_state(|s| {
@@ -42,6 +52,7 @@ fn host_events(h: &H, name: &str) -> Vec<Value> {
 
 #[test]
 fn live_hosts_retry_on_their_own_except_manual_and_interactive() {
+    let laps = Laps::new("autoconnect");
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -57,7 +68,7 @@ fn live_hosts_retry_on_their_own_except_manual_and_interactive() {
     std::fs::write(
         &pw,
         format!(
-            "#!/bin/sh\ncat <&3 >/dev/null\nm={}/pw-tried\nif [ ! -f $m ]; then : > $m; echo 'Permission denied (password).' >&2; exit 255; fi\n\
+            "#!/bin/sh\n[ \"$1\" = warm ] && exit 0\ncat <&3 >/dev/null\nm={}/pw-tried\nif [ ! -f $m ]; then : > $m; echo 'Permission denied (password).' >&2; exit 255; fi\n\
              printf '%s\\n' '{{\"prompt\":\"dev@pwlike password:\",\"secret\":true,\"id\":\"pw\"}}' >&4\nIFS= read -r a <&5\n\
              echo 'Permission denied (password).' >&2; exit 255\n",
             dir.path().display()
@@ -65,6 +76,9 @@ fn live_hosts_retry_on_their_own_except_manual_and_interactive() {
     )
     .unwrap();
     std::fs::set_permissions(&pw, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // the first exec of a just-written file waits on macOS's assessment (seconds under load):
+    // pay it here, not inside pwlike's launch attempt (the connector execs the path itself)
+    assert!(std::process::Command::new(&pw).arg("warm").status().unwrap().success());
     std::fs::write(
         cfg.join("config.toml"),
         r#"
@@ -113,8 +127,9 @@ exec = "exit 255"
         dir,
     );
 
+    laps.lap("core up");
     // dead: Failed at launch, then retried at 1 s, 2 s, 2 s … without a click
-    until("dead scheduled", Duration::from_secs(10), || {
+    until("dead scheduled", LOAD, || {
         label(&h, "dead").is_some_and(|l| l.starts_with("retrying in"))
     });
     let sheet = |h: &H| {
@@ -126,7 +141,7 @@ exec = "exit 255"
     };
     let n0 = sheet(&h);
     assert!(n0 > 0, "the launch connect shows its steps");
-    until("3 automatic attempts", Duration::from_secs(15), || {
+    until("3 automatic attempts", LOAD, || {
         attempts(&h, "dead") >= 3
     });
     assert!(
@@ -142,8 +157,9 @@ exec = "exit 255"
         "automatic attempts post no connect-sheet steps"
     );
 
+    laps.lap("dead: 3 automatic attempts");
     // pwlike: the automatic attempt would have to ask → quiet failure, row "Sign in", no more retries
-    until("pwlike needs the user", Duration::from_secs(10), || {
+    until("pwlike needs the user", LOAD, || {
         label(&h, "pwlike").as_deref() == Some("Sign in")
     });
     assert!(h
@@ -162,6 +178,7 @@ exec = "exit 255"
         "no sheet prompt from an automatic attempt"
     );
 
+    laps.lap("pwlike: Sign in");
     // manual: shown, not connected, not retried
     assert_eq!(label(&h, "manual").as_deref(), Some("click to connect"));
     assert_eq!(attempts(&h, "manual"), 0);
@@ -174,19 +191,24 @@ exec = "exit 255"
     );
 
     // interactive connector: failed at launch (user-initiated), never retried automatically
-    until("vpnbox failed", Duration::from_secs(10), || {
+    until("vpnbox failed", LOAD, || {
         host_events(&h, "vpnbox")
             .iter()
             .any(|e| e["state"] == "failed")
     });
-    std::thread::sleep(Duration::from_secs(3));
+    // not a fixed sleep: the retry driver runs another round (dead's next attempt, ≤ 2 s away)
+    // after vpnbox failed, and it does not pick vpnbox (or manual)
+    let d = attempts(&h, "dead");
+    until("another retry round", LOAD, || attempts(&h, "dead") > d);
     assert_eq!(attempts(&h, "vpnbox"), 0);
+    assert_eq!(attempts(&h, "manual"), 0, "auto_connect = false is never retried");
     assert!(
         !label(&h, "vpnbox").unwrap().starts_with("retrying"),
         "{:?}",
         label(&h, "vpnbox")
     );
 
+    laps.lap("vpnbox: not retried");
     // slow cadence (hot reload): the next automatic attempt is a minute away
     let text = std::fs::read_to_string(cfg.join("config.toml")).unwrap();
     std::fs::write(
@@ -197,29 +219,35 @@ exec = "exit 255"
         ),
     )
     .unwrap();
-    until("cadence reloaded", Duration::from_secs(10), || {
+    until("cadence reloaded", LOAD, || {
         h.core.with_state(|s| s.active.config.ui.auto_connect_retry) == 30
     });
     let n = attempts(&h, "dead");
-    until("one more attempt", Duration::from_secs(10), || {
+    until("one more attempt", LOAD, || {
         attempts(&h, "dead") > n
     });
-    until("its failure", Duration::from_secs(10), || {
+    until("its failure", LOAD, || {
         label(&h, "dead").is_some_and(|l| l.ends_with('m'))
     });
     assert_eq!(label(&h, "dead").as_deref(), Some("retrying in 1m"));
-    // wake: an immediate retry, once past min_gap (5 s) since the last attempt
+    // wake: an immediate retry, once past min_gap (5 s, the production floor; = the base when the
+    // base is shorter) since the last attempt. The sleep is that timer itself, not a guess.
     std::thread::sleep(Duration::from_millis(5200));
     let before = attempts(&h, "dead");
+    let woke = std::time::Instant::now();
     h.core.command("system wake");
-    until("wake retry", Duration::from_millis(900), || {
+    // the wake moved dead's attempt (scheduled ~55 s out) to now: it must land long before the
+    // schedule would (10 s, not 0.9 s: the driver thread can be starved for a second under load)
+    until("wake retry", Duration::from_secs(10), || {
         attempts(&h, "dead") > before
     });
+    eprintln!("f59 autoconnect: wake retry {:?} after the wake", woke.elapsed());
     assert!(h
         .core
         .recent_events()
         .iter()
-        .any(|e| e["type"] == "autoconnect" && e["nudge"] == "wake"));
+        .any(|e| e["type"] == "autoconnect" && e["nudge"] == "wake" && e["hosts"].as_u64() >= Some(1)),
+        "the wake made a scheduled host due");
     assert_eq!(
         attempts(&h, "pwlike"),
         1,
@@ -227,9 +255,10 @@ exec = "exit 255"
     );
     assert_eq!(label(&h, "pwlike").as_deref(), Some("Sign in"));
 
+    laps.lap("wake retry");
     // click on the manual host connects it (by hand), which still fails here
     h.core.click("sidebar.host:manual", 1);
-    until("manual tried", Duration::from_secs(10), || {
+    until("manual tried", LOAD, || {
         host_events(&h, "manual")
             .iter()
             .any(|e| e["state"] == "failed")
@@ -248,4 +277,5 @@ exec = "exit 255"
         Some("click to connect")
     );
     h.core.shutdown();
+    laps.lap("done");
 }
