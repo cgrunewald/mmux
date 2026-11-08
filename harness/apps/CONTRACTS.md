@@ -922,3 +922,41 @@ Pre-allowing the app's tools in the harness's permission settings needs `agents.
 5. CLI and app follow the same rule: `--node <b>` / `--all-nodes` on every command.
 6. Old daemons without `mmux.call` -> `Unavailable reason old_daemon` per node (§14).
 
+
+## 19. Everything is a command; apps and JS run and register commands (f62–f64)
+
+Principle (user, 2026-12-08): every user-reachable action — each Swift control, key, sheet button, CLI
+verb that changes UI/app state — dispatches a typed `Command` (crates/mmux-model/src/command.rs), so it
+can be bound to a key, listed in the palette/which-key, chained, run from `mmux ctl run`, from apps
+and from JS. Intents stay as the transport; an Intent that *is* a user action carries a Command.
+
+19.1 Registry. `REGISTRY` becomes the single source for names, usage, args (typed: string|int|dir|
+     ref|enum), group, description, examples — plus a runtime layer for app/plugin/user commands:
+     `CommandSpec{name, source: builtin|app:<name>|plugin:<id>|user, args, description, when?}`.
+     Palette, which-key, `mmux keys --list`, SKILL.md and `mmux commands [--json]` read it.
+19.2 Coverage. A test enumerates every element-id prefix the click router handles and every
+     `native_field_key`/Swift key intercept, and fails when one lacks a Command (allowlist only for
+     pure text editing and pointer-position-dependent drags, each with a stated reason; drag-resize
+     still maps to `resize`). Which-key items run their binding on click.
+19.3 Apps run commands. Method `ui.commands.run {commands: string|[string], context?}` →
+     `{ok, results[]}`; grant `ui.commands` (powerful; optional allowlist
+     `ui.commands = ["split", "focus", "inspector"]` by command name). Target = the node with the UI
+     (the Mac); §18 applies (`machine("mac").commands.run(…)`); the target checks the grant. Panels get
+     `mmux.app.commands.run` through the bridge with the same grant. Never: `install-cli`,
+     `exec-and-forget`, `apps consent` answers, `ui.commands` cannot approve its own grants.
+19.4 Apps register commands. Manifest `[[commands]] name, title, description?, role, topic, args?,
+     when?` (supersedes the unwired `[ui] commands`, which stays readable as an alias). Names are
+     namespaced `<app>.<name>`; running one = a bus request to `role` `topic` with the parsed args;
+     shown in palette/which-key/`mmux commands`, bindable (`map <key> "gh-prs.refresh"`). Plugins'
+     `[[contributes.commands]]` are fetched and registered the same way (`<plugin>.<id>`).
+19.5 JS (Boa; user choice 2026-12-08). Bindings `js "<snippet>"` or `js-file <path>` (path under the
+     config dir only) and `[[keys.command]] type = "js"`. One warm Boa context per UI process
+     (mmux-core), re-created on config reload. Global `mmux` = the SDK surface:
+     `mmux.commands.run/list`, `mmux.machine(n)`/`mmux.machines(sel)` → `.request/.signal/
+     .agents.*/.panes.*/.apps.*` (§18 rules, identity = the user, i.e. user-level authority on the
+     user's own fleet as `mmux` CLI has), `mmux.notify`, `mmux.state()` (read-only focus/pane/
+     workspace snapshot), `mmux.prompt(title)` (palette input), `await`/Promises supported.
+     No fs, no process, no network beyond the SDK; 2 s CPU budget per run (configurable
+     `[js] budget_ms`), cancel on Esc; errors → toast + log (no snippet text above trace).
+     `mmux js "<snippet>"` / `mmux js -f file` runs the same runtime headless (Linux too).
+     Size: Boa is already linked via herdr; the x86_64 musl binary must stay ≤ 30 MB.
