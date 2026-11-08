@@ -7,6 +7,12 @@ license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
+[features]
+# f41: TEST-ONLY negative controls (MMUX_FLEET_NEGATIVE=no-roles|no-sig). Off by default and enabled by
+# no Cargo.toml: only `harness/apps/check` passes `--features mmux-relay/negative-controls`. Release and
+# dist builds contain no code path for it.
+negative-controls = []
+
 [dependencies]
 mmux-core = { path = "../mmux-core" }
 mmux-proto = { path = "../mmux-proto" }

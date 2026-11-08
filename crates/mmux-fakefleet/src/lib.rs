@@ -239,7 +239,7 @@ pub fn session_opts() -> SessionOpts {
 /// queue leases go back to ready within 50 ms [1 s], a stream's one-shot socket waits 2 s for its
 /// service [10 s], a stream drains 200 ms after one side's EOF [5 s]. Queue leases themselves
 /// are the app's (`lease_ms` ≥ 1 s, the store's minimum).
-pub fn fast_timers() -> mmuxd::config::AppsSection { mmuxd::config::AppsSection { queue_expire_ms: 50, stream_accept_ms: 2_000, stream_eof_grace_ms: 200, ..Default::default() } }
+pub fn fast_timers() -> mmuxd::config::AppsSection { mmuxd::config::AppsSection { queue_expire_ms: 50, stream_accept_ms: 2_000, stream_eof_grace_ms: 200, restart_backoff_ms: 100, health_grace_ms: 200, ..Default::default() } } // f41: restart backoff 100 ms [1 s], first health check 200 ms [2 s]
 
 /// A `HostConn` to the daemon socket `sock` (reconnects with a short backoff).
 async fn host_conn(name: &str, sock: &Path, client: &str) -> Result<HostConn> {
@@ -906,7 +906,7 @@ mod timer_tests {
     fn fast_timers_are_short_with_sane_ratios() {
         let f = fast_timers();
         let prod = mmuxd::config::AppsSection::default();
-        assert_eq!(mmuxd::config::AppsSection { queue_expire_ms: prod.queue_expire_ms, stream_accept_ms: prod.stream_accept_ms, stream_eof_grace_ms: prod.stream_eof_grace_ms, ..f.clone() }, prod, "only timers differ");
+        assert_eq!(mmuxd::config::AppsSection { queue_expire_ms: prod.queue_expire_ms, stream_accept_ms: prod.stream_accept_ms, stream_eof_grace_ms: prod.stream_eof_grace_ms, restart_backoff_ms: prod.restart_backoff_ms, health_grace_ms: prod.health_grace_ms, ..f.clone() }, prod, "only timers differ"); // f41: + supervisor timers
         // the expiry scan is far below the shortest lease the store accepts
         assert!(f.queue_expire_ms * 10 <= 1_000, "{f:?}"); // mmux_appstate::queue::MIN_LEASE_MS
         assert!(f.stream_accept_ms >= 1_000 && f.stream_eof_grace_ms >= 100, "{f:?}");

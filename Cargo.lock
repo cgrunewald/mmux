@@ -3180,6 +3180,7 @@ dependencies = [
  "mmux-appstate",
  "mmux-core",
  "mmux-fleet",
+ "mmux-fleetctl",
  "mmux-git",
  "mmux-link",
  "mmux-plugin-host",

@@ -161,7 +161,7 @@ impl Apps {
             enabled: cfg.daemon.apps.enabled,
             runtime_dir,
             fleetdocs: fleetdocs::FleetDocs::open(&cfg.state_dir),
-            supervisor: supervisor::Supervisor::new(cfg.socket.clone(), node),
+            supervisor: supervisor::Supervisor::with_opts(cfg.socket.clone(), node, supervisor::SupervisorOpts { backoff_base_ms: cfg.daemon.apps.restart_backoff_ms.max(1), health_grace_ms: cfg.daemon.apps.health_grace_ms, ..Default::default() }), // f41: [apps] restart_backoff_ms, health_grace_ms
             bundles: bundles::BundleStore::open(&data_dir),
             state: state::AppStates::new(&state_dir),
             secrets: secrets::Secrets::new(),
@@ -367,6 +367,7 @@ impl Apps {
                     env,
                     socket: self.socket_path(app, role),
                     state_dir: self.instance_state_dir(app),
+                    ready_gate: !r.serve.is_empty(), // f41: starting until the service serves its declared topics
                 };
                 out.insert(key, Planned { ident, spec });
             }

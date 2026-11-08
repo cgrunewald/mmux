@@ -5,6 +5,8 @@
 //!  ensure(spec) ─► runner task (one per instance, per version)
 //!
 //!    ┌──────────► starting ──spawn──► running ◄──ok── unhealthy ◄── 3 failed checks
+//!    │                 └─ ready_gate: stays starting after the spawn until the
+//!    │                    service's first bus.serve ([`Supervisor::ready`], f41), at most ready_wait_ms
 //!    │                                  │                  │ (policy ≠ never: SIGTERM → SIGKILL 5 s)
 //!    │                    exit / RSS > memory_mb / unhealthy kill
 //!    │                                  ▼
@@ -115,6 +117,8 @@ pub struct SupervisorOpts {
     pub stop_grace_ms: u64,
     /// Min gap between two non-terminal `app.instance` events of one instance (250 = 4/s).
     pub emit_gap_ms: u64,
+    /// f41: a gated process that never calls `bus.serve` goes `running` after this long (with a log line).
+    pub ready_wait_ms: u64,
 }
 
 impl Default for SupervisorOpts {
@@ -133,6 +137,7 @@ impl Default for SupervisorOpts {
             rss_every_ms: 2_000,
             stop_grace_ms: STOP_GRACE.as_millis() as u64,
             emit_gap_ms: 250,
+            ready_wait_ms: 5_000, // f41
         }
     }
 }
@@ -153,6 +158,10 @@ pub struct InstanceSpec {
     pub socket: PathBuf,
     /// `<state_dir>/apps/<app>/data` (`MMUX_APP_STATE`, created `0700`).
     pub state_dir: PathBuf,
+    /// f41: the role declares `serve` topics, so a spawned process stays
+    /// `starting` until it says it serves them ([`Supervisor::ready`]);
+    /// `false` = `running` at spawn (any process).
+    pub ready_gate: bool,
 }
 
 /// One process run of an instance (the supervisor's recorded timestamps).
@@ -302,6 +311,8 @@ struct Instance {
     /// Last `health.ok` (push health).
     push_ok: Mutex<Instant>,
     runner: Mutex<Option<Runner>>,
+    /// f41: the current process said it serves its declared topics (reset before every spawn).
+    ready: Mutex<bool>,
 }
 
 impl Instance {
@@ -317,6 +328,7 @@ impl Instance {
             life: Mutex::new(Life { backoff_ms, ..Default::default() }),
             push_ok: Mutex::new(Instant::now()),
             runner: Mutex::new(None),
+            ready: Mutex::new(false),
         })
     }
 
@@ -380,6 +392,15 @@ impl Instance {
         });
     }
 
+    /// f41: the state of a live process: `running` once ready (or ungated), else `starting`.
+    fn live_state(&self, spec: &InstanceSpec) -> InstanceState {
+        if !spec.ready_gate || *self.ready.lock().unwrap() {
+            InstanceState::Running
+        } else {
+            InstanceState::Starting
+        }
+    }
+
     fn runner_alive(&self) -> bool { self.runner.lock().unwrap().as_ref().is_some_and(|r| !*r.done.borrow()) }
 
     /// Forget the crash window and the backoff (`restart`, new version).
@@ -410,11 +431,13 @@ impl Instance {
             s.reason = None;
         });
         let started = (Instant::now(), crate::now_ms());
+        *self.ready.lock().unwrap() = false; // f41
         let child = spawn_instance(self, &spec);
         if let Ok(c) = &child {
             let pid = c.id();
+            let state = self.live_state(&spec); // f41
             self.set(|s| {
-                s.state = InstanceState::Running;
+                s.state = state;
                 s.pid = pid;
             });
         }
@@ -524,6 +547,7 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
                     s.restarts += 1;
                 });
                 let started = (Instant::now(), crate::now_ms());
+                *inst.ready.lock().unwrap() = false; // f41
                 (spawn_instance(&inst, &spec), started)
             }
         };
@@ -678,11 +702,23 @@ async fn supervise(inst: &Arc<Instance>, spec: &InstanceSpec, mut child: Child, 
     let pg = pid.map(|p| p as i32);
     inst.log(LogStream::Sup, &format!("started pid {} (version {})", pid.unwrap_or(0), spec.version));
     *inst.push_ok.lock().unwrap() = Instant::now();
+    let state = inst.live_state(spec); // f41
     inst.set(|s| {
-        s.state = InstanceState::Running;
+        s.state = state;
         s.pid = pid;
         s.health_ms = None;
     });
+    if state == InstanceState::Starting { // f41: a service that never serves is not held in `starting` forever
+        let (i, wait) = (inst.clone(), inst.hub.opts.ready_wait_ms);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let mut late = false;
+            i.set(|s| if s.state == InstanceState::Starting && pid.is_some() && s.pid == pid { s.state = InstanceState::Running; late = true; });
+            if late {
+                i.log(LogStream::Sup, &format!("ready: no bus.serve within {}; running anyway", fmt_ms(wait)));
+            }
+        });
+    }
     let mut pumps = Vec::new();
     if let Some(out) = child.stdout.take() {
         pumps.push(tokio::spawn(pump(inst.clone(), out, LogStream::Out)));
@@ -789,10 +825,11 @@ async fn health_loop(inst: Arc<Instance>, spec: InstanceSpec, kill: mpsc::Sender
                     inst.log(LogStream::Sup, &format!("health {}: ok again", spec.service.health));
                 }
                 fails = 0;
+                let live = inst.live_state(&spec); // f41
                 inst.set(|s| {
                     s.health_ms = Some(ms);
                     if s.state == InstanceState::Unhealthy {
-                        s.state = InstanceState::Running;
+                        s.state = live;
                         s.reason = None;
                     }
                 });
@@ -915,6 +952,24 @@ impl Supervisor {
     pub fn health_ok(&self, app: &str, role: &str) -> bool {
         let Some(i) = self.get(app, role) else { return false };
         *i.push_ok.lock().unwrap() = Instant::now();
+        true
+    }
+
+    /// f41: the instance's current process registered its serve handlers (the app socket calls this): `starting` → `running`.
+    /// Idempotent; `false` = no such instance.
+    pub fn ready(&self, app: &str, role: &str) -> bool {
+        let Some(i) = self.get(app, role) else { return false };
+        let first = !std::mem::replace(&mut *i.ready.lock().unwrap(), true);
+        let mut up = false;
+        i.set(|s| {
+            if s.state == InstanceState::Starting && s.pid.is_some() {
+                s.state = InstanceState::Running;
+                up = true;
+            }
+        });
+        if first && up {
+            i.log(LogStream::Sup, "ready: serving");
+        }
         true
     }
 

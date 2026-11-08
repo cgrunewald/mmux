@@ -219,6 +219,9 @@ impl Inner {
     /// The signature step (§6.3.3, §6.6.3): a signed message whose `from` is
     /// not the arrival node must come from a gateway onto this hub's fabric.
     fn verify(&self, received: &BusMsg, arrival: &str) -> Result<String, Deny> {
+        // TEST-ONLY negative control (f41, harness/apps/check): MMUX_FLEET_NEGATIVE=no-sig skips the hub's signature step (forged_from_is_denied must fail).
+        #[cfg(feature = "negative-controls")] // f41: compiled only with --features mmux-relay/negative-controls
+        if std::env::var_os("MMUX_FLEET_NEGATIVE").is_some_and(|v| v == "no-sig") { return Ok(received.from.clone()); }
         let st = self.fleet();
         if !received.sig.is_empty() && received.from != arrival {
             if let (Some(t), Some(roster)) = (self.topology(), st.roster()) {
@@ -232,6 +235,9 @@ impl Inner {
     /// held placement: wait ≤ [`PV_WAIT`] for `set_fleet`, else `stale_placement`.
     // f24: pub(crate)
     pub(crate) async fn resolve_role(&self, msg: &BusMsg) -> Result<Vec<String>, &'static str> {
+        // TEST-ONLY negative control (f41, harness/apps/check): MMUX_FLEET_NEGATIVE=no-roles resolves every role target to the first roster node, ignoring placement (traces 1–3 must fail).
+        #[cfg(feature = "negative-controls")] // f41: compiled only with --features mmux-relay/negative-controls
+        if std::env::var_os("MMUX_FLEET_NEGATIVE").is_some_and(|v| v == "no-roles") { return self.fleet().roster().and_then(|r| r.machines.keys().next().cloned()).map(|n| vec![n]).ok_or(reason::NO_INSTANCE); }
         let mut gen = self.fleet_gen.subscribe();
         let deadline = tokio::time::Instant::now() + PV_WAIT;
         loop {

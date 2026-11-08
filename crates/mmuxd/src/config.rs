@@ -70,10 +70,14 @@ pub struct AppsSection {
     pub stream_accept_ms: u64, // f47
     /// After one side's EOF, how long a stream waits for the other side's last bytes (ms; `streams::EOF_GRACE`). // f47
     pub stream_eof_grace_ms: u64, // f47
+    /// First restart delay of a crashed service, doubling per crash (ms; `SupervisorOpts::backoff_base_ms`). // f41
+    pub restart_backoff_ms: u64, // f41
+    /// How long after a service starts its first health check runs (ms; `SupervisorOpts::health_grace_ms`). // f41
+    pub health_grace_ms: u64, // f41
 }
 
 impl Default for AppsSection {
-    fn default() -> Self { Self { enabled: true, queue_expire_ms: mmux_appstate::queue::EXPIRE_EVERY_MS, stream_accept_ms: crate::apps::streams::ACCEPT_WAIT.as_millis() as u64, stream_eof_grace_ms: crate::streams::EOF_GRACE.as_millis() as u64 } } // f47
+    fn default() -> Self { Self { enabled: true, queue_expire_ms: mmux_appstate::queue::EXPIRE_EVERY_MS, stream_accept_ms: crate::apps::streams::ACCEPT_WAIT.as_millis() as u64, stream_eof_grace_ms: crate::streams::EOF_GRACE.as_millis() as u64, restart_backoff_ms: crate::apps::supervisor::SupervisorOpts::default().backoff_base_ms, health_grace_ms: crate::apps::supervisor::SupervisorOpts::default().health_grace_ms } } // f47, f41: restart_backoff_ms, health_grace_ms
 }
 
 /// `[paste]` in daemon.toml.
@@ -461,6 +465,15 @@ mod tests {
         assert_eq!(g.poll_interval, std::time::Duration::from_millis(250));
         assert_eq!(g.worktree_roots.get(std::path::Path::new("/no/such/repo")), Some(&PathBuf::from("/wt")));
         assert_eq!(DaemonConfig::default().git.watch_budget, 200_000);
+    }
+
+    /// f41: the supervisor timers in `[apps]` default to CONTRACTS §7.3 (1 s backoff, 2 s health grace) and parse.
+    #[test]
+    fn apps_supervisor_timers() {
+        let d = DaemonConfig::default().apps;
+        assert_eq!((d.restart_backoff_ms, d.health_grace_ms), (1_000, 2_000));
+        let c = DaemonConfig::parse("[apps]\nrestart_backoff_ms = 50\nhealth_grace_ms = 100\n").unwrap();
+        assert_eq!((c.apps.restart_backoff_ms, c.apps.health_grace_ms, c.apps.enabled), (50, 100, true));
     }
 
     #[test]

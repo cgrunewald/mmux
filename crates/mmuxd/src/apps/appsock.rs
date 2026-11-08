@@ -210,6 +210,11 @@ pub fn patterns_within<'a>(requested: &'a [String], allowed: &[String]) -> Resul
     }
 }
 
+/// f41: the supervisor's ready gate. A role that declares `serve` is ready once its service
+/// registers any serve pattern (patterns are already checked to lie within the declaration; a
+/// service may answer `demo.ping` under a declared `demo.*`). An empty registration is not ready.
+pub fn serves_all(declared: &[String], registered: &[String]) -> bool { !declared.is_empty() && !registered.is_empty() }
+
 /// What a call needs (the `access_for` style of `mmux_plugin_host::policy`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Need {
@@ -721,7 +726,11 @@ async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64, method: &
                 return Err(rpc(ErrorCode::InvalidParams, format!("{bad:?} is not in role {}'s `{what}` ({allowed:?})", ident.role)));
             }
             let reg = if method == "bus.serve" { &sink.serve } else { &sink.on };
+            let ready = method == "bus.serve" && serves_all(&ident.serve, &pats); // f41
             *reg.lock().unwrap() = if pats.is_empty() { None } else { Some((conn, pats)) };
+            if ready {
+                d.apps.supervisor.ready(&ident.app, &ident.role); // f41: starting → running (supervisor ready gate)
+            }
             Ok(json!({}))
         }
         "bus.respond" => {

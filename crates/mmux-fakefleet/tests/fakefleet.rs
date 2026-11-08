@@ -186,7 +186,9 @@ async fn install_queue_worker_across_the_gateway_and_a_secret_from_the_mac() {
     let r = f.request_as("atlas", "jobs", "server", "role:jobs/server", "q.put", json!({"data": {"n": 1}, "key": "job-1"})).await.expect("q.put");
     let id = r["id"].as_str().unwrap().to_owned();
     let state = f.daemon("devbox-7").apps.instance_state_dir("jobs").join("seen.jsonl");
-    assert!(wait_for(T, || std::fs::read_to_string(&state).is_ok_and(|s| s.contains(&id))).await, "the worker never saw {id}: {:?}", f.out_lines("devbox-7", "jobs", "worker").await);
+    // f41: the worker appends with a plain `writeln!` (several writes): wait for a complete line that parses
+    let complete = |s: &str| s.ends_with('\n') && s.contains(&id) && s.lines().all(|l| serde_json::from_str::<Value>(l).is_ok()); // f41
+    assert!(wait_for(T, || std::fs::read_to_string(&state).is_ok_and(|s| complete(&s))).await, "the worker never saw {id}: {:?}", f.out_lines("devbox-7", "jobs", "worker").await); // f41
     let seen: Vec<Value> = std::fs::read_to_string(&state).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert_eq!(seen[0]["leases"][0]["data"], json!({"n": 1}));

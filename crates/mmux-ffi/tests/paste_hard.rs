@@ -13,6 +13,8 @@
 //! Nothing real is touched: every HOME / cache / config is a temp dir; no pasteboard.
 
 mod common;
+#[path = "support/reap.rs"]
+mod reap; // f41: no orphaned mmuxd (watchdog), 60 s start wait, nothing left under the rig root
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -76,6 +78,7 @@ struct Daemon {
     home: PathBuf,
     sock: PathBuf,
     child: Child,
+    _watch: reap::Watchdog, // f41
 }
 
 impl Daemon {
@@ -105,12 +108,10 @@ impl Daemon {
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(home.join("mmuxd.log")).unwrap())
             .spawn()
             .unwrap();
-        let t = Instant::now();
-        while std::os::unix::net::UnixStream::connect(&sock).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(10), "mmuxd in {} did not start", home.display());
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Daemon { home, sock, child }
+        let mut child = child;
+        let watch = reap::Watchdog::start(child.id(), &home); // f41: killed with the test process, whatever kills it
+        reap::wait_socket(&sock, &mut child, &home.display().to_string(), &home.join("mmuxd.log")); // f41: 60 s + ps state on failure
+        Daemon { home, sock, child, _watch: watch }
     }
 
     fn paste_dir(&self) -> PathBuf {
@@ -150,6 +151,20 @@ struct Rig {
     atlas: Daemon,
     root: PathBuf,
     _dir: tempfile::TempDir,
+}
+
+/// f41: the core down, both daemons gone, then nothing naming the rig root may run.
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.h.core.shutdown();
+        for d in [&mut self._mac, &mut self.atlas] {
+            let _ = Command::new("kill").args(["-CONT", &d.child.id().to_string()]).status();
+            let _ = d.child.kill();
+            let _ = d.child.wait();
+            d._watch.stop();
+        }
+        reap::assert_none_under(&self.root);
+    }
 }
 
 fn rig(prefix: &str, extra: &str) -> Rig {

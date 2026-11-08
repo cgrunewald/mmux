@@ -885,7 +885,12 @@ impl Bus {
     fn clock(&self) -> Clock { self.clock.lock().unwrap().clone() }
     fn router(&self) -> Arc<dyn BusRouter> { self.router.lock().unwrap().clone() }
     fn signer(&self) -> Arc<dyn MsgSigner> { self.signer.lock().unwrap().clone() }
-    fn verifier(&self) -> Arc<dyn MsgVerifier> { self.verifier.lock().unwrap().clone() }
+    fn verifier(&self) -> Arc<dyn MsgVerifier> {
+        // TEST-ONLY negative control (f41, harness/apps/check): MMUX_FLEET_NEGATIVE=no-sig skips the daemons' signature checks (forged_from_is_denied must fail).
+        #[cfg(feature = "negative-controls")] // f41: compiled only with --features mmuxd/negative-controls
+        if std::env::var_os("MMUX_FLEET_NEGATIVE").is_some_and(|v| v == "no-sig") { return Arc::new(NoRoster); }
+        self.verifier.lock().unwrap().clone()
+    }
 
     /// Requests parked waiting for `bus.reply` (tests, status).
     pub fn waiting(&self) -> usize { self.waiters.lock().unwrap().len() }
