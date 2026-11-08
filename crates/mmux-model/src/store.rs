@@ -575,6 +575,9 @@ pub enum Effect {
     DockBadge { text: Option<String> },
     /// Push the `[agents]` table to `host_id` (`agent.configure`), e.g. after a config reload.
     AgentConfigure { host_id: HostId },
+    /// f52: an agent session control-socket call on `host_id` (`agents.release`, `agents.tag`); // f52
+    /// the ffi feeds the returned record back as `Intent::AgentSessionChange`. // f52
+    AgentSessionCall { host_id: HostId, method: String, params: serde_json::Value }, // f52
     /// `paste image`: collect the pasteboard's images/files and paste them into `pane` (Swift → `mmux_paste`).
     PasteImage { pane: Option<PaneRef> },
 }
@@ -708,6 +711,10 @@ pub enum Intent {
     AgentEvent { host_id: HostId, ev: mmux_proto::agents::AgentStateEvent },
     /// What the host's daemon supports (`agents` cap, legacy h10, nothing).
     AgentsSupport { host_id: HostId, support: crate::agents::Support },
+    /// f52: `agents.sessions.list` from a host (on connect / reconnect). // f52
+    AgentSessions { host_id: HostId, sessions: Vec<mmux_proto::agent_session::AgentSession> }, // f52
+    /// f52: one `agent.session` record change from a host. // f52
+    AgentSessionChange { host_id: HostId, change: mmux_proto::agent_session::SessionChange }, // f52
     /// The user clicked an agent notification (`key` = row key).
     AgentAlertClicked { key: String },
     /// The app became (`true`) or stopped being the active app.
@@ -2544,6 +2551,23 @@ impl AppState {
                     let on = self.agents.set_alerts(on);
                     self.toast(if on { "agent alerts on" } else { "agent alerts off" }, "info");
                 }
+                AgentsCmd::Release(sid) => match self.agents.sessions.call(&sid, "agents.release", serde_json::json!({"session": sid})) { // f52
+                    Ok(e) => fx.push(e), // f52
+                    Err(e) => self.toast(e, "error"), // f52
+                }, // f52
+                AgentsCmd::Tag(sid, kv) if kv.is_empty() => { // f52: ask for the tags
+                    let what = self.agents.sessions.find(&sid).map(|(_, s)| s.harness.clone()).unwrap_or_else(|| "agent".into()); // f52
+                    self.open_prompt(&format!("Tag this {what} session"), &format!("agents tag {sid}"), "key=value (several: space between)"); // f52
+                } // f52
+                AgentsCmd::Tag(sid, kv) => match crate::agent_sessions::AgentSessions::parse_tags(&kv).and_then(|set| self.agents.sessions.call(&sid, "agents.tag", serde_json::json!({"session": sid, "set": set}))) { // f52
+                    Ok(e) => fx.push(e), // f52
+                    Err(e) => self.toast(e, "error"), // f52
+                }, // f52
+                AgentsCmd::Untag(sid, ks) => match self.agents.sessions.call(&sid, "agents.tag", serde_json::json!({"session": sid, "remove": ks})) { // f52
+                    Ok(e) => fx.push(e), // f52
+                    Err(e) => self.toast(e, "error"), // f52
+                }, // f52
+                AgentsCmd::TagFilter(t) => self.agents.sessions.tag_filter = t.map(|t| { let (k, v) = t.split_once('=').unwrap_or((&t, "*")); (k.to_owned(), v.to_owned()) }), // f52
             },
             Command::Apps(a) => match a {
                 AppsCmd::Open => match self.hosts.values().find(|h| h.local).or_else(|| self.hosts.values().next()).map(|h| h.id) {
@@ -3448,7 +3472,8 @@ impl AppState {
                             let diagnostics = info.nvim.as_ref().map(|n| n.diagnostics).filter(|d| *d != Default::default());
                             let agent = self.agents.pane_badge(p);
                             let app_badges = self.apps.pane_badge(&hn, p, self.now_ms);
-                            PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics, agent, app_badges }
+                            let agent_human = self.agents.sessions.pane_human(p); // f52
+                            PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics, agent, app_badges, agent_human }
                         },
                         exited: info.exited,
                         conn: ps.conn,
@@ -4188,6 +4213,8 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             fx.extend(s.agents.apply_event(host_id, ev, now));
         }
         Intent::AgentsSupport { host_id, support } => s.agents.set_support(host_id, support),
+        Intent::AgentSessions { host_id, sessions } => s.agents.sessions.apply_list(host_id, sessions), // f52
+        Intent::AgentSessionChange { host_id, change } => s.agents.sessions.apply_change(host_id, change), // f52
         Intent::AgentAlertClicked { key } => {
             if let Some(p) = s.agents.alert_clicked(&key) {
                 s.set_focus_pane(p, &mut fx);

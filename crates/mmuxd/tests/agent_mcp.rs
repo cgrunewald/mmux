@@ -656,3 +656,59 @@ async fn remote_app_tools_route_through_the_relay() {
     drop((caller, host));
     f.shutdown().await;
 }
+
+// f52: `[[roles.<r>.agent_tools]]`: the consent plan names the tools, the daemon registers only those.
+const DECL: &str = r#"
+name = "decl"
+version = "0.1.0"
+
+[roles.host]
+place = { every = true, where = ["node:omarchy"] }
+service = { exec = ["/bin/sleep", "60"] }
+serve = ["agent.tool.*"]
+grants = ["agents.read", "agents.spawn", "agents.control", "agents.tools"]
+
+[[roles.host.agent_tools]]
+name = "lookup"
+description = "Look a bead up by id"
+"#; // f52
+
+/// f52: a role that declares agent tools registers only those (start and tools.add); the consent // f52
+/// plan lists them by name; apps that declare none (demo, other) keep registering any name. // f52
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] // f52
+async fn declared_agent_tools_are_the_only_ones_and_the_plan_names_them() { // f52
+    let dir = tmpdir(); // f52
+    std::fs::write(dir.path().join("app.toml"), DECL).unwrap(); // f52
+    let m = mmux_fleet::manifest::load_any(dir.path()).unwrap(); // f52
+    let placement = AppPlacement { roles: [("host".to_owned(), RolePlacement { nodes: vec!["omarchy".into()], ..Default::default() })].into(), ..Default::default() }; // f52
+    let plan = mmux_fleet::consent::plan(&m, &placement, &Roster::default(), None); // f52
+    let tools: Vec<(String, String)> = plan.machines["omarchy"].tools.iter().map(|t| (t.name.clone(), t.description.clone())).collect(); // f52
+    assert_eq!(tools, [("lookup".to_owned(), "Look a bead up by id".to_owned())]); // f52
+    // without the agents.tools grant the manifest is refused // f52
+    std::fs::write(dir.path().join("app.toml"), DECL.replace(", \"agents.tools\"]", "]")).unwrap(); // f52
+    let e = mmux_fleet::manifest::load_any(dir.path()).unwrap_err(); // f52
+    assert!(e.iter().any(|d| d.to_string().contains("agents.tools")), "{e:?}"); // f52
+
+    let f = Fleet::start().await; // f52
+    f._ctl.install(DECL, &[("host", &[("omarchy", &f.omarchy.sock)])], &[("omarchy", agent_grants())]).await; // f52
+    f._ctl.push(&[f.omarchy.sock.as_path(), f.atlas.sock.as_path()], &[DocKind::Policy, DocKind::Placement], &f.relay).await; // f52
+    let p = f.omarchy.daemon.apps.socket_path("decl", "host"); // f52
+    assert!(wait_for(|| p.exists()).await, "decl/host socket never bound"); // f52
+    let decl = f.app(&f.omarchy, "decl", "host").await; // f52
+    let e = call(&decl, "agents.start", json!({"harness": "generic", "args": ["/bin/sh", "-c", "exec cat"], "tools": [tool("rogue")]})).await.unwrap_err(); // f52
+    assert_eq!((e.code, e.reason.as_deref()), (SdkCode::PermissionDenied, Some("denied")), "{e:?}"); // f52
+    assert!(e.message.contains("rogue") && e.message.contains("lookup"), "{e:?}"); // f52
+    let sid = start(&decl, json!([tool("lookup")])).await; // f52
+    let e = call(&decl, "agents.tools.add", json!({"session": sid, "tools": [tool("lookup"), tool("rogue")]})).await.unwrap_err(); // f52
+    assert_eq!((e.code, e.reason.as_deref()), (SdkCode::PermissionDenied, Some("denied")), "{e:?}"); // f52
+    let mut b = f.bridge(&sid).await; // f52
+    b.initialize().await; // f52
+    assert_eq!(b.names().await, names(&["mmux__decl__lookup"]), "the refused add registered nothing"); // f52
+    // backwards compatible: demo declares none and adds any name // f52
+    let demo = f.app(&f.omarchy, "demo", "host").await; // f52
+    let sd = start(&demo, json!([tool("anything")])).await; // f52
+    call(&demo, "agents.tools.add", json!({"session": sd, "tools": [tool("else")]})).await.unwrap(); // f52
+    assert!(b.close().await); // f52
+    drop((decl, demo)); // f52
+    f.shutdown().await; // f52
+} // f52

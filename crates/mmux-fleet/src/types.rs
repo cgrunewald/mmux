@@ -313,6 +313,9 @@ pub struct MachineConsent {
     /// Driver name → sha256.
     pub drivers: BTreeMap<String, String>,
     pub secrets: Vec<String>,
+    /// `agents.tools` tool names the machine's roles declare (`[[roles.<r>.agent_tools]]`). // f52
+    #[serde(skip_serializing_if = "Vec::is_empty")] // f52
+    pub tools: Vec<AgentToolDecl>, // f52
 }
 
 /// A warning in a consent plan (`old_daemon`, unreachable, missing secret…).
@@ -575,7 +578,21 @@ pub struct Role {
     pub failover: Option<Failover>,
     /// Duration, `"120s"` default.
     pub failover_after: Option<String>,
+    /// `[[roles.<r>.agent_tools]]`: the MCP tools this role injects into agent sessions (§17.7). // f52
+    /// Declared → the consent sheet names them and the daemon refuses any other name. // f52
+    #[serde(skip_serializing_if = "Vec::is_empty")] // f52
+    pub agent_tools: Vec<AgentToolDecl>, // f52
 }
+
+/// `[[roles.<r>.agent_tools]] name = "lookup", description = "…"` (f52). // f52
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)] // f52
+#[serde(default)] // f52
+pub struct AgentToolDecl { // f52
+    /// `[a-z0-9_]{1,48}` (as `ToolDecl.name`). // f52
+    pub name: String, // f52
+    /// One line for the consent sheet (≤ 1 KiB). // f52
+    pub description: String, // f52
+} // f52
 
 impl Role {
     /// `failover`, or `none` for roles hosting a queue or KV, else `control`.

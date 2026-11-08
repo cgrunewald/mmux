@@ -565,6 +565,9 @@ impl AppsModel {
                             node: node.clone(),
                             added: is_added(&format!("{node}: {g}")),
                             checked: !self.consent_deselected.contains(&ng),
+                            meaning: grant_meaning(&g).into(), // f52
+                            powerful: g == "agents.approve", // f52: answers permission prompts for the agent
+                            tools: if g == "agents.tools" { consent_tools(m) } else { Vec::new() }, // f52: the declared tool names
                             grant: g,
                         }
                     })
@@ -1053,7 +1056,41 @@ pub struct ConsentGrantView {
     pub checked: bool,
     /// New since the installed version.
     pub added: bool,
+    /// f52: what the grant lets the app do, in plain words (`""`: the sheet's own wording). // f52
+    #[serde(skip_serializing_if = "String::is_empty")] // f52
+    pub meaning: String, // f52
+    /// f52: flagged on the sheet (`agents.approve`). // f52
+    #[serde(skip_serializing_if = "std::ops::Not::not")] // f52
+    pub powerful: bool, // f52
+    /// f52: `agents.tools`: the tools the machine's roles declare (`name — description`). // f52
+    #[serde(skip_serializing_if = "Vec::is_empty")] // f52
+    pub tools: Vec<ConsentLine>, // f52
 }
+
+/// f52: plain-language line for a grant (`""` = none known here). // f52
+pub fn grant_meaning(g: &str) -> &'static str { // f52
+    match g { // f52
+        "agents.read" => "see coding agents and their sessions", // f52
+        "agents.spawn" => "start coding agents (Claude Code, Codex) in new terminals", // f52
+        "agents.control" => "send prompts to, interrupt and stop the agents it started or attached", // f52
+        "agents.approve" => "answer agents' permission prompts for you (allow or deny tool use)", // f52
+        "agents.tag" => "label agent sessions with its own tags", // f52
+        "agents.tools" => "give the agents it controls its own tools:", // f52
+        _ => "", // f52
+    } // f52
+} // f52
+
+/// f52: `machines.<node>.tools` of a plan (`[{name, description}]`) as sheet lines. // f52
+fn consent_tools(m: &Value) -> Vec<ConsentLine> { // f52
+    let Some(Value::Array(ts)) = m.get("tools") else { return Vec::new() }; // f52
+    ts.iter() // f52
+        .filter_map(|t| { // f52
+            let name = t.get("name").and_then(Value::as_str).or_else(|| t.as_str())?; // f52
+            let d = t.get("description").and_then(Value::as_str).unwrap_or_default(); // f52
+            Some(ConsentLine { text: if d.is_empty() { name.to_owned() } else { format!("{name} — {d}") }, added: false }) // f52
+        }) // f52
+        .collect() // f52
+} // f52
 
 /// One machine on the consent sheet.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

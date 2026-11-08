@@ -38,6 +38,8 @@ public struct PaneHeaderModel: Codable, Equatable, Sendable {
     public var agent: AgentBadgeModel? = nil
     /// App badges (`pane.appbadge:<app>/<host>/<pane>`; AppContrib.swift); absent = none.
     public var app_badges: [AppBadgeModel]? = nil
+    /// f52: a human has control of this pane's agent session (`pane.agenthuman:<sid>`, Release `pane.agentrelease:<sid>`).
+    public var agent_human: AgentsViewModel.Human? = nil   // f52
 }
 
 public struct DiagBadge: Codable, Equatable, Sendable {

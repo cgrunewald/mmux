@@ -13,6 +13,7 @@
 //! - [`scheme`]: `mmux://` (I3 app side).
 //! - [`capi`]: `extern "C"` functions (the ABI); [`types`]: records crossing it.
 
+pub mod agent_sessions; // f52: agent session records + the Agents tab session buttons
 pub mod agents;
 pub mod apps;
 pub mod autoconnect;

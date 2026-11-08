@@ -103,6 +103,9 @@ pub struct Fixture {
     /// Hosts shown as legacy daemons (limited detection).
     #[serde(default)]
     pub legacy_hosts: Vec<String>,
+    /// f52: agent session records on fixture panes (`crate::agent_sessions::load_fixture`). // f52
+    #[serde(default)] // f52
+    pub agent_sessions: Option<serde_json::Value>, // f52
     /// Fleet apps (harness/apps/CONTRACTS.md §12; schema in `crate::apps`), read by `crate::apps::load_fixture`.
     #[serde(default)]
     pub apps: Option<serde_json::Value>,
@@ -775,6 +778,7 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
         i.apply(Intent::PickerCatalog { entries });
     }
     crate::agents::load_fixture(i, fx.agents.as_ref(), &fx.script, &fx.legacy_hosts, &refs);
+    crate::agent_sessions::load_fixture(i, fx.agent_sessions.as_ref(), &refs); // f52
     crate::apps::load_fixture(i, fx.apps.as_ref());
     Ok(())
 }

@@ -1222,6 +1222,7 @@ impl Inner {
             // `paste image`: Swift reads the pasteboard and calls `mmux_paste` (CONTRACTS §11)
             Effect::PasteImage { pane } => self.send(Out::Url(crate::capi::event_url(crate::capi::EVENT_PASTE_IMAGE, &json!({ "pane": pane.map(|p| pane_key(&p)) }).to_string()))),
             Effect::AgentConfigure { host_id } => crate::agents::configure_host(self, host_id),
+            Effect::AgentSessionCall { host_id, method, params } => crate::agent_sessions::call(self, host_id, method, params), // f52
             e @ (Effect::AppAction { .. } | Effect::AppConsentPrompt { .. } | Effect::AppNotify { .. } | Effect::AppPanelReply { .. }) => {
                 crate::apps::handle_effect(self, e)
             }
@@ -2194,6 +2195,7 @@ impl Inner {
         } else if id == "status.agents" {
             // a10: the status bar's agents item opens the Agents tab
             self.apply(Intent::Command { text: "agents open".into() });
+        } else if (id.starts_with("insp.agents.") || id.starts_with("pane.agentrelease:")) && crate::agent_sessions::click(self, id) { // f52: session chips / Release
         } else if let Some(f) = id.strip_prefix("insp.agents.filter:").and_then(mmux_model::agents::AgentFilter::parse) {
             // a11: an Agents tab filter pill (rows: AgentsView.swift → Intent::AgentAlertClicked)
             self.mutate(|s| s.agents.filter = f);

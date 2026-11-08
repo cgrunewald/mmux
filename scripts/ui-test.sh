@@ -23,6 +23,9 @@ CANCEL_SHEET='@intent {"intent":"connect_cancel"}'
 RELAY_OPEN='@intent {"intent":"command","text":"relay open"}'
 AGENTS_OPEN='@intent {"intent":"command","text":"agents open"}'
 APPS_OPEN='@intent {"intent":"command","text":"apps open"}'
+# f52: the fixture's human-mode agent session (fixtures/agents-sessions.json) and a consent plan with every agents grant + declared tools
+AS_HUMAN="as-01JFXA0000000000000000HMN1"   # f52
+AGENTS_PLAN='{"app":"beads-fleet","version":"2.0.0","machines":{"forge":{"roles":["worker"],"grants":["agents.read","agents.spawn","agents.control","agents.approve","agents.tag","agents.tools"],"tools":[{"name":"bead_show","description":"Show a bead and its history"},{"name":"bead_close","description":"Close a bead with a reason"}],"talk":["worker -> server topic:beads.*"]},"atlas":{"roles":["server"],"grants":["agents.read"],"talk":["worker -> server topic:beads.*"]}},"added":[],"removed":[],"needs_prompt":true}'   # f52
 # agents-alert (a12): pane ids are random per run, so steps are built from the drive log's last `ctl agents` reply.
 #   click-done:    the notification click (agent_alert_clicked) on the first unseen done row
 #   block-focused: that row (now seen + focused, app active) flips to blocked: core must not alert (§7 rule 2)
@@ -67,6 +70,8 @@ fix_for() {
     # harness/apps/CONTRACTS.md §12.4: apps states on fixtures/apps.json (base three-hosts + two apps)
     *apps*) echo "${MMUX_APPS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/apps.json}" ;;
     *relay-empty) echo "$FIX" ;;
+    # f52: agent sessions (controller badges, tags, a human-mode session) on top of fixtures/agents.json
+    *agents-sessions|agents-takeover) echo "${MMUX_AGENTS_SESSIONS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/agents-sessions.json}" ;;   # f52
     # harness/agents/CONTRACTS.md §9: agents states on fixtures/agents.json (base three-hosts + agents + script)
     *agents*) echo "${MMUX_AGENTS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/agents.json}" ;;
     *relay*) echo "${MMUX_RELAY_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/relay-hosts.json}" ;;
@@ -117,6 +122,19 @@ check_for() {
       grep -q '"id":"apppanel:beads-fleet/board"' "$2" || { echo "the board panel never opened"; return 1; }   # f36
       grep -A3 '"text":"inspector close"' "$2" | grep -q '"result":\[.*"id":"insp.tab:' || { echo "no ctl reply after inspector close (app hung?)"; return 1; }   # f36
       ! grep -A3 '"text":"inspector close"' "$2" | grep -q '"label":"board"' || { echo "board tab still open after inspector close"; return 1; } ;;   # f36
+    *agents-sessions)   # f52: the controller badge is drawn (a frame); ctl click on Release ended the human mode (fixture daemon line, indicator gone)
+      grep -q '"id":"insp.agents.controller:as-01JFXA0000000000000000AB01","label":"beads-fleet","rect":{' "$2" || { echo "controller badge insp.agents.controller:…AB01 not drawn: $(grep -o '"id":"insp.agents.controller:[^}]*' "$2" | head -2)"; return 1; }   # f52
+      grep -q "\"id\":\"insp.agents.release:$AS_HUMAN\",\"label\":\"Release\",\"rect\":{" "$2" || { echo "no drawn Release button for $AS_HUMAN before the click"; return 1; }   # f52
+      grep -q "agents agents.release (fixture) {\"mode\":\"auto\",\"session\":\"$AS_HUMAN\"" "$2" || { echo "ctl click on insp.agents.release:$AS_HUMAN did not release it (no agents.release call)"; return 1; }   # f52
+      [[ "$(grep -c "\"id\":\"insp.agents.human:$AS_HUMAN\"" "$2")" == 1 ]] || { echo "want the human-mode indicator in the find before Release and not in the one after: seen $(grep -c "\"id\":\"insp.agents.human:$AS_HUMAN\"" "$2")x"; return 1; } ;;   # f52
+    agents-takeover)   # f52: "you have control" + Release on the row and on the pane header, all drawn
+      for id in "insp.agents.human:$AS_HUMAN" "insp.agents.release:$AS_HUMAN" "pane.agenthuman:$AS_HUMAN" "pane.agentrelease:$AS_HUMAN"; do   # f52
+        grep -q "\"id\":\"$id\",\"label\":\"[^\"]*\",\"rect\":{" "$2" || { echo "$id not drawn (no frame)"; return 1; }   # f52
+      done ;;   # f52
+    apps-consent-agents)   # f52: every agents grant row is drawn; Approve answers with nothing withheld
+      for g in agents.read agents.spawn agents.control agents.approve agents.tag agents.tools; do   # f52
+        grep -q "\"id\":\"sheet.consent.grant:forge:$g\",\"label\":\"[^\"]*\",\"rect\":{" "$2" || { echo "grant forge:$g not drawn"; return 1; }   # f52
+      done ;;   # f52
     paste-old-daemon)
       # the paste is refused (no `files` cap): the ctl reply is an error that names the fix
       grep -q 'mmux host test' "$2" || { echo "no 'mmux host test' error for an old daemon"; return 1; } ;;
@@ -302,6 +320,16 @@ steps_for() {
                   echo "EVAL agents_step click-done"; echo "SLEEP 0.6"; j panes '{}'; j agents '{}'; echo "SLEEP 0.3"
                   echo '@intent {"intent":"app_active","active":true}'; echo "EVAL agents_step block-focused"; echo "SLEEP 0.6"
                   j agents '{}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    # f52: agent sessions: controller badges + tag chips; ctl click on the human session's Release (find before/after, checked)
+    agents-sessions) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 1.2"; j find '{"query":"id:insp.agents.controller:*"}'; j find '{"query":"id:insp.agents.release:*"}'; j find '{"query":"id:insp.agents.human:*"}'   # f52
+                     j click "{\"el\":\"insp.agents.release:$AS_HUMAN\"}"; echo "SLEEP 0.8"; j find '{"query":"id:insp.agents.human:*"}'   # f52
+                     echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f52
+    # f52: a human typed into the claude pane: the row and the pane header say so, with Release
+    agents-takeover) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo "SLEEP 1.2"; j find '{"query":"id:insp.agents.*"}'; j find '{"query":"id:pane.agent*"}'   # f52
+                     echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f52
+    # f52: the consent sheet for an app asking every agents grant, with its declared tools
+    apps-consent-agents) echo "$CANCEL_SHEET"; echo "@intent {\"intent\":\"app_consent\",\"plan\":$AGENTS_PLAN}"; echo "SLEEP 0.8"; j find '{"query":"id:sheet.consent*"}'   # f52
+                     echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f52
     # harness/agents/CONTRACTS.md §9 (p04/p08): upload progress toast mid-upload (wait:false), and an old daemon
     # without the `files` cap (error toast naming `mmux host test`)
     paste-progress)   echo "$CANCEL_SHEET"; j paste-image "{\"file\":\"$PASTE_IMG\",\"wait\":false}"; echo "SLEEP 1.2" ;;
@@ -480,9 +508,9 @@ HERDR_EX="herdr-ex-board herdr-ex-call herdr-ex-chat herdr-ex-code herdr-ex-miss
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
 # harness/agents/CONTRACTS.md §9: fail until a09–a12 land (fixtures/agents.json, badges, tab, alerts)
-AGENTS="agents-badges agents-narrow agents-narrow-tab agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges"
+AGENTS="agents-badges agents-narrow agents-narrow-tab agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges agents-sessions paper-agents-sessions agents-takeover"   # f52: + sessions, takeover
 # harness/apps/CONTRACTS.md §12.4: fail until f35–f37 land (Apps tab, web panel, consent, contributions)
-APPS="apps-view apps-view-logs apps-view-failed apps-panel apps-panel-close apps-consent apps-status-item apps-old-daemon paper-apps-view dracula-apps-panel"
+APPS="apps-view apps-view-logs apps-view-failed apps-panel apps-panel-close apps-consent apps-status-item apps-old-daemon paper-apps-view dracula-apps-panel apps-consent-agents"   # f52: + apps-consent-agents
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
 [[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $APPS $HERDR $HERDR_EX"

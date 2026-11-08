@@ -865,6 +865,7 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
                 for t in &p.tools {
                     t.validate().map_err(bad)?;
                 }
+                if let Caller::App(c) = caller { super::tools::check_declared(d, c, &p.tools)?; } // f52: only the manifest's declared tools
             }
             let (tags, _) = tag_edit(caller, &BTreeMap::new(), &p.tags, &[])?;
             let opts = LaunchOpts { cwd: p.cwd.clone(), model: p.model.clone(), args: p.args.clone(), tools: p.tools.clone(), mmuxd: crate::handoff::exe().unwrap_or_default(), ..Default::default() }; // f50: the recorded binary (the `mmuxd` link; MMUX_HANDOFF_EXE in tests)

@@ -17,6 +17,7 @@
 //! - [`apps`]: fleet apps: the Apps tab, web panels, status items, consent (harness/apps/CONTRACTS.md §12)
 //! - [`paste`]: `[paste]`, path quoting, paste decisions and progress toasts (CONTRACTS §11)
 
+pub mod agent_sessions; // f52: agent sessions on the Agents tab (CONTRACTS §17)
 pub mod agents;
 pub mod agents_config;
 pub mod apps;

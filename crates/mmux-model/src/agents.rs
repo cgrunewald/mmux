@@ -171,6 +171,9 @@ pub struct AgentsView {
     pub legacy: Vec<AgentLegacyView>,
     /// No agents (id `insp.agents.empty`).
     pub empty: Option<EmptyView>,
+    /// The active tag filter pill (`insp.agents.tagfilter:clear`). // f52
+    #[serde(skip_serializing_if = "Option::is_none")] // f52
+    pub tag_filter: Option<crate::agent_sessions::TagFilterView>, // f52
 }
 
 /// A filter button (`insp.agents.filter:<f>`).
@@ -216,6 +219,9 @@ pub struct AgentRowView {
     pub age: String,
     /// `permission: Bash`.
     pub note: Option<String>,
+    /// The agent session's chips (harness, controller, tags, human mode). // f52
+    #[serde(skip_serializing_if = "Option::is_none")] // f52
+    pub agent_session: Option<crate::agent_sessions::SessionRowView>, // f52
 }
 
 impl Default for AgentRowView {
@@ -238,6 +244,7 @@ impl Default for AgentRowView {
             place: String::new(),
             age: String::new(),
             note: None,
+            agent_session: None, // f52
         }
     }
 }
@@ -286,6 +293,9 @@ pub struct AgentsModel {
     /// next `agent.list` of that host keeps them seen when the same done comes back.
     #[serde(skip)]
     seen_gone: BTreeMap<String, (HostId, i128)>,
+    /// Agent session records per machine (f52; live from the daemons, not persisted). // f52
+    #[serde(skip)] // f52
+    pub sessions: crate::agent_sessions::AgentSessions, // f52
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -412,7 +422,7 @@ fn badge<'a>(rows: impl Iterator<Item = &'a AgentRow>) -> Option<AgentBadge> {
 
 impl AgentsModel {
     /// Nothing known yet (skipped when the state is serialized).
-    pub fn is_empty(&self) -> bool { self.rows.is_empty() && self.support.is_empty() && self.filter == AgentFilter::default() && !self.app_active }
+    pub fn is_empty(&self) -> bool { self.rows.is_empty() && self.support.is_empty() && self.filter == AgentFilter::default() && !self.app_active && self.sessions.is_empty() } // f52: + sessions
 
     /// Alerts on (`alerts.enabled`, overridden by `agents alerts on|off|toggle`).
     pub fn alerts_enabled(&self) -> bool { self.alerts_override.unwrap_or(self.alerts.enabled) }
@@ -542,6 +552,7 @@ impl AgentsModel {
             self.forget(&k);
         }
         self.support.remove(&host);
+        self.sessions.host_gone(host); // f52
     }
 
     /// The user focused `pane` (marks its `done` seen when `key_window`).
@@ -676,6 +687,7 @@ impl AgentsModel {
                     place,
                     age: when,
                     note: r.detail.clone(),
+                    agent_session: None, // f52: filled by sessions.decorate
                 }
             })
             .collect();
@@ -695,7 +707,15 @@ impl AgentsModel {
         } else {
             None
         };
-        AgentsView { header, filter, filters, rows: out, legacy, empty }
+        let mut v = AgentsView { header, filter, filters, rows: out, legacy, empty, tag_filter: None }; // f52: + tag_filter
+        self.sessions.decorate(&mut v, app, |st| match filter { // f52: session chips, session-only rows, tag filter
+            AgentFilter::All => true, // f52
+            AgentFilter::Needs => st == AgentState::Blocked, // f52
+            AgentFilter::Working => st == AgentState::Working, // f52
+            AgentFilter::Done => st == AgentState::Done, // f52
+            AgentFilter::Idle => st == AgentState::Idle, // f52
+        }); // f52
+        v
     }
 
     pub fn session_badge(&self, s: (HostId, SessionId)) -> Option<AgentBadge> {

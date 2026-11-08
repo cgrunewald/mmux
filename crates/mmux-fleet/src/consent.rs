@@ -50,6 +50,9 @@ pub fn plan(m: &AppManifest, placement: &AppPlacement, roster: &Roster, previous
         let involves = |end: &str| end == "*" || mc.roles.iter().any(|r| r == end) || (end == "mac" && control);
         mc.talk = talk.iter().filter(|(f, t, _)| involves(f) || involves(t)).map(|(_, _, line)| line.clone()).collect();
         mc.drivers = drivers.clone();
+        mc.tools = decls.iter().filter(|r| r.grants.contains(&Grant::AgentsTools)).flat_map(|r| r.agent_tools.iter().cloned()).collect(); // f52: tool names for the sheet
+        mc.tools.sort(); // f52
+        mc.tools.dedup_by(|a, b| a.name == b.name); // f52
         mc.secrets = m.secrets.iter().filter(|s| s.roles.is_empty() || s.roles.iter().any(|r| mc.roles.contains(r))).map(|s| s.name.clone()).collect();
         if !roster.machines.contains_key(node) {
             warnings.push(PlanWarning { node: Some(node.clone()), reason: mmux_proto::fleet::reason::NOT_IN_ROSTER.into(), text: format!("{node} is not enrolled in the fleet") });
