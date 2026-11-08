@@ -12,13 +12,10 @@
 //!
 //! Nothing real is touched: every HOME / cache / config is a temp dir; no pasteboard.
 
-mod common;
-#[path = "support/reap.rs"]
-mod reap; // f41: no orphaned mmuxd (watchdog), 60 s start wait, nothing left under the rig root
+mod common; // f48: common::reap (f41's support/reap.rs): no orphaned mmuxd, 60 s start wait, nothing left under the rig root
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -26,18 +23,8 @@ use mmux_ffi::CoreMode;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-static ENV: Mutex<()> = Mutex::new(());
-static ORIG_HOME: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
-
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    let g = ENV.lock().unwrap_or_else(|e| e.into_inner());
-    ORIG_HOME.get_or_init(|| std::env::var_os("HOME"));
-    g
-}
-
 const T: Duration = Duration::from_secs(30);
 
-fn manifest() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")) }
 
 fn sha_hex(b: &[u8]) -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
 
@@ -57,23 +44,6 @@ fn noise(n: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
-fn mmuxd_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let root = manifest().join("../..");
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut c = Command::new(cargo);
-        if let Some(Some(h)) = ORIG_HOME.get() {
-            c.env("HOME", h);
-        }
-        let st = c.args(["build", "-q", "-p", "mmuxd", "--bin", "mmuxd"]).current_dir(&root).status().expect("cargo build mmuxd");
-        assert!(st.success(), "cargo build -p mmuxd failed");
-        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
-        target.join("debug/mmuxd").canonicalize().unwrap()
-    })
-    .clone()
-}
-
 struct Daemon {
     home: PathBuf,
     sock: PathBuf,
@@ -90,8 +60,8 @@ impl Daemon {
     /// `sock` outside `home` (a HOME with quotes can't go in the connector's quoted socket path).
     fn start_at(home: PathBuf, sock: PathBuf) -> Daemon {
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
-        let _ = std::os::unix::fs::symlink(mmuxd_bin(), home.join(".local/bin/mmuxd"));
-        let mut c = Command::new(mmuxd_bin());
+        let _ = std::os::unix::fs::symlink(bin("mmuxd"), home.join(".local/bin/mmuxd"));
+        let mut c = Command::new(bin("mmuxd"));
         for (k, _) in std::env::vars() {
             if k.starts_with("HERDR") || k.starts_with("TMUX") || k.starts_with("ZELLIJ") || k.starts_with("MMUX") || k.starts_with("XDG_") || k == "TERM_PROGRAM" {
                 c.env_remove(k);
@@ -126,11 +96,8 @@ impl Daemon {
 }
 
 impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = Command::new("kill").args(["-CONT", &self.child.id().to_string()]).status();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    // f48: common::kill_daemon (CONT + KILL + reap + watchdog stop; no signal to a reaped pid)
+    fn drop(&mut self) { kill_daemon(&mut self.child, &mut self._watch) }
 }
 
 fn isolate(home: &Path) {
@@ -150,28 +117,32 @@ struct Rig {
     _mac: Daemon,
     atlas: Daemon,
     root: PathBuf,
+    laps: Laps, // f48
     _dir: tempfile::TempDir,
 }
 
 /// f41: the core down, both daemons gone, then nothing naming the rig root may run.
 impl Drop for Rig {
     fn drop(&mut self) {
+        self.laps.lap("test body done");
         self.h.core.shutdown();
         for d in [&mut self._mac, &mut self.atlas] {
-            let _ = Command::new("kill").args(["-CONT", &d.child.id().to_string()]).status();
-            let _ = d.child.kill();
-            let _ = d.child.wait();
-            d._watch.stop();
+            kill_daemon(&mut d.child, &mut d._watch); // f48
         }
         reap::assert_none_under(&self.root);
+        self.laps.lap("torn down");
     }
 }
 
-fn rig(prefix: &str, extra: &str) -> Rig {
+fn rig(prefix: &'static str, extra: &str) -> Rig {
+    let laps = Laps::new(prefix);
     let dir = tempfile::Builder::new().prefix(prefix).tempdir_in("/tmp").unwrap();
     let root = dir.path().to_path_buf();
+    bin("mmuxd");
+    laps.lap("mmuxd built");
     let mac = Daemon::start(root.join("mac"));
     let atlas = Daemon::start(root.join("atlas home"));
+    laps.lap("daemons up");
     isolate(&root.join("app"));
     std::env::set_var("MMUX_SOCKET", &mac.sock);
     std::env::set_var("MMUX_MMUXD", "/usr/bin/false");
@@ -183,7 +154,7 @@ fn rig(prefix: &str, extra: &str) -> Rig {
         &cfg,
         format!(
             "[hosts.atlas]\nconnect = \"atlas\"\n\n[connectors.atlas]\nkind = \"command\"\nstream = \"exec '{bin}' bridge --socket '{sock}'\"\nexec = \"HOME='{home}' sh -c {{cmd}}\"\n{extra}",
-            bin = mmuxd_bin().display(),
+            bin = bin("mmuxd").display(),
             sock = atlas.sock.display(),
             home = atlas.home.display()
         ),
@@ -192,7 +163,7 @@ fn rig(prefix: &str, extra: &str) -> Rig {
     std::env::set_var("MMUX_CONFIG", &cfg);
     let h = start(CoreMode::Live { ctl_socket: None, ctl: false, connect: true }, tempfile::tempdir().unwrap());
     h.core.viewport(1, 1600.0, 900.0, 7.5, 18.0, 2.0);
-    Rig { h, _mac: mac, atlas, root, _dir: dir }
+    Rig { h, _mac: mac, atlas, root, laps, _dir: dir }
 }
 
 fn text(h: &H, key: &str) -> String { h.core.pane_text(key, 400).unwrap_or_default().replace('\n', "") }
@@ -209,7 +180,7 @@ fn wait_connected(h: &H, host: &str) {
 fn new_pane(h: &H, host: &str, sh: &Path, ready: &str) -> String {
     wait_connected(h, host);
     let before: Vec<String> = h.core.with_state(|s| s.panes.keys().map(mmux_ffi::core::pane_key).collect());
-    h.core.command(&format!("split right --host {host} --cmd {}", sh.display()));
+    h.core.command(&format!("split right --host {host} --cmd 'sh {}'", sh.display())); // f48: run by sh, not exec'd (a just-written executable waits for macOS's assessment)
     let mut key = String::new();
     until(&format!("pane on {host}"), T, || {
         let now: Vec<String> = h.core.with_state(|s| s.panes.keys().filter(|p| s.host_name(p.host_id) == host).map(mmux_ffi::core::pane_key).collect());
@@ -264,13 +235,17 @@ fn error_toast(h: &H) -> Option<String> { toasts(h).iter().find(|t| t["level"] =
 
 // ================================================================ failure
 
+/// f48: `[paste] stall_timeout_ms` for the stall test (production: 30 000, the call timeout).
+const STALL_MS: u64 = 6000;
+
 /// atlas's mmuxd freezes (SIGSTOP: a hung host, a stalled link) mid-upload: the paste fails with an
-/// error toast within one call timeout (30 s) plus a little, not after waiting a second timeout for an
-/// abort that can't be answered; nothing is typed. After it thaws, no partial is left on atlas.
+/// error toast within one stall timeout plus a third (30 s → 40 s in production; here 6 s → 8 s), not
+/// after waiting a second timeout for an abort that can't be answered; nothing is typed. After it
+/// thaws, no partial is left on atlas.
 #[test]
 fn stalled_host_mid_upload_fails_within_one_timeout() {
     let _env = env_lock();
-    let r = rig("mmph-s", "");
+    let r = rig("mmph-s", &format!("\n[paste]\nstall_timeout_ms = {STALL_MS}\n"));
     let h = &r.h;
     let p = new_pane(h, "atlas", &cat_pane(&r.root), "READY");
     let big = r.root.join("big.bin");
@@ -288,7 +263,8 @@ fn stalled_host_mid_upload_fails_within_one_timeout() {
     println!("stall: failed after {waited:?}: {res}; toast {:?}", error_toast(h));
     assert!(res["error"].is_string(), "{res}");
     assert_eq!(error_toast(h).as_deref(), Some("paste failed · atlas isn't responding"), "{:?}", toasts(h));
-    assert!(waited < Duration::from_secs(40), "error after {waited:?}: one 30 s call timeout, not two");
+    let stall = Duration::from_millis(STALL_MS);
+    assert!(waited < stall * 4 / 3, "error after {waited:?}: one {stall:?} stall timeout, not two");
     r.atlas.signal("-CONT");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(text(h, &p), before, "nothing typed");
@@ -343,7 +319,7 @@ fn odd_home_and_names_read_back_in_bash_zsh_fish() {
     let odd = Daemon::start_at(odd_home.clone(), pre.path().join("odd.sock"));
     let extra = format!(
         "\n[hosts.odd]\nconnect = \"odd\"\n\n[connectors.odd]\nkind = \"command\"\nstream = \"exec '{bin}' bridge --socket '{sock}'\"\nexec = {exec:?}\n",
-        bin = mmuxd_bin().display(),
+        bin = bin("mmuxd").display(),
         sock = odd.sock.display(),
         exec = format!("HOME={} sh -c {{cmd}}", shq(&odd_home.display().to_string())),
     );

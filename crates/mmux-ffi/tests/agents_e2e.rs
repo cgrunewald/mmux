@@ -22,7 +22,6 @@ mod common;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -36,28 +35,12 @@ const QUIET_MS: u64 = 1500;
 
 fn manifest() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")) }
 
-/// `target/debug/mmux` (built once): the daemon (`daemon serve|bridge`) and the hooks' `agents report`.
-fn mmux_bin(orig_home: &Option<std::ffi::OsString>) -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let root = manifest().join("../..");
-        let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-        if let Some(h) = orig_home {
-            c.env("HOME", h);
-        }
-        let st = c.args(["build", "-q", "-p", "mmux-cli", "--bin", "mmux"]).current_dir(&root).status().expect("cargo build mmux");
-        assert!(st.success(), "cargo build -p mmux-cli failed");
-        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
-        target.join("debug/mmux").canonicalize().unwrap()
-    })
-    .clone()
-}
-
 /// A real `mmux daemon serve` on a temp socket with its own HOME and CODEX_HOME.
 struct Daemon {
     home: PathBuf,
     sock: PathBuf,
     child: Child,
+    watch: reap::Watchdog, // f48: dies with the test process
 }
 
 impl Daemon {
@@ -73,8 +56,8 @@ impl Daemon {
                 c.env_remove(k);
             }
         }
-        let child = c
-            .env("HOME", &home)
+        let log = home.join("mmuxd.log");
+        c.env("HOME", &home)
             .env("SHELL", "/bin/sh")
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("CODEX_HOME", home.join("codex"))
@@ -83,21 +66,13 @@ impl Daemon {
             .arg(&sock)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(home.join("mmuxd.log")).unwrap())
-            .spawn()
-            .unwrap();
-        let t = Instant::now();
-        while std::os::unix::net::UnixStream::connect(&sock).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(10), "daemon {name} did not start");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Daemon { home, sock, child }
+            .stderr(std::fs::File::create(&log).unwrap());
+        // f48: watchdog + ≤ 60 s socket wait (was 10 s, "daemon {name} did not start" under load)
+        let (child, watch) = spawn_daemon(c, &home, &sock, &log);
+        Daemon { home, sock, child, watch }
     }
 
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    fn stop(&mut self) { kill_daemon(&mut self.child, &mut self.watch) }
 }
 
 impl Drop for Daemon {
@@ -156,10 +131,10 @@ fn wait_state(h: &H, key: &str, want: &str) {
     panic!("{key} never reached {want}; ctl agents: {:#}", ctl_agents(h));
 }
 
-/// `split right --host <host> --cmd <sh>`: the new pane's key.
+/// `split right --host <host> --cmd 'sh <sh>'`: the new pane's key.
 fn new_pane(h: &H, host: &str, sh: &Path) -> String {
     let before: Vec<String> = h.core.with_state(|s| s.panes.keys().map(mmux_ffi::core::pane_key).collect());
-    h.core.command(&format!("split right --host {host} --cmd {}", sh.display()));
+    h.core.command(&format!("split right --host {host} --cmd 'sh {}'", sh.display())); // f48: run by sh, not exec'd (a just-written executable waits for macOS's assessment)
     let mut key = String::new();
     until(&format!("pane on {host}"), T, || {
         let now: Vec<String> = h.core.with_state(|s| s.panes.keys().filter(|p| s.host_name(p.host_id) == host).map(mmux_ffi::core::pane_key).collect());
@@ -180,8 +155,8 @@ fn alerts(h: &H) -> Vec<Value> { ctl_agents(h)["alerts"].as_array().cloned().unw
 fn fake_agents_on_two_daemons_reach_the_core() {
     let t0 = Instant::now();
     let lap = |what: &str| eprintln!("agents_e2e: {what} at {:.1}s", t0.elapsed().as_secs_f64());
-    let orig_home = std::env::var_os("HOME");
-    let bin = mmux_bin(&orig_home);
+    let _env = env_lock(); // records the real HOME for the one nested cargo build
+    let bin = bin("mmux");
     lap("mmux built");
     let dir = tempfile::Builder::new().prefix("mma17").tempdir_in("/tmp").unwrap();
     let root = dir.path().to_path_buf();
@@ -337,4 +312,7 @@ fn fake_agents_on_two_daemons_reach_the_core() {
     lap("atlas rows gone");
     h.core.shutdown();
     drop(mac);
+    // f48: both daemons gone (and the pane programs with them): nothing naming the root may run
+    reap::assert_none_under(&root);
+    lap("torn down");
 }
