@@ -19,6 +19,7 @@ import { AgentsApi } from "./agents.js"; // f51: one file in dist (scripts/bundl
 import type { AgentsPort } from "./agents.js"; // f51
 import { Machine, Machines, DEFAULT_NODE_TIMEOUT_MS } from "./remote.js"; // f51: machine()/machines() are App methods
 import type { Selector } from "./remote.js"; // f51
+import { CommandsApi, UI_NODE } from "./commands.js"; // f63: ui.commands.run (§19.3)
 
 // ------------------------------------------------------------------ framing
 
@@ -910,6 +911,11 @@ export class App {
     return new AgentsApi(port, this.legacyAgents()); // f51
   } // f51
 
+  /** Commands in the UI node's app (`mac`, §19.3: grant ui.commands there); `app.machine(n).commands` for another. */ // f63
+  get commands(): CommandsApi { // f63
+    return this.machine(UI_NODE).commands; // f63
+  } // f63
+
   /** The service API on `node` (§18): this node's calls stay local, others go through `remote.call`. */ // f51 (was a prototype patch in remote.ts)
   machine(node: string, opts: { timeout?: Duration } = {}): Machine { // f51
     return new Machine(this, node, opts.timeout === undefined ? DEFAULT_NODE_TIMEOUT_MS : ms(opts.timeout, "timeout")); // f51
@@ -1202,3 +1208,4 @@ class QueueImpl implements Queue {
 export * from "./core.js"; // f51: errors and durations (moved from this file)
 export * from "./remote.js"; // f51: the single-file SDK exports remote calls (§18) …
 export * from "./agents.js"; // f51: … and agent sessions (§17)
+export * from "./commands.js"; // f63: … and UI commands (§19.3)

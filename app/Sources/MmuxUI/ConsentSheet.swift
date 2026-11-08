@@ -55,6 +55,8 @@ public struct ConsentSheetModel: Codable, Equatable, Sendable {
     /// The plan's diff vs the installed version (`forge: pane.spawn`, `talk …`, `driver …`).
     public var added: [String]?
     public var removed: [String]?
+    /// f63: the commands the app registers (`<app>.<name> — <title>`).
+    public var commands: [Line]? = nil   // f63
 
     public var approveId: String { approve_id ?? "sheet.consent.approve" }
     public var cancelId: String { cancel_id ?? "sheet.consent.cancel" }
@@ -262,6 +264,9 @@ public final class ConsentOverlay: ChromeView {
             if grants.isEmpty && (mc.talk ?? []).isEmpty && (mc.secrets ?? []).isEmpty && (mc.drivers ?? []).isEmpty
                 && (extras?.exposes[node] ?? []).isEmpty { out.append(.none) }
         }
+        let cmds = (m.commands ?? []).filter { !($0.text ?? "").isEmpty }   // f63
+        if !cmds.isEmpty { out.append(.rule) }   // f63
+        for l in cmds { out.append(.line("command", l.text ?? "", false)) }   // f63: palette / keys / `mmux commands`
         let removed = (m.removed ?? []).filter { !$0.isEmpty }
         let warnings = (m.warnings ?? []).filter { !$0.isEmpty }
         if !removed.isEmpty || !warnings.isEmpty { out.append(.gap(10)) }

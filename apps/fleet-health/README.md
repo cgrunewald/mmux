@@ -66,7 +66,7 @@ reporter gives `4 up · 1 stale` with exactly one `health.alert` at the Mac.
 `vendor/mmux-app-sdk.mjs` is `sdk/app-ts/dist/index.js` copied unchanged (only `node:` imports):
 
 ```
-sha256 5f80e21ed1b9294f7de5b8cdf1673bd6a802769534768428753decb6e4d9edbb
+sha256 8950e5609f4af1a128c2f960452ad069f03ff9975e4a88618860f4c52013e43d
 ```
 
 To update: `cp sdk/app-ts/dist/index.js apps/fleet-health/vendor/mmux-app-sdk.mjs`, then put the

@@ -566,7 +566,7 @@ impl AppsModel {
                             added: is_added(&format!("{node}: {g}")),
                             checked: !self.consent_deselected.contains(&ng),
                             meaning: grant_meaning(&g).into(), // f52
-                            powerful: g == "agents.approve", // f52: answers permission prompts for the agent
+                            powerful: g == "agents.approve" || g == "ui.commands" || g.starts_with("ui.commands:"), // f52: answers permission prompts for the agent; f63: drives the UI
                             tools: if g == "agents.tools" { consent_tools(m) } else { Vec::new() }, // f52: the declared tool names
                             grant: g,
                         }
@@ -613,6 +613,7 @@ impl AppsModel {
             warnings,
             approve_id: "sheet.consent.approve".into(),
             cancel_id: "sheet.consent.cancel".into(),
+            commands: strs(plan.get("commands")).into_iter().map(|t| ConsentLine { added: false, text: t }).collect(), // f63
             machines,
             added,
             removed,
@@ -802,6 +803,7 @@ impl AppsModel {
                     title: c.title.clone(),
                     role: c.role.clone(),
                     topic: c.topic.clone(),
+                    ..c.clone() // f63: name, description, args, when
                 })
             })
             .collect();
@@ -1015,6 +1017,16 @@ pub struct AppCommand {
     /// `<app>: <title>` (palette label).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// f63: registered as `<app>.<name>` (`[[commands]]`; `[ui] commands` derive it from the topic).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String, // f63
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String, // f63
+    /// f63: typed args (palette / `mmux commands` / check before the request).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<crate::registry::ArgSpec>, // f63
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>, // f63
 }
 
 /// `pane.appbadge:<app>/<host>/<pane>`.
@@ -1045,6 +1057,9 @@ pub struct ConsentView {
     /// The plan's diff vs the installed version.
     pub added: Vec<String>,
     pub removed: Vec<String>,
+    /// f63: the commands the app registers (`<app>.<name> — <title>`), palette / keys / `mmux commands`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<ConsentLine>, // f63
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1076,6 +1091,8 @@ pub fn grant_meaning(g: &str) -> &'static str { // f52
         "agents.approve" => "answer agents' permission prompts for you (allow or deny tool use)", // f52
         "agents.tag" => "label agent sessions with its own tags", // f52
         "agents.tools" => "give the agents it controls its own tools:", // f52
+        "ui.commands" => "run mmux commands in this Mac's app (split, focus, open-url …; never install, exec or consent)", // f63
+        g if g.starts_with("ui.commands:") => "only this mmux command (the ui.commands allowlist)", // f63
         _ => "", // f52
     } // f52
 } // f52

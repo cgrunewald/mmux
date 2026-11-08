@@ -9,6 +9,8 @@
 //   mmux.app.subscribe(pattern, cb) -> unsubscribe                   (unsubscribe.ready: Promise)
 //   mmux.app.status() -> Promise<{instances}>
 //   mmux.app.focusPane({node, pane}) · mmux.app.openExpose(name) · mmux.app.notify(title, body)
+//   mmux.app.commands.run(commands, {context}) -> Promise<{ok, results, node}>   (f63, §19.3: grant
+//     ui.commands on the Mac, its allowlist; forbidden commands are refused whatever the grant)
 //
 // Transport: webkit.messageHandlers.mmuxApp.postMessage({id, op, args}); replies
 // window.__mmuxAppReply(id, ok, value); events window.__mmuxAppEvent(sub, msg);
@@ -118,6 +120,13 @@
     focusPane: function (target) { return call("focusPane", [target || null], DEFAULT_TIMEOUT); },
     openExpose: function (name) { return call("openExpose", [String(name)], DEFAULT_TIMEOUT); },
     notify: function (title, body) { return call("notify", [String(title), body === undefined ? "" : String(body)], DEFAULT_TIMEOUT); },
+    commands: Object.freeze({ // f63
+      run: function (commands, opts) { // f63
+        var list = typeof commands === "string" ? [commands] : commands; // f63
+        if (!Array.isArray(list) || list.some(function (c) { return typeof c !== "string"; })) return Promise.reject(err("invalid", "commands.run(commands: string | string[], {context})")); // f63
+        return call("commands.run", [list, opts && opts.context !== undefined ? opts.context : null], DEFAULT_TIMEOUT); // f63
+      }, // f63
+    }), // f63
   };
   Object.defineProperty(app, "name", { value: String(init.name), enumerable: true });
   Object.defineProperty(app, "panel", { value: String(init.panel), enumerable: true });

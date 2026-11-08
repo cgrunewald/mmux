@@ -343,6 +343,8 @@ pub enum Command {
     Copy(String),
     /// `open <target> [--pane <ref>]`: open a path / URL from a pane on its machine (= ⌘-click).
     Open { target: String, pane: Option<String> },
+    /// `open-url <https-url>`: open an https link in the Mac's browser (f63; apps can run it with `ui.commands`).
+    OpenUrl(String), // f63
     /// `send-keys --pane <ref> <keys>`: keys to a given pane.
     SendKeysTo { pane: String, keys: String },
     /// `nvim open [hunk|file] --keep-focus`: open in nvim, the keyboard stays where it is.
@@ -867,6 +869,10 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             let target = a.pos.first().cloned().ok_or_else(|| CommandError { message: format!("usage: {u}") })?;
             Command::Open { target, pane: a.flag("pane") }
         }
+        "open-url" => match rest { // f63
+            [u] => Command::OpenUrl(valid_https_url(u).map_err(|m| CommandError { message: m })?.to_owned()), // f63
+            _ => return cerr("usage: open-url <https-url>"), // f63
+        }, // f63
         "about" => simple(rest, Command::About)?,
         "quit" => simple(rest, Command::Quit)?,
         "panel" => {
@@ -1032,6 +1038,13 @@ fn delta_arg(n: &str, usage: &str) -> Result<i32, CommandError> {
 }
 
 /// `<source>.<name>` (each part `[a-z0-9_-]+`, at least one dot): a runtime command name.
+/// f63: `open-url` takes https URLs only: `https://<host>[/…]`, no spaces or control characters, ≤ 2 KiB.
+pub fn valid_https_url(u: &str) -> Result<&str, String> { // f63
+    let host = u.strip_prefix("https://").map(|r| r.split(['/', '?', '#']).next().unwrap_or_default()).unwrap_or_default(); // f63
+    let ok = u.len() <= 2048 && !host.is_empty() && !host.contains('@') && u.chars().all(|c| !c.is_whitespace() && !c.is_control()); // f63
+    if ok { Ok(u) } else { Err(format!("open-url: `{u}` is not an https URL (https://host/…)")) } // f63
+} // f63
+
 pub fn valid_run_name(s: &str) -> bool {
     s.contains('.') && s.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'))
 }
@@ -1208,6 +1221,7 @@ impl fmt::Display for Command {
             PluginView(PluginViewCmd::Action { index, values: Some(v) }) => write!(f, "plugin action {index} --values {}", quote_any(v)),
             Press(k) => write!(f, "press {}", quote(k)),
             Copy(t) => write!(f, "copy {}", quote_any(t)),
+            OpenUrl(u) => write!(f, "open-url {}", quote_any(u)), // f63
             Open { target, pane } => {
                 write!(f, "open {}", quote_any(target))?;
                 if let Some(p) = pane {
@@ -1337,6 +1351,7 @@ impl Command {
             Press(_) => "press",
             Copy(_) => "copy",
             Open { .. } => "open",
+            OpenUrl(_) => "open-url", // f63
             SendKeysTo { .. } => "send-keys",
             SayTtl { .. } => "say",
             NotifySystem(_) => "notify",
@@ -1370,7 +1385,7 @@ impl Command {
     pub fn in_palette(&self) -> bool {
         use Command::*;
         match self {
-            PaletteOp(_) | Picker(_) | Connect(_) | ToastDismiss(_) | HostReconnect(_) | PluginView(_) | Press(_) | Copy(_) | Open { .. } | SendKeysTo { .. } | NvimOpenKeepFocus(_)
+            PaletteOp(_) | Picker(_) | Connect(_) | ToastDismiss(_) | HostReconnect(_) | PluginView(_) | Press(_) | Copy(_) | Open { .. } | OpenUrl(_) | SendKeysTo { .. } | NvimOpenKeepFocus(_) // f63: OpenUrl needs its URL
             | SayTtl { .. } | NotifySystem(_) | TalkText(_) | About | Quit | Run { .. } => false,
             Session(SessionCmd::Open(_)) | Inspector(InspectorCmd::Tab(_)) | Agents(AgentsCmd::Focus(_) | AgentsCmd::Filter(_)) => false,
             Apps(AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_)) => false,
@@ -1467,6 +1482,7 @@ impl Command {
             PluginView(PluginViewCmd::Reload) => "Reload plugin view".into(),
             Press(k) => format!("Press {k}"),
             Copy(_) => "Copy to clipboard".into(),
+            OpenUrl(u) => format!("Open {u}"), // f63
             Open { target, .. } => format!("Open {target}"),
             SayTtl { text, .. } => format!("Say {text}"),
             NotifySystem(s) => format!("Notify {s}"),
@@ -1691,6 +1707,7 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("press", "press <keys>", Other, "Press keys in mmux as if typed (`<C-s>h`): runs their binding", ["press '<C-s>h'"], [arg!("keys", String, rest)], hidden),
     spec!("copy", "copy <text>", Other, "Put text on the Mac clipboard", ["copy hello"], [arg!("text", String, rest)], hidden),
     spec!("open", "open <path|url> [--pane <ref>]", Other, "Open a path or URL from a pane on its machine (= ⌘-click)", ["open README.md", "open https://example.com --pane atlas/01JD7"], [arg!("target", String), arg!("--pane", Ref, opt)], hidden),
+    spec!("open-url", "open-url <https-url>", Other, "Open an https link in the Mac's browser (apps: with the ui.commands grant)", ["open-url https://github.com/owner/repo/pull/1"], [arg!("url", String)], hidden), // f63: in the registry; no palette row (it would open the example)
     spec!("about", "about", Other, "Show the About panel", ["about"], [], hidden),
     spec!("quit", "quit", Other, "Quit mmux", ["quit"], [], hidden),
     spec!("run", "<source>.<name> [args]", Other, "A command an app, plugin or the user registered (`mmux commands --source …`)", ["gh-prs.refresh"], [arg!("name", String), arg!("args", String, optrest)], hidden),

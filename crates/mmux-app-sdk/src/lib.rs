@@ -40,6 +40,7 @@
 pub mod agents; // f51
 pub mod app;
 pub mod client;
+pub mod commands; // f63: ui.commands.run (§19.3)
 pub mod error;
 pub mod keepalive;
 mod pool;
@@ -52,6 +53,7 @@ pub mod term;
 pub use agents::{AgentError, AgentEvent, AgentSession, Agents, AttachTarget, EventKind, EventStream, SessionChange, SessionDone, SessionFilter, SessionRecord, SessionWatch, StartOpts, Takeover, Tool, ToolCall, WatchHandle, YieldPolicy}; // f51
 pub use app::{new_key, parse_duration, App, InboundMsg, ReqOpts, Sent, SignalOpts, Target, BACKOFF_MAX, BACKOFF_MIN, DEFAULT_TIMEOUT, SDK_NAME, STOP_GRACE};
 pub use client::{Client, Notification};
+pub use commands::{CommandResult, Commands, RunResult}; // f63
 pub use error::{AppError, ErrorCode};
 pub use keepalive::KeepAlive;
 pub use pool::{pattern_specificity, topic_matches, MAX_WORKERS};

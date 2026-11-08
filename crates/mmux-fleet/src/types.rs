@@ -48,6 +48,8 @@ pub enum Grant {
     Stream,
     /// `secrets:<name>`
     Secrets(String),
+    UiCommands,        // f63: `ui.commands` (CONTRACTS §19.3): the app may run commands on this node's UI
+    UiCommand(String), // f63: `ui.commands:<name>`: allowlist entry (only listed commands run; implies `ui.commands`)
 }
 
 impl Grant {
@@ -63,6 +65,7 @@ impl Grant {
         Grant::Kv,
         Grant::Queue,
         Grant::Stream,
+        Grant::UiCommands, // f63
     ];
 
     pub fn as_str(&self) -> Cow<'static, str> {
@@ -78,6 +81,8 @@ impl Grant {
             Grant::Queue => "queue",
             Grant::Stream => "stream",
             Grant::Secrets(n) => return Cow::Owned(format!("secrets:{n}")),
+            Grant::UiCommands => "ui.commands",                                         // f63
+            Grant::UiCommand(n) => return Cow::Owned(format!("ui.commands:{n}")), // f63
         })
     }
 }
@@ -93,6 +98,7 @@ impl FromStr for Grant {
             let ok = !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
             return if ok { Ok(Grant::Secrets(name.to_owned())) } else { Err(format!("bad secret name in grant `{s}`")) };
         }
+        if let Some(name) = s.strip_prefix("ui.commands:") { return crate::commands::allow_entry(name).map(|n| Grant::UiCommand(n.to_owned())).ok_or_else(|| format!("bad command name in grant `{s}` ([a-z0-9._-], ≤ 64)")); } // f63
         Grant::SIMPLE.iter().find(|g| g.as_str() == s).cloned().ok_or_else(|| format!("unknown grant `{s}`"))
     }
 }
@@ -546,6 +552,9 @@ pub struct AppManifest {
     pub config: BTreeMap<String, ConfigField>,
     pub secrets: Vec<SecretDecl>,
     pub driver: Vec<DriverDecl>,
+    /// `[[commands]]`: commands this app registers in the UI as `<app>.<name>` (CONTRACTS §19.4). // f63
+    #[serde(skip_serializing_if = "Vec::is_empty")] // f63
+    pub commands: Vec<crate::commands::AppCommandDecl>, // f63
 }
 
 /// `[network]`.

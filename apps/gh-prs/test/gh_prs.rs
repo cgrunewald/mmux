@@ -78,12 +78,12 @@ fn staged(node: &Path) -> Result<tempfile::TempDir> {
     let path = dir.path().join("app.toml");
     let mut toml = std::fs::read_to_string(&path)?;
     let edits: [(&str, String); 6] = [
-        ("serve = [\"prs.list\", \"prs.summary\"]\n", "serve = [\"prs.list\", \"prs.summary\"]\ngrants = [\"secrets:GH_TOKEN\"]\n".to_owned()),
+        ("grants = [\"ui.commands:open-url\"]\n", "grants = [\"ui.commands:open-url\", \"secrets:GH_TOKEN\"]\n".to_owned()), // f63: + the panel's open-url
         ("exec = [\"node\"", format!("exec = [{:?}", node.to_string_lossy())),
         (r#"repos = { type = "string", default = """#, r#"repos = { type = "string", default = "acme/web,acme/api""#.to_owned()),
         (r#"timeout_s = { type = "int", default = 15,"#, format!(r#"timeout_s = {{ type = "int", default = {TIMEOUT_S},"#)),
         (r#"token_secret = { type = "string", default = """#, r#"token_secret = { type = "string", default = "GH_TOKEN""#.to_owned()),
-        ("\"mac -> prs\" = [\"topic:prs.list\", \"topic:prs.summary\"]\n", "\"mac -> prs\" = [\"topic:prs.list\", \"topic:prs.summary\"]\n\"probe -> prs\" = [\"topic:prs.list\"]\n".to_owned()),
+        ("\"mac -> prs\" = [\"topic:prs.list\", \"topic:prs.summary\", \"topic:prs.refresh\"]\n", "\"mac -> prs\" = [\"topic:prs.list\", \"topic:prs.summary\", \"topic:prs.refresh\"]\n\"probe -> prs\" = [\"topic:prs.list\"]\n".to_owned()), // f63: + prs.refresh
     ];
     for (from, to) in edits {
         ensure!(toml.contains(from), "app.toml changed shape: no {from:?}");
@@ -205,6 +205,21 @@ async fn body(f: &FakeFleet, gh: &FakeGh, pids: &mut Vec<u32>) -> Result<()> {
     ensure!(r["node"] == GH_NODE && rows_of(&r, "acme/api").len() == 1 && r["state"] == "all", "devbox's request {r}");
     ensure!(gh.calls().iter().any(|l| l.contains("-R acme/api --state all")), "state all not passed: {:?}", gh.calls());
     println!("7. devbox → role:gh-prs/prs answered from {GH_NODE}");
+
+    // f63: `gh-prs.refresh` = [[commands]] refresh (role prs, topic prs.refresh): what the UI's
+    // Handler::Bus sends ({args, argv, context}, app.ui.request from the Mac) runs gh again
+    let before = (gh.runs("acme/web"), gh.runs("acme/api"));
+    let r = ui_request(f, "prs.refresh", json!({"args": {}, "argv": [], "context": {}}), Duration::from_secs(30)).await?;
+    ensure!(r == json!({"text": "4 open · 1 failing"}), "prs.refresh = {r}");
+    ensure!((gh.runs("acme/web"), gh.runs("acme/api")) == (before.0 + 1, before.1 + 1), "refresh did not run gh again: {:?}", gh.calls());
+    // the controller registers it, and consent put the panel's open-url allowlist on the Mac only
+    let cmds = f.ctl().apps()[APP].commands.clone();
+    ensure!(cmds.len() == 1 && cmds[0].name == "refresh" && cmds[0].role == "prs" && cmds[0].topic == "prs.refresh", "declared {cmds:?}");
+    let grants = f.ctl().policy().map(|p| p.1.consent[APP].grants.clone()).unwrap_or_default();
+    let ui: Vec<String> = grants.get("mac").into_iter().flatten().map(|g| g.to_string()).filter(|g| g.starts_with("ui.commands")).collect();
+    ensure!(ui == ["ui.commands", "ui.commands:open-url"], "mac grants {grants:?}");
+    ensure!(!grants.get(GH_NODE).into_iter().flatten().any(|g| g.to_string().starts_with("ui.commands")), "ui.commands asked on {GH_NODE}: {grants:?}");
+    println!("7b. gh-prs.refresh → prs.refresh: gh ran again for both repos; ui.commands:open-url on mac only");
 
     // only the gh machine ever ran gh, always with the secret's token; the token is nowhere else
     let calls = gh.calls();

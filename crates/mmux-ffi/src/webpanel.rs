@@ -138,6 +138,11 @@ pub trait PanelHost: Send + Sync {
     /// Open the app's exposed port `name` in the Mac browser; the URL.
     async fn open_expose(&self, app: &str, name: &str) -> Result<String, PanelErr>;
     fn notify(&self, app: &str, title: &str, body: &str);
+    /// f63: `mmux.app.commands.run`: commands in this UI as `app` (grant `ui.commands` on this
+    /// node, checked by the host). Default: refused.
+    async fn run_commands(&self, app: &str, _commands: Vec<String>, _context: Value) -> Result<Value, PanelErr> {
+        Err(PanelErr::new(panel_err::DENIED, format!("{app}: commands can't run from this panel host"))) // f63
+    }
 }
 
 /// Per-panel bridge state (rate window, subscriptions).
@@ -281,6 +286,15 @@ impl PanelBridge {
                 let body = str_arg(&args, 1, "body").unwrap_or_default();
                 host.notify(app, &mmux_model::apps::clip(&title, 120), &mmux_model::apps::clip(&body, 400));
                 Ok(Value::Null)
+            }
+            "commands.run" => {
+                // f63: [commands: string | [string], context?]
+                let cmds = match arg(&args, 0, "commands") {
+                    Some(Value::String(c)) => vec![c],
+                    Some(Value::Array(a)) if a.iter().all(Value::is_string) => a.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
+                    _ => return Err(PanelErr::new(panel_err::INVALID, "commands.run(commands: string | string[], context?)")),
+                };
+                host.run_commands(app, cmds, arg(&args, 1, "context").unwrap_or(Value::Null)).await
             }
             other => Err(PanelErr::new(panel_err::INVALID, format!("unknown op {other:?}"))),
         }

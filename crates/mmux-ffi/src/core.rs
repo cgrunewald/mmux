@@ -1255,6 +1255,8 @@ impl Inner {
                 self.emit_event(json!({"type": "app_ui", "action": action}));
                 self.send(Out::Url(crate::capi::event_url(crate::capi::EVENT_APP, &json!({ "action": action }).to_string())));
             }
+            Effect::OpenUrl { url } => self.send(Out::Url(url)), // f63: `open-url` (https only, checked by the parser)
+            Effect::RunRegistered { name, handler: mmux_model::registry::Handler::Bus { app, role, topic }, args, context, .. } => crate::app_commands::run_bus(self, name, app, role, topic, args, context), // f63
             Effect::RunRegistered { name, source, handler, .. } => {
                 // stub: f63 (Handler::Bus: the app's role/topic request), f64 (Handler::Js: the Boa runtime)
                 self.emit_event(json!({"type": "command_run", "name": name, "source": source}));

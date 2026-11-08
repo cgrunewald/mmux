@@ -45,7 +45,7 @@ pub fn plan(m: &AppManifest, placement: &AppPlacement, roster: &Roster, previous
     for (node, mc) in machines.iter_mut() {
         mc.roles.sort();
         let decls: Vec<_> = mc.roles.iter().filter_map(|r| m.roles.get(r)).collect();
-        mc.grants = decls.iter().flat_map(|r| r.grants.iter().cloned()).collect();
+        mc.grants = decls.iter().flat_map(|r| r.grants.iter().cloned()).filter(|g| !matches!(g, Grant::UiCommands | Grant::UiCommand(_))).collect(); // f63: ui.commands* only on the UI node (below)
         let control = roster.machines.get(node).is_some_and(|x| x.control);
         let involves = |end: &str| end == "*" || mc.roles.iter().any(|r| r == end) || (end == "mac" && control);
         mc.talk = talk.iter().filter(|(f, t, _)| involves(f) || involves(t)).map(|(_, _, line)| line.clone()).collect();
@@ -58,6 +58,8 @@ pub fn plan(m: &AppManifest, placement: &AppPlacement, roster: &Roster, previous
             warnings.push(PlanWarning { node: Some(node.clone()), reason: mmux_proto::fleet::reason::NOT_IN_ROSTER.into(), text: format!("{node} is not enrolled in the fleet") });
         }
     }
+    let ui = crate::commands::ui_grants(m); // f63: `ui.commands` is used on the UI node (the control node), wherever the roles run
+    if let Some((node, _)) = roster.machines.iter().find(|(_, x)| x.control).filter(|_| !ui.is_empty()) { machines.entry(node.clone()).or_default().grants.extend(ui); } // f63
 
     let (mut added, mut removed) = (Vec::new(), Vec::new());
     let empty = Consent::default();

@@ -12,6 +12,7 @@
 //! | [`seal`] | sealed secrets (ephemeral X25519 + HKDF + ChaCha20-Poly1305) | f26 |
 //! | [`secretfile`] | the control node's secrets.json store + `mmux.secret.get` handler | f46 |
 
+pub mod commands; // f63: app commands (§19.3 ui.commands checks, §19.4 [[commands]])
 pub mod consent;
 pub mod error;
 pub mod keys;

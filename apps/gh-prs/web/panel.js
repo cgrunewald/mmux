@@ -2,6 +2,8 @@
 // (harness/apps/CONTRACTS.md §12.2): mmux.app.request('prs', 'prs.list') every 60 s, on a filter
 // change, on "mmux:theme", and on Refresh (which skips the role's cache). The role caches per
 // repo, so polling here does not reach GitHub more often than cache_s.
+// f63: a row (click, Enter) opens its PR: mmux.app.commands.run("open-url <url>") (grant
+// ui.commands:open-url; https URLs only, checked again by the Mac).
 // No network, no external assets: everything is in this bundle.
 (function () {
   "use strict";
@@ -90,7 +92,12 @@
         var tr = el("tr");
         tr.id = "pr-" + x.repo + "#" + x.number;
         tr.tabIndex = 0;
-        if (x.url) tr.title = x.url;
+        if (x.url) {
+          tr.title = x.url;
+          tr.className = "link"; // f63
+          tr.addEventListener("click", function () { openPr(x); }); // f63
+          tr.addEventListener("keydown", function (ev) { if (ev.key === "Enter") openPr(x); }); // f63
+        }
         var c = el("td");
         var dot = el("span", "dot " + (x.checks || "none"));
         dot.setAttribute("role", "img");
@@ -111,6 +118,21 @@
     });
     table.hidden = false;
     empty.hidden = true;
+  }
+
+  /** The row's PR in the Mac's browser (f63). Only a plain https URL is sent. */
+  function openPr(x) {
+    if (typeof x.url !== "string" || !/^https:\/\/[^\s'"\\;]+$/.test(x.url)) return Promise.resolve(false);
+    if (!(window.mmux && mmux.app && mmux.app.commands)) return Promise.resolve(false);
+    return mmux.app.commands.run("open-url " + x.url).then(
+      function (r) { return !!(r && r.ok); },
+      function (e) {
+        var code = e && e.code ? e.code : "";
+        error.textContent = code === "denied" ? "Opening pull requests needs gh-prs's ui.commands grant (open-url) on this Mac: install it again and allow it." : "Couldn't open " + x.url + ": " + ((e && e.message) || code);
+        error.hidden = false;
+        return false;
+      }
+    );
   }
 
   function fail(e) {

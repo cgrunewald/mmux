@@ -15,6 +15,7 @@
 
 pub mod agent_sessions; // f52: agent session records + the Agents tab session buttons
 pub mod agents;
+pub mod app_commands; // f63: ui.commands.run in the UI, app / plugin commands in the registry
 pub mod apps;
 pub mod autoconnect;
 pub mod capi;

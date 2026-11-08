@@ -40,6 +40,7 @@ pub mod secretserve; // f46
 pub mod state;
 pub mod streams;
 pub mod supervisor;
+pub mod uicommands; // f63: ui.commands.run on the UI node (§19.3)
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -190,6 +191,7 @@ impl Apps {
         controlsink::serve(d); // f45: mmux.app.status|logs|restart|start|stop, mmux.net.status|path, mmux.fleet.identity over the bus (control node only; never fleet.enroll)
         remotecall::serve(d); // f55: mmux.call (every app-socket method on any node, authorized here)
         crate::agents::sessions::serve_bus(d); // f49: mmux.agents.<method> from the control node (the user)
+        uicommands::serve(d); // f63: mmux.ui.commands.done from the UI (completes ui.commands.run)
         secretserve::serve(d); // f46: mmux.secret.get from the shared secrets.json, while this node is the roster's control node
         {
             // f10: mmux.bundle.<op> over the bus, for the roster's control node; activate → reconcile

@@ -23,6 +23,7 @@ import type { App } from "./index.js"; // f51: types only from index (no ESM cyc
 import { ErrorCodes, parseDuration, RpcError } from "./core.js"; // f51
 import { AgentsApi } from "./agents.js"; // f51
 import type { AgentSessionRecord, AgentsPort, SessionFilter } from "./agents.js"; // f51
+import { CommandsApi } from "./commands.js"; // f63
 
 /** Which nodes `machines` fans out to. */
 export type Selector = "*" | { label: string } | { nodes: string[] } | { role: string };
@@ -210,6 +211,11 @@ export class Machine {
       },
     }); // f51
   }
+
+  /** Commands in the mmux app on this node (§19.3; grant ui.commands there). */ // f63
+  get commands(): CommandsApi { // f63
+    return new CommandsApi(this); // f63
+  } // f63
 
   /** This app's instances there: `{node, instances}`. */
   status(): Promise<{ node: string; instances: Array<Record<string, unknown>> }> {

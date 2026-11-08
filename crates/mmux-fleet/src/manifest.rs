@@ -419,7 +419,7 @@ impl Cx<'_> {
 
 // ------------------------------------------------------------------ unknown keys
 
-const TOP_KEYS: &[&str] = &["name", "version", "description", "roles", "talk", "network", "ui", "config", "secrets", "driver"];
+const TOP_KEYS: &[&str] = &["name", "version", "description", "roles", "talk", "network", "ui", "config", "secrets", "driver", "commands"]; // f63: commands
 const ROLE_KEYS: &[&str] = &["place", "service", "serve", "on", "queue", "kv", "grants", "exposes", "streams", "failover", "failover_after", "agent_tools"]; // f52: agent_tools
 const PLACE_KEYS: &[&str] = &["count", "every", "where", "prefer"];
 const SERVICE_KEYS: &[&str] = &["exec", "restart", "health", "env", "limits", "runtime"];
@@ -479,6 +479,7 @@ fn unknown_keys(cx: &mut Cx, root: &Node) {
             }
             "secrets" => array_keys(cx, v, SECRET_KEYS, "[[secrets]]"),
             "driver" => array_keys(cx, v, DRIVER_KEYS, "[[driver]]"),
+            "commands" => { array_keys(cx, v, crate::commands::DECL_KEYS, "[[commands]]"); if let Node::Array(items) = v { items.iter().flat_map(|c| c.node.entries()).filter(|(k, _)| k.name == "args").for_each(|(_, a)| array_keys(cx, &a.node, crate::commands::ARG_KEYS, "[[commands]] args")); } } // f63
             _ => {}
         }
     }
@@ -827,6 +828,8 @@ fn check_ui(cx: &mut Cx, m: &AppManifest, roles: &BTreeSet<&str>) {
         check_topic(cx, &[K("ui"), K("commands"), I(i), K("topic")], &c.topic, "ui command");
         check_role_ref(cx, &[K("ui"), K("commands"), I(i), K("role")], c.role.as_deref(), roles);
     }
+    for (i, d) in m.commands.iter().enumerate() { for (f, msg) in crate::commands::check_decl(m, d) { cx.err(&[K("commands"), I(i), K(f)], At::Val, msg); } } // f63: [[commands]]
+    for n in crate::commands::duplicates(m) { cx.err(&[K("commands")], At::Key, format!("command `{n}` is declared twice")); } // f63
     if let Some(b) = &m.ui.badges {
         check_pattern(cx, &[K("ui"), K("badges")], b, "ui badges");
     }
