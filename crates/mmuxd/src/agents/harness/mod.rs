@@ -19,6 +19,9 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use mmux_proto::agent_session::{AgentSessionId, ToolDecl};
 
+pub mod claude; // f50: Claude Code adapter
+pub mod codex; // f50: Codex adapter
+
 /// What an adapter can do (shown to callers; verbs it lacks answer `not_supported`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
 pub struct Capabilities {
@@ -30,6 +33,10 @@ pub struct Capabilities {
     pub hooks: bool,
     /// per-session MCP injected (f54 tools).
     pub mcp: bool,
+    /// Event kinds this harness reports through its injected hooks (source `hook`). // f50
+    pub hook_events: &'static [&'static str], // f50
+    /// Event kinds left to the screen / process heuristics and OSC (source `heuristic` / `osc`). // f50
+    pub heuristic_events: &'static [&'static str], // f50
 }
 
 /// Inputs of one launch.
@@ -45,6 +52,8 @@ pub struct LaunchOpts {
     pub tools: Vec<ToolDecl>,
     /// The `mmuxd` binary (hook / bridge commands point at it).
     pub mmuxd: PathBuf,
+    /// The daemon's socket (hooks and the MCP bridge get it as `--socket`). // f50
+    pub daemon_socket: PathBuf, // f50
 }
 
 /// The pane's program, its extra env and the files it needs.
@@ -117,16 +126,40 @@ impl Harness for Generic {
     fn resume(&self, _harness_session: &str, _opts: &LaunchOpts) -> Option<Result<Launch, String>> { None }
 }
 
-/// The adapter named `name` (`generic`; f50 adds `claude` / `codex` here).
+/// Longest unix socket path we put in a session dir (macOS `sun_path` is 104 bytes). // f50
+pub const MAX_SOCKET_PATH: usize = 100; // f50
+/// The longest file name a session dir holds a socket under (`mcp.sock`). // f50
+const LONGEST_SOCKET_NAME: usize = 16; // f50
+
+/// The runtime dir of agent session `id` (launch files, the MCP socket; 0700): // f50
+/// `<daemon socket dir>/agents/<id>`, or, when a socket in there would pass // f50
+/// [`MAX_SOCKET_PATH`] (a long HOME), `$TMPDIR/mmux-<uid>-<hash(socket dir)>/<hash(id)>`. // f50
+pub fn session_dir(daemon_socket: &std::path::Path, id: &AgentSessionId) -> PathBuf { // f50
+    let base = daemon_socket.parent().map(std::path::Path::to_path_buf).unwrap_or_else(crate::paths::runtime_dir); // f50
+    let dir = base.join("agents").join(id.as_str()); // f50
+    if dir.as_os_str().len() + 1 + LONGEST_SOCKET_NAME <= MAX_SOCKET_PATH { // f50
+        return dir; // f50
+    } // f50
+    let hash = |b: &[u8]| { use sha2::Digest; let d = sha2::Sha256::digest(b); d[..6].iter().map(|x| format!("{x:02x}")).collect::<String>() }; // f50
+    let uid = unsafe { libc::geteuid() }; // f50
+    let short = std::env::temp_dir().join(format!("mmux-{uid}-{}", hash(base.as_os_str().as_encoded_bytes()))); // f50
+    // a shared TMPDIR (/tmp): the dir must be ours, 0700, not a link; else keep the long path (bind says why) // f50
+    let ours = crate::paths::ensure_private_dir(&short).is_ok() && std::fs::symlink_metadata(&short).is_ok_and(|m| { use std::os::unix::fs::MetadataExt; m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0 }); // f50
+    if ours { short.join(hash(id.as_str().as_bytes())) } else { dir } // f50
+} // f50
+
+/// The adapter named `name` (`generic`, `claude`, `codex`).
 pub fn adapter(name: &str) -> Option<Arc<dyn Harness>> {
     match name {
         "generic" => Some(Arc::new(Generic)),
-        _ => None, // stub: f50 (claude, codex)
+        "claude" => Some(Arc::new(claude::Claude)), // f50
+        "codex" => Some(Arc::new(codex::Codex)),    // f50
+        _ => None,
     }
 }
 
 /// Every adapter name (for error messages).
-pub fn names() -> Vec<&'static str> { vec!["generic"] }
+pub fn names() -> Vec<&'static str> { vec!["generic", "claude", "codex"] } // f50: claude, codex
 
 #[cfg(test)]
 mod tests {
@@ -145,6 +178,17 @@ mod tests {
         assert_eq!(g.capabilities(), Capabilities::default());
         assert!(adapter("nope").is_none());
     }
+
+    #[test]
+    fn session_dirs_stay_short() { // f50
+        let id = AgentSessionId::new(); // f50
+        assert_eq!(session_dir(std::path::Path::new("/run/mmux/mmuxd.sock"), &id), std::path::Path::new("/run/mmux/agents").join(id.as_str())); // f50
+        let long = std::path::PathBuf::from(format!("/tmp/{}/mmuxd.sock", "h".repeat(70))); // f50
+        let d = session_dir(&long, &id); // f50
+        assert!(d.join("mcp.sock").as_os_str().len() <= MAX_SOCKET_PATH, "{}", d.display()); // f50
+        assert_eq!(d, session_dir(&long, &id), "stable"); // f50
+        let _ = std::fs::remove_dir(d.parent().unwrap()); // f50
+    } // f50
 
     #[test]
     fn argv_hint_keeps_program_and_flag_names_only() {

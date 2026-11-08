@@ -32,10 +32,13 @@ pub mod bus;
 pub mod engine;
 pub mod fingerprint;
 pub mod harness; // f49: harness adapters (CONTRACTS §17.4)
+pub mod hookcmd; // f50: `mmuxd agent-hook` + `agents.hook` (CONTRACTS §17.4)
+pub mod mcp; // f54: the MCP bridge + per-session MCP server (CONTRACTS §17.7)
 pub mod nested;
 pub mod procscan;
 pub mod screen;
 pub mod sessions; // f49: agent sessions (CONTRACTS §17)
+pub mod tools; // f54: injected MCP tools (CONTRACTS §17.5 agents.tools.*, §17.7)
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -145,6 +148,7 @@ pub struct Agents {
     pub local: Option<AgentTable>,
     inner: Mutex<Inner>,
     pub sessions: sessions::Sessions, // f49: the agent session registry (CONTRACTS §17)
+    pub tools: tools::Tools, // f54: per-session MCP tool tables (CONTRACTS §17.7)
 }
 
 /// The effective table: built-ins < the app's push < `daemon.toml` (CONTRACTS §13.1).
@@ -204,7 +208,7 @@ impl Agents {
     /// `local` = `daemon.toml [agents]`.
     pub fn new(local: Option<AgentTable>) -> Self {
         let table = effective_table(None, local.as_ref());
-        Self { engine: Mutex::new(Engine::new(table)), seq: AtomicU64::new(0), local, inner: Mutex::new(Inner::default()), sessions: Default::default() } // f49: sessions
+        Self { engine: Mutex::new(Engine::new(table)), seq: AtomicU64::new(0), local, inner: Mutex::new(Inner::default()), sessions: Default::default(), tools: Default::default() } // f49: sessions; f54: tools
     }
 
     /// One `agent.report` from `pane` at `now`: false = over [`agents::REPORT_RATE`] in the last second.

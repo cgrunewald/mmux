@@ -462,8 +462,8 @@ async fn controllers_grants_and_remote_control() {
     // generic has no approve key; the controller gets not_supported
     let (code, why) = app_err(app(&host, "agents.approve", json!({"session": id, "id": "p1"})).await);
     assert_eq!((code, why.as_deref()), (AppCode::InvalidParams, Some("not_supported")));
-    let (code, why) = app_err(app(&host, "agents.tools.add", json!({"session": id, "tools": []})).await);
-    assert_eq!((code, why.as_deref()), (AppCode::Internal, Some("todo_f54")));
+    app_ok(&host, "agents.tools.add", json!({"session": id, "tools": []})).await; // f54: agents.tools.* filled (was todo_f54)
+    assert_eq!(app_err(app(&worker, "agents.tools.add", json!({"session": id, "tools": []})).await).1.as_deref(), Some("not_controller")); // f54
     // `other` holds agents.read only
     assert!(app_ok(&other, "agents.sessions.list", json!({})).await.as_array().is_some_and(|a| !a.is_empty()));
     let (code, why) = app_err(app(&other, "agents.start", json!({"harness": "generic", "args": ["true"]})).await);

@@ -471,6 +471,7 @@ impl Sessions {
             return;
         }
         r.s.exited = Some(Exited { code });
+        if let Some(dir) = r.runtime_dir.take() { let _ = std::fs::remove_dir_all(dir); } // f50: launch files (hooks, MCP config) go with the agent (§17.4)
         let pane = r.s.pane;
         if g.by_pane.get(&pane) == Some(id) {
             g.by_pane.remove(&pane);
@@ -591,9 +592,11 @@ impl Daemon {
             if r.state_src.is_some_and(|(last, at)| last.rank() > source.rank() && now.saturating_sub(at) < asn::PRIORITY_WINDOW_MS) {
                 return None;
             }
+            if r.s.state == *state && r.state_src.is_some_and(|(last, _)| last == source) { r.state_src = Some((source, now)); return None; } // f50: the same state confirmed (hooks repeat it): the window restarts, no event
             r.s.state = *state;
             r.state_src = Some((source, now));
         }
+        if let (EventKind::Started { harness_session: Some(h) }, Some(r)) = (&kind, g.recs.get_mut(&sid)) { r.s.harness_session = Some(h.clone()); } // f50: SessionStart / notify name the harness session (resume)
         let ev = ss.emit(self, &mut g, &sid, source, kind);
         ss.changed(self, &mut g, &sid);
         ev
@@ -747,8 +750,8 @@ impl Sessions {
     async fn spawn(&self, d: &Arc<Daemon>, caller: &Caller, adapter: Arc<dyn Harness>, launch_for: impl FnOnce(&LaunchOpts) -> Result<harness::Launch, String>, mut opts: LaunchOpts, p: &StartParams, tags: BTreeMap<String, String>, harness_session: Option<String>) -> Result<AgentSession, RpcError> {
         let id = AgentSessionId::new();
         opts.session = id.clone();
-        let base = d.apps.runtime_dir().parent().map(Path::to_path_buf).unwrap_or_else(|| d.apps.runtime_dir().to_owned());
-        let dir = base.join("agents").join(id.as_str());
+        let dir = harness::session_dir(&d.cfg.socket, &id); // f50: short enough for its sockets (long HOME → a hashed dir)
+        opts.daemon_socket = d.cfg.socket.clone(); // f50
         crate::paths::ensure_private_dir(&dir).map_err(|e| rpc(ErrorCode::Internal, format!("agent session dir: {e}")))?;
         opts.runtime_dir = dir.clone();
         let cleanup = |e: RpcError| {
@@ -820,6 +823,7 @@ impl Sessions {
             g.recs.get(&id).map(|r| r.s.clone()).ok_or_else(|| not_found(&id))?
         };
         drop(reservation); // other panes' deferred changes: detected agents
+        super::tools::session_started(d, &out); // f54: the session's MCP socket (bridges connect to it)
         tracing::debug!(session = %id, %pane, harness = adapter.name(), by = out.started_by.kind.as_str(), "agent session started");
         if let Some(text) = p.prompt.as_deref().filter(|t| !t.is_empty()) {
             let bytes = adapter.send_prompt(text);
@@ -863,9 +867,10 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
                 }
             }
             let (tags, _) = tag_edit(caller, &BTreeMap::new(), &p.tags, &[])?;
-            let opts = LaunchOpts { cwd: p.cwd.clone(), model: p.model.clone(), args: p.args.clone(), tools: p.tools.clone(), mmuxd: std::env::current_exe().unwrap_or_default(), ..Default::default() };
+            let opts = LaunchOpts { cwd: p.cwd.clone(), model: p.model.clone(), args: p.args.clone(), tools: p.tools.clone(), mmuxd: crate::handoff::exe().unwrap_or_default(), ..Default::default() }; // f50: the recorded binary (the `mmuxd` link; MMUX_HANDOFF_EXE in tests)
             let a = adapter.clone();
             let s = ss.spawn(d, caller, adapter, move |o| a.launch(o), opts, &p, tags, None).await?;
+            super::tools::register_start(d, caller, &s, &p.tools); // f54: the start's tools (§17.7)
             to_json(&s)
         }
         "agents.resume" => {
@@ -881,7 +886,7 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
                 return Err(fleet_error(ErrorCode::InvalidParams, why::NOT_SUPPORTED, format!("harness {} cannot resume", adapter.name())));
             }
             let sp = StartParams { harness: old.harness.clone(), cwd: Some(old.cwd.clone()).filter(|c| !c.is_empty()), yield_policy: Some(old.yield_policy), ..Default::default() };
-            let opts = LaunchOpts { cwd: sp.cwd.clone(), mmuxd: std::env::current_exe().unwrap_or_default(), ..Default::default() };
+            let opts = LaunchOpts { cwd: sp.cwd.clone(), mmuxd: crate::handoff::exe().unwrap_or_default(), ..Default::default() }; // f50: the recorded binary (the `mmuxd` link; MMUX_HANDOFF_EXE in tests)
             let a = adapter.clone();
             let hs2 = hs.clone();
             let launch = move |o: &LaunchOpts| a.resume(&hs2, o).unwrap_or_else(|| Err("cannot resume".into()));
@@ -1039,7 +1044,7 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             ss.set_mode(d, &mut g, &p.session, Mode::Auto);
             to_json(&g.recs[&p.session].s)
         }
-        "agents.tools.add" | "agents.tools.remove" => Err(fleet_error(ErrorCode::Internal, why::TODO_F54, format!("{method} is not implemented yet (f54)"))), // stub: f54
+        "agents.tools.add" | "agents.tools.remove" => super::tools::call(d, caller, method, p).await, // f54
         m => Err(rpc(ErrorCode::UnknownMethod, format!("{m} is not an agent session method"))),
     }
 }
