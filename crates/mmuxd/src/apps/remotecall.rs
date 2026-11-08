@@ -437,6 +437,7 @@ fn no_instance(d: &Daemon, app: &str, role: &str) -> RpcError { fleet_error(Erro
 /// The events of a stream method: `app.logs{role?, since_seq?, follow: true}`
 /// = the instance's log lines, then every new one, until it stops.
 fn open_events(d: &Arc<Daemon>, ident: &AppIdent, method: &str, p: &Json) -> Result<mpsc::Receiver<Json>, RpcError> {
+    if crate::agents::sessions::is_method(method) { return crate::agents::sessions::open_stream_for(d, ident, method, p); } // f49: agents.events / agents.watch
     if method != "app.logs" {
         return Err(rpc(ErrorCode::UnknownMethod, format!("{method} has no stream")));
     }
@@ -611,7 +612,7 @@ impl Drop for Count {
 /// A one-shot unix socket (`0600`, accepted once within the daemon's stream
 /// accept wait) that carries `rx`'s events as NDJSON. Either end closing ends
 /// both: the service's EOF drops `rx`; `rx` ending closes the socket.
-async fn stream_socket(d: &Arc<Daemon>, mut rx: mpsc::Receiver<Json>) -> Result<(String, String), RpcError> {
+pub(crate) async fn stream_socket(d: &Arc<Daemon>, mut rx: mpsc::Receiver<Json>) -> Result<(String, String), RpcError> { // f49: pub(crate) (agents.events/watch on the app socket)
     use std::os::unix::fs::PermissionsExt;
     let id = ulid::Ulid::new().to_string();
     let dir = d.apps.runtime_dir().to_owned();

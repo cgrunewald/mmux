@@ -189,6 +189,7 @@ impl Apps {
         self.state.boot(d); // f19: mmux.kv.* / mmux.queue.* bus sink, 1 s queue expiry
         controlsink::serve(d); // f45: mmux.app.status|logs|restart|start|stop, mmux.net.status|path, mmux.fleet.identity over the bus (control node only; never fleet.enroll)
         remotecall::serve(d); // f55: mmux.call (every app-socket method on any node, authorized here)
+        crate::agents::sessions::serve_bus(d); // f49: mmux.agents.<method> from the control node (the user)
         secretserve::serve(d); // f46: mmux.secret.get from the shared secrets.json, while this node is the roster's control node
         {
             // f10: mmux.bundle.<op> over the bus, for the roster's control node; activate → reconcile
@@ -483,6 +484,7 @@ impl Daemon {
     /// `[apps] enabled = false` → `UnknownMethod` reason `old_daemon`.
     pub async fn apps_call(self: &Arc<Self>, conn: &Arc<ConnCtx>, call: &Call) -> Option<Result<Value, RpcError>> {
         if let Some(r) = self.apps.streams.relay_call(self, conn, call) { return Some(r); } // f24: relay.stream (relay-only)
+        if let Some(r) = crate::agents::sessions::control_call(self, conn, call).await { return Some(r); } // f49: agents.* sessions (control socket = the user)
         let fc = match wire::decode(call)? {
             Ok(c) => c,
             Err(e) => return Some(Err(e.to_rpc())),

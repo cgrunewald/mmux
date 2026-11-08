@@ -31,6 +31,11 @@ pub enum Grant {
     PaneWrite,
     /// `agents.read`
     AgentsRead,
+    AgentsSpawn,   // f49: `agents.spawn` (CONTRACTS §17.8)
+    AgentsControl, // f49: `agents.control`
+    AgentsApprove, // f49: `agents.approve`
+    AgentsTag,     // f49: `agents.tag`
+    AgentsTools,   // f49: `agents.tools`
     /// `fs.read`
     FsRead,
     /// `net`
@@ -52,6 +57,7 @@ impl Grant {
         Grant::PaneRead,
         Grant::PaneWrite,
         Grant::AgentsRead,
+        Grant::AgentsSpawn, Grant::AgentsControl, Grant::AgentsApprove, Grant::AgentsTag, Grant::AgentsTools, // f49
         Grant::FsRead,
         Grant::Net,
         Grant::Kv,
@@ -65,6 +71,7 @@ impl Grant {
             Grant::PaneRead => "pane.read",
             Grant::PaneWrite => "pane.write",
             Grant::AgentsRead => "agents.read",
+            Grant::AgentsSpawn => "agents.spawn", Grant::AgentsControl => "agents.control", Grant::AgentsApprove => "agents.approve", Grant::AgentsTag => "agents.tag", Grant::AgentsTools => "agents.tools", // f49
             Grant::FsRead => "fs.read",
             Grant::Net => "net",
             Grant::Kv => "kv",

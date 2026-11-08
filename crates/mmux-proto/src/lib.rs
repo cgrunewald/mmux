@@ -10,6 +10,7 @@
 //!    methods/topics (harness/apps/CONTRACTS.md).
 //! 5. [`harness`]: `framed(duplex)` helpers for in-process client/server tests.
 
+pub mod agent_session; // f49: agent sessions (CONTRACTS §17)
 pub mod agents;
 pub mod agents_match;
 pub mod channel;

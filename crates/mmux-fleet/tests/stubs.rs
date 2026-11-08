@@ -205,6 +205,7 @@ fn grants_needs_health_parse_and_print() {
         "pane.read",
         "pane.write",
         "agents.read",
+        "agents.spawn", "agents.control", "agents.approve", "agents.tag", "agents.tools", // f49 (CONTRACTS §17.8)
         "fs.read",
         "net",
         "kv",

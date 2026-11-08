@@ -27,7 +27,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, OnceLock, RwLock}, // f57: AtomicU64, Ordering, RwLock
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -224,7 +224,7 @@ enum Out {
 }
 
 /// Move frames between `shared` and `conn` until the transport ends.
-async fn pump(shared: Arc<Shared>, mut conn: LinkConn, opts: &SessionOpts, mut stop: oneshot::Receiver<()>, state: Option<&watch::Sender<LinkState>>) -> End {
+async fn pump(shared: Arc<Shared>, mut conn: LinkConn, opts: &SessionOpts, mut stop: oneshot::Receiver<()>, state: Option<&watch::Sender<LinkState>>, heard: Option<&AtomicU64>) -> End { // f57: heard
     let mut ctrl: std::collections::VecDeque<LinkMsg> = std::collections::VecDeque::new();
     let dead_after = opts.dead_after();
     let mut last_heard = Instant::now();
@@ -256,6 +256,9 @@ async fn pump(shared: Arc<Shared>, mut conn: LinkConn, opts: &SessionOpts, mut s
                         return End::Lost(e.to_string());
                     }
                     Ok(m) => {
+                        if let (Some(h), LinkMsg::Pong { .. }) = (heard, &m) {
+                            h.store(mono_ms(), Ordering::Relaxed); // f57: a pong = the hub read our ping and answered
+                        }
                         if let Some(end) = on_frame(&shared, &conn, m, &mut ctrl, state) {
                             return end;
                         }
@@ -389,10 +392,22 @@ pub struct SessionHandle {
     state: watch::Receiver<LinkState>,
     closing: watch::Sender<bool>,
     current: Arc<Mutex<Option<Arc<Shared>>>>,
+    heard: Arc<AtomicU64>, // f57: mono ms of the last pong (or of the handshake) on the current transport
 }
 
 impl SessionHandle {
     pub fn state(&self) -> watch::Receiver<LinkState> { self.state.clone() }
+
+    /// f57: time since the hub last answered a ping on the current transport (or since the
+    /// handshake); `None` unless the link is `Up`. A healthy link gets a pong every heartbeat, so
+    /// a longer silence means the hub stopped reading or answering (half-open, frozen peer, a
+    /// writer that cannot send). Data from the hub does not count: it proves only one direction.
+    pub fn silent_for(&self) -> Option<Duration> {
+        if !matches!(*self.state.borrow(), LinkState::Up { .. }) {
+            return None;
+        }
+        Some(Duration::from_millis(mono_ms().saturating_sub(self.heard.load(Ordering::Relaxed))))
+    }
 
     /// Close for good (`close{code:"bye"}` after the written bytes), no redial.
     pub fn close(&self) {
@@ -425,9 +440,10 @@ impl SessionClient {
         let (state_tx, state) = watch::channel(LinkState::Connecting);
         let (closing, closing_rx) = watch::channel(false);
         let current = Arc::new(Mutex::new(None));
-        let dialer = Dialer { driver, target, hello, signer, opts, state: state_tx, streams: streams_tx, closing: closing_rx, current: current.clone() };
+        let heard = Arc::new(AtomicU64::new(0)); // f57
+        let dialer = Dialer { driver, target, hello, signer, opts, state: state_tx, streams: streams_tx, closing: closing_rx, current: current.clone(), heard: heard.clone() }; // f57: heard
         tokio::spawn(dialer.run());
-        (streams, SessionHandle { state, closing, current })
+        (streams, SessionHandle { state, closing, current, heard }) // f57: heard
     }
 }
 
@@ -441,6 +457,7 @@ struct Dialer {
     streams: mpsc::Sender<SessionStream>,
     closing: watch::Receiver<bool>,
     current: Arc<Mutex<Option<Arc<Shared>>>>,
+    heard: Arc<AtomicU64>, // f57
 }
 
 /// One authenticated transport, attached to `shared`.
@@ -466,12 +483,13 @@ impl Dialer {
             let reason = match self.connect(&mut cur).await {
                 Ok(Attached { conn, shared, stop }) => {
                     let up = Instant::now();
+                    self.heard.store(mono_ms(), Ordering::Relaxed); // f57: the ack after proof was just heard
                     self.state.send_replace(LinkState::Up { since_ms: unix_ms(), rtt_ms: None });
                     if self.closing() {
                         let mut c = shared.lock();
                         c.local_shutdown = true;
                     }
-                    let end = pump(shared, conn, &self.opts, stop, Some(&self.state)).await;
+                    let end = pump(shared, conn, &self.opts, stop, Some(&self.state), Some(&self.heard)).await; // f57: heard
                     if up.elapsed() >= BACKOFF_RESET {
                         backoff = self.opts.backoff_min;
                     }
@@ -591,7 +609,7 @@ struct Entry {
 
 struct ServerInner {
     auth: Arc<dyn Authenticator>,
-    opts: SessionOpts,
+    opts: RwLock<SessionOpts>, // f57: heartbeat settable after start (SessionServer::set_heartbeat)
     hub: String,
     sessions: Mutex<HashMap<String, Entry>>,
     new_tx: mpsc::Sender<(Accepted, SessionStream)>,
@@ -613,7 +631,7 @@ impl SessionServer {
     /// [`SessionServer::new`] with every timer (heartbeat, handshake, resume window).
     pub fn with_opts(listener: Arc<dyn LinkListener>, auth: Arc<dyn Authenticator>, opts: SessionOpts) -> Self {
         let (new_tx, new_rx) = mpsc::channel(64);
-        let inner = Arc::new(ServerInner { auth, opts, hub: listener.local_url(), sessions: Mutex::new(HashMap::new()), new_tx });
+        let inner = Arc::new(ServerInner { auth, opts: RwLock::new(opts), hub: listener.local_url(), sessions: Mutex::new(HashMap::new()), new_tx }); // f57: RwLock
         Self { listener, inner, new_rx: tokio::sync::Mutex::new(new_rx), acceptor: Mutex::new(None) }
     }
 
@@ -632,6 +650,14 @@ impl SessionServer {
 
     pub fn local_url(&self) -> String { self.listener.local_url() }
 
+    /// f57: the heartbeat of transports accepted from now on (a hub takes it from the fabric's
+    /// signed network doc, which may arrive after the listener is up). Silence beyond
+    /// [`SessionOpts::dead_after`] detaches a transport (half-open peers).
+    pub fn set_heartbeat(&self, heartbeat: Duration) { self.inner.opts.write().unwrap_or_else(|e| e.into_inner()).heartbeat = heartbeat.max(Duration::from_millis(50)); }
+
+    /// f57: the current timers.
+    pub fn opts(&self) -> SessionOpts { self.inner.opts() }
+
     /// Sessions the hub holds (attached or detached within the resume window).
     pub fn sessions(&self) -> usize { self.inner.sessions.lock().unwrap_or_else(|e| e.into_inner()).len() }
 }
@@ -642,6 +668,10 @@ impl Drop for SessionServer {
             a.abort();
         }
     }
+}
+
+impl ServerInner {
+    fn opts(&self) -> SessionOpts { self.opts.read().unwrap_or_else(|e| e.into_inner()).clone() } // f57
 }
 
 async fn accept_loop(listener: Arc<dyn LinkListener>, inner: Arc<ServerInner>) {
@@ -659,7 +689,8 @@ async fn accept_loop(listener: Arc<dyn LinkListener>, inner: Arc<ServerInner>) {
 }
 
 async fn serve_conn(inner: Arc<ServerInner>, mut conn: LinkConn, remote: String) {
-    let deadline = Instant::now() + inner.opts.handshake;
+    let opts = inner.opts(); // f57
+    let deadline = Instant::now() + opts.handshake;
     let fail = |conn: &LinkConn, code: &str, why: String| {
         tracing::debug!(target: "mmux_link", %remote, code, %why, "link handshake refused");
         send_close(conn, code, &why);
@@ -724,7 +755,7 @@ async fn serve_conn(inner: Arc<ServerInner>, mut conn: LinkConn, remote: String)
             return;
         }
     }
-    match pump(shared.clone(), conn, &inner.opts, stop, None).await {
+    match pump(shared.clone(), conn, &opts, stop, None, None).await { // f57: opts read at accept
         End::Lost(why) => detached(&inner, &shared, gen, why),
         End::Bye => {
             let mut s = inner.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -742,7 +773,7 @@ fn detached(inner: &Arc<ServerInner>, shared: &Arc<Shared>, gen: u64, why: Strin
     tracing::debug!(target: "mmux_link", session = %shared.id, %why, "link session detached");
     let (inner, shared) = (inner.clone(), shared.clone());
     tokio::spawn(async move {
-        sleep(inner.opts.resume_window).await;
+        sleep(inner.opts().resume_window).await; // f57
         let expired = {
             let mut s = inner.sessions.lock().unwrap_or_else(|e| e.into_inner());
             let c = shared.lock();
