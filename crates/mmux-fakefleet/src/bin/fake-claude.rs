@@ -10,7 +10,9 @@
 //!  fake-claude --mcp-echo-server             a tiny MCP server (tool `echo`) for the fakes' own tests
 //!
 //!  env  FAKE_LOG=<file>       one line per thing that happened (start, hook, prompt, approved, …)
-//!       FAKE_SCRIPT=<steps>   each turn: `tool:Read,perm:Bash,sleep:500,msg:all done` (default `msg:ok`)
+//!       FAKE_SCRIPT=<steps>   each turn: `tool:Read,perm:Bash,sleep:500,msg:all done` (default `msg:ok`);
+//!                             f53: `mcp:<tool>[:<json>]` calls an MCP tool in the turn; a prompt
+//!                             holding `fake-script=<steps>` uses those steps for its turn
 //!       FAKE_MCP_CALL=<tool>:<json args>   after tools/list, call one tool
 //!       FAKE_VERSION=<text>   what --version prints
 //!
@@ -496,7 +498,7 @@ impl Fake {
         self.turn += 1;
         log_line(&format!("prompt len={} text={text}", text.len()));
         self.hook("UserPromptSubmit", json!({"prompt": text}));
-        let script = std::env::var("FAKE_SCRIPT").unwrap_or_else(|_| "msg:ok".into());
+        let script = prompt_script(text).unwrap_or_else(|| std::env::var("FAKE_SCRIPT").unwrap_or_else(|_| "msg:ok".into())); // f53: a prompt's own `fake-script=…`
         let mut last = "ok".to_owned();
         for step in script.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let (op, arg) = step.split_once(':').unwrap_or((step, ""));
@@ -552,6 +554,7 @@ impl Fake {
                     }
                 }
                 "msg" => last = arg.to_owned(),
+                "mcp" => mcp_step(arg), // f53: call an MCP tool during the turn
                 _ => {}
             }
         }
@@ -648,9 +651,58 @@ fn mcp_client(name: &str, cmd: &str, args: &[String], children: &Arc<Mutex<Vec<C
             None => log_line(&format!("mcp {name} call {tool} no reply")),
         }
     }
-    // keep the pipe open (the server lives as long as the session)
-    while rpc.rx.recv().is_ok() {}
+    // keep the pipe open (the server lives as long as the session); f53: serve the turns' `mcp:` steps
+    let (call_tx, call_rx) = mpsc::channel::<McpCall>(); // f53
+    MCP_CALLS.lock().unwrap().get_or_insert(call_tx); // f53: the first server answers the steps
+    loop {
+        match call_rx.recv_timeout(Duration::from_millis(100)) { // f53
+            Ok((tool, args, reply)) => { // f53
+                let full = names.iter().find(|n| **n == tool || n.ends_with(&format!("__{tool}"))).cloned().unwrap_or(tool); // f53
+                let line = match rpc.req("tools/call", json!({"name": full, "arguments": args})) { // f53
+                    Some(r) => format!("isError={} text={}", r.pointer("/result/isError").and_then(Json::as_bool).unwrap_or(false) || r.get("error").is_some(), r.pointer("/result/content/0/text").and_then(Json::as_str).or_else(|| r.pointer("/error/message").and_then(Json::as_str)).unwrap_or("")), // f53
+                    None => "no reply".to_owned(), // f53
+                }; // f53
+                log_line(&format!("mcp {name} call {full} session={} {line}", std::env::var("MMUX_AGENT_SESSION").unwrap_or_default())); // f53
+                let _ = reply.send(line); // f53
+            } // f53
+            Err(RecvTimeoutError::Timeout) => match rpc.rx.try_recv() { // f53
+                Err(mpsc::TryRecvError::Disconnected) => break, // f53
+                Ok(v) => { // f53
+                    if let Some(m) = v.get("method").and_then(Json::as_str) { // f53
+                        log_line(&format!("mcp {name} notification {m}")); // f53
+                    } // f53
+                } // f53
+                Err(mpsc::TryRecvError::Empty) => {} // f53
+            }, // f53
+            Err(RecvTimeoutError::Disconnected) => break, // f53
+        } // f53
+    } // f53
 }
+
+/// f53: a turn's `mcp:<tool>[:<json args>]` → (tool, args, where the result line goes).
+type McpCall = (String, Json, mpsc::Sender<String>); // f53
+static MCP_CALLS: Mutex<Option<mpsc::Sender<McpCall>>> = Mutex::new(None); // f53
+
+/// f53: `mcp:<tool>[:<json args>]`: call the tool (exact name, or the listed name ending in
+/// `__<tool>`) on the first MCP server, wait ≤ 15 s for its result (logged by the server thread).
+fn mcp_step(arg: &str) { // f53
+    let (tool, args) = arg.split_once(':').map_or((arg, json!({})), |(t, a)| (t, serde_json::from_str(a).unwrap_or(json!({})))); // f53
+    let end = Instant::now() + Duration::from_secs(10); // f53: the bridge may still be connecting
+    let tx = loop { // f53
+        if let Some(tx) = MCP_CALLS.lock().unwrap().clone() { break Some(tx) } // f53
+        if Instant::now() > end { break None } // f53
+        std::thread::sleep(Duration::from_millis(50)); // f53
+    }; // f53
+    let Some(tx) = tx else { return log_line(&format!("mcp call {tool} no server")) }; // f53
+    let (rtx, rrx) = mpsc::channel(); // f53
+    if tx.send((tool.to_owned(), args, rtx)).is_err() || rrx.recv_timeout(Duration::from_secs(15)).is_err() { // f53
+        log_line(&format!("mcp call {tool} no reply")); // f53
+    } // f53
+} // f53
+
+/// f53: a prompt that carries `fake-script=<steps>` (up to the next whitespace) runs those steps
+/// for its turn instead of `FAKE_SCRIPT` (tests give each bead its own behaviour).
+fn prompt_script(text: &str) -> Option<String> { text.split_whitespace().find_map(|w| w.strip_prefix("fake-script=")).map(str::to_owned) } // f53
 
 struct Rpc {
     w: std::process::ChildStdin,

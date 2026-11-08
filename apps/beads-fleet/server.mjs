@@ -3,7 +3,11 @@
 //
 //   beads.claim → queue.claim (lease held by the asking node) + the bead body, or null
 //   beads.renew / beads.heartbeat → queue.heartbeat      beads.done → queue.ack {node, summary}
-//   beads.add → queue.put      beads.list → every item + stats      beads.summary → status text
+//   beads.release → queue.nack (ready again)      beads.note → a progress note on a claimed bead
+//   beads.add → queue.put      beads.list → every item + its agent sessions + stats
+//   beads.summary → status text (counts + each claimed bead's live agent)
+// Agent sessions per bead come from every worker node by tag (`app.machines({role: "worker"})`,
+// `agents.sessions.list {tags: {bead: "*"}}`; CONTRACTS §17.2, §18).
 import { App } from "./vendor/mmux-app-sdk.mjs";
 import { importBd, makeServer } from "./lib.mjs";
 
@@ -22,7 +26,13 @@ const changed = () => {
   pending.unref?.();
 };
 
-const handlers = makeServer({ queue, lease: app.config.lease ?? "5m", changed });
+// the bead sessions on every worker node (an unreachable node is skipped, never waited on long)
+const sessions = async () => {
+  const per = await app.machines({ role: "worker" }, { timeout: "3s" }).agents.sessions.list({ tags: { bead: "*" } });
+  return per.filter((r) => r.ok).flatMap((r) => r.value ?? []);
+};
+
+const handlers = makeServer({ queue, lease: app.config.lease ?? "5m", changed, sessions });
 // one pattern per topic: each must be within the role's `serve` list
 for (const [topic, h] of Object.entries(handlers)) await app.serve(topic, h);
 console.log(`serving beads.* on ${app.node} (queue work, lease ${app.config.lease ?? "5m"})`);

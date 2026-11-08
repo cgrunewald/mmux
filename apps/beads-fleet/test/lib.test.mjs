@@ -1,11 +1,12 @@
 // node --test apps/beads-fleet/test/*.test.mjs: lib.mjs against a fake queue (leases with a
-// clock the test moves), a fake app (request / panes / signal) and a fake `bd` on a temp PATH.
+// clock the test moves), a fake app (request / agents / signal), fake agent sessions (events the
+// test feeds) and a fake `bd` on a temp PATH.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adapt, agentArgv, bdItems, beadRow, columns, importBd, makeServer, summaryText, TIMER_DEFAULTS, workerNode } from "../lib.mjs";
+import { adapt, agentArgv, bdItems, beadJob, beadPrompt, beadRow, columns, importBd, JOB_DEFAULTS, legacyCmd, makeServer, NUDGE, sessionRows, summaryText, TIMER_DEFAULTS, workerNode } from "../lib.mjs";
 
 /** The queue store's semantics (crates/mmux-appstate/src/queue.rs) in memory, clock = `q.now`. */
 function fakeQueue() {
@@ -50,6 +51,10 @@ function fakeQueue() {
     async ack(lease, result) {
       Object.assign(q.find(lease), { state: "done", lease: null, expires_ms: null, result: result ?? null });
     },
+    async nack(lease, { retryIn = 0 } = {}) {
+      const i = q.find(lease);
+      Object.assign(i, { state: "ready", lease: null, worker: null, expires_ms: null, attempt: i.attempt + 1, retryIn });
+    },
     async list({ state } = {}) {
       q.expire();
       return [...items.values()].filter((i) => !state || i.state === state).map((i) => ({ ...i }));
@@ -70,6 +75,17 @@ test("summary text, rows and columns", () => {
   assert.equal(summaryText({ ready: 5, leased: 2, done: 14, dead: 0 }), "5 ready · 2 claimed · 14 done");
   assert.equal(summaryText({ ready: 0, leased: 0, done: 3, dead: 1 }), "0 ready · 0 claimed · 3 done · 1 dead");
   assert.equal(summaryText(undefined), "0 ready · 0 claimed · 0 done");
+  const live = [
+    { bead: "b1", harness: "claude", state: "working", mode: "auto" },
+    { bead: "b2", harness: "codex", state: "done", mode: "human" },
+    { bead: "b0", harness: "claude", state: "done", mode: "auto", exited: true },
+  ];
+  assert.equal(summaryText({ ready: 1, leased: 2, done: 0 }, live), "1 ready · 2 claimed · 0 done · b1 claude working · b2 codex human");
+  const rec = (id, bead, ms, extra = {}) => ({ id, node: "n", harness: "claude", state: "working", mode: "auto", created_ms: ms, tags: bead ? { "beads-fleet/bead": bead } : {}, ...extra });
+  assert.deepEqual(sessionRows([rec("as-2", "b1", 2, { exited: { code: 0 } }), rec("as-1", "b1", 1), rec("as-x", null, 0)]), [
+    { id: "as-1", bead: "b1", node: "n", harness: "claude", state: "working", mode: "auto" },
+    { id: "as-2", bead: "b1", node: "n", harness: "claude", state: "working", mode: "auto", exited: true },
+  ]);
   assert.equal(workerNode("beads-fleet/server@beads-hub"), "beads-hub");
   assert.equal(workerNode("devbox-7"), "devbox-7");
   const rows = [
@@ -84,10 +100,14 @@ test("summary text, rows and columns", () => {
   assert.deepEqual([c.ready.length, c.claimed.length, c.done.length], [1, 1, 2]);
 });
 
-test("agent command runs with sh -c, default claude -p", () => {
+test("agent command runs with sh -c; only a changed agent_cmd is a scripted (generic) agent", () => {
   assert.deepEqual(agentArgv('sh /x/agent.sh "$BEAD"'), ["sh", "-c", 'sh /x/agent.sh "$BEAD"']);
   assert.deepEqual(agentArgv(undefined), ["sh", "-c", 'claude -p "$BEAD"']);
   assert.deepEqual(agentArgv("  "), ["sh", "-c", 'claude -p "$BEAD"']);
+  assert.equal(legacyCmd('claude -p "$BEAD"'), null, "the default is not run: workers start agent sessions");
+  assert.equal(legacyCmd(undefined), null);
+  assert.equal(legacyCmd(" "), null);
+  assert.equal(legacyCmd('sh /x/agent.sh "$BEAD"'), 'sh /x/agent.sh "$BEAD"');
 });
 
 test("claim leases to the asking node; renew and done only by the holder; exactly once", async () => {
@@ -142,8 +162,9 @@ test("bd ready --json import is idempotent by bead id (fake bd on a temp PATH)",
     chmodSync(bd, 0o755);
     const env = { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, BEADS_DIR: join(dir, ".beads") };
     const q = fakeQueue();
-    assert.deepEqual(await importBd(q, { env }), { n: 2 });
-    assert.deepEqual(await importBd(q, { env }), { n: 2 });
+    // the first exec of a fresh script can take tens of seconds on a busy Mac (the system scans it)
+    assert.deepEqual(await importBd(q, { env, timeout: 120_000 }), { n: 2 });
+    assert.deepEqual(await importBd(q, { env, timeout: 120_000 }), { n: 2 });
     assert.equal((await q.stats()).ready, 2, "importing twice adds nothing");
     const missing = await importBd(q, { env: { PATH: dir }, bin: "bd-missing" });
     assert.equal(missing.n, 0);
@@ -151,46 +172,6 @@ test("bd ready --json import is idempotent by bead id (fake bd on a temp PATH)",
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("adapt: the design's [claude, prompt] runs config.agent_cmd with $BEAD, badge on and off", async () => {
-  const calls = [];
-  const app = {
-    node: "devbox-7",
-    config: { agent_cmd: 'sh /t/agent.sh "$BEAD"' },
-    async log(level, msg) {
-      calls.push(["log", level, msg]);
-    },
-    async request(target, topic, data) {
-      calls.push(["request", topic, data]);
-      return topic === "beads.claim" ? { id: "bd-12", prompt: "fix it", attempt: 1 } : { id: data.id };
-    },
-    async signal(to, topic, data) {
-      calls.push(["signal", to, topic, data]);
-      return { id: "s", queued: false };
-    },
-    get panes() {
-      return {
-        spawn: async (argv, o) => {
-          calls.push(["spawn", argv, o]);
-          return { pane: "P1", address: "devbox-7/P1" };
-        },
-      };
-    },
-  };
-  adapt(app, { log: () => {} });
-  const bead = await app.request({ role: "server" }, "beads.claim", {}, {});
-  const pane = await app.panes.spawn(["claude", bead.prompt], { cwd: bead.repo });
-  assert.equal(pane.pane, "P1");
-  await app.request({ role: "server" }, "beads.done", { id: bead.id, summary: "" }, { durable: true });
-  const spawn = calls.find((c) => c[0] === "spawn");
-  assert.deepEqual(spawn[1], ["sh", "-c", 'sh /t/agent.sh "$BEAD"']);
-  assert.deepEqual(spawn[2], { env: { BEAD: "fix it", BEAD_ID: "bd-12" } }, "no cwd when the bead has no repo");
-  const badges = calls.filter((c) => c[0] === "signal").map((c) => [c[1], c[2], c[3].pane, c[3].text]);
-  assert.deepEqual(badges, [["mac", "beads.badge", "P1", "bd-12"], ["mac", "beads.badge", "P1", ""]]);
-  // anything that is not the design's `claude` argv passes through untouched
-  await app.panes.spawn(["vim"], {});
-  assert.deepEqual(calls.at(-1)[1], ["vim"]);
 });
 
 /** A fake app for adapt's timers: records sleep / keepAlive arguments. */
@@ -228,7 +209,13 @@ test("app.toml timer defaults are the design's literals (f47: production unchang
   // the design loop's own literals (worker.mjs is checked against the design by design-diff.sh)
   const worker = readFileSync(new URL("../worker.mjs", import.meta.url), "utf8");
   assert.match(worker, /app\.sleep\("10s"\)/);
-  assert.match(worker, /"beads\.renew", \{ id: bead\.id \}, "60s"\)/);
+  assert.match(worker, /"beads\.renew", \{ id: bead\.id, lease: bead\.lease \}, "60s", job\.lost\)/);
+  assert.match(worker, /harness: app\.config\.harness \?\? "claude"/);
+  assert.match(worker, /yield: "pause"/);
+  assert.match(toml, /^harness\s*=\s*\{[^}]*default = "claude"/m);
+  assert.match(toml, /^bead_timeout\s*=\s*\{[^}]*default = "2h"/m);
+  assert.match(toml, /^nudges\s*=\s*\{[^}]*default = 2,/m);
+  assert.deepEqual(JOB_DEFAULTS, { bead_timeout: "2h", nudges: 2 });
 });
 
 test("adapt: with the default config the loop's timers pass through unchanged", async () => {
@@ -266,4 +253,310 @@ test("adapt: config idle / renew / retry_max drive the idle sleep, the lease ren
   await bad.app.sleep("10s");
   bad.app.keepAlive({ role: "server" }, "beads.renew", {}, "60s");
   assert.deepEqual([bad.got.sleeps, bad.got.keepAlives, bad.app.backoffMs], [["10s"], [["beads.renew", "60s"]], [200, 5_000]]);
+});
+
+test("the lease check: renew / done / release / note need the claim's own lease, not just the node", async () => {
+  const q = fakeQueue();
+  const recs = [];
+  const h = makeServer({ queue: q, lease: "3s", sessions: async () => recs });
+  const { id } = await h["beads.add"](msg("mac", { prompt: "p", harness: "codex" }));
+  await assert.rejects(h["beads.add"](msg("mac", { prompt: "p", harness: "rm -rf" })), (e) => e.kind === "invalid_params");
+  const first = await h["beads.claim"](msg("atlas", {}));
+  assert.equal(first.harness, "codex", "the bead's own harness reaches the worker");
+  assert.ok(first.lease);
+  // atlas gives it back (its agent exited): ready again at once, attempt 2
+  await assert.rejects(h["beads.release"](msg("atlas", { id, lease: "L-other" })), (e) => e.reason === "lease_lost");
+  assert.deepEqual(await h["beads.release"](msg("atlas", { id, lease: first.lease })), { id });
+  const again = await h["beads.claim"](msg("atlas", {}));
+  assert.equal(again.attempt, 2);
+  assert.notEqual(again.lease, first.lease);
+  // the first claim's lease is gone even though the same node holds the bead again
+  await assert.rejects(h["beads.renew"](msg("atlas", { id, lease: first.lease })), (e) => e.reason === "lease_lost");
+  await assert.rejects(h["beads.done"](msg("atlas", { id, lease: first.lease })), (e) => e.reason === "lease_lost");
+  await assert.rejects(h["beads.note"](msg("atlas", { id, lease: first.lease, text: "x" })), (e) => e.reason === "lease_lost");
+  assert.deepEqual(await h["beads.note"](msg("atlas", { id, lease: again.lease, text: "half way" })), { id, notes: 1 });
+  recs.push({ id: "as-1", node: "atlas", harness: "codex", state: "working", mode: "human", created_ms: 1, tags: { "beads-fleet/bead": id } });
+  assert.equal(await h["beads.summary"](msg("mac", {})), `0 ready · 1 claimed · 0 done · ${id} codex human`);
+  let row = (await h["beads.list"](msg("mac", {}))).beads[0];
+  assert.deepEqual([row.notes, row.sessions.map((s) => s.id)], [["half way"], ["as-1"]]);
+  assert.deepEqual(await h["beads.done"](msg("atlas", { id, lease: again.lease, session: "as-1", summary: "ok" })), { id });
+  assert.deepEqual(await h["beads.done"](msg("atlas", { id, lease: again.lease, session: "as-1" })), { id, already: true }, "a retry of the same done");
+  await assert.rejects(h["beads.done"](msg("atlas", { id, lease: first.lease })), (e) => e.reason === "lease_lost", "an older claim's done is not a retry");
+  row = (await h["beads.list"](msg("mac", {}))).beads[0];
+  assert.deepEqual([row.state, row.session, row.notes, row.summary], ["done", "as-1", ["half way"], "ok"]);
+  // a fan-out that fails leaves the board without sessions, not broken
+  const h2 = makeServer({ queue: q, sessions: async () => { throw new Error("down"); } });
+  assert.deepEqual((await h2["beads.list"](msg("mac", {}))).beads[0].sessions, []);
+});
+
+/** A fake agent session: the test pushes events; `send` / `stop` are recorded. */
+function fakeSession(id, { harness = "claude", humanUntil = () => false } = {}) {
+  const queue = [];
+  let wake = null;
+  let seq = 0;
+  const s = {
+    id,
+    pane: `P-${id}`,
+    record: { id, harness, mode: "auto", state: "working", seq: 0 },
+    sent: [],
+    stopped: 0,
+    push(kind, extra = {}) {
+      const ev = { session: id, seq: ++seq, at: 0, source: "daemon", kind, ...extra };
+      if (kind === "mode") s.record.mode = extra.mode;
+      if (kind === "state") s.record.state = extra.state;
+      if (kind === "exited") s.record.exited = { code: extra.code };
+      queue.push(ev);
+      wake?.();
+    },
+    events() {
+      let closed = false;
+      return {
+        close() {
+          closed = true;
+          wake?.();
+        },
+        async *[Symbol.asyncIterator]() {
+          while (!closed) {
+            if (queue.length) {
+              yield queue.shift();
+              continue;
+            }
+            await new Promise((r) => (wake = r));
+          }
+        },
+      };
+    },
+    async send(text) {
+      if (humanUntil()) throw Object.assign(new Error("a human has control"), { reason: "human_has_control" });
+      s.sent.push(text);
+    },
+    async stop() {
+      s.stopped += 1;
+    },
+    async waitFor(pred, { timeout } = {}) {
+      const end = Date.now() + (timeout === "5s" ? 5000 : 10_000);
+      while (Date.now() < end) {
+        if (pred(s.record)) return s.record;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      throw Object.assign(new Error("timeout"), { kind: "timeout" });
+    },
+  };
+  return s;
+}
+
+/** A fake worker app for beadJob: records requests; `others` = sessions stopped by id. */
+function jobApp(config = {}) {
+  const calls = [];
+  const others = [];
+  const app = {
+    node: "atlas",
+    config,
+    async request(_t, topic, data) {
+      calls.push([topic, data]);
+      return { id: data.id };
+    },
+    agents: { session: (id) => ({ stop: async () => others.push(id) }) },
+  };
+  return { app, calls, others };
+}
+
+const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+
+test("beadJob: bead_done from the claim's own session reports done once; any other session is refused and stopped", async () => {
+  const { app, calls, others } = jobApp();
+  const bead = { id: "b1", prompt: "fix it", lease: "L1" };
+  const job = beadJob(app, { role: "server" }, bead, { log: () => {}, sessionWait: 200, turnEndWait: 50 });
+  assert.match(job.prompt, /^fix it\n\n\(mmux bead b1: .*bead_done/);
+  assert.equal(job.prompt, beadPrompt(bead));
+  assert.deepEqual(job.tools.map((t) => t.name), ["bead_done", "bead_note"]);
+  const [done, note] = job.tools;
+  const s = fakeSession("as-1");
+  // the agent can call before agents.start returned: the handler waits for the session
+  const early = done.handler({ summary: "fixed" }, { session: "as-1", tool: "bead_done" });
+  const running = job.run(s);
+  assert.equal(await early, "bead b1 is recorded as done");
+  assert.equal(await done.handler({ summary: "again" }, { session: "as-1" }), "bead b1 is recorded as done", "a repeat gets the same answer");
+  // an orphan (a restarted worker's old session) calling the tool: refused, then stopped
+  await assert.rejects(done.handler({ summary: "stale" }, { session: "as-old" }), (e) => e.reason === "lease_lost");
+  await assert.rejects(note.handler({ text: "stale" }, { session: "as-old" }), (e) => e.reason === "lease_lost");
+  s.push("state", { state: "done" });
+  const out = await running;
+  assert.deepEqual(out, { done: true, summary: "fixed" });
+  assert.deepEqual(calls.filter((c) => c[0] === "beads.done").map((c) => [c[1].id, c[1].lease, c[1].session, c[1].summary]), [["b1", "L1", "as-1", "fixed"]], "beads.done exactly once, with the claim's lease");
+  assert.equal(s.stopped, 1, "the session is stopped after its turn");
+  await tick(600);
+  assert.deepEqual(others, ["as-old", "as-old"]);
+});
+
+test("beadJob: a lost lease ends the job (no release) and later calls are refused", async () => {
+  const { app, calls } = jobApp();
+  const job = beadJob(app, { role: "server" }, { id: "b2", prompt: "p", lease: "L2" }, { log: () => {} });
+  const s = fakeSession("as-2");
+  const running = job.run(s);
+  job.lost();
+  assert.deepEqual(await running, { done: false, lost: true, reason: "lease_lost" });
+  await assert.rejects(job.tools[0].handler({}, { session: "as-2" }), (e) => e.reason === "lease_lost");
+  assert.equal(calls.filter((c) => c[0] === "beads.done").length, 0);
+  assert.equal(s.stopped, 1);
+});
+
+test("beadJob: a renew's lease_lost that lands while beads.done is in flight does not override it (the ack ended the lease)", async () => {
+  // under load the server acks beads.done, the next renew finds no lease (lease_lost) and its reply
+  // overtakes the done reply: the job must still end done, and let the tool's turn finish (no early stop)
+  const { app, calls } = jobApp();
+  let ack;
+  app.request = (_t, topic, data) => {
+    calls.push([topic, data]);
+    return topic === "beads.done" ? new Promise((r) => (ack = () => r({ id: data.id }))) : Promise.resolve({ id: data.id });
+  };
+  const job = beadJob(app, { role: "server" }, { id: "b9", prompt: "p", lease: "L9" }, { log: () => {}, turnEndWait: 2000 });
+  const s = fakeSession("as-9");
+  const running = job.run(s);
+  const answer = job.tools[0].handler({ summary: "fixed" }, { session: "as-9" });
+  await tick();
+  job.lost(); // the renew after the server's ack
+  await tick();
+  ack();
+  assert.equal(await answer, "bead b9 is recorded as done");
+  await tick();
+  assert.equal(s.stopped, 0, "not stopped before the tool's turn ends");
+  s.push("state", { state: "idle" });
+  assert.deepEqual(await running, { done: true, summary: "fixed" });
+  assert.equal(s.stopped, 1);
+});
+
+test("beadJob: a lease lost while beads.done is in flight, and the done then refused, ends the job lost", async () => {
+  const { app } = jobApp();
+  let refuse;
+  app.request = (_t, topic, data) =>
+    topic === "beads.done" ? new Promise((_r, j) => (refuse = () => j(Object.assign(new Error("lease lost"), { reason: "lease_lost" })))) : Promise.resolve({ id: data.id });
+  const job = beadJob(app, { role: "server" }, { id: "b8", prompt: "p", lease: "L8" }, { log: () => {} });
+  const s = fakeSession("as-8");
+  const running = job.run(s);
+  const answer = job.tools[0].handler({ summary: "x" }, { session: "as-8" });
+  await tick();
+  job.lost();
+  refuse();
+  await assert.rejects(answer, (e) => e.reason === "lease_lost");
+  assert.deepEqual(await running, { done: false, lost: true, reason: "lease_lost" });
+});
+
+test("beadJob: a turn without bead_done is nudged; while a human has the session the nudge waits and the timeout clock stops", async () => {
+  let human = true;
+  const { app } = jobApp({ bead_timeout: "300ms", nudges: 2 });
+  const logs = [];
+  const job = beadJob(app, { role: "server" }, { id: "b3", prompt: "p", lease: "L3" }, { log: (l) => logs.push(l), tick: 10, turnEndWait: 50 });
+  const s = fakeSession("as-3", { humanUntil: () => human });
+  const running = job.run(s);
+  s.push("prompt", { text_len: 1 });
+  s.push("human_input");
+  s.push("mode", { mode: "human" });
+  s.push("state", { state: "done" }); // turn 1 ended, no bead_done
+  await tick(600); // twice the bead_timeout, all of it human time
+  assert.deepEqual(s.sent, [], "no nudge while a human has control");
+  assert.ok(logs.some((l) => l.includes("a human has session as-3")), logs.join("\n"));
+  human = false;
+  s.push("mode", { mode: "auto" }); // the user released control
+  await tick(100);
+  assert.deepEqual(s.sent, [NUDGE], "nudged once released");
+  s.push("prompt", { text_len: NUDGE.length });
+  const r = await job.tools[0].handler({ summary: "after release" }, { session: "as-3" });
+  assert.equal(r, "bead b3 is recorded as done");
+  assert.deepEqual(await running, { done: true, summary: "after release" });
+});
+
+test("beadJob: gives the bead back after `nudges` reminders, on bead_timeout, or when the agent exits", async () => {
+  {
+    const { app } = jobApp({ nudges: 1 });
+    const job = beadJob(app, { role: "server" }, { id: "b4", prompt: "p", lease: "L" }, { log: () => {} });
+    const s = fakeSession("as-4");
+    const running = job.run(s);
+    s.push("prompt", { text_len: 1 });
+    s.push("state", { state: "done" });
+    await tick();
+    s.push("prompt", { text_len: 1 });
+    s.push("state", { state: "idle" });
+    const out = await running;
+    assert.deepEqual([out.done, out.reason, s.sent.length], [false, "no bead_done after 2 turns", 1]);
+  }
+  {
+    const { app } = jobApp({ bead_timeout: "100ms" });
+    const job = beadJob(app, { role: "server" }, { id: "b5", prompt: "p", lease: "L" }, { log: () => {}, tick: 10 });
+    const out = await job.run(fakeSession("as-5"));
+    assert.deepEqual([out.done, out.reason], [false, "worked past bead_timeout (100 ms)"]);
+  }
+  {
+    const { app, calls } = jobApp();
+    const job = beadJob(app, { role: "server" }, { id: "b6", prompt: "p", lease: "L" }, { log: () => {} });
+    const s = fakeSession("as-6");
+    const running = job.run(s);
+    s.push("exited", { code: null });
+    const out = await running;
+    assert.deepEqual([out.done, out.reason, calls.length], [false, "the agent exited (code signal)", 0]);
+  }
+  assert.deepEqual(beadJob(jobApp().app, {}, { id: "b7", prompt: "p" }, { log: () => {} }).failed(new Error("no claude")), { done: false, reason: "agents.start: no claude" });
+});
+
+test("beadJob: a generic (scripted) session is done when it says done; the worker reports it", async () => {
+  const { app, calls } = jobApp();
+  const job = beadJob(app, { role: "server" }, { id: "b8", prompt: "p", lease: "L8" }, { log: () => {} });
+  const s = fakeSession("as-8", { harness: "generic" });
+  const running = job.run(s);
+  s.push("state", { state: "working" });
+  s.push("state", { state: "done", detail: "all good" });
+  assert.deepEqual(await running, { done: true, summary: "all good" });
+  assert.deepEqual(calls.map((c) => [c[0], c[1].session, c[1].lease]), [["beads.done", "as-8", "L8"]]);
+  // exit 0 without a done state counts too; a failing exit does not
+  for (const [code, want] of [[0, true], [2, false]]) {
+    const j = jobApp();
+    const job2 = beadJob(j.app, { role: "server" }, { id: "b9", prompt: "p", lease: "L9" }, { log: () => {} });
+    const s2 = fakeSession("as-9", { harness: "generic" });
+    const r = job2.run(s2);
+    s2.push("exited", { code });
+    assert.equal((await r).done, want, `exit ${code}`);
+  }
+});
+
+test("adapt: agents.start runs the bead's harness, or a scripted agent_cmd as a generic session; badge on and off", async () => {
+  const calls = [];
+  const app = {
+    node: "devbox-7",
+    config: { agent_cmd: 'claude -p "$BEAD"' },
+    async request(target, topic, data) {
+      calls.push(["request", topic, data]);
+      return topic === "beads.claim" ? claims.shift() : { id: data.id };
+    },
+    async signal(to, topic, data) {
+      calls.push(["signal", to, topic, data]);
+    },
+    agents: {
+      async start(o) {
+        calls.push(["start", o]);
+        return { id: "as-1", pane: "P1", record: { harness: o.harness } };
+      },
+    },
+  };
+  let claims = [{ id: "bd-1", prompt: "one", attempt: 1 }, { id: "bd-2", prompt: "two", attempt: 1, harness: "codex" }, { id: "bd-3", prompt: "three", attempt: 1 }];
+  adapt(app, { log: () => {} });
+  const start = (bead) => app.agents.start({ harness: "claude", prompt: beadPrompt(bead), cwd: bead.repo, tags: { bead: bead.id }, tools: [], yield: "pause" });
+  // 1. default config: claude, as the loop asks
+  let b = await app.request({}, "beads.claim", {});
+  await start(b);
+  await app.request({}, "beads.done", { id: b.id });
+  // 2. the bead names codex
+  b = await app.request({}, "beads.claim", {});
+  await start(b);
+  await app.request({}, "beads.release", { id: b.id });
+  // 3. a scripted agent_cmd: generic, $BEAD in env, no prompt typed, no tools
+  app.config.agent_cmd = 'sh /t/agent.sh "$BEAD"';
+  b = await app.request({}, "beads.claim", {});
+  await start(b);
+  const starts = calls.filter((c) => c[0] === "start").map((c) => c[1]);
+  assert.deepEqual(starts.map((o) => o.harness), ["claude", "codex", "generic"]);
+  assert.ok(!("cwd" in starts[0]), "no cwd when the bead has no repo");
+  assert.deepEqual(starts[0].tags, { bead: "bd-1" });
+  assert.deepEqual(starts[2], { harness: "generic", args: ["sh", "-c", 'sh /t/agent.sh "$BEAD"'], env: { BEAD: "three", BEAD_ID: "bd-3" }, tags: { bead: "bd-3" }, yield: "pause" });
+  const badges = calls.filter((c) => c[0] === "signal").map((c) => [c[2], c[3].pane, c[3].text]);
+  assert.deepEqual(badges, [["beads.badge", "P1", "bd-1"], ["beads.badge", "P1", ""], ["beads.badge", "P1", "bd-2"], ["beads.badge", "P1", ""], ["beads.badge", "P1", "bd-3"]]);
 });

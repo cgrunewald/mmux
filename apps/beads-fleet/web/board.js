@@ -1,6 +1,8 @@
 // beads-fleet board panel (CONTRACTS §12.2): columns ready / claimed / done from `beads.list`
 // on role server, redrawn on every `beads.changed` signal (the server sends one after each
-// claim, done and add) and every 15 s as a fallback. Only the bridge: no network, no assets.
+// claim, done, release, note and add) and every 15 s as a fallback. Each card lists the bead's
+// agent sessions (found by their `beads-fleet/bead` tag on every worker machine): harness, node,
+// state, and "human" while a person has the session. Only the bridge: no network, no assets.
 (function () {
   "use strict";
   var COLS = [["ready", "Ready"], ["claimed", "Claimed"], ["done", "Done"]];
@@ -23,6 +25,14 @@
     c.appendChild(el("div", "title", b.title || b.prompt || ""));
     if (b.node) c.appendChild(el("div", "by", b.node));
     if (b.summary) c.appendChild(el("div", "sum", b.summary));
+    var notes = b.notes || [];
+    if (notes.length) c.appendChild(el("div", "note", notes[notes.length - 1] + (notes.length > 1 ? " (+" + (notes.length - 1) + ")" : "")));
+    (b.sessions || []).forEach(function (s) {
+      var human = s.mode === "human" && !s.exited;
+      var line = el("div", "ses" + (human ? " human" : "") + (s.exited ? " ended" : ""), s.harness + " · " + s.node + " · " + (s.exited ? "ended" : human ? "human has it" : s.state));
+      line.title = s.id;
+      c.appendChild(line);
+    });
     return c;
   }
 
