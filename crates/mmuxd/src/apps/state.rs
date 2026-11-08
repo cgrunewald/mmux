@@ -466,7 +466,8 @@ impl AppStates {
 
 /// The 1 s expiry loop; ends with the daemon.
 async fn expiry_loop(d: Weak<Daemon>) {
-    let mut every = tokio::time::interval(Duration::from_millis(EXPIRE_EVERY_MS));
+    let ms = d.upgrade().map_or(EXPIRE_EVERY_MS, |d| d.cfg.daemon.apps.queue_expire_ms.max(1)); // f47: [apps] queue_expire_ms
+    let mut every = tokio::time::interval(Duration::from_millis(ms)); // f47
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;

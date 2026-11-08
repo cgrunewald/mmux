@@ -38,6 +38,11 @@ use mmuxd::{
 use serde_json::{json, Value as Json};
 
 const MIB: usize = 1 << 20;
+
+/// f47: the daemon's stream timers for these tests (daemon.toml `[apps]`; production: 10 s
+/// one-shot accept, 5 s EOF grace). Accept stays well above a test's own connect latency.
+fn fast_timers() -> mmuxd::config::AppsSection { mmuxd::config::AppsSection { stream_accept_ms: 1_500, stream_eof_grace_ms: 200, ..Default::default() } }
+
 const WINDOW: u64 = mmux_relay::streams::WINDOW as u64;
 
 struct Node {
@@ -89,7 +94,8 @@ impl Fleet {
         let mut nodes = Vec::new();
         for name in ["n1", "n2"] {
             let dir = tmpdir();
-            let cfg = config(dir.path());
+            let mut cfg = config(dir.path());
+            cfg.daemon.apps = fast_timers();
             let sock = cfg.socket.clone();
             let daemon = Daemon::new(cfg);
             tokio::spawn(server::serve(daemon.clone(), server::bind(&sock).unwrap()));
@@ -340,12 +346,14 @@ async fn the_one_shot_socket_takes_one_connection_and_vanishes_unused() {
     let mut a = UnixStream::connect(&path).unwrap();
     assert!(wait_for(T, || !path.exists()).await, "the opener's socket path stays after its connection");
     assert!(UnixStream::connect(&path).is_err(), "a second connection must be refused");
-    // the server never connects: its socket disappears after 10 s, and the worker sees EOF
+    // the server never connects: its socket disappears after the accept wait (production 10 s),
+    // and the worker sees EOF
+    let accept = Duration::from_millis(fast_timers().stream_accept_ms);
     let opened = Instant::now();
     assert!(server_path.exists());
-    let gone = wait_for(Duration::from_secs(20), || !exists(&server_path)).await;
+    let gone = wait_for(accept * 2 + Duration::from_secs(5), || !exists(&server_path)).await;
     assert!(gone, "the unused one-shot socket never went away");
-    assert!(opened.elapsed() >= Duration::from_secs(8), "gone after {:?}: too early", opened.elapsed());
+    assert!(opened.elapsed() >= accept * 8 / 10, "gone after {:?}: too early (accept wait {accept:?})", opened.elapsed());
     assert!(UnixStream::connect(&server_path).is_err());
     let n = blocking(move || {
         let _ = a.set_read_timeout(Some(T)); // EINVAL on macOS once the peer already shut it down
@@ -357,3 +365,13 @@ async fn the_one_shot_socket_takes_one_connection_and_vanishes_unused() {
 }
 
 fn exists(p: &Path) -> bool { p.exists() }
+
+/// f47: production stream timers are unchanged by the knobs (daemon.toml `[apps]` defaults).
+#[test]
+fn stream_timer_defaults_are_the_production_constants() {
+    let d = mmuxd::config::AppsSection::default();
+    assert_eq!(d.stream_accept_ms, 10_000);
+    assert_eq!(mmuxd::apps::streams::ACCEPT_WAIT, Duration::from_secs(10));
+    assert_eq!(d.stream_eof_grace_ms, 5_000);
+    assert_eq!(mmuxd::streams::EOF_GRACE, Duration::from_secs(5));
+}

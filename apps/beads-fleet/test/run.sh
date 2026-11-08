@@ -17,7 +17,7 @@ trap cleanup EXIT
 #    home); nothing of the app or the fleet runs here
 echo "== build the fleet test"
 cp Cargo.lock "$here/Cargo.lock"
-bin="$(CARGO_TARGET_DIR="$repo/target" cargo test --manifest-path "$here/Cargo.toml" --test beads_fleet --no-run --message-format=json 2>/dev/null |
+bin="$(CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo/target}" cargo test --manifest-path "$here/Cargo.toml" --test beads_fleet --no-run --message-format=json 2>/dev/null |
   node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{for(const l of s.split("\n")){try{const m=JSON.parse(l);if(m.reason==="compiler-artifact"&&m.target?.name==="beads_fleet"&&m.executable)console.log(m.executable)}catch{}}})')"
 [ -x "$bin" ] || { echo "run.sh: build failed; rerun: cargo test --manifest-path $here/Cargo.toml --no-run" >&2; exit 1; }
 
@@ -27,15 +27,31 @@ export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/xdg/config" XDG_CACHE_HOME="$tmp/x
   CLAUDE_CONFIG_DIR="$tmp/claude" CODEX_HOME="$tmp/codex" BEADS_DIR="$tmp/beads"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"
 
-# this app's services (cwd = a fake fleet's beads-fleet bundle) and test agents (/tmp/bft*/agent.sh);
-# other projects' `node server.mjs` are not ours and are left alone
+# this app's services (cwd = a fake fleet's beads-fleet bundle) and test agents (/tmp/bft*/agent.sh)
+# that no running test binary owns: the fleet's daemons run inside the test binary, so whatever
+# ours started and left behind has no test binary (`…/deps/<name>-<hash>`) among its ancestors
+# once it exits. Processes under another test binary still running (another worker's run of a
+# fake fleet with this app) are not ours. Other projects' `node server.mjs` are left alone.
+orphan() {
+  local p="$1" i=0
+  while [ -n "$p" ] && [ "$p" != 1 ] && [ "$p" != 0 ] && [ "$i" -lt 32 ]; do
+    p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+    [ -n "$p" ] && [ "$p" != 1 ] && ps -o command= -p "$p" 2>/dev/null | grep -q '/deps/[A-Za-z0-9_]*-[0-9a-f]\{16\}' && return 1
+    i=$((i + 1))
+  done
+  return 0
+}
 leftovers() {
   local p cwd
   for p in $(pgrep -f 'node (server|worker)\.mjs' || true); do
+    orphan "$p" || continue
     cwd="$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"
     case "$cwd" in */mmf*/apps/beads-fleet/bundles/*) echo "$p node $cwd" ;; esac
   done
-  pgrep -fl '/tmp/bft[^ ]*/agent\.sh' || true
+  for p in $(pgrep -f '/tmp/bft[^ ]*/agent\.sh' || true); do
+    orphan "$p" && ps -o pid=,command= -p "$p"
+  done
+  true
 }
 before="$(leftovers)"
 if [ -n "$before" ]; then

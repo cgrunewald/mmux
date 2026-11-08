@@ -87,6 +87,32 @@ test("request: non-retryable errors surface at once; retryable ones until the de
   }
 });
 
+test("backoff: 200 ms → 5 s by default; AppOpts.backoff shortens retries and keeps one key (f47)", async () => {
+  let n = 0;
+  const d = await fakeDaemon((method) => {
+    if (method !== "bus.request") return undefined;
+    n += 1;
+    if (n <= 5) throw rpcErr(ErrorCodes.Busy, "busy", "busy");
+    return { reply: "ok" };
+  });
+  assert.deepEqual(new App(d.env()).backoffMs, [200, 5_000], "production default unchanged");
+  const app = new App(d.env(), { backoff: [20, "40ms"] });
+  try {
+    assert.deepEqual(app.backoffMs, [20, 40]);
+    const t0 = Date.now();
+    assert.equal(await app.request({ role: "server" }, "a.b", {}, { timeout: "10s" }), "ok");
+    const took = Date.now() - t0;
+    // 20 + 40 + 40 + 40 + 40 ms (the default would be 200 + 400 + 800 + 1600 + 3200)
+    assert.ok(took >= 170 && took < 1_500, `short backoff applied (${took} ms)`);
+    const reqs = d.calls("bus.request");
+    assert.equal(reqs.length, 6);
+    assert.equal(new Set(reqs.map((r) => r.params.key)).size, 1, "one key across retries");
+  } finally {
+    app.close();
+    d.close();
+  }
+});
+
 test("serve: replies with ok, handler throws become error replies, patterns accumulate", async () => {
   const d = await fakeDaemon();
   const app = new App(d.env());

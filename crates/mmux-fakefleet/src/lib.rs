@@ -229,10 +229,17 @@ async fn call<M: mmux_proto::methods::Method>(c: &mut TestClient, p: &M::Params)
     c.call::<M>(p).await.map_err(|e| anyhow!("{}: {e}", M::NAME))?.map_err(|e| anyhow!("{}: {:?} {}", M::NAME, e.code, e.message))
 }
 
-/// Link session timers for loopback: quick redials, resume window of a minute.
+/// Link session timers for loopback: quick redials, resume window of a minute; a silent link is
+/// dead after 1.5 s (2 missed 500 ms heartbeats + 500 ms; production 15 s heartbeats → 35 s).
 pub fn session_opts() -> SessionOpts {
-    SessionOpts { backoff_min: Duration::from_millis(50), backoff_max: Duration::from_millis(500), heartbeat: Duration::from_secs(1), resume_window: Duration::from_secs(60), handshake: Duration::from_secs(5) }
+    SessionOpts { backoff_min: Duration::from_millis(50), backoff_max: Duration::from_millis(500), heartbeat: Duration::from_millis(500), resume_window: Duration::from_secs(60), handshake: Duration::from_secs(5) }
 }
+
+/// f47: every fake-fleet daemon's `[apps]` timers (daemon.toml; production in brackets): expired
+/// queue leases go back to ready within 50 ms [1 s], a stream's one-shot socket waits 2 s for its
+/// service [10 s], a stream drains 200 ms after one side's EOF [5 s]. Queue leases themselves
+/// are the app's (`lease_ms` ≥ 1 s, the store's minimum).
+pub fn fast_timers() -> mmuxd::config::AppsSection { mmuxd::config::AppsSection { queue_expire_ms: 50, stream_accept_ms: 2_000, stream_eof_grace_ms: 200, ..Default::default() } }
 
 /// A `HostConn` to the daemon socket `sock` (reconnects with a short backoff).
 async fn host_conn(name: &str, sock: &Path, client: &str) -> Result<HostConn> {
@@ -253,6 +260,7 @@ async fn start_node(root: &Path, name: &str, tokens: &Tokens, links: &Arc<cut::L
     cfg.plugins_dir = Some(dir.join("data/plugins"));
     cfg.persist = false;
     cfg.git_watch = false;
+    cfg.daemon.apps = fast_timers();
     // the node's own home for panes and services (CONTRACTS §2.3)
     let mut env = Vec::new();
     for (k, sub) in [("HOME", "home"), ("XDG_CONFIG_HOME", "xdg/config"), ("XDG_CACHE_HOME", "xdg/cache"), ("XDG_DATA_HOME", "xdg/data"), ("XDG_STATE_HOME", "xdg/state"), ("XDG_RUNTIME_DIR", "xdg/run"), ("CLAUDE_CONFIG_DIR", "claude"), ("CODEX_HOME", "codex")] {
@@ -568,8 +576,13 @@ impl FakeFleet {
     }
 
     /// A request from the instance `app/role` on `node` (through its app socket).
-    pub async fn request_as(&self, node: &str, app: &str, role: &str, to: &str, topic: &str, data: Value) -> Result<Value, RpcError> {
-        let r = self.app_call(node, app, role, "bus.request", json!({"to": to, "topic": topic, "data": data, "timeout_ms": 10_000})).await?;
+    pub async fn request_as(&self, node: &str, app: &str, role: &str, to: &str, topic: &str, data: Value) -> Result<Value, RpcError> { self.request_as_within(node, app, role, to, topic, data, Duration::from_secs(10)).await }
+
+    /// [`request_as`](Self::request_as) with the request's own `timeout_ms` (f47: a request
+    /// that must fail need not wait the 10 s a request that must succeed is given).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_as_within(&self, node: &str, app: &str, role: &str, to: &str, topic: &str, data: Value, timeout: Duration) -> Result<Value, RpcError> {
+        let r = self.app_call(node, app, role, "bus.request", json!({"to": to, "topic": topic, "data": data, "timeout_ms": timeout.as_millis() as u64})).await?;
         Ok(r.get("reply").cloned().unwrap_or(Value::Null))
     }
 
@@ -881,5 +894,23 @@ impl Drop for FakeFleet {
         }
         // the root (and every socket, state dir, bundle under it) goes with the TempDir
         drop(self.root.take());
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+
+    /// f47: the fast timers keep sane ratios and change nothing else.
+    #[test]
+    fn fast_timers_are_short_with_sane_ratios() {
+        let f = fast_timers();
+        let prod = mmuxd::config::AppsSection::default();
+        assert_eq!(mmuxd::config::AppsSection { queue_expire_ms: prod.queue_expire_ms, stream_accept_ms: prod.stream_accept_ms, stream_eof_grace_ms: prod.stream_eof_grace_ms, ..f.clone() }, prod, "only timers differ");
+        // the expiry scan is far below the shortest lease the store accepts
+        assert!(f.queue_expire_ms * 10 <= 1_000, "{f:?}"); // mmux_appstate::queue::MIN_LEASE_MS
+        assert!(f.stream_accept_ms >= 1_000 && f.stream_eof_grace_ms >= 100, "{f:?}");
+        let s = session_opts();
+        assert!(s.heartbeat * 3 <= s.dead_after() && s.backoff_min < s.backoff_max && s.resume_window > s.dead_after() * 10, "{s:?}");
     }
 }

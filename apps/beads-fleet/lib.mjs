@@ -10,7 +10,7 @@
 // (state "leased", worker = the requesting node), so a restarted server carries on.
 
 import { execFile } from "node:child_process";
-import { RpcError } from "./vendor/mmux-app-sdk.mjs";
+import { parseDuration, RpcError } from "./vendor/mmux-app-sdk.mjs";
 
 /** A bus error reply (`code`, `reason` reach the caller). */
 export function busError(kind, message, reason) {
@@ -175,16 +175,41 @@ export function makeServer({ queue, lease = "5m", changed = () => {} }) {
   return h;
 }
 
+/** The loop's timers from `[config]` (app.toml defaults = the design's literals). */
+export const TIMER_DEFAULTS = { idle: "10s", renew: "60s", retry_max: "5s" };
+
+/** `config[key]` as ms when it is a valid duration, else `undefined` (keep the caller's). */
+function configMs(config, key) {
+  const v = config?.[key];
+  if (v === undefined || v === null || v === "") return undefined;
+  try {
+    const n = parseDuration(v);
+    return n !== undefined && n > 0 ? n : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Fit the design's worker loop to this app without changing a line of it:
  * - `panes.spawn(["claude", prompt], opts)` runs `config.agent_cmd` (sh -c) with $BEAD = prompt
  *   and $BEAD_ID = the bead's id;
- * - the spawned pane gets a `beads.badge` (`bd-12`) at the Mac, cleared after `beads.done`.
- * Only the instance's own `request` and `panes` are wrapped.
+ * - the spawned pane gets a `beads.badge` (`bd-12`) at the Mac, cleared after `beads.done`;
+ * - its timers come from `[config]`: the idle `app.sleep` after a claim that found nothing waits
+ *   `config.idle`, the lease `keepAlive("beads.renew")` beats every `config.renew`, and request
+ *   retries back off up to `config.retry_max` (defaults = the design's 10 s, 60 s, 5 s).
+ * Only the instance's own `request`, `sleep`, `keepAlive` and `panes` are wrapped.
  */
 export function adapt(app, { log = (s) => console.log(s) } = {}) {
   let bead = null;
   let pane = null;
+  let idle = false; // the last claim found nothing: the next sleep is the loop's idle sleep
+  // config comes from MMUX_CONFIG_* at construction and again from app.hello: apply it per request
+  const retryBackoff = () => {
+    const max = configMs(app.config, "retry_max");
+    if (max !== undefined && Array.isArray(app.backoffMs)) app.backoffMs = [Math.min(app.backoffMs[0], max), max];
+  };
+  retryBackoff();
   const badge = (p, text) => {
     if (!p) return;
     app.signal("mac", "beads.badge", { pane: p.pane, node: app.node, text, tone: "info" }).catch(() => {});
@@ -198,9 +223,11 @@ export function adapt(app, { log = (s) => console.log(s) } = {}) {
   };
   const request = app.request.bind(app);
   app.request = async (target, topic, data, opts) => {
+    retryBackoff();
     const r = await request(target, topic, data, opts);
     if (topic === "beads.claim") {
       bead = r ?? null;
+      idle = !bead;
       if (bead) log(`claimed ${bead.id} (attempt ${bead.attempt ?? 1})`);
     } else if (topic === "beads.done") {
       log(`done ${data?.id}`);
@@ -209,6 +236,18 @@ export function adapt(app, { log = (s) => console.log(s) } = {}) {
     }
     return r;
   };
+  const sleep = app.sleep?.bind(app);
+  if (sleep) {
+    app.sleep = (d) => {
+      const ms = idle ? configMs(app.config, "idle") : undefined;
+      idle = false;
+      return sleep(ms ?? d);
+    };
+  }
+  const keepAlive = app.keepAlive?.bind(app);
+  if (keepAlive) {
+    app.keepAlive = (target, topic, data, every, onLost) => keepAlive(target, topic, data, (topic === "beads.renew" && configMs(app.config, "renew")) || every, onLost);
+  }
   const panes = app.panes;
   Object.defineProperty(app, "panes", {
     configurable: true,

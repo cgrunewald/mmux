@@ -24,7 +24,10 @@ use std::{
 };
 
 use mmux_fakefleet::{stage, FakeFleet, FleetSpec, MachineSpec};
-use mmux_proto::fleet::{m as fm, AppTargetParams, InstanceState};
+use mmux_proto::{
+    error::ErrorCode,
+    fleet::{m as fm, AppTargetParams, InstanceState},
+};
 use serde_json::{json, Value};
 
 const APP: &str = "beads-fleet";
@@ -32,12 +35,42 @@ const APP_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 const AGENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/agent.sh");
 const NETWORK: &str = include_str!("../../../crates/mmux-fakefleet/tests/fixtures/design-network.toml");
 const WORKERS: [&str; 3] = ["atlas", "devbox-7", "omarchy"];
-/// Lease in the tests (the app's default is 5m).
-const LEASE: &str = "3s";
+/// f47: the app's timers in these tests, staged as `[config]` defaults (production in brackets).
+/// The lease is the queue store's minimum (1 s) doubled and stays 5× the renew, so a working
+/// worker never loses it; the daemons' lease expiry scan is mmux-fakefleet's `fast_timers()`.
+struct Timers {
+    /// queue lease [5m]
+    lease: &'static str,
+    /// worker's lease renew [60s]
+    renew: &'static str,
+    /// worker's idle `app.sleep` after an empty claim [10s]
+    idle: &'static str,
+    /// worker's longest request retry backoff [5s]
+    retry_max: &'static str,
+}
+
+fn fast_timers() -> Timers { Timers { lease: "2s", renew: "400ms", idle: "250ms", retry_max: "500ms" } }
+
+/// "250ms" / "2s" / "5m" → Duration.
+fn ms(d: &str) -> Duration {
+    let (n, unit) = d.find(|c: char| !c.is_ascii_digit()).map_or((d, "ms"), |i| d.split_at(i));
+    let n: u64 = n.parse().unwrap();
+    Duration::from_millis(match unit {
+        "ms" => n,
+        "s" => n * 1_000,
+        "m" => n * 60_000,
+        u => panic!("unit {u}"),
+    })
+}
+
 const LONG: Duration = Duration::from_secs(45);
 /// After its hub is back, a devbox worker's first claim comes at most this long after there is
-/// work: one idle `app.sleep("10s")` of the design loop + the SDK's 5 s max retry backoff + slack.
-const RESUME_CLAIM: Duration = Duration::from_secs(20);
+/// work: one idle sleep of the design loop + the SDK's max retry backoff + slack (with the
+/// production timers: 10 s + 5 s + 5 s).
+fn resume_claim() -> Duration { ms(fast_timers().idle) + ms(fast_timers().retry_max) + Duration::from_secs(5) }
+/// A request that must not get through (no route) is given this long (any reply on loopback
+/// comes within milliseconds; `request_as` gives 10 s).
+const NO_ROUTE: Duration = Duration::from_secs(3);
 /// …and its six beads are done within this.
 const RESUME: Duration = Duration::from_secs(40);
 
@@ -76,8 +109,16 @@ fn staged(sh: &Shared) -> (tempfile::TempDir, PathBuf) {
     let toml = dir.path().join("app.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let agent = format!(r#"default = "sh {0}/agent.sh {0} \"$BEAD\"""#, sh.dir.display());
-    let new = text.replace(r#"default = "claude -p \"$BEAD\"""#, &agent).replace(r#"default = "5m""#, &format!(r#"default = "{LEASE}""#));
-    assert!(new.contains(&agent) && new.contains(&format!(r#"default = "{LEASE}""#)), "app.toml config defaults changed shape");
+    let t = fast_timers();
+    let mut new = text.replace(r#"default = "claude -p \"$BEAD\"""#, &agent);
+    assert!(new.contains(&agent), "app.toml config defaults changed shape");
+    // `<key> = { type = "string", default = "<production>", …` → the test value
+    for (key, prod, test) in [("lease", "5m", t.lease), ("renew", "60s", t.renew), ("idle", "10s", t.idle), ("retry_max", "5s", t.retry_max)] {
+        let line = new.lines().find(|l| l.split('=').next().is_some_and(|k| k.trim() == key)).unwrap_or_else(|| panic!("app.toml has no config {key}")).to_owned();
+        let want = format!(r#"default = "{prod}""#);
+        assert!(line.contains(&want), "app.toml config {key}: production default is not {prod}: {line}");
+        new = new.replace(&line, &line.replace(&want, &format!(r#"default = "{test}""#)));
+    }
     std::fs::write(&toml, new).unwrap();
     let _ = std::fs::remove_dir_all(dir.path().join("test"));
     let p = dir.path().to_owned();
@@ -233,6 +274,8 @@ async fn with_fleet(hub_label: bool, via_bus: &'static [&'static str], body: Bod
         }
     });
     let r = task.await;
+    let body_ms = t0.elapsed().as_millis();
+    let t_stop = Instant::now();
     let mut pids = BTreeSet::new();
     for n in f.nodes() {
         for i in f.status(&n, None).await.unwrap_or_default() {
@@ -249,7 +292,7 @@ async fn with_fleet(hub_label: bool, via_bus: &'static [&'static str], body: Bod
     }
     assert!(gone, "left running after shutdown (instance pids, agents, under root): {left:?}");
     assert!(!root.exists(), "fleet root {root:?} not removed");
-    println!("shutdown: {} instance pids gone, no agent or root process left", pids.len());
+    println!("shutdown: {} instance pids gone, no agent or root process left (fleet up + body {body_ms} ms, shutdown {} ms)", pids.len(), t_stop.elapsed().as_millis());
 }
 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 }
@@ -346,7 +389,7 @@ async fn twenty_beads_exactly_once_through_a_killed_worker_a_crashed_server_and_
                 let rows = wait_done(&f, "devbox-7", &after, LONG).await;
                 assert!(after.iter().all(|p| rows[p]["state"] == "done"), "after the crash: {rows:?}");
                 all.extend(after);
-                println!("server killed (pid {spid}) and restarted: 21 done kept, 3 more done");
+                println!("server killed (pid {spid}) and restarted: 21 done kept, 3 more done ({} ms)", t_kill.elapsed().as_millis());
 
                 // 4. the Mac goes away: devbox-7 (hub) and omarchy (tailscale) keep pulling; atlas (Mac only) waits
                 f.mac_down().await;
@@ -357,7 +400,7 @@ async fn twenty_beads_exactly_once_through_a_killed_worker_a_crashed_server_and_
                 let rows = wait_done(&f, "devbox-7", &away, LONG).await;
                 assert!(away.iter().all(|p| rows.get(p).is_some_and(|b| b["state"] == "done")), "with the Mac down: {:?}", away.iter().map(|p| (p, rows.get(p).map(|b| b["state"].clone()))).collect::<Vec<_>>());
                 assert_eq!(done_elsewhere(&rows, &away, &["devbox-7", "omarchy"]), vec![], "only hub-side workers can work while the Mac is down");
-                println!("Mac down: 6 beads done by {:?}", away.iter().map(|p| rows[p]["node"].as_str().unwrap_or("?").to_owned()).collect::<BTreeSet<_>>());
+                println!("Mac down ({} ms since the kill): 6 beads done by {:?}", t_kill.elapsed().as_millis(), away.iter().map(|p| rows[p]["node"].as_str().unwrap_or("?").to_owned()).collect::<BTreeSet<_>>());
                 all.extend(away.iter().cloned());
                 f.mac_up().await.expect("mac_up");
                 let back = prompts("u", 6);
@@ -401,6 +444,7 @@ async fn home_keeps_working_while_the_devboxes_hub_is_down() {
                 // every link into the hub from another machine (beads-hub itself is local to it)
                 let hub_links: Vec<String> = f.nodes().into_iter().filter(|n| n != "beads-hub" && fabrics(&f, n).iter().any(|x| x == "devboxes")).collect();
                 assert_eq!(hub_links.iter().map(String::as_str).collect::<BTreeSet<_>>(), ["devbox-7", "mac", "omarchy"].into_iter().collect());
+                let t_block = Instant::now();
                 for n in &hub_links {
                     f.block_link(n, "devboxes");
                 }
@@ -412,8 +456,12 @@ async fn home_keeps_working_while_the_devboxes_hub_is_down() {
                 let rows = wait_done(&f, "omarchy", &home, LONG).await;
                 assert!(home.iter().all(|p| rows.get(p).is_some_and(|b| b["state"] == "done")), "hub down: {rows:?}");
                 assert_eq!(done_elsewhere(&rows, &home, &["atlas", "omarchy"]), vec![], "devbox-7 cannot reach the server with its hub down");
-                assert!(ask(&f, "devbox-7", "beads.list", json!({})).await.is_err(), "devbox-7 reached the server with its hub down");
-                println!("hub down: 8 beads done at home by {:?}", home.iter().map(|p| rows[p]["node"].as_str().unwrap_or("?").to_owned()).collect::<BTreeSet<_>>());
+                // no route: the request waits out its timeout (any reply would come in ms on loopback)
+                let t_ask = Instant::now();
+                let e = f.request_as_within("devbox-7", APP, "worker", &format!("role:{APP}/server"), "beads.list", json!({}), NO_ROUTE).await.expect_err("devbox-7 reached the server with its hub down");
+                println!("devbox-7 → server with the hub down: {:?} {:?} after {} ms", e.code, e.message, t_ask.elapsed().as_millis());
+                assert!(matches!(e.code, ErrorCode::Timeout | ErrorCode::RelayDown), "devbox-7's request failed for another reason than no route: {e:?}");
+                println!("hub down ({} ms after the block): 8 beads done at home by {:?}", t_block.elapsed().as_millis(), home.iter().map(|p| rows[p]["node"].as_str().unwrap_or("?").to_owned()).collect::<BTreeSet<_>>());
 
                 // the home workers step aside, so only devbox-7 can take the next beads: it must
                 // resume pulling once its hub is back
@@ -421,6 +469,7 @@ async fn home_keeps_working_while_the_devboxes_hub_is_down() {
                     let mut c = f.client(n).await.expect("client");
                     c.call::<fm::AppStop>(&AppTargetParams { app: APP.into(), role: Some("worker".into()) }).await.expect("app.stop").expect("app.stop");
                 }
+                println!("home workers stopped ({} ms after the block)", t_block.elapsed().as_millis());
                 let claims_before = claim_times(&f, "devbox-7").await.len();
                 for n in &hub_links {
                     f.heal_link(n, "devboxes");
@@ -455,7 +504,7 @@ async fn home_keeps_working_while_the_devboxes_hub_is_down() {
                     first.saturating_sub(added_ms),
                     t_heal.elapsed().as_millis()
                 );
-                assert!(first.saturating_sub(added_ms) <= RESUME_CLAIM.as_millis() as u64, "devbox-7's first claim came {} ms after the beads were added (bound {RESUME_CLAIM:?})", first - added_ms);
+                assert!(first.saturating_sub(added_ms) <= resume_claim().as_millis() as u64, "devbox-7's first claim came {} ms after the beads were added (bound {:?})", first - added_ms, resume_claim());
                 let s = seen(&f);
                 assert_eq!(dups(&s, &[]), vec![], "a bead ran twice: {s:?}");
                 assert_eq!(s.values().flatten().count(), 14);

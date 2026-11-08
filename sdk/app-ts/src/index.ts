@@ -531,6 +531,8 @@ function configFromEnv(env: NodeJS.ProcessEnv): Record<string, any> {
 export interface AppOpts {
   /** Called instead of `process.exit` when `loop`/`run` stop (tests). */
   exit?: (code: number) => void;
+  /** First and last backoff between retries / reconnects (default `BACKOFF_MS`: 200 ms → 5 s). */ // f47
+  backoff?: [Duration, Duration]; // f47
 }
 
 /** One service instance (`new App()` reads `MMUX_*` from the environment, §7.1). */
@@ -559,6 +561,8 @@ export class App {
   private inIteration = false;
   private signalsInstalled = false;
   private exitFn: (code: number) => void;
+  /** First and last backoff between retries / reconnects, ms (`AppOpts.backoff`; may be set before `ready()`). */ // f47
+  backoffMs: [number, number] = [BACKOFF_MS[0], BACKOFF_MS[1]]; // f47
 
   constructor(env: NodeJS.ProcessEnv = process.env, opts: AppOpts = {}) {
     this.app = env.MMUX_APP ?? "";
@@ -568,6 +572,7 @@ export class App {
     this.socketPath = env.MMUX_APP_SOCKET;
     this.config = configFromEnv(env);
     this.exitFn = opts.exit ?? ((c) => process.exit(c));
+    if (opts.backoff) this.backoffMs = [ms(opts.backoff[0], "backoff"), ms(opts.backoff[1], "backoff")]; // f47
   }
 
   // ------------------------------------------------------------ connection
@@ -612,7 +617,7 @@ export class App {
   }
 
   private async connectLoop(): Promise<Client> {
-    let backoff: number = BACKOFF_MS[0];
+    let backoff: number = this.backoffMs[0]; // f47
     for (;;) {
       if (this.shut) throw new RpcError(ErrorCodes.RelayDown, "app closed");
       let c: Client | null = null;
@@ -640,7 +645,7 @@ export class App {
         const err = asRpcError(e);
         if (this.shut || err.kind === "invalid_params") throw err;
         await delay(backoff);
-        backoff = Math.min(backoff * 2, BACKOFF_MS[1]);
+        backoff = Math.min(backoff * 2, this.backoffMs[1]); // f47
       }
     }
   }
@@ -713,7 +718,7 @@ export class App {
     const deadline = Date.now() + (opts.timeout === undefined ? DEFAULT_TIMEOUT_MS : ms(opts.timeout, "timeout"));
     const key = opts.key ?? this.newKey();
     const to = this.wire(target);
-    let backoff: number = BACKOFF_MS[0];
+    let backoff: number = this.backoffMs[0]; // f47
     let last: RpcError | undefined;
     for (;;) {
       const left = deadline - Date.now();
@@ -731,7 +736,7 @@ export class App {
         const wait = Math.min(backoff, deadline - Date.now());
         if (wait <= 0) throw err;
         await delay(wait);
-        backoff = Math.min(backoff * 2, BACKOFF_MS[1]);
+        backoff = Math.min(backoff * 2, this.backoffMs[1]); // f47
       }
     }
   }

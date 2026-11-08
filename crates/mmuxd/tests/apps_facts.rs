@@ -144,6 +144,9 @@ async fn fake_tailscale_ip_is_reported() {
     if !in_child("fake_tailscale_ip_is_reported", Some(dir.path())) {
         return;
     }
+    // f47: a shell script's start-up alone can pass 500 ms under heavy load; this test is about
+    // the IP being read, the cut-off is `sleeping_tailscale_is_cut_off`'s (at the default bound)
+    mmuxd::apps::facts::set_source_timeout(Duration::from_secs(5));
     let (f, _) = facts().await;
     assert_eq!(f.tailscale.as_deref(), Some("100.64.0.7"));
 }
@@ -157,4 +160,11 @@ async fn sleeping_tailscale_is_cut_off() {
     let (f, took) = facts().await;
     assert!(took < Duration::from_secs(1), "took {took:?}");
     assert_eq!(f.tailscale, None);
+}
+
+/// f47: the per-source bound defaults to the production 500 ms.
+#[test]
+fn source_timeout_default_is_the_production_constant() {
+    assert_eq!(mmuxd::apps::facts::SOURCE_TIMEOUT, Duration::from_millis(500));
+    assert_eq!(mmuxd::apps::facts::source_timeout(), Duration::from_millis(500));
 }
