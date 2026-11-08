@@ -48,5 +48,11 @@
   "f45-control-sink": "mr-vnh",
   "f46-secret-serve": "mr-89s",
   "f47-test-timers": "mr-06j",
-  "f48-slow-ffi-tests": "mr-8yt"
+  "f48-slow-ffi-tests": "mr-8yt",
+  "f49-agent-sessions": "mr-ejo",
+  "f50-harness-adapters": "mr-0qe",
+  "f51-sdk-agents": "mr-d3x",
+  "f52-agents-ui-cli": "mr-iob",
+  "f53-beads-fleet-agents": "mr-crp",
+  "f54-mcp-bridge": "mr-42k"
 }

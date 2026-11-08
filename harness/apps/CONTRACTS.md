@@ -815,3 +815,86 @@ the deliberate break and what failed, deviations, gaps (≤ 25 lines).
 ## 16. Changes since the plan
 
 (Orchestrator appends deviations from closed beads here.)
+
+## 17. Agent sessions, harness adapters, injected MCP tools (f49–f54)
+
+"Agent session" = one coding-agent run (Claude Code, Codex, …) in a daemon PTY. Distinct from the mmux
+Session (Workspace › Session › Pane). Id: `AgentSessionId` = `as-<ULID>`. Humans can always type into the
+pane; programs control it through the same record.
+
+### 17.1 Record (`mmux_proto::agent_session::AgentSession`, JSON)
+`{id, node, pane, address, harness: "claude"|"codex"|"generic"|<detected>, harness_session?: string
+ (the harness's own id, for resume), cwd, argv_hint, started_by: {kind:"app"|"human"|"detected", app?, role?},
+ controller?: {app, role, node} | null, mode: "auto"|"paused"|"human", state: AgentState (working|blocked|
+ idle|done) , exited?: {code}, tags: {k: v}, created_ms, updated_ms, seq}`
+- Every agent the existing engine detects gets a record (`started_by.kind = "detected"`), so `ls` shows
+  hand-started sessions too. Records persist in the daemon's state store (redb); tags survive restarts.
+  Exited sessions are kept 24 h (config `agents.keep_exited_ms`).
+
+### 17.2 Tags
+- Keys `[a-z0-9_.-/]{1,64}`, values ≤ 256 bytes, ≤ 32 tags per session.
+- An app writes only `<app>/<key>` (its own namespace, prefix added by the daemon). Users (CLI/app UI,
+  local control socket) write bare keys and may delete any tag. Apps never delete another app's tags.
+- Filter syntax (SDK, CLI, `agents.sessions.list`): `{tags: {k: v | "*"}, harness?, state?, node?,
+  started_by?, controller_app?}`; AND across fields.
+
+### 17.3 Events (`agent.event`, per session, in order, `seq` per session)
+`{session, seq, at, kind, source: "hook"|"mcp"|"osc"|"heuristic"|"daemon", ...}` with kinds:
+`started{harness_session?}`, `prompt{text_len}`, `tool{name, phase: "pre"|"post", ok?, ms?}`,
+`permission{id, tool, detail}`, `permission_resolved{id, decision, by: "app"|"human"}`, `message{role, len}`,
+`state{state, detail?}`, `human_input{}`, `mode{mode}`, `tagged{set, removed}`, `exited{code}`.
+Payload text (prompts, tool args/results, messages) is never in events above trace: lengths only, except
+`tool.name`, `permission.tool/detail` (≤ MAX_DETAIL). Subscribers get a replay from `since_seq` (ring of
+1000 per session) then live events.
+
+### 17.4 Harness adapters (daemon, `mmuxd::agents::harness`)
+Trait: `launch(opts) -> {argv, env, files}` (interactive mode only; never print/`-p` mode), `send_prompt`,
+`approve(id)`, `deny(id)`, `interrupt`, `resume(harness_session)` as PTY key sequences, `capabilities()`.
+- Hooks and MCP are injected per session through flags/env and temp files under the session's runtime dir
+  (0700): Claude `--settings <file>` (hooks → `mmuxd agent-hook --session <id> --event <name>`) and
+  `--mcp-config <file>`; Codex `-c notify=[…]`, `-c mcp_servers.mmux.command=…`. NEVER write to the user's
+  `~/.claude`, `~/.codex` or any harness config file. The user's own config/MCP servers still load.
+- Event sources merge with priority hook > mcp > osc > heuristic; a lower source never overrides a higher
+  one's state within 2 s.
+
+### 17.5 Daemon methods (app socket + control socket + `mmux.agents.*` bus topics)
+| method | params → result | grant (apps) |
+|---|---|---|
+| `agents.start` | `{harness, prompt?, cwd?, env?, model?, args?, session?, tags?, tools?, yield?: "pause"\|"continue"}` → `AgentSession` | `agents.spawn` (+ `agents.tools` if tools) |
+| `agents.attach` | `{session \| pane}` → `AgentSession` (becomes controller) | `agents.control` |
+| `agents.detach` | `{session}` → `{}` | `agents.control` |
+| `agents.sessions.list` | filter (§17.2) → `[AgentSession]` | `agents.read` |
+| `agents.sessions.get` | `{session}` → `AgentSession` | `agents.read` |
+| `agents.events` | `{session, since_seq?}` → stream of `agent.event` (subscription) | `agents.read` |
+| `agents.watch` | filter → stream of `{session record changes}` | `agents.read` |
+| `agents.send` | `{session, text}` → `{}` | `agents.control` |
+| `agents.approve` / `agents.deny` | `{session, id}` → `{}` | `agents.approve` |
+| `agents.interrupt` / `agents.stop` | `{session}` → `{}` | `agents.control` |
+| `agents.resume` | `{session}` (exited, has harness_session) → new `AgentSession` | `agents.spawn` |
+| `agents.tag` | `{session, set?: {k:v}, remove?: [k]}` → `AgentSession` | `agents.tag` (apps); users always |
+| `agents.tools.add` / `.remove` | `{session, tools: [ToolDecl]}` / `{session, names}` → `{}` | `agents.tools` |
+Control verbs require the caller to be the session's controller (apps) or a local user; others →
+`PermissionDenied reason "not_controller"`. `mode = "paused"|"human"`: control verbs from apps → `Busy
+reason "human_has_control"` until `agents.resume_control` (user) or the yield policy allows.
+
+### 17.6 Human takeover
+Keyboard input from a human client into the pane emits `human_input` and sets `mode = "human"`; with
+`yield = "pause"` (default) app control verbs are refused until the user releases control (UI button /
+`mmux agents release <id>`) or the session is idle for `agents.human_idle_ms` (default 30 s) — then
+`mode = "auto"`. `yield = "continue"`: mode is reported but apps keep control.
+
+### 17.7 Injected MCP tools (f54)
+`ToolDecl {name [a-z0-9_]{1,48}, description ≤ 1 KiB, input_schema (JSON Schema object)}`. Exposed to the
+harness as `mmux__<app>__<name>` via the bridge `mmuxd mcp-bridge --session <id>` (MCP over stdio,
+protocol revision pinned in the code; `tools/list`, `tools/call`, `notifications/tools/list_changed`).
+A call routes as a bus request `{topic: "agent.tool.<name>", app, data: {session, args}}` to the app
+instance that registered it (local or remote; talk rules apply, the daemon adds an implicit
+`agent -> <role> topic:agent.tool.*` only for the registering role). Limits: handler timeout 60 s (per-tool
+`timeout_ms` ≤ 600 s), result ≤ 256 KiB, ≤ 10 calls/s per session; errors map to MCP `isError` results.
+Tools exist only in sessions their app started or attached; removing the app (or detach) removes them.
+Pre-allowing the app's tools in the harness's permission settings needs `agents.approve`.
+
+### 17.8 Grants (consent sheet shows each, with tool names for `agents.tools`)
+`agents.read`, `agents.spawn`, `agents.control`, `agents.approve`, `agents.tag`, `agents.tools`.
+`agents.read` keeps its meaning (state of agents) and now includes listing sessions.
+
