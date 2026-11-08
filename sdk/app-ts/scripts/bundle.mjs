@@ -17,7 +17,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const build = path.join(root, "build");
 const dist = path.join(root, "dist");
 /** Order matters: later modules extend classes of earlier ones at load time. */
-const MODULES = ["core", "index", "remote", "agents"];
+const MODULES = ["core", "commands", "index", "remote", "agents"]; // f63: + commands
 
 const RELATIVE = /^\s*(?:import|export)\b[^;]*?\bfrom\s+["']\.\.?\/[^"']*["'];?[ \t]*(?:\/\/[^\n]*)?$/gm;
 const NODE_IMPORT = /^\s*import\b[^;]*?\bfrom\s+["']node:[^"']*["'];?[ \t]*$/gm;

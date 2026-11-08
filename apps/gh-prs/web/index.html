@@ -51,6 +51,8 @@
   td.num { color: var(--muted); text-align: right; width: 1%; }
   td.age { color: var(--muted); text-align: right; }
   td.title { width: 100%; }
+  tr.link { cursor: pointer; } /* f63: opens the PR */
+  @media (hover: hover) and (pointer: fine) { tr.link:hover td { background: var(--row); } }
   tr.repo th { padding-top: 14px; font-size: 12px; color: var(--fg); border-bottom: 1px solid var(--rule); }
   tr.repo th .n { color: var(--muted); font-weight: 400; margin-left: 6px; }
   tr.err td { color: var(--bad); background: var(--row); }

@@ -587,6 +587,8 @@ pub enum Effect {
     Copy { text: String },
     /// f62: `open <target>`: `pane.open{source: click}` on the pane's machine (R-OPEN).
     PaneOpen { pane: PaneRef, target: String },
+    /// f63: `open-url`: an https link for the Mac's browser (checked by the parser).
+    OpenUrl { url: String },
     /// f62: `send-keys --pane`: keys encoded for the pane's terminal modes (as `ctl send-keys`).
     SendKeys { pane: PaneRef, keys: String },
     /// f62: `say --ttl`: clear the status line after `ttl_ms` unless a newer say replaced it.
@@ -736,6 +738,9 @@ pub enum Intent {
     AgentAlertClicked { key: String },
     /// The app became (`true`) or stopped being the active app.
     AppActive { active: bool },
+    /// f63: replace every runtime command of `source` (a plugin's `[[contributes.commands]]`, …);
+    /// app commands follow `AppsStatus` by themselves.
+    RegisterCommands { source: crate::registry::Source, specs: Vec<crate::registry::CommandSpec> }, // f63
     /// Swift: the notification permission (`not-determined` / `denied` / `authorized` / `provisional` / `off`)
     /// and the Dock badge it set (read back from `NSApp.dockTile`). `alert_dropped`: an agent alert was not
     /// shown because notifications are off: the first one per launch toasts how to turn them on.
@@ -2646,7 +2651,7 @@ impl AppState {
                 }
             }
             // f62: handled by run_f62 before this match
-            Command::PaletteOp(_) | Command::Picker(_) | Command::Connect(_) | Command::ToastDismiss(_) | Command::HostReconnect(_) | Command::PluginView(_) | Command::Press(_) | Command::Copy(_) | Command::Open { .. }
+            Command::PaletteOp(_) | Command::Picker(_) | Command::Connect(_) | Command::ToastDismiss(_) | Command::HostReconnect(_) | Command::PluginView(_) | Command::Press(_) | Command::Copy(_) | Command::Open { .. } | Command::OpenUrl(_)
             | Command::SendKeysTo { .. } | Command::NvimOpenKeepFocus(_) | Command::SayTtl { .. } | Command::NotifySystem(_) | Command::TalkText(_) | Command::About | Command::Quit | Command::Run { .. } => {}
         }
         fx
@@ -4269,7 +4274,15 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
         Intent::AgentSessionChange { host_id, change } => s.agents.sessions.apply_change(host_id, change), // f52
         Intent::AgentAlertClicked { key } => fx.extend(s.run_inner(Command::Agents(AgentsCmd::Focus(key)))), // f62
         Intent::AppActive { active } => s.agents.app_active = active,
-        Intent::AppsStatus { status } => s.apps.apply_status(status, s.now_ms),
+        Intent::AppsStatus { status } => {
+            s.apps.apply_status(status, s.now_ms);
+            s.sync_app_commands(); // f63: [[commands]] come and go with install / rm / upgrade / consent
+        }
+        Intent::RegisterCommands { source, specs } => {
+            if let Err(e) = s.commands.replace_source(&source, specs) {
+                s.toast(format!("{source}: {e}"), "error"); // f63
+            }
+        }
         Intent::AppInstance { node, ev } => _ = s.apps.apply_instance(&node, ev, s.now_ms),
         Intent::AppStatusText { app, text } => s.apps.apply_status_text(&app, text),
         Intent::AppSignal { node, app, topic, data } => {
@@ -4725,6 +4738,7 @@ impl AppState {
                 }
             }
             Command::Copy(text) => fx.push(Effect::Copy { text }),
+            Command::OpenUrl(url) => fx.push(Effect::OpenUrl { url }), // f63
             Command::Open { target, pane } => match pane.map(|r| self.resolve_pane_any(&r).ok_or(r)).unwrap_or_else(|| self.focused_pane().ok_or_else(|| "focused".into())) {
                 Ok(p) => fx.push(Effect::PaneOpen { pane: p, target }),
                 Err(r) => self.toast(format!("open: no pane `{r}`"), "error"),
@@ -4816,9 +4830,33 @@ impl AppState {
     }
 
     /// `Command::Run`: a runtime command (`crate::registry`), checked and handed to the I/O layer.
+    /// f63: the registry's app commands = the apps' declared commands (consented apps only).
+    fn sync_app_commands(&mut self) {
+        let mut by: BTreeMap<String, Vec<crate::registry::CommandSpec>> = self.apps.apps.iter().map(|a| (a.name.clone(), Vec::new())).collect();
+        for c in self.apps.commands() {
+            let Some(role) = c.role.clone().filter(|r| !r.is_empty()) else { continue };
+            let name = if c.name.is_empty() { format!("{}.{}", c.app, c.topic.strip_prefix(&format!("{}.", c.app)).unwrap_or(&c.topic).replace('.', "-")) } else { c.name.clone() };
+            let mut spec = crate::registry::CommandSpec::new(&name, crate::registry::Source::App(c.app.clone())).title(&format!("{}: {}", c.app, c.title)).description(&c.description).handler(crate::registry::Handler::Bus { app: c.app.clone(), role, topic: c.topic.clone() });
+            spec.args = c.args.clone();
+            spec.usage = std::iter::once(name.clone()).chain(c.args.iter().map(|a| if a.required { format!("<{}>", a.name) } else { format!("[{}]", a.name) })).collect::<Vec<_>>().join(" ");
+            spec.when = c.when.clone();
+            by.entry(c.app.clone()).or_default().push(spec);
+        }
+        let gone: BTreeSet<String> = self.commands.runtime_all().iter().filter_map(|c| if let crate::registry::Source::App(a) = &c.source { Some(a.clone()) } else { None }).filter(|a| !by.contains_key(a)).collect();
+        for a in gone {
+            self.commands.unregister_source(&crate::registry::Source::App(a));
+        }
+        for (app, specs) in by {
+            if let Err(e) = self.commands.replace_source(&crate::registry::Source::App(app.clone()), specs) {
+                self.toast(format!("{app}: {e}"), "error");
+            }
+        }
+    }
+
     fn run_registered(&mut self, name: &str, args: Vec<String>, fx: &mut Vec<Effect>) {
         let Some(spec) = self.commands.runtime(name).cloned() else {
-            self.toast(format!("unknown command `{name}` (see `mmux commands`)"), "error");
+            let ns = name.split('.').next().unwrap_or_default(); // f63: a binding to an app / plugin command that is not installed
+            self.toast(if name.contains('.') { format!("{name}: not installed ({ns} has no such command; see `mmux commands`)") } else { format!("unknown command `{name}` (see `mmux commands`)") }, "error"); // f63
             return;
         };
         if let Some(w) = &spec.when {

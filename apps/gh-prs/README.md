@@ -15,7 +15,7 @@ machines ask that role; none of them needs `gh` or the credentials.
 | file | what |
 | --- | --- |
 | `app.toml` | role `prs` (`count = 1`, `prefer = ["label:gh"]`), `[talk] "mac -> prs"`, `[ui]` status + panel, `[config]` |
-| `prs.mjs` | the service: serves `prs.list` and `prs.summary` |
+| `prs.mjs` | the service: serves `prs.list`, `prs.summary` and `prs.refresh` (f63) |
 | `lib.mjs` | repo validation, the gh argv, execFile runner, parsing, check rollup, typed errors, cache, status text |
 | `web/index.html`, `web/panel.js` | the panel: table grouped by repo, state/author/draft filters, check dots, relative times, Refresh |
 | `vendor/mmux-app-sdk.mjs` | the TypeScript SDK, vendored (below) |
@@ -26,7 +26,7 @@ machines ask that role; none of them needs `gh` or the credentials.
 ```sh
 mmux fleet label <machine> gh               # the machine whose `gh auth status` is logged in
 # set [config] repos = "owner/a, owner/b" in app.toml
-mmux apps install apps/gh-prs                # no grants asked
+mmux apps install apps/gh-prs                # asks ui.commands:open-url on the Mac (the panel's links)
 ```
 
 Without a `gh` label the role goes to any machine (`prefer` is a preference); if that machine
@@ -77,8 +77,24 @@ an `errors` row.
   `grants = ["secrets:GH_TOKEN"]` to `[roles.prs]` and `[[secrets]] name = "GH_TOKEN", roles =
   ["prs"]`, set `token_secret = "GH_TOKEN"`, then `mmux apps secret set gh-prs GH_TOKEN` (stdin).
   The value goes to gh as `GH_TOKEN` only: never logged, never in a reply or on the bus.
-- Opening a PR's URL on the Mac (`prs.open`) is not here: the panel bridge has no open-URL call
-  (only `openExpose`); the row's tooltip shows the URL.
+- f63: a row (click or Enter) opens its PR in the Mac's browser:
+  `mmux.app.commands.run("open-url <url>")` (plain `https://` URLs only, checked again by the Mac).
+  This needs the `ui.commands:open-url` grant (in `[roles.prs]`): consent asks for it on the Mac
+  only, marked powerful; the allowlist means the panel can run `open-url` and nothing else.
+
+## Commands
+
+`[[commands]] refresh` registers `gh-prs.refresh` (palette "Refresh pull requests", which-key,
+`mmux commands`): a request to `prs` on `prs.refresh`, which runs gh again for every configured
+repo and answers `{text: "4 open · 1 failing"}` (shown as a toast). Bind it like any command:
+
+```toml
+[[keys.command]]
+key = "prefix+g"
+command = "gh-prs.refresh"
+```
+
+Until gh-prs is installed the binding toasts `gh-prs.refresh: not installed`; the config stays valid.
 
 ## Config
 
@@ -93,7 +109,7 @@ an `errors` row.
 
 ```sh
 apps/gh-prs/test/run.sh                       # both of the below + a leftover-process check
-node --test apps/gh-prs/test/*.test.mjs       # lib.mjs against test/fake-gh.sh (13 tests)
+node --test apps/gh-prs/test/*.test.mjs       # lib.mjs against test/fake-gh.sh (13 tests) + the panel's row links (2, f63)
 cargo nextest run --manifest-path apps/gh-prs/test/Cargo.toml --retries 0
 ```
 
@@ -103,7 +119,8 @@ lands on ghbox; the panel's request gets the rows; the status item says `4 open 
 from the cache (one gh run per repo, two after Refresh); `acme/locked` → `gh_auth` naming
 ghbox while the other repos answer; a hanging gh → `timeout` after `timeout_s`; injected repo
 names never reach gh; devbox asks `role:gh-prs/prs` through a test-only `probe` role and gets the
-rows; every gh run was on ghbox with `GH_TOKEN` from the fleet secret, which is in no log or
+rows; `gh-prs.refresh`'s request (`prs.refresh`) runs gh again and consent put
+`ui.commands:open-url` on the Mac only (f63); every gh run was on ghbox with `GH_TOKEN` from the fleet secret, which is in no log or
 reply; no process is left. The real `gh` never runs.
 
 ## Vendored SDK
@@ -111,7 +128,7 @@ reply; no process is left. The real `gh` never runs.
 `vendor/mmux-app-sdk.mjs` is `sdk/app-ts/dist/index.js` copied unchanged (only `node:` imports):
 
 ```
-sha256 5f80e21ed1b9294f7de5b8cdf1673bd6a802769534768428753decb6e4d9edbb
+sha256 8950e5609f4af1a128c2f960452ad069f03ff9975e4a88618860f4c52013e43d
 ```
 
 To update: `cp sdk/app-ts/dist/index.js apps/gh-prs/vendor/mmux-app-sdk.mjs`, then put the new

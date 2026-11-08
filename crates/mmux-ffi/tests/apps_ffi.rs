@@ -207,6 +207,19 @@ fn wait_serving(c: &mut Client, target: &str, limit: Duration) {
     }
 }
 
+/// f63: until `apps.plan` of `source` places every role: the roster lists a node (from the CLI's
+/// enroll) before the app's link to it is up, and a plan then fails `no apps cap: <node>`.
+fn wait_placeable(c: &mut Client, source: &str) {
+    let t = Instant::now();
+    loop {
+        match verb(c, "apps.plan", json!({"source": source})) {
+            Ok(_) => return,
+            Err(e) if t.elapsed() < Duration::from_secs(30) && e.contains("no apps cap") => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => panic!("{source} never placeable: {e}"),
+        }
+    }
+}
+
 fn words(w: &[&str]) -> Value {
     json!({ "words": w })
 }
@@ -295,6 +308,7 @@ fn live_install_consent_and_panel_bridge() {
     let echo_b = mmux_fakefleet::stage(&manifest().join("fixtures/apps/test/echo-b"), &[("bin/fake-service", &fake)]).unwrap();
     let src = |d: &tempfile::TempDir| d.path().display().to_string();
 
+    wait_placeable(&mut c, &src(&echo_b)); // f63: atlas in the roster (headless enroll) ≠ the app connected to it yet
     // ---- cancel → nothing installed
     let p = ctl(&mut c, words(&["install", &src(&echo_b)])).unwrap();
     assert_eq!((p["pending"].clone(), p["consent"]["app"].clone()), (json!(true), json!("echo-b")), "{p}");
@@ -471,4 +485,180 @@ fn fixture_apps_feed_the_model_and_the_bridge() {
     let r = ctl(&mut c, words(&["consent", "approve"])).unwrap();
     assert_eq!(r["approved"], true, "{r}");
     assert!(h.core.with_state(|s| s.apps.consent.is_none()));
+}
+
+// ---------------------------------------------------------------- f63: app commands (§19.3, §19.4)
+
+/// One JSON-RPC call on an app socket (Content-Length framing), as the instance it belongs to.
+fn app_sock_call(sock: &Path, method: &str, params: Value) -> Value {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(sock).expect("app socket");
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
+    write!(s, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut r = BufReader::new(s);
+    let mut len = 0;
+    loop {
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        if let Some(n) = line.trim().strip_prefix("Content-Length:") {
+            len = n.trim().parse().unwrap();
+        }
+        if line.trim().is_empty() && len > 0 {
+            break;
+        }
+    }
+    let mut buf = vec![0; len];
+    r.read_exact(&mut buf).unwrap();
+    serde_json::from_slice(&buf).unwrap()
+}
+
+fn find_file(root: &Path, name: &str) -> Option<PathBuf> {
+    for e in std::fs::read_dir(root).ok()?.flatten() {
+        let p = e.path();
+        if p.file_name().is_some_and(|n| n == name) {
+            return Some(p);
+        }
+        if p.is_dir() && !p.is_symlink() {
+            if let Some(f) = find_file(&p, name) {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
+
+/// f63: the Mac app runs and registers app commands. An app `uc` with role m on the Mac (grant
+/// ui.commands) and `[[commands]] ping`: consent lists the command and asks ui.commands on the Mac;
+/// `uc.ping` is in the registry, bound to a key, and pressing it reaches m; m's own
+/// `ui.commands.run` reaches this UI through the Mac's daemon and runs (forbidden ones refused);
+/// a panel's `commands.run` opens an https URL; `apps rm` drops the command, the key then says
+/// "not installed" (as one bound to gh-prs.refresh does from the start).
+#[test]
+fn live_app_commands_register_bind_run_and_go() {
+    let _env = env_lock();
+    let dir = tempfile::Builder::new().prefix("mmc").tempdir_in("/tmp").unwrap();
+    let root = dir.path().to_path_buf();
+    let _reaper = Reaper(root.clone());
+    let fake = fake_service_bin();
+    let mac = Daemon::start(&root, "m");
+    let atlas = Daemon::start(&root, "atlas");
+    let local = mmux_ffi::hosts::local_name();
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+    std::env::remove_var("XDG_RUNTIME_DIR");
+    std::env::set_var("MMUX_SOCKET", &mac.sock);
+    std::env::set_var("MMUX_MMUXD", "/usr/bin/false");
+    std::env::set_var("MMUX_LOGIN_ENV", "0");
+    std::env::set_var("MMUX_BOOTSTRAP", "never");
+    std::env::set_var("XDG_DATA_HOME", home.join(".local/share"));
+    std::env::remove_var("MMUX_KEYS");
+    std::env::set_var("MMUX_RELAY_CONFIG", root.join("relay.toml"));
+    let cfg = root.join("config.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "[hosts.atlas]\nconnect = \"wrap\"\n\n[connectors.wrap]\nkind = \"command\"\nstream = \"exec '{bin}' bridge --socket '{sock}'\"\nexec = \"HOME='{home}' sh -c {{cmd}}\"\n\n[[keys.command]]\nkey = \"prefix+u\"\ncommand = \"uc.ping 3\"\n\n[[keys.command]]\nkey = \"prefix+n\"\ncommand = \"gh-prs.refresh\"\n",
+            bin = mmuxd_bin().display(),
+            sock = atlas.sock.display(),
+            home = atlas.home.display()
+        ),
+    )
+    .unwrap();
+    std::env::set_var("MMUX_CONFIG", &cfg);
+    headless_enroll(&home, &atlas.sock, "atlas");
+
+    let cdir = tempfile::Builder::new().prefix("mmcc").tempdir_in("/tmp").unwrap();
+    let sock = cdir.path().join("c.sock");
+    let h = start(CoreMode::Live { ctl_socket: Some(sock.display().to_string()), ctl: true, connect: true }, cdir);
+    let mut c = Client::connect(&h.sock()).unwrap();
+    c.set_timeout(Some(Duration::from_secs(180)));
+    let t = Instant::now();
+    loop {
+        let l = ctl(&mut c, json!({})).unwrap();
+        let nodes: Vec<String> = serde_json::from_value(l["fleet"]["nodes"].clone()).unwrap_or_default();
+        if nodes.contains(&local) && nodes.contains(&"atlas".to_string()) {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "not enrolled: {l}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let toast = |h: &H, needle: &str| h.core.with_state(|s| s.toasts.iter().any(|t| t.text.contains(needle)));
+    let names = |c: &mut Client| -> Vec<String> { verb(c, "commands", json!({"source": "app:uc"})).unwrap().as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_owned()).collect() };
+
+    // a key bound to an app that is not installed: valid config, "not installed"
+    until("config loaded", Duration::from_secs(10), || h.core.with_state(|s| s.active.generation > 0));
+    verb(&mut c, "keys", json!({"keys": "<C-s>n"})).unwrap();
+    until("gh-prs.refresh: not installed", Duration::from_secs(5), || toast(&h, "gh-prs.refresh: not installed"));
+
+    // ---- install: the sheet lists the command and asks ui.commands on the Mac (powerful)
+    let src = tempfile::Builder::new().prefix("mmcu").tempdir_in("/tmp").unwrap();
+    std::fs::write(
+        src.path().join("app.toml"),
+        format!(
+            "name = \"uc\"\nversion = \"1.0.0\"\n\n[roles.m]\nplace = {{ count = 1, where = [\"node:{local}\"] }}\nservice = {{ exec = [\"bin/fake-service\"], env = {{ FAKE_SERVICE = \"echo\" }} }}\nserve = [\"echo.*\"]\ngrants = [\"ui.commands\"]\n\n[[commands]]\nname = \"ping\"\ntitle = \"Ping\"\nrole = \"m\"\ntopic = \"echo.ping\"\nargs = [{{ name = \"n\", type = \"int\", required = false }}]\n\n[talk]\n\"mac -> m\" = [\"topic:echo.*\"]\n"
+        ),
+    )
+    .unwrap();
+    let uc = mmux_fakefleet::stage(src.path(), &[("bin/fake-service", &fake)]).unwrap();
+    wait_placeable(&mut c, &uc.path().display().to_string());
+    let p = ctl(&mut c, words(&["install", &uc.path().display().to_string()])).unwrap();
+    assert_eq!(p["consent"]["commands"], json!(["uc.ping — Ping"]), "{p}");
+    assert!(p["consent"]["machines"][&local]["grants"].as_array().unwrap().contains(&json!("ui.commands")), "{p}");
+    until("sheet", Duration::from_secs(5), || h.core.with_state(|s| s.apps.consent.is_some()));
+    let sheet = h.core.with_state(|s| s.apps.consent_view()).unwrap();
+    assert_eq!(sheet.commands.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["uc.ping — Ping"]);
+    assert!(sheet.grants.iter().any(|g| g.grant == "ui.commands" && g.powerful && g.node == local), "{:?}", sheet.grants);
+    assert!(names(&mut c).is_empty(), "registered before consent");
+    let rep = ctl(&mut c, words(&["consent", "approve"])).unwrap();
+    assert_eq!(rep["nodes"][&local]["ok"], true, "{rep}");
+    wait_serving(&mut c, "uc/m", Duration::from_secs(60));
+
+    // ---- registered, listed, bound: the key sends the typed request to m
+    until("uc.ping registered", Duration::from_secs(20), || names(&mut c) == ["uc.ping"]);
+    let pings = |c: &mut Client| verb(c, "apps.logs", json!({"target": "uc/m"})).ok().and_then(|v| v["logs"][0]["lines"].as_array().cloned()).unwrap_or_default().iter().filter(|l| l["text"].as_str().is_some_and(|t| t.contains("request echo.ping"))).count();
+    let t = Instant::now();
+    loop {
+        verb(&mut c, "keys", json!({"keys": "<C-s>u"})).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        if pings(&mut c) > 0 {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "uc.ping never reached m; toasts {:?}", h.core.with_state(|s| s.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()));
+    }
+
+    // ---- m's ui.commands.run reaches this UI through the Mac's daemon
+    let sock = find_file(&mac.home, "uc.m.sock").expect("uc/m app socket");
+    let panes = |h: &H| h.core.with_state(|s| s.panes.len());
+    let before = panes(&h);
+    let r = app_sock_call(&sock, "ui.commands.run", json!({"commands": ["split right; focus left"], "context": {"from": "test"}}));
+    assert_eq!(r["result"]["ok"], true, "{r}");
+    assert_eq!(r["result"]["results"].as_array().unwrap().len(), 2, "{r}");
+    until("the split's pane", Duration::from_secs(20), || panes(&h) > before);
+    for bad in ["install-cli", "apps consent approve", "split right --cmd sh", "other.cmd"] {
+        let r = app_sock_call(&sock, "ui.commands.run", json!({"commands": [bad]}));
+        assert_eq!(r["error"]["data"]["reason"], "denied", "{bad}: {r}");
+    }
+    // ---- a panel's commands.run: the same grant, checked here; https only
+    let call = |c: &mut Client, msg: Value| ctl(c, words(&["panel", "uc/board", "call", &msg.to_string()])).unwrap();
+    let r = call(&mut c, json!({"id": 1, "op": "commands.run", "args": ["open-url https://example.com/pr/1"]}));
+    assert_eq!(r["value"]["ok"], true, "{r}");
+    until("the URL opened", Duration::from_secs(5), || h.obs.rec.lock().unwrap().urls.iter().any(|u| u == "https://example.com/pr/1"));
+    let r = call(&mut c, json!({"id": 2, "op": "commands.run", "args": [["install-cli"]]}));
+    assert_eq!(r["value"]["code"], "denied", "{r}");
+    let r = call(&mut c, json!({"id": 3, "op": "commands.run", "args": ["open-url http://example.com"]}));
+    assert_eq!(r["value"]["code"], "invalid", "{r}");
+
+    // ---- apps rm: gone; the key says "not installed"
+    verb(&mut c, "apps.rm", json!({"app": "uc"})).unwrap();
+    until("uc.ping unregistered", Duration::from_secs(20), || names(&mut c).is_empty());
+    verb(&mut c, "keys", json!({"keys": "<C-s>u"})).unwrap();
+    until("uc.ping: not installed", Duration::from_secs(5), || toast(&h, "uc.ping: not installed"));
+
+    drop(c);
+    drop(h);
+    drop((mac, atlas));
+    reap::assert_none_under(&root);
 }

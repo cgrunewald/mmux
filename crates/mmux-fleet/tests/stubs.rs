@@ -86,6 +86,7 @@ fn manifest() -> AppManifest {
         .into(),
         secrets: vec![SecretDecl { name: "DB_TOKEN".into(), roles: vec!["server".into()], persist: false }],
         driver: vec![DriverDecl { name: "corp-proxy".into(), exec: vec!["node".into(), "driver.mjs".into()], sha256: "ab".repeat(32) }],
+        commands: Vec::new(), // f63
     }
 }
 
@@ -210,7 +211,8 @@ fn grants_needs_health_parse_and_print() {
         "net",
         "kv",
         "queue",
-        "stream"
+        "stream",
+        "ui.commands", // f63 (CONTRACTS §19.3)
     ]);
     for bad in ["pane.spwan", "secrets:", "secrets:a b", "", "PANE.SPAWN"] {
         assert!(bad.parse::<Grant>().is_err(), "{bad}");

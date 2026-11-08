@@ -256,6 +256,7 @@ pub fn method_meta(method: &str, params: &Json) -> Option<MethodMeta> { // f55
         m if crate::agents::sessions::is_method(m) && m != "agents.release" => Some(MethodMeta { grant: crate::agents::sessions::grant_for(m), local_only: false, stream: mmux_proto::agent_session::STREAM_METHODS.contains(&m) }), // f49: agents.* sessions (§17.5)
         "app.status" => row(None, false), // f55: this app's instances on that node
         "app.logs" => Some(MethodMeta { grant: None, local_only: false, stream: params.get("follow").and_then(Json::as_bool).unwrap_or(false) }), // f55
+        mmux_fleet::commands::METHOD => row(Some(Grant::UiCommands), false), // f63: ui.commands.run on the UI node (§19.3; allowlist + forbidden checked in uicommands.rs)
         _ => None, // f55
     } // f55
 } // f55
@@ -827,6 +828,7 @@ pub(crate) async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64
         }
         "agents.wait" => agents_wait(&d, sink, &p).await,
         "app.status" | "app.logs" | "remote.call" | "remote.nodes" => super::remotecall::handle(&d, sink, method, p).await, // f55
+        mmux_fleet::commands::METHOD => super::uicommands::run(&d, ident, p).await, // f63
         m if crate::agents::sessions::is_method(m) => crate::agents::sessions::app_call(&d, sink, m, p).await, // f49
         m => Err(rpc(ErrorCode::UnknownMethod, format!("{m} is not an app socket method"))),
     }

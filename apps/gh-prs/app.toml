@@ -4,14 +4,18 @@
 #   Mac status item ── app.ui.request prs.summary every 60s ──► prs   → "4 open · 1 failing"
 #   Mac web panel   ── mmux.app.request('prs', 'prs.list') ──► prs    → rows grouped by repo
 #
-# Label the machine whose gh is logged in: `mmux fleet label <node> gh`. No grants: gh uses that
+# Label the machine whose gh is logged in: `mmux fleet label <node> gh`. No gh grant: gh uses that
 # machine's own `gh auth`. To use a token from the fleet's secrets instead: add
-#   grants = ["secrets:GH_TOKEN"]          (to [roles.prs])
+#   "secrets:GH_TOKEN" to [roles.prs] grants
 #   [[secrets]]
 #   name = "GH_TOKEN"
 #   roles = ["prs"]
 # set token_secret = "GH_TOKEN" below, and `mmux apps secret set gh-prs GH_TOKEN` (the value from
 # stdin). Consent then asks for secrets:GH_TOKEN on the prs machine.
+#
+# f63: `gh-prs.refresh` (palette, keys, `mmux commands`) asks prs to run gh again; the panel's rows
+# open the PR with `mmux.app.commands.run("open-url <url>")`: grant ui.commands with the allowlist
+# entry open-url only, asked on the Mac (consent marks it powerful).
 name = "gh-prs"
 version = "0.1.0"
 description = "Pull requests from gh on the machine where it is logged in"
@@ -19,16 +23,24 @@ description = "Pull requests from gh on the machine where it is logged in"
 [roles.prs]
 place = { count = 1, prefer = ["label:gh"] }
 service = { exec = ["node", "prs.mjs"], restart = "always", limits = { memory_mb = 256 } }
-serve = ["prs.list", "prs.summary"]
+serve = ["prs.list", "prs.summary", "prs.refresh"]
+grants = ["ui.commands:open-url"]
 
 [talk]
-"mac -> prs" = ["topic:prs.list", "topic:prs.summary"]
+"mac -> prs" = ["topic:prs.list", "topic:prs.summary", "topic:prs.refresh"]
 
 [network]
 needs = ["request"]
 
 [ui]
 status = { role = "prs", command = "prs.summary", every = "60s" }
+
+[[commands]]
+name = "refresh"
+title = "Refresh pull requests"
+description = "Run gh again for every configured repo (skips the cache)"
+role = "prs"
+topic = "prs.refresh"
 
 [[ui.panel]]
 id = "prs"

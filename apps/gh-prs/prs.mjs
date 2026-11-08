@@ -4,6 +4,8 @@
 //
 //   prs.list    {repos?, state?, author?, limit?, refresh?} → {node, now, state, repos, rows, errors, cached}
 //   prs.summary {}                                          → "4 open · 1 failing"
+//   prs.refresh {args, argv, context}                       → {text: "4 open · 1 failing"} (f63: the
+//                                                             `gh-prs.refresh` command; gh runs again)
 //
 // gh runs through execFile with an argv array (never a shell string), a timeout and an output
 // cap; repo names are validated before they reach argv; results are cached per repo for cache_s.
@@ -53,5 +55,6 @@ async function run(data) {
 
 await app.serve("prs.list", (m) => run(m.data));
 await app.serve("prs.summary", async () => summaryText(await run({}), app.node));
+await app.serve("prs.refresh", async () => ({ text: summaryText(await run({ refresh: true }), app.node) })); // f63
 console.log(`prs serving on ${app.node}: ${cfg.repos.length} repos, cache ${cfg.cacheMs / 1000} s, timeout ${cfg.timeoutMs / 1000} s${cfg.tokenSecret ? `, token from secret ${cfg.tokenSecret}` : ""}`);
 await app.run();

@@ -120,6 +120,8 @@ pub struct FxApp {
     pub replies: BTreeMap<String, Value>,
     pub script: Vec<FxStep>,
     pub consent: Option<Value>,
+    /// f63: the app's grants on the Mac (`ui.commands`, `ui.commands:<verb>`) for panel command runs.
+    pub grants: Vec<String>, // f63
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -493,6 +495,7 @@ impl Live {
             want.extend(m.ui.badges.iter().cloned());
             want.extend(m.ui.notifications.iter().cloned());
         }
+        want.insert(mmux_fleet::commands::RUN_TOPIC.to_owned()); // f63: this daemon's ui.commands.run (app_commands.rs)
         let want: Vec<String> = want.into_iter().filter(|p| mmux_proto::relay::pattern_valid(p)).collect();
         if *self.listening.lock().unwrap() == want {
             return;
@@ -524,7 +527,7 @@ pub fn model_ui(m: &AppManifest) -> (Vec<PanelDecl>, AppUi) {
         .map(|p| PanelDecl { name: p.id.clone(), title: p.title.clone().unwrap_or_else(|| p.id.clone()), entry: p.entry.clone().unwrap_or_default() })
         .collect();
     let ui = AppUi {
-        commands: m.ui.commands.iter().map(|c| mmux_model::apps::AppCommand { app: m.name.clone(), title: c.title.clone(), role: c.role.clone(), topic: c.topic.clone(), label: String::new() }).collect(),
+        commands: mmux_fleet::commands::declared(m).iter().map(crate::app_commands::model_command).collect(), // f63: [[commands]] + the [ui] commands alias, named <app>.<name>
         status: m.ui.status.as_ref().map(|s| mmux_model::apps::StatusDecl { command: s.command.clone(), role: s.role.clone(), every_ms: s.every.as_deref().and_then(mmux_fleet::manifest::parse_duration_ms).unwrap_or(0) }),
         badges: m.ui.badges.clone(),
         notifications: m.ui.notifications.clone(),
@@ -672,6 +675,9 @@ pub fn on_connect(i: &Arc<Inner>, h: &Arc<HostHandle>) {
     if h.fake.is_some() {
         return;
     }
+    if h.local {
+        crate::app_commands::sync_plugins(i, h); // f63: [[contributes.commands]] → <plugin>.<id>
+    }
     let Some(live) = rt(i).live(i) else { return };
     let caps = match &*h.conn.state().borrow() {
         ConnState::Connected(w) => w.caps.clone(),
@@ -712,6 +718,7 @@ pub fn on_event(i: &Arc<Inner>, h: &HostHandle, d: &mmux_proto::events::EventDat
                 live.feeder.instance(&h.name, st);
             }
         }
+        EventData::BusInbound(msg) if h.local && msg.topic == mmux_fleet::commands::RUN_TOPIC => crate::app_commands::on_run(i, h, msg), // f63
         EventData::BusInbound(msg) if h.local && msg.kind == BusKind::Signal && !msg.app.is_empty() => {
             signal(i, &msg.from, &msg.app, &msg.topic, value_to_json(&msg.data));
         }
@@ -1025,6 +1032,36 @@ impl PanelHost for HostImpl {
             handle_effect(&i, Effect::AppNotify { app: app.to_owned(), title: title.to_owned(), body: body.to_owned() });
         }
     }
+
+    async fn run_commands(&self, app: &str, commands: Vec<String>, context: Value) -> Result<Value, PanelErr> {
+        crate::app_commands::panel_run(&self.inner()?, app, commands, context).await // f63
+    }
+}
+
+/// f63: `app.ui.request` as `app` to `role` (live: the Mac's daemon; fixture: the fixture's
+/// `replies`). App commands' `Handler::Bus` (app_commands.rs).
+pub async fn app_request(i: &Arc<Inner>, app: &str, role: &str, topic: &str, data: Value, timeout_ms: u64) -> Result<Value, PanelErr> {
+    HostImpl { i: Arc::downgrade(i), rt: rt(i) }.request(app, role, topic, data, timeout_ms, "").await
+}
+
+/// f63: `app`'s grants on `node` (the controller's signed Policy, revocations applied; fixture:
+/// the app's `grants`). `None`: no fleet.
+pub fn grants_on(i: &Arc<Inner>, app: &str, node: &str) -> Option<BTreeSet<Grant>> {
+    let r = rt(i);
+    if let Some(live) = r.live(i) {
+        let (_, p) = live.ctl.policy()?;
+        return Some(p.consent.get(app).map(|c| c.grants.get(node).into_iter().flatten().filter(|g| !c.revoked.contains(&(node.to_owned(), (*g).clone()))).cloned().collect()).unwrap_or_default());
+    }
+    let fx = r.fixture()?;
+    Some(fx.apps.iter().find(|a| a.name == app).map(|a| a.grants.iter().filter_map(|g| g.parse().ok()).collect()).unwrap_or_default())
+}
+
+/// f63: the Mac's node name in the fleet (the daemon's `from` on its own runs).
+pub fn mac_node(i: &Arc<Inner>) -> Option<String> {
+    let r = rt(i);
+    let live = r.live(i)?;
+    let h = live.mac.lock().unwrap().clone()?;
+    Some(h.name.clone())
 }
 
 /// One bridge message from panel `"<app>/<panel>"` → the reply `{id, ok, value}`.
@@ -1257,6 +1294,7 @@ fn arg_list(a: &Value, k: &str) -> Vec<String> {
 fn consent_json(plan: &InstallPlan) -> Value {
     let mut v = serde_json::to_value(&plan.consent).unwrap_or_default();
     v["source"] = json!(plan.staged.source);
+    v["commands"] = json!(mmux_fleet::commands::declared(&plan.staged.manifest).iter().map(|c| format!("{} — {}", c.name, c.title)).collect::<Vec<_>>()); // f63
     if let Some(ms) = v.get_mut("machines").and_then(Value::as_object_mut) {
         for (node, m) in ms.iter_mut() {
             let roles = plan.consent.machines.get(node).map(|mc| mc.roles.clone()).unwrap_or_default();

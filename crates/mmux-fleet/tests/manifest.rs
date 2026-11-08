@@ -60,6 +60,7 @@ fn beads_fleet_expected() -> AppManifest {
         config,
         secrets: vec![],
         driver: vec![],
+        commands: Vec::new(), // f63
     }
 }
 
