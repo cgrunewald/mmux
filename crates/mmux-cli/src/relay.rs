@@ -18,11 +18,28 @@
 //! ```
 //!
 //! The local daemon is node `local` (policy alias `mac`); `--hosts` limits the
-//! `config.toml` hosts, the local node is always included. Only one relay should
-//! hold a daemon: `relay.attach` is last-wins, so a headless relay and the app
-//! relay take nodes from each other.
+//! `config.toml` hosts, the local node is always included.
 //!
-//! Exit codes: 0 ok, 1 error, 2 usage / bad rule, 3 `check` denied.
+//! Fleet mode (bead f58): the headless relay is the control node's relay without the app.
+//!
+//! ```text
+//!  $XDG_CONFIG_HOME/mmux/fleet/fleet.key (or MMUX_KEYS=file:<dir>)  ─┐  as the app (mmux-ffi apps.rs):
+//!  $XDG_DATA_HOME/mmux/fleet/docs/<kind>.signed, fleet.pub, apps.json ┴► Controller::new(…).roster()/policy()/
+//!        placement()/network() ─► every held doc verified against fleet.key's public key
+//!        (a doc from another key, an unsigned or tampered doc → the whole set refused, held set kept)
+//!        ─► Relay::set_fleet (the router's fleet.rs: signatures, roles, policy) + exposes::sync
+//!  docs dir polled every POLL: a new version is loaded the same way
+//!  local node = --node | the roster's control machine | `local`
+//!  <fleet state dir>/relay.lock (mmux_relay::lock, a listening socket): the app's relay or this one, never both
+//! ```
+//!
+//! What the app's control node does besides the relay, and where it lives headless:
+//! `mmux.secret.get` = the control node's mmuxd (f46 secretserve); app exposes = here
+//! (`exposes::sync`); `bus.listen` for `[ui]` badges/notifications = UI only (no UI here);
+//! the controller tick (failover, re-push) = the app or `mmux apps|fleet --headless` (this
+//! relay never signs docs).
+//!
+//! Exit codes: 0 ok, 1 error (also: another relay holds the lock), 2 usage / bad rule, 3 `check` denied.
 
 use std::{
     io::Write,
@@ -37,12 +54,15 @@ use mmux_core::{
     connector::{local::LocalConnector, ui::TerminalUi, Registry, Ui},
 };
 use mmux_proto::relay::topic_valid;
+use mmux_fleet::{AppManifest, DocKind};
+use mmux_fleetctl::{Controller, DirectLink, FileKeyProvider, FileSecrets, FleetLink, KeyProvider};
 use mmux_relay::{
+    lock::{LockError, RelayLock},
     policy::{self, parse_rule},
-    read_bundle, BridgeSpec, Nodes, Policy, Relay, RelayConfig, RelayEvent, StaticNodes,
+    read_bundle, BridgeSpec, FleetDocs, Nodes, Policy, Relay, RelayConfig, RelayEvent, StaticNodes,
 };
 
-pub const USAGE: &str = "usage: mmux relay [run] [--hosts a,b] [--config PATH] [--json] | relay allow|deny '<rule>' | relay list | relay check <from> <to> <topic|port:N>
+pub const USAGE: &str = "usage: mmux relay [run] [--hosts a,b] [--node NAME] [--config PATH] [--json] | relay allow|deny '<rule>' | relay list | relay check <from> <to> <topic|port:N>
        mmux bridge add <from-node>:<port> <to-node>:<port> [--id ID] | bridge rm <id> | bridge list
        mmux push <dir> --hosts a,b | push rm <dir> --hosts a,b
        (every form takes --config PATH; default $MMUX_RELAY_CONFIG or ~/.config/mmux/relay.toml)";
@@ -61,6 +81,8 @@ struct Args {
     hosts: Option<Vec<String>>,
     config: Option<PathBuf>,
     id: Option<String>,
+    /// f58: the local daemon's node name (default: the roster's control machine, else `local`).
+    node: Option<String>,
     json: bool,
     verbose: bool,
 }
@@ -74,6 +96,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--hosts" => a.hosts = Some(val("--hosts")?.split(',').map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned).collect()),
             "--config" => a.config = Some(PathBuf::from(val("--config")?)),
             "--id" => a.id = Some(val("--id")?),
+            "--node" => a.node = Some(val("--node")?),
             "--json" => a.json = true,
             "-v" | "--verbose" => a.verbose = true,
             "-h" | "--help" => return Err(String::new()),
@@ -339,6 +362,141 @@ fn push_rm(path: &Path, dir: &Path, hosts: &[String]) -> i32 {
     0
 }
 
+// ------------------------------------------------------------------ fleet (f58)
+
+/// Where the fleet key lives: `MMUX_KEYS=file:<dir>` (as the app), else `$XDG_CONFIG_HOME/mmux/fleet/`.
+/// `MMUX_KEYS=keychain` is the app's opt-in Keychain store, which the CLI cannot read.
+pub fn keys_dir() -> Result<PathBuf, String> {
+    let env = std::env::var("MMUX_KEYS").unwrap_or_default();
+    if env == "keychain" {
+        return Err("MMUX_KEYS=keychain: the fleet key is in the app's Keychain, which `mmux relay run` cannot read (use the default file key, or MMUX_KEYS=file:<dir>)".into());
+    }
+    Ok(env.strip_prefix("file:").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(crate::apps::ctx::fleet_dir))
+}
+
+/// The verified fleet docs + the registered app manifests (exposes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fleet {
+    pub docs: FleetDocs,
+    pub manifests: Vec<AppManifest>,
+    /// `sha256:<hex>` of the fleet key.
+    pub fingerprint: String,
+}
+
+impl Fleet {
+    /// `roster v2 · policy v3 · placement v4 · network v1`.
+    pub fn versions(&self) -> String {
+        let v = |o: Option<u64>| o.map_or("-".to_owned(), |v| format!("v{v}"));
+        let d = &self.docs;
+        format!(
+            "roster {} · policy {} · placement {} · network {}",
+            v(d.roster.as_ref().map(|x| x.0)),
+            v(d.policy.as_ref().map(|x| x.0)),
+            v(d.placement.as_ref().map(|x| x.0)),
+            v(d.network.as_ref().map(|x| x.0))
+        )
+    }
+}
+
+/// Load the fleet the way the app's relay gets it (mmux-ffi `apps::Live`: a `Controller` over the
+/// shared key + state dirs, its `roster()/policy()/placement()/network()`), and verify every held
+/// doc against the fleet key. `Ok(None)`: no fleet key (no fleet yet: legacy relay).
+/// `Err`: a doc that is not this fleet's (another key, unsigned, tampered) — nothing is used.
+pub fn load_fleet(keys: &Path, state: &Path) -> Result<Option<Fleet>, String> {
+    if !keys.join(mmux_fleetctl::keys::FLEET_KEY_FILE).exists() {
+        return Ok(None);
+    }
+    let provider = Arc::new(FileKeyProvider::new(keys.to_owned()));
+    let key = provider.fleet_key().map_err(|e| format!("fleet key {}: {e}", keys.display()))?;
+    let public = key.public();
+    let link: Arc<dyn FleetLink> = Arc::new(DirectLink::new());
+    let ctl = Controller::new(link, provider, Arc::new(FileSecrets::new(keys.to_owned())), state).map_err(|e| format!("fleet state {}: {e}", state.display()))?;
+    verify_docs(&ctl, &public, &state.join(mmux_fleetctl::docs::DOCS_DIR))?;
+    let docs = FleetDocs { fleet_pub: public.as_b64().to_owned(), roster: ctl.roster(), policy: ctl.policy(), placement: ctl.placement(), network: ctl.network() };
+    Ok(Some(Fleet { docs, manifests: ctl.apps().into_values().collect(), fingerprint: public.fingerprint() }))
+}
+
+/// The security boundary: every doc the controller's store holds must verify with **this
+/// fleet's key** (the store itself only checks its `fleet.pub` pin, a file in the same dir), and
+/// every `<kind>.signed` on disk must have been accepted (the store drops unsigned / tampered ones
+/// with a warning; here that refuses the set instead of silently routing without it).
+fn verify_docs(ctl: &Controller, public: &mmux_fleet::PublicKey, dir: &Path) -> Result<(), String> {
+    for kind in DocKind::ALL {
+        match ctl.signed_doc(kind) {
+            Some(doc) => mmux_fleet::signed::verify_sig(&doc, public).map_err(|e| format!("{} v{}: {e} (not signed by this fleet's key {})", kind.as_str(), doc.version, public.fingerprint()))?,
+            None if dir.join(mmux_fleet::signed::doc_file(kind)).exists() => {
+                return Err(format!("{}: unsigned, tampered or signed by another key (not accepted against the pinned fleet key {})", mmux_fleet::signed::doc_file(kind), public.fingerprint()))
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// The local node's name: `--node`, else the roster's control machine, else [`LOCAL_NODE`].
+pub fn local_node(flag: Option<&str>, fleet: Option<&Fleet>) -> String {
+    if let Some(n) = flag.filter(|n| !n.is_empty()) {
+        return n.to_owned();
+    }
+    fleet.and_then(|f| f.docs.roster.as_ref()).and_then(|(_, r)| r.controls().into_iter().next()).unwrap_or_else(|| LOCAL_NODE.to_owned())
+}
+
+/// Hand `f` to the relay exactly as the app does (mmux-ffi `apps::Live::sync`).
+pub fn apply_fleet(relay: &Relay, f: &Fleet) {
+    relay.set_fleet(f.docs.clone());
+    if let Some((_, p)) = &f.docs.placement {
+        mmux_relay::exposes::sync(relay, p, &f.manifests);
+    }
+}
+
+/// What changes when a doc is re-signed (names, sizes, mtimes of the docs dir and the key).
+fn fleet_stamp(keys: &Path, state: &Path) -> Vec<(String, u64, Option<std::time::SystemTime>)> {
+    let dir = state.join(mmux_fleetctl::docs::DOCS_DIR);
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
+    files.push(keys.join(mmux_fleetctl::keys::FLEET_KEY_FILE));
+    files.sort();
+    files
+        .into_iter()
+        .map(|p| {
+            let m = std::fs::metadata(&p).ok();
+            (p.display().to_string(), m.as_ref().map_or(0, |m| m.len()), m.and_then(|m| m.modified().ok()))
+        })
+        .collect()
+}
+
+/// One stderr line about the fleet docs (`held`: valid docs are already in force).
+fn fleet_line(r: &Result<Option<Fleet>, String>, held: bool) -> String {
+    match r {
+        Ok(Some(f)) => format!("mmux relay: fleet {} · {}", f.fingerprint, f.versions()),
+        Ok(None) => "mmux relay: no fleet key: legacy relay (relay.toml rules only)".into(),
+        Err(e) if held => format!("mmux relay: fleet docs REFUSED, the held ones stay in force: {e}"),
+        Err(e) => format!("mmux relay: fleet docs REFUSED, relay.toml rules only until valid docs arrive: {e}"),
+    }
+}
+
+/// Poll the shared fleet dirs every [`POLL`]; load and hand over every change.
+async fn watch_fleet(relay: Relay, keys: PathBuf, state: PathBuf, mut held: Option<Fleet>) {
+    let mut stamp = fleet_stamp(&keys, &state);
+    loop {
+        tokio::time::sleep(POLL).await;
+        let now = fleet_stamp(&keys, &state);
+        if now == stamp {
+            continue;
+        }
+        stamp = now;
+        let r = load_fleet(&keys, &state);
+        match &r {
+            Ok(Some(f)) if held.as_ref() != Some(f) => {
+                apply_fleet(&relay, f);
+                held = Some(f.clone());
+            }
+            Ok(_) => continue,
+            Err(_) => {}
+        }
+        eprintln!("{}", fleet_line(&r, held.is_some()));
+    }
+}
+
 // ------------------------------------------------------------------ run
 
 /// One human line per event.
@@ -420,11 +578,35 @@ fn run_relay(a: &Args, path: &Path) -> i32 {
             return 1;
         }
     };
+    // f58: one relay per user (the app's or this one), then the fleet docs the app would load
+    let state = crate::apps::ctx::state_dir();
+    let _lock = match RelayLock::acquire(&state.join(mmux_relay::lock::FILE), mmux_relay::lock::HEADLESS) {
+        Ok(l) => Some(l),
+        Err(LockError::Held(h)) => {
+            eprintln!("mmux relay: {h}; not starting a second one (stop it first)");
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("mmux relay: relay lock: {e} (starting without it)");
+            None
+        }
+    };
+    let keys = match keys_dir() {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("mmux relay: {e}");
+            return 1;
+        }
+    };
+    let first = load_fleet(&keys, &state);
+    eprintln!("{}", fleet_line(&first, false));
+    let fleet = first.ok().flatten();
+    let local = local_node(a.node.as_deref(), fleet.as_ref());
     let mut names: Vec<String> = match &a.hosts {
         Some(h) => h.clone(),
         None => reg.hosts().into_iter().map(|h| h.name).collect(),
     };
-    names.retain(|n| n != LOCAL_NODE);
+    names.retain(|n| n != LOCAL_NODE && *n != local && reg.host(n).connect != "local");
     let mut conns_for = Vec::new();
     for n in &names {
         match reg.connector_for(&reg.host(n)) {
@@ -453,18 +635,22 @@ fn run_relay(a: &Args, path: &Path) -> i32 {
         };
         let ui: Ui = Arc::new(TerminalUi::new(verbose));
         let nodes = StaticNodes::new();
-        nodes.set_local(LOCAL_NODE);
+        nodes.set_local(&local);
         let text = read_text(&path);
         let relay = Relay::start(Arc::new(nodes.clone()) as Arc<dyn Nodes>, RelayConfig::default(), RELAY_NAME);
         let mut events = relay.events();
         // The first config: a parse error keeps the deny-all default and is reported.
         apply(&relay, text.clone());
-        let all: Vec<&str> = std::iter::once(LOCAL_NODE).chain(names.iter().map(String::as_str)).collect();
+        if let Some(f) = &fleet {
+            apply_fleet(&relay, f); // f58: before any node attaches
+        }
+        let all: Vec<&str> = std::iter::once(local.as_str()).chain(names.iter().map(String::as_str)).collect();
         eprintln!("mmux relay: {} · nodes {} (local = mac)", path.display(), all.join(", "));
 
         let conns = Arc::new(Mutex::new(Vec::new()));
         let mut tasks = vec![tokio::spawn(watch_config(relay.clone(), path.clone(), text))];
-        tasks.push(tokio::spawn(connect_node(nodes.clone(), LOCAL_NODE.into(), Arc::new(LocalConnector::default()), ui.clone(), conns.clone())));
+        tasks.push(tokio::spawn(watch_fleet(relay.clone(), keys, state, fleet)));
+        tasks.push(tokio::spawn(connect_node(nodes.clone(), local.clone(), Arc::new(LocalConnector::default()), ui.clone(), conns.clone())));
         for (n, c) in conns_for {
             tasks.push(tokio::spawn(connect_node(nodes.clone(), n, c, ui.clone(), conns.clone())));
         }

@@ -11,6 +11,9 @@
 //!  enroll(node) ─► fleet.enroll{node, fleet_pub} ─► MachineIdentity ─► roster v+1 (labels, control, hub)
 //!               └► policy v1 (built-ins) if none ─► push_docs
 //!  push_docs    ─► fleet.push{every held doc} on every reachable node + every hub ─► acks (versions held)
+//!               ─► (f58) a target that failed for a passing reason (no route, timeout, dropped link) or
+//!                  acked older versions is pushed again (backoff) for up to PUSH_RETRY; still behind
+//!                  then = an error in the report, never a silent success
 //!  tick(now)    1. reachability (FleetLink::reachable) ─► NodeDown / NodeUp, down_since
 //!               2. re-push to nodes behind (unreachable before) ─► Pushed
 //!               3. fences: every hub of the app's fabrics acked v+1? ─► commit v+2 ─► Committed
@@ -28,6 +31,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use mmux_fleet::{
@@ -40,6 +44,19 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::api::{Controller, CtlError, CtlEvent, FleetLink, NodePush, PushReport, Result};
+
+/// f58: how long an explicit push (enroll, label, network, docs update, `push_docs`) keeps
+/// re-sending to a target that has not acked every held version. Ticks re-push on their own.
+pub const PUSH_RETRY: Duration = Duration::from_secs(6);
+/// First wait between push rounds (doubles, at most 2 s).
+const PUSH_BACKOFF: Duration = Duration::from_millis(250);
+
+/// A failed push worth repeating: the link (unreachable, timed out: no §13 reason) or no_route. A node that
+/// refused the docs (fleet_mismatch, bad_signature, …) refuses them again.
+fn transient(np: &NodePush) -> bool {
+    use mmux_proto::fleet::reason;
+    np.error.is_some() && np.reason.as_deref().is_none_or(|r| r == reason::NO_ROUTE)
+}
 
 /// Dir under the controller state dir holding the docs.
 pub const DOCS_DIR: &str = "docs";
@@ -448,6 +465,29 @@ impl Controller {
     async fn push_locked(&self) -> PushReport {
         let (targets, skipped) = self.push_targets();
         let mut report = PushReport { nodes: self.push_to(&targets).await };
+        // f58: delivered = the node acked every held version; repeat until it did or PUSH_RETRY ran out
+        let again = |r: &PushReport, n: &String| r.nodes.get(n).is_none_or(transient) || r.nodes.get(n).is_some_and(|np| np.error.is_none() && self.behind(n));
+        let end = Instant::now() + PUSH_RETRY;
+        let mut wait = PUSH_BACKOFF;
+        loop {
+            let retry: BTreeSet<String> = targets.iter().filter(|n| again(&report, n)).cloned().collect();
+            if retry.is_empty() || Instant::now() + wait > end {
+                break;
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(2));
+            tracing::info!(nodes = ?retry, "fleetctl: push: again (not every held doc acked)");
+            report.nodes.extend(self.push_to(&retry).await);
+        }
+        let held = self.docs.store.versions();
+        for n in &targets {
+            if let Some(np) = report.nodes.get_mut(n) {
+                if np.error.is_none() && self.behind(n) {
+                    let have: Vec<String> = held.iter().map(|(k, v)| format!("{} v{} (holds v{})", k.as_str(), v, self.acked(n, *k))).collect();
+                    np.error = Some(format!("{n} did not take every doc within {} s: {}", PUSH_RETRY.as_secs(), have.join(", ")));
+                }
+            }
+        }
         for n in skipped {
             report.nodes.insert(n.clone(), NodePush { error: Some(format!("{n} is unreachable")), ..Default::default() });
         }

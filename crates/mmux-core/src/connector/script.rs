@@ -103,6 +103,8 @@ impl ScriptConnector {
     fn spawn(&self, mode: &str, argv: &[&str], ui: &Ui, stdin_piped: bool) -> Result<ProcHandle, Failure> {
         let stage = if mode == "stream" { "stream" } else { mode };
         let io = |e: std::io::Error| Failure::io(stage, &e);
+        // f58: no other fork while these pipes (and the child's) exist without FD_CLOEXEC
+        let spawning = process::spawn_guard();
         let (r3, w3) = pipe_cloexec().map_err(io)?;
         let (r4, w4) = pipe_cloexec().map_err(io)?;
         let (r5, w5) = pipe_cloexec().map_err(io)?;
@@ -141,6 +143,7 @@ impl ScriptConnector {
             });
         }
         let mut child = c.spawn().map_err(|e| Failure::new(stage, format!("{}: {e}", self.path.display())))?;
+        drop(spawning); // f58
         drop((r3, w4, r5));
 
         // fd 3: host JSON, then EOF.
