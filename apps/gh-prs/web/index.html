@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pull requests</title>
+<style>
+  /* Colors come from the Mac's theme (mmux.app.theme → --mmux-* variables, set by panel.js);
+     the fallbacks are system colors, so the page stays readable with no theme at all. */
+  :root {
+    color-scheme: light dark;
+    --bg: var(--mmux-bg, Canvas);
+    --fg: var(--mmux-fg, CanvasText);
+    --muted: var(--mmux-muted, GrayText);
+    --rule: var(--mmux-border, color-mix(in srgb, CanvasText 16%, transparent));
+    --row: var(--mmux-surface, color-mix(in srgb, CanvasText 5%, transparent));
+    --ok: var(--mmux-ok, #2f9e5b);
+    --warn: var(--mmux-warn, #c98a12);
+    --bad: var(--mmux-error, #d6453d);
+    --focus: var(--mmux-accent, Highlight);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 12px 16px 16px;
+    font: 13px/1.4 -apple-system, system-ui, sans-serif;
+    background: var(--bg); color: var(--fg);
+  }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+  h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  #summary { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+  label { color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
+  select, input[type="text"], button {
+    font: inherit; font-size: 12px; color: var(--fg); background: transparent;
+    border: 1px solid var(--rule); border-radius: 6px; padding: 3px 8px;
+  }
+  input[type="text"] { width: 9em; }
+  button { cursor: default; }
+  select:focus-visible, input:focus-visible, button:focus-visible, tbody tr:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  @media (hover: hover) and (pointer: fine) { button:hover { background: var(--row); } }
+  button:active { transform: translateY(1px); }
+  button[aria-busy="true"] { color: var(--muted); }
+  .wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th {
+    text-align: left; font-size: 11px; font-weight: 600; color: var(--muted);
+    padding: 4px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap;
+  }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--rule); vertical-align: baseline; }
+  td.num, td.age, td.who { white-space: nowrap; }
+  td.num { color: var(--muted); text-align: right; width: 1%; }
+  td.age { color: var(--muted); text-align: right; }
+  td.title { width: 100%; }
+  tr.repo th { padding-top: 14px; font-size: 12px; color: var(--fg); border-bottom: 1px solid var(--rule); }
+  tr.repo th .n { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  tr.err td { color: var(--bad); background: var(--row); }
+  tr.err code { color: var(--fg); }
+  .draft { color: var(--muted); font-size: 11px; border: 1px solid var(--rule); border-radius: 4px; padding: 0 4px; margin-left: 6px; }
+  .review { color: var(--muted); font-size: 11px; margin-left: 6px; }
+  .review.changes { color: var(--warn); }
+  .review.approved { color: var(--ok); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; flex: none; }
+  .dot.pass { background: var(--ok); }
+  .dot.fail { background: var(--bad); }
+  .dot.pending { background: var(--warn); }
+  .dot.none { border: 1px solid var(--muted); }
+  #empty, #error { margin: 24px 0; color: var(--muted); }
+  #error { color: var(--bad); }
+  @media (max-width: 480px) { .wide { display: none; } }
+  @media (prefers-reduced-motion: reduce) { button:active { transform: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pull requests</h1>
+  <span id="summary" aria-live="polite">Loading…</span>
+  <div class="filters">
+    <label>State
+      <select id="state">
+        <option value="open" selected>Open</option>
+        <option value="closed">Closed</option>
+        <option value="merged">Merged</option>
+        <option value="all">All</option>
+      </select>
+    </label>
+    <label>Author <input id="author" type="text" placeholder="anyone" autocomplete="off" spellcheck="false"></label>
+    <label><input id="drafts" type="checkbox"> Hide drafts</label>
+    <button id="refresh" type="button" title="Ask gh again now (skips the cache)">Refresh</button>
+  </div>
+</header>
+<div class="wrap">
+  <table id="table" hidden>
+    <thead>
+      <tr>
+        <th scope="col" title="Checks">✓</th>
+        <th scope="col">#</th>
+        <th scope="col">Title</th>
+        <th scope="col" class="wide">Author</th>
+        <th scope="col">Updated</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<p id="empty" hidden></p>
+<p id="error" role="alert" hidden></p>
+<script src="panel.js"></script>
+</body>
+</html>

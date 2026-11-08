@@ -79,6 +79,8 @@ pub struct Args {
     /// `--role r` (repeatable).
     pub roles: Vec<String>,
     pub dir: Option<PathBuf>,
+    /// `--template cli-tool` (`apps new`). // f61
+    pub template: Option<String>, // f61
 }
 
 /// Parse flags anywhere on the line; `--` ends flags.
@@ -109,6 +111,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--all-nodes" => a.all_nodes = true, // f55
             "--role" => a.roles.push(val("--role")?),
             "--dir" => a.dir = Some(PathBuf::from(val("--dir")?)),
+            "--template" => a.template = Some(val("--template")?), // f61
             f => return Err(format!("unknown flag {f}")),
         }
     }
