@@ -851,7 +851,11 @@ async fn action_run(i: &Arc<Inner>, app: &str, action: &str, target: Option<&str
 async fn consent(i: &Arc<Inner>, r: &Rt, app: &str, approved: bool, deselected: &[String]) -> Result<Value, String> {
     let Some(live) = r.live(i) else {
         // fixture: nothing to install; the sheet just closes
-        return Ok(json!({"app": app, "approved": approved, "fixture": true}));
+        // f37: the answer as the live path would apply it (ui-test reads this line)
+        let d: Vec<(String, Grant)> = if approved { deselected.iter().filter_map(|ng| ng.split_once(':')).filter_map(|(n, g)| g.parse::<Grant>().ok().map(|g| (n.to_owned(), g))).collect() } else { Vec::new() };
+        let out = json!({"app": app, "approved": approved, "fixture": true, "deselected": d});
+        { use std::io::Write; let _ = std::io::stderr().write_all(format!("\nmmux: apps consent answer (fixture) {out}\n").as_bytes()); } // f37: one write (the drive log interleaves stdout)
+        return Ok(out);
     };
     let plan = live.pending.lock().unwrap().remove(app).ok_or_else(|| format!("no install of {app} is waiting for consent"))?;
     let out = if approved {
@@ -925,8 +929,15 @@ fn fixture_action(i: &Arc<Inner>, r: &Rt, app: &str, action: &str, target: Optio
 
 /// A click on an apps element (`insp.apps.*`, `status.app:*`, `sheet.consent*`).
 pub fn click(i: &Arc<Inner>, id: &str) {
-    if id.starts_with("status.app:") {
-        i.apply(Intent::Command { text: "apps open".into() });
+    if let Some(app) = id.strip_prefix("status.app:") {
+        // f37: the app's first panel, else the Apps tab
+        let fx = i.mutate(|s| s.apps.click(&format!("insp.apps.action:panel:{app}")));
+        if fx.is_empty() {
+            i.apply(Intent::Command { text: "apps open".into() });
+        }
+        for e in fx {
+            handle_effect(i, e);
+        }
         return;
     }
     // ticks and log closes change the model without effects: mutate republishes
@@ -1163,7 +1174,7 @@ pub async fn ctl_apps(i: &Arc<Inner>, a: &Value) -> Result<Value, String> {
                 live.refresh().await;
                 return out.map(|rep| serde_json::to_value(rep).unwrap_or_default());
             }
-            let consent = serde_json::to_value(&plan.consent).unwrap_or_default();
+            let consent = consent_json(&plan); // f37: + source, exposes
             live.pending.lock().unwrap().insert(app.clone(), plan);
             i.apply(Intent::AppConsent { plan: consent.clone() });
             Ok(json!({"app": app, "pending": true, "consent": consent}))
@@ -1239,6 +1250,25 @@ fn arg_list(a: &Value, k: &str) -> Vec<String> {
         Some(Value::String(s)) => s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect(),
         _ => Vec::new(),
     }
+}
+
+/// f37: the plan the consent sheet shows: `ConsentPlan` + `source` (as staged: a folder or
+/// `git+…#<sha>`) + per machine `exposes` (`<role> <name> :<port>` of the roles placed there).
+fn consent_json(plan: &InstallPlan) -> Value {
+    let mut v = serde_json::to_value(&plan.consent).unwrap_or_default();
+    v["source"] = json!(plan.staged.source);
+    if let Some(ms) = v.get_mut("machines").and_then(Value::as_object_mut) {
+        for (node, m) in ms.iter_mut() {
+            let roles = plan.consent.machines.get(node).map(|mc| mc.roles.clone()).unwrap_or_default();
+            let ex: Vec<String> = roles
+                .iter()
+                .filter_map(|r| plan.staged.manifest.roles.get(r).map(|d| (r, d)))
+                .flat_map(|(r, d)| d.exposes.iter().map(move |(n, p)| format!("{r} {n} :{p}")))
+                .collect();
+            m["exposes"] = json!(ex);
+        }
+    }
+    v
 }
 
 async fn stage_plan(live: &Live, source: &str) -> Result<InstallPlan, String> {
@@ -1587,6 +1617,24 @@ mod tests {
         KeychainSecrets.set("beads", "TOKEN", "s3cret").unwrap();
         assert_eq!(KeychainSecrets.get("beads", "TOKEN").as_deref(), Some("s3cret"));
         mmux_set_secret_provider(None, None);
+    }
+
+    // f37: the sheet's plan carries where the bundle comes from and the ports placed roles expose
+    #[test]
+    fn consent_json_adds_source_and_exposes() {
+        let mut plan = InstallPlan::default();
+        plan.staged.source = "git+https://example.com/a/b#0123456789abcdef0123456789abcdef01234567".into();
+        let mut role = mmux_fleet::types::Role::default();
+        role.exposes.insert("ui".into(), 8080);
+        plan.staged.manifest.roles.insert("server".into(), role);
+        plan.staged.manifest.roles.insert("worker".into(), Default::default());
+        for (node, r) in [("atlas", "server"), ("forge", "worker")] {
+            plan.consent.machines.insert(node.into(), mmux_fleet::types::MachineConsent { roles: vec![r.into()], ..Default::default() });
+        }
+        let v = consent_json(&plan);
+        assert_eq!(v["source"], plan.staged.source.as_str());
+        assert_eq!(v["machines"]["atlas"]["exposes"], json!(["server ui :8080"]));
+        assert_eq!(v["machines"]["forge"]["exposes"], json!([]));
     }
 
     #[test]

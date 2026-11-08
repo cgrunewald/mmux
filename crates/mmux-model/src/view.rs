@@ -479,7 +479,7 @@ pub enum InspectorContentView {
     Apps(crate::apps::AppsView),
     /// An app's web panel (kind `app-panel`, uri `app:<app>/<panel>`): Swift loads
     /// `mmux-app://<app>/<entry>` in a sandboxed web view (harness/apps/CONTRACTS.md §12.2).
-    AppPanel { app: String, panel: String },
+    AppPanel { app: String, panel: String, #[serde(default)] entry: String }, // f36: entry = the panel's [[ui.panel]] entry
 }
 
 /// Inspector "Changes" body (mock: `atlas · feat/fanout   2 files · +14 −3  [Stage all]`).

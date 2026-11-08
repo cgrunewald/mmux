@@ -280,7 +280,7 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
                 body.push(Element::new("insp.apps.empty", "empty", e.title.clone()).at(f("insp.apps.empty", None)));
             }
         }
-        if let Some(crate::view::InspectorContentView::AppPanel { app, panel }) = &vm.inspector.content {
+        if let Some(crate::view::InspectorContentView::AppPanel { app, panel, .. }) = &vm.inspector.content { // f36
             let id = format!("apppanel:{app}/{panel}");
             body.push(Element::new(&id, "webpanel", format!("{app} {panel}")).at(f(&id, None)));
         }
