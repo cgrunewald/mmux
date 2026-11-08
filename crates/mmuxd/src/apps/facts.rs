@@ -38,8 +38,16 @@ use mmux_proto::{
 
 use crate::bus::{Bus, BusSink};
 
-/// Upper bound for one source (one command, or one command pair for Tailscale).
+/// Upper bound for one source (one command, or one command pair for Tailscale): the default of
+/// [`source_timeout`].
 pub const SOURCE_TIMEOUT: Duration = Duration::from_millis(500);
+/// f47: the per-source bound in force for this process (default [`SOURCE_TIMEOUT`]). // f47
+static SOURCE_TIMEOUT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(SOURCE_TIMEOUT.as_millis() as u64); // f47
+/// The per-source bound in force (facts are per process, so is this). // f47
+pub fn source_timeout() -> Duration { Duration::from_millis(SOURCE_TIMEOUT_MS.load(std::sync::atomic::Ordering::Relaxed)) } // f47
+/// Set the per-source bound for this process (an in-process daemon under load gives a fake
+/// `tailscale` more than 500 ms to start). // f47
+pub fn set_source_timeout(d: Duration) { SOURCE_TIMEOUT_MS.store(d.as_millis().max(1) as u64, std::sync::atomic::Ordering::Relaxed) } // f47
 /// How long `fleet.facts` answers from the cached struct.
 pub const CACHE_TTL: Duration = Duration::from_secs(30);
 /// How long a GPU probe result is reused.
@@ -188,8 +196,8 @@ fn first_existing(candidates: &[&str]) -> Option<PathBuf> { candidates.iter().ma
 /// binary on `PATH`, when logged out, or when it does not answer in time.
 fn tailscale() -> Option<String> {
     let bin = which("tailscale")?;
-    let deadline = Instant::now() + SOURCE_TIMEOUT;
-    match run(&bin, &["ip", "-4"], SOURCE_TIMEOUT) {
+    let deadline = Instant::now() + source_timeout(); // f47
+    match run(&bin, &["ip", "-4"], source_timeout()) { // f47
         Run::Out(s) => {
             if let Some(ip) = parse_tailscale_ip(&s) {
                 return Some(ip);
@@ -300,7 +308,7 @@ fn statvfs_free(dir: &Path) -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 fn power() -> Power {
-    match run(Path::new("/usr/bin/pmset"), &["-g", "batt"], SOURCE_TIMEOUT) {
+    match run(Path::new("/usr/bin/pmset"), &["-g", "batt"], source_timeout()) { // f47
         Run::Out(s) => parse_pmset(&s),
         _ => Power::Unknown,
     }
@@ -376,7 +384,7 @@ fn gpu() -> Vec<String> {
             return c.names.clone();
         }
     }
-    let (c, _) = cv.wait_timeout_while(c, SOURCE_TIMEOUT, |c| c.probing).unwrap_or_else(|e| e.into_inner());
+    let (c, _) = cv.wait_timeout_while(c, source_timeout(), |c| c.probing).unwrap_or_else(|e| e.into_inner()); // f47
     c.names.clone()
 }
 
@@ -399,7 +407,7 @@ fn gpu_probe() -> Vec<String> {
         .collect();
     if names.is_empty() {
         if let Some(lspci) = first_existing(&["/usr/bin/lspci", "/usr/sbin/lspci", "/sbin/lspci", "/bin/lspci"]) {
-            if let Run::Out(s) = run(&lspci, &[], GPU_PROBE_TIMEOUT.min(SOURCE_TIMEOUT)) {
+            if let Run::Out(s) = run(&lspci, &[], GPU_PROBE_TIMEOUT.min(source_timeout())) { // f47
                 names = parse_lspci(&s);
             }
         }

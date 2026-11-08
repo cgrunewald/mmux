@@ -47,3 +47,6 @@ max_agents = { type = "int", default = 2, min = 1, max = 64, per_machine = true,
 agent_cmd  = { type = "string", default = "claude -p \"$BEAD\"", description = "Run with sh -c; $BEAD = the bead's prompt, $BEAD_ID = its id" }
 lease      = { type = "string", default = "5m", description = "How long a claim holds a bead without a renew" }
 import_bd  = { type = "bool", default = false, description = "On start, import `bd ready --json` when bd is on PATH" }
+idle       = { type = "string", default = "10s", description = "How long a worker waits after a claim that found nothing (the design's app.sleep)" }
+renew      = { type = "string", default = "60s", description = "How often a worker renews its lease while the agent runs (keep well under lease)" }
+retry_max  = { type = "string", default = "5s", description = "Longest backoff between a worker's request retries (SDK default)" }

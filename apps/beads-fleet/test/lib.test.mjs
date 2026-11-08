@@ -2,10 +2,10 @@
 // clock the test moves), a fake app (request / panes / signal) and a fake `bd` on a temp PATH.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adapt, agentArgv, bdItems, beadRow, columns, importBd, makeServer, summaryText, workerNode } from "../lib.mjs";
+import { adapt, agentArgv, bdItems, beadRow, columns, importBd, makeServer, summaryText, TIMER_DEFAULTS, workerNode } from "../lib.mjs";
 
 /** The queue store's semantics (crates/mmux-appstate/src/queue.rs) in memory, clock = `q.now`. */
 function fakeQueue() {
@@ -191,4 +191,79 @@ test("adapt: the design's [claude, prompt] runs config.agent_cmd with $BEAD, bad
   // anything that is not the design's `claude` argv passes through untouched
   await app.panes.spawn(["vim"], {});
   assert.deepEqual(calls.at(-1)[1], ["vim"]);
+});
+
+/** A fake app for adapt's timers: records sleep / keepAlive arguments. */
+function timerApp(config) {
+  const got = { sleeps: [], keepAlives: [] };
+  let claims = [null, { id: "b1", prompt: "p" }];
+  const app = {
+    node: "n",
+    config,
+    backoffMs: [200, 5_000],
+    async log() {},
+    async signal() {},
+    async request(_t, topic) {
+      return topic === "beads.claim" ? claims.shift() ?? null : {};
+    },
+    sleep(d) {
+      got.sleeps.push(d);
+      return Promise.resolve();
+    },
+    keepAlive(_t, topic, _d, every) {
+      got.keepAlives.push([topic, every]);
+      return { stop() {} };
+    },
+    panes: { spawn: async () => ({ pane: "P" }) },
+  };
+  adapt(app, { log: () => {} });
+  return { app, got };
+}
+
+test("app.toml timer defaults are the design's literals (f47: production unchanged)", () => {
+  const toml = readFileSync(new URL("../app.toml", import.meta.url), "utf8");
+  const def = (k) => new RegExp(`^${k}\\s*=\\s*\\{[^}]*default = "([^"]+)"`, "m").exec(toml)?.[1];
+  assert.deepEqual({ idle: def("idle"), renew: def("renew"), retry_max: def("retry_max"), lease: def("lease") }, { ...TIMER_DEFAULTS, lease: "5m" });
+  assert.deepEqual(TIMER_DEFAULTS, { idle: "10s", renew: "60s", retry_max: "5s" });
+  // the design loop's own literals (worker.mjs is checked against the design by design-diff.sh)
+  const worker = readFileSync(new URL("../worker.mjs", import.meta.url), "utf8");
+  assert.match(worker, /app\.sleep\("10s"\)/);
+  assert.match(worker, /"beads\.renew", \{ id: bead\.id \}, "60s"\)/);
+});
+
+test("adapt: with the default config the loop's timers pass through unchanged", async () => {
+  const { app, got } = timerApp({ ...TIMER_DEFAULTS });
+  assert.equal(await app.request({ role: "server" }, "beads.claim", {}), null);
+  await app.sleep("10s");
+  app.keepAlive({ role: "server" }, "beads.renew", {}, "60s");
+  assert.deepEqual(got.sleeps, [10_000]);
+  assert.deepEqual(got.keepAlives, [["beads.renew", 60_000]]);
+  assert.deepEqual(app.backoffMs, [200, 5_000]);
+  // no timer config at all (an older app.toml): the literals as written
+  const bare = timerApp({});
+  await bare.app.request({ role: "server" }, "beads.claim", {});
+  await bare.app.sleep("10s");
+  bare.app.keepAlive({ role: "server" }, "beads.renew", {}, "60s");
+  assert.deepEqual([bare.got.sleeps, bare.got.keepAlives, bare.app.backoffMs], [["10s"], [["beads.renew", "60s"]], [200, 5_000]]);
+});
+
+test("adapt: config idle / renew / retry_max drive the idle sleep, the lease renew and the retry cap", async () => {
+  const { app, got } = timerApp({ idle: "100ms", renew: "250ms", retry_max: "300ms" });
+  assert.deepEqual(app.backoffMs, [200, 300]);
+  assert.equal(await app.request({ role: "server" }, "beads.claim", {}), null);
+  await app.sleep("10s"); // the idle sleep after an empty claim
+  await app.sleep("2s"); // any other sleep is untouched
+  const bead = await app.request({ role: "server" }, "beads.claim", {});
+  assert.equal(bead.id, "b1");
+  await app.sleep("10s"); // not after an empty claim: as written
+  app.keepAlive({ role: "server" }, "beads.renew", {}, "60s");
+  app.keepAlive({ role: "server" }, "other.topic", {}, "60s");
+  assert.deepEqual(got.sleeps, [100, "2s", "10s"]);
+  assert.deepEqual(got.keepAlives, [["beads.renew", 250], ["other.topic", "60s"]]);
+  // a bad value keeps the literal
+  const bad = timerApp({ idle: "soon", renew: 0, retry_max: "x" });
+  await bad.app.request({ role: "server" }, "beads.claim", {});
+  await bad.app.sleep("10s");
+  bad.app.keepAlive({ role: "server" }, "beads.renew", {}, "60s");
+  assert.deepEqual([bad.got.sleeps, bad.got.keepAlives, bad.app.backoffMs], [["10s"], [["beads.renew", "60s"]], [200, 5_000]]);
 });

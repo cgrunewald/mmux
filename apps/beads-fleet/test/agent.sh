@@ -26,4 +26,6 @@ sleep 0.2
 printf '{"bead":"%s"}\n' "$p" >>"$HOME/seen.jsonl"
 echo "done $p"
 printf '\033]7501;state=done:app=claude\007'
-sleep 3
+# stay up a moment so the pane's agent reads `done` before the foreground process changes
+# (f47: 1 s; the worker's agents.wait sees the state change within milliseconds)
+sleep 1

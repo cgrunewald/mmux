@@ -284,6 +284,7 @@ export declare const STOP_GRACE_MS = 5000;
 export interface AppOpts {
     /** Called instead of `process.exit` when `loop`/`run` stop (tests). */
     exit?: (code: number) => void;
+    /** First and last backoff between retries / reconnects (default `BACKOFF_MS`: 200 ms → 5 s). */ backoff?: [Duration, Duration];
 }
 /** One service instance (`new App()` reads `MMUX_*` from the environment, §7.1). */
 export declare class App {
@@ -310,6 +311,7 @@ export declare class App {
     private inIteration;
     private signalsInstalled;
     private exitFn;
+    /** First and last backoff between retries / reconnects, ms (`AppOpts.backoff`; may be set before `ready()`). */ backoffMs: [number, number];
     constructor(env?: NodeJS.ProcessEnv, opts?: AppOpts);
     /** Connect (once) and say `app.hello`; later calls reuse the connection. */
     ready(): Promise<Hello>;

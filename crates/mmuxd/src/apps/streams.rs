@@ -52,10 +52,11 @@ use tokio::{
 use super::appsock::AppIdent;
 use crate::{
     bus::AppOrigin,
+    config::AppsSection, // f47
     daemon::{ok, Daemon},
     outq::ConnOut,
     server::ConnCtx,
-    streams::{close_frame, Stream, StreamKind, CHUNK, EOF_GRACE, HIGH_WATER, PORTFWD_WINDOW},
+    streams::{close_frame, Stream, StreamKind, CHUNK, HIGH_WATER, PORTFWD_WINDOW}, // f47: EOF_GRACE → [apps] stream_eof_grace_ms
 };
 
 /// The relay-only daemon method that opens a stream's channel on the relay connection.
@@ -269,7 +270,7 @@ fn bridge(d: &Arc<Daemon>, conn: &Arc<ConnCtx>, guard: Guard, path: &Path) -> Re
     let ch = conn.alloc.lock().unwrap().allocate().ok_or_else(|| rpc(ErrorCode::Busy, "channel ids exhausted"))?;
     conn.out.open_stream(ch, true);
     let (tx, rx) = mpsc::channel::<Bytes>(FRAMES);
-    let task = tokio::spawn(run(conn.out.clone(), ch, listener, rx, guard, d.cfg.allowed_uid));
+    let task = tokio::spawn(run(conn.out.clone(), ch, listener, rx, guard, d.cfg.allowed_uid, d.cfg.daemon.apps.clone())); // f47: [apps] timers
     conn.streams.lock().unwrap().insert(ch, Stream { resource: None, kind: StreamKind::PortFwd(tx), tasks: vec![task.abort_handle()] });
     // the relay may send this much before our next CREDIT
     conn.out.push_ctrl(Frame::credit(ch, PORTFWD_WINDOW));
@@ -284,8 +285,9 @@ fn close(out: &ConnOut, ch: ChannelId, why: &str) {
 
 /// Wait for the one connection (≤ [`ACCEPT_WAIT`], daemon uid only), remove
 /// the path, then pump socket ⇄ channel until either side ends.
-async fn run(out: Arc<ConnOut>, ch: ChannelId, listener: UnixListener, rx: mpsc::Receiver<Bytes>, guard: Guard, uid: u32) {
-    let deadline = tokio::time::Instant::now() + ACCEPT_WAIT;
+async fn run(out: Arc<ConnOut>, ch: ChannelId, listener: UnixListener, rx: mpsc::Receiver<Bytes>, guard: Guard, uid: u32, t: AppsSection) { // f47: t
+    let (wait, grace) = (Duration::from_millis(t.stream_accept_ms), Duration::from_millis(t.stream_eof_grace_ms)); // f47
+    let deadline = tokio::time::Instant::now() + wait; // f47
     let sock = loop {
         match tokio::time::timeout_at(deadline, listener.accept()).await {
             Ok(Ok((s, _))) => match s.peer_cred() {
@@ -303,10 +305,10 @@ async fn run(out: Arc<ConnOut>, ch: ChannelId, listener: UnixListener, rx: mpsc:
     drop(listener);
     guard.unlink();
     let Some(sock) = sock else {
-        tracing::debug!(stream = %guard.id, "stream socket unused for {} s; closed", ACCEPT_WAIT.as_secs());
+        tracing::debug!(stream = %guard.id, "stream socket unused for {} ms; closed", wait.as_millis()); // f47
         return close(&out, ch, "stream socket not connected in time");
     };
-    pump(out, ch, sock, rx).await;
+    pump(out, ch, sock, rx, grace).await; // f47
     drop(guard);
 }
 
@@ -326,11 +328,11 @@ async fn room(out: &ConnOut, ch: ChannelId) -> bool {
 ///
 /// ```text
 ///  socket ─► reader ══PORTFWD══► relay   (within the relay's CREDIT; queue backpressure)
-///            EOF ─► CLOSE(ch) "eof" ─► writer: EOF_GRACE idle ─► shutdown, end
+///            EOF ─► CLOSE(ch) "eof" ─► writer: grace ([apps] stream_eof_grace_ms) idle ─► shutdown, end // f47
 ///  relay ══PORTFWD══► rx ─► writer ─► socket   (CREDIT back per batch written)
 ///  relay CLOSE ─► Stream dropped ─► this task aborted, socket closed
 /// ```
-async fn pump(out: Arc<ConnOut>, ch: ChannelId, sock: UnixStream, mut rx: mpsc::Receiver<Bytes>) {
+async fn pump(out: Arc<ConnOut>, ch: ChannelId, sock: UnixStream, mut rx: mpsc::Receiver<Bytes>, grace: Duration) { // f47: grace
     let (mut r, mut w) = sock.into_split();
     let (eof_tx, mut eof_rx) = tokio::sync::watch::channel(false);
     let o = out.clone();
@@ -357,7 +359,7 @@ async fn pump(out: Arc<ConnOut>, ch: ChannelId, sock: UnixStream, mut rx: mpsc::
         let mut eof = false;
         loop {
             let next = if eof {
-                tokio::time::timeout(EOF_GRACE, rx.recv()).await.ok().flatten()
+                tokio::time::timeout(grace, rx.recv()).await.ok().flatten() // f47
             } else {
                 tokio::select! {
                     b = rx.recv() => b,

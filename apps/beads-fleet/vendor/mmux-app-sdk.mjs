@@ -348,6 +348,8 @@ export class App {
     inIteration = false;
     signalsInstalled = false;
     exitFn;
+    /** First and last backoff between retries / reconnects, ms (`AppOpts.backoff`; may be set before `ready()`). */ // f47
+    backoffMs = [BACKOFF_MS[0], BACKOFF_MS[1]]; // f47
     constructor(env = process.env, opts = {}) {
         this.app = env.MMUX_APP ?? "";
         this.node = env.MMUX_NODE ?? "";
@@ -356,6 +358,8 @@ export class App {
         this.socketPath = env.MMUX_APP_SOCKET;
         this.config = configFromEnv(env);
         this.exitFn = opts.exit ?? ((c) => process.exit(c));
+        if (opts.backoff)
+            this.backoffMs = [ms(opts.backoff[0], "backoff"), ms(opts.backoff[1], "backoff")]; // f47
     }
     // ------------------------------------------------------------ connection
     /** Connect (once) and say `app.hello`; later calls reuse the connection. */
@@ -396,7 +400,7 @@ export class App {
         });
     }
     async connectLoop() {
-        let backoff = BACKOFF_MS[0];
+        let backoff = this.backoffMs[0]; // f47
         for (;;) {
             if (this.shut)
                 throw new RpcError(ErrorCodes.RelayDown, "app closed");
@@ -428,7 +432,7 @@ export class App {
                 if (this.shut || err.kind === "invalid_params")
                     throw err;
                 await delay(backoff);
-                backoff = Math.min(backoff * 2, BACKOFF_MS[1]);
+                backoff = Math.min(backoff * 2, this.backoffMs[1]); // f47
             }
         }
     }
@@ -501,7 +505,7 @@ export class App {
         const deadline = Date.now() + (opts.timeout === undefined ? DEFAULT_TIMEOUT_MS : ms(opts.timeout, "timeout"));
         const key = opts.key ?? this.newKey();
         const to = this.wire(target);
-        let backoff = BACKOFF_MS[0];
+        let backoff = this.backoffMs[0]; // f47
         let last;
         for (;;) {
             const left = deadline - Date.now();
@@ -524,7 +528,7 @@ export class App {
                 if (wait <= 0)
                     throw err;
                 await delay(wait);
-                backoff = Math.min(backoff * 2, BACKOFF_MS[1]);
+                backoff = Math.min(backoff * 2, this.backoffMs[1]); // f47
             }
         }
     }

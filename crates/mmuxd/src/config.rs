@@ -64,10 +64,16 @@ pub struct DaemonConfig {
 pub struct AppsSection {
     /// `false`: app, fleet, bundle and net methods fail like on an old daemon (reason `old_daemon`).
     pub enabled: bool,
+    /// How often expired queue leases go back to ready (ms; `mmux_appstate::queue::EXPIRE_EVERY_MS`). // f47
+    pub queue_expire_ms: u64, // f47
+    /// How long a stream's one-shot socket waits for its service (ms; `apps::streams::ACCEPT_WAIT`). // f47
+    pub stream_accept_ms: u64, // f47
+    /// After one side's EOF, how long a stream waits for the other side's last bytes (ms; `streams::EOF_GRACE`). // f47
+    pub stream_eof_grace_ms: u64, // f47
 }
 
 impl Default for AppsSection {
-    fn default() -> Self { Self { enabled: true } }
+    fn default() -> Self { Self { enabled: true, queue_expire_ms: mmux_appstate::queue::EXPIRE_EVERY_MS, stream_accept_ms: crate::apps::streams::ACCEPT_WAIT.as_millis() as u64, stream_eof_grace_ms: crate::streams::EOF_GRACE.as_millis() as u64 } } // f47
 }
 
 /// `[paste]` in daemon.toml.
