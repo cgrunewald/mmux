@@ -1,6 +1,6 @@
 # agent sessions (§17.1–17.3, 17.5, 17.6): the daemon's session registry with tags, the merged event stream, and the methods
 Owns: `crates/mmux-proto/src/agent_session.rs`, `crates/mmuxd/src/agents/sessions.rs`, `crates/mmuxd/src/agents/harness/mod.rs`, `crates/mmuxd/tests/agent_sessions.rs`
-Deps: f41-integration
+Deps: f41-integration, f55-remote-calls
 
 Contract: CONTRACTS §17 (all of it is the target; this bead builds 17.1, 17.2, 17.3, 17.5, 17.6 and the harness trait of 17.4 with a `generic` adapter).
 
@@ -11,11 +11,12 @@ Goal:
 4. Methods of §17.5 except `agents.tools.*` (f54 fills them; return `NotImplemented` reason `todo_f54`) and harness-specific key sequences (f50 adapters; generic: send = text + Enter, interrupt = Ctrl-C, approve/deny = NotSupported).
 5. Human takeover (§17.6): human keyboard input on the pane (client input path, not app `pane.write`) → `human_input` + mode change; yield policy; `agents.release` for users.
 6. Grants checked for app callers (§17.8); tag namespacing (§17.2).
+7. §18: register every agents.* method in the appsock method table with its grant metadata (f55); no per-method remote code — machine A lists/controls sessions on B through `mmux.call`. Controller = {app, role, node}.
 Shared lines (`// f49`): proto lib.rs, agents/mod.rs, appsock method table, control-socket dispatch, config keys, apps grants list.
 Prove: `cargo nextest run -p mmuxd --test agent_sessions` (temp HOME/XDG, in-process daemon, `sh` scripts as agents emitting OSC 7501):
 - start → record + `started` + state events in order; replay from since_seq; two subscribers same order.
 - a hand-started agent in a pane is listed as `detected`; tags set by user and by app (namespaced); app can't remove user/other-app tags; filter by tag/harness/state; tags survive a daemon restart.
 - human keystroke → `human_input`, mode human, app `send` → Busy human_has_control; release → app send works; yield=continue keeps control.
-- non-controller app → not_controller; missing grant → PermissionDenied; remote control over the bus from the controller's node works, from others denied.
+- non-controller app → not_controller; missing grant → PermissionDenied; machine A lists and controls sessions on machine B through `mmux.call` (two in-process daemons or the fake fleet), denied without the grant on B.
 - no prompt/tool text in any log line at debug (scan).
 Break: let a non-controller send; the test must fail. Restore. CARGO_TARGET_DIR=/Users/me/projects/mmux-targets/f49.

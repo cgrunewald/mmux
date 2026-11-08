@@ -54,5 +54,6 @@
   "f51-sdk-agents": "mr-d3x",
   "f52-agents-ui-cli": "mr-iob",
   "f53-beads-fleet-agents": "mr-crp",
-  "f54-mcp-bridge": "mr-42k"
+  "f54-mcp-bridge": "mr-42k",
+  "f55-remote-calls": "mr-rgn"
 }
