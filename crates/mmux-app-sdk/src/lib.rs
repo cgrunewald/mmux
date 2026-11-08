@@ -37,6 +37,7 @@
 //! # Ok::<(), mmux_app_sdk::AppError>(())
 //! ```
 
+pub mod agents; // f51
 pub mod app;
 pub mod client;
 pub mod error;
@@ -48,6 +49,7 @@ pub mod state;
 pub mod streams;
 pub mod term;
 
+pub use agents::{AgentError, AgentEvent, AgentSession, Agents, AttachTarget, EventKind, EventStream, SessionChange, SessionDone, SessionFilter, SessionRecord, SessionWatch, StartOpts, Takeover, Tool, ToolCall, WatchHandle, YieldPolicy}; // f51
 pub use app::{new_key, parse_duration, App, InboundMsg, ReqOpts, Sent, SignalOpts, Target, BACKOFF_MAX, BACKOFF_MIN, DEFAULT_TIMEOUT, SDK_NAME, STOP_GRACE};
 pub use client::{Client, Notification};
 pub use error::{AppError, ErrorCode};

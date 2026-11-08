@@ -172,6 +172,8 @@ pub(crate) struct Inner {
     stopping: AtomicBool,
     stopped: AtomicBool,
     reconnects: AtomicU64,
+    /// Agent tool handlers by session (re-added after a reconnect). // f51
+    pub(crate) agent_tools: Arc<crate::agents::Registry>, // f51
 }
 
 impl Drop for Inner {
@@ -301,6 +303,7 @@ impl Inner {
         let old = std::mem::replace(&mut *lock(&self.conn), Box::leak(Box::new(c)));
         old.close();
         self.reconnects.fetch_add(1, Ordering::SeqCst);
+        crate::agents::reconnected(&self.agent_tools, self.client()); // f51: the daemon's agent tool tables are empty after a restart
         Ok(rx)
     }
 }
@@ -410,6 +413,7 @@ impl App {
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             reconnects: AtomicU64::new(0),
+            agent_tools: Arc::default(), // f51
         });
         if let Some(rx) = rx {
             let weak = Arc::downgrade(&inner);

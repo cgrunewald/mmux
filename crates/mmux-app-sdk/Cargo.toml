@@ -16,3 +16,8 @@ ulid = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# f51 (orchestrator confirmed 2026-12-08): tests/agents.rs drives the SDK against in-process daemons (mmux-fakefleet) with
+# fake-claude; workspace crates only (the dev-dep cycle fakefleet -> app-sdk is allowed by cargo)
+mmux-fakefleet = { path = "../mmux-fakefleet" } # f51
+mmux-proto = { path = "../mmux-proto" } # f51
+tokio = { workspace = true } # f51

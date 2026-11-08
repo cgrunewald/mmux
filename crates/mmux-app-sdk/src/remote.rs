@@ -158,6 +158,8 @@ impl App {
 impl Machine {
     pub fn node(&self) -> &str { &self.node }
 
+    pub(crate) fn app_handle(&self) -> &App { &self.app } // f51: Machine::agents (agents.rs)
+
     /// This app's own node: calls go straight to the local method.
     pub fn is_local(&self) -> bool { self.node == self.app.node() }
 
