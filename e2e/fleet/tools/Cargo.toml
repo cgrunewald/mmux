@@ -1,0 +1,32 @@
+# The real fleet e2e's two helper binaries (bead f42), built static musl for the
+# mmux-e2e-machine containers by scripts/fleet-e2e.sh. Outside the workspace (the
+# empty [workspace] table); the workspace's Cargo.lock is copied in before a build.
+#   fleet-proxy  HTTP CONNECT proxy for devbox-8 (HTTPS_PROXY), counters on GET /stats
+#   fleet-forge  inside devbox-8: devbox-8's machine key signs a claim as devbox-7
+[package]
+name = "mmux-fleet-e2e-tools"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[workspace]
+
+[[bin]]
+name = "fleet-proxy"
+path = "src/proxy.rs"
+
+[[bin]]
+name = "fleet-forge"
+path = "src/forge.rs"
+
+[dependencies]
+mmuxd = { path = "../../../crates/mmuxd" }
+mmux-fleet = { path = "../../../crates/mmux-fleet" }
+mmux-proto = { path = "../../../crates/mmux-proto" }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }

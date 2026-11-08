@@ -1,0 +1,35 @@
+# The real fleet e2e's network doc (bead f42), after crates/mmux-fakefleet/tests/fixtures/design-network.toml.
+# scripts/fleet-e2e.sh puts the hub's live cert pin in @HUB_PIN@, signs it (`mmux fleet network`)
+# and the controller pushes it to every machine.
+
+[[fabric]]
+name      = "devboxes"
+machines  = ["label:devbox", "beads-hub"]
+link      = "ws"
+hub       = "wss://hub:8443/bus"
+hub_pin   = "@HUB_PIN@"
+proxy     = "env"              # devbox-8 has HTTPS_PROXY (the CONNECT proxy); the others dial direct
+heartbeat = "1s"
+resume    = true
+
+[[hub]]
+fabric = "devboxes"
+on     = "hub"
+listen = "wss://0.0.0.0:8443/bus"
+tls    = "self-signed"
+
+[[fabric]]
+name     = "home"
+machines = ["home-1"]
+link     = "relay-mac"
+hub      = "mac"
+
+# home-1 reaches the devboxes hub directly (the design's omarchy `tailscale` link)
+[[link]]
+name   = "lan"
+driver = "ws"
+url    = "wss://hub:8443/bus"
+fabric = "devboxes"
+
+[machines.home-1]
+links = ["lan", "relay-mac"]
