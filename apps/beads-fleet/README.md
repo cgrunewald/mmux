@@ -26,7 +26,7 @@ a home machine's goes daemon → Mac → server (`network.toml` decides, not the
 | `worker.mjs` | the design's worker code as written (from `const server` on; `test/design-diff.sh` checks it) |
 | `lib.mjs` | the server handlers (over any queue), board rows, `bd` import, and `adapt(app)`: the design's literal `panes.spawn(["claude", bead.prompt])` runs `config.agent_cmd` (`sh -c`, `$BEAD` = prompt, `$BEAD_ID`), posts the pane badge (`bd-12`), and copies the SDK's log lines (`loop: …` errors) to stdout so `mmux apps logs` shows them |
 | `web/` | the board panel: Ready / Claimed / Done, live on `beads.changed` |
-| `vendor/mmux-app-sdk.mjs` | `sdk/app-ts/dist/index.js` (f32), sha256 `5595e2f3daf9d2a3591f68a36db1efd63ec8c84cf5e1b3abd4f09be28e823955` (f47: + `AppOpts.backoff` / `app.backoffMs`) |
+| `vendor/mmux-app-sdk.mjs` | `sdk/app-ts/dist/index.js` (f32), sha256 `5f80e21ed1b9294f7de5b8cdf1673bd6a802769534768428753decb6e4d9edbb` (f47: + `AppOpts.backoff` / `app.backoffMs`; f51: one file with `app.machine`/`machines` (§18) and `app.agents` sessions (§17)) |
 
 Config (`[config]` defaults): `max_agents` 2, `agent_cmd` `claude -p "$BEAD"`, `lease` `5m`,
 `import_bd` false.

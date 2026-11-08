@@ -25,6 +25,7 @@ from a file a passing test installs or asserts; the test is named next to it.
 10. [Failure modes](#10-failure-modes)
 11. [Reading `mmux net status`](#11-reading-mmux-net-status)
 12. [Trying it: the fake fleet](#12-trying-it-the-fake-fleet)
+13. [Agent sessions: `app.agents`](#13-agent-sessions-appagents)
 
 ## 1. Write an app
 
@@ -70,7 +71,7 @@ app.loop(async () => {
   if (!bead) return app.sleep("10s");
   const lease = app.keepAlive(server, "beads.renew", { id: bead.id }, "60s");
   const pane = await app.panes.spawn(["claude", bead.prompt], { cwd: bead.repo });
-  const out = await app.agents.waitDone(pane);
+  const out = await app.agents.waitDone(pane);   // legacy per-pane call; §13 has agents.start
   lease.stop();
   await app.request(server, "beads.done",
     { id: bead.id, summary: out.summary }, { durable: true });
@@ -346,3 +347,85 @@ whole gate (build, clippy, tests, traces, negative controls, app tests, SDK test
 negative controls (`MMUX_FLEET_NEGATIVE=no-roles|no-sig`) are compiled in only with the cargo
 feature `negative-controls` of mmuxd and mmux-relay, which no Cargo.toml enables; a shipped daemon
 or relay has no such switch.
+
+## 13. Agent sessions: `app.agents`
+
+An app starts, attaches to, lists, watches and tags coding-agent sessions (Claude Code, Codex,
+a generic program) in daemon panes, reads their typed events, steers them, and gives the agent
+MCP tools whose handlers run in the app (CONTRACTS §17). The same calls work on any machine
+(§18): `app.agents` is this node, `app.machine("omarchy").agents` another, and
+`app.machines("*").agents.sessions.list(filter)` fans out. The target node checks the grants.
+
+```text
+ app.agents.start({harness, prompt, tools}) ── agents.start ──► AgentSession (pane, record)
+   tools: the SDK serves agent.tool.* first (the role needs serve = ["agent.tool.*"])
+ agent calls mmux__<app>__<tool> ─► daemon ─► bus request agent.tool.<tool> ─► this app's handler
+ session.events() ── typed events, in seq order; a dropped stream resumes from the last seq
+ daemon restart ── the SDK adds the session's tools again; no app code
+ a human types into the pane ── control verbs throw HumanHasControl until the user releases
+```
+
+| need | grant / app.toml |
+| --- | --- |
+| read records, events, watch | `agents.read` |
+| `start` | `agents.spawn` |
+| `attach`, `send`, `interrupt`, `stop`, `resume`, `detach` | `agents.control` |
+| `approve`, `deny` | `agents.approve` |
+| `tag` | `agents.tag` |
+| `tools` | `agents.tools` and `serve = ["agent.tool.*"]` on the role |
+
+Start a Claude session with a tool, approve its Bash prompt, and wait until it is done (adapted from
+`sdk/app-ts/test/agents.test.mjs`, live test; fake-claude stands in for `claude`):
+
+```js
+const s = await app.agents.start({
+  harness: "claude",
+  prompt: "clean the build dir",
+  cwd: "/tmp",
+  tags: { bead: "ts-1" },                 // stored as <app>/bead
+  tools: [{
+    name: "note",                         // the agent sees mmux__<app>__note
+    description: "save a note for the app",
+    input: { type: "object", properties: { text: { type: "string" } } },
+    timeout: "30s",                       // default 60 s, max 600 s
+    handler: (args, call) => `noted ${args.text}`,   // a throw → an isError result
+  }],
+});
+for await (const ev of s.events()) {      // started, prompt, permission, tool, state, …, exited
+  if (ev.kind === "permission" && ev.tool === "Bash") await s.approve(ev.id);
+  if (ev.kind === "state" && ev.state === "done") break;
+}
+const done = await s.waitDone({ timeout: "10m" });   // {agent, summary, session}
+```
+
+Attach to an agent someone started by hand, list and watch by tag, and get control back
+after a human types (Rust, adapted from `crates/mmux-app-sdk/tests/agents.rs`):
+
+```rust
+let s = app.agents().attach(pane.as_str(), Some(YieldPolicy::Pause), vec![])?;
+let mine = app.agents().sessions_list(&SessionFilter::tag("bead", "b-7"))?;
+let mut w = app.agents().sessions_watch(&SessionFilter::tag("bead", "*"));   // snapshot, then changes
+match s.send("from the app") {
+    Err(AgentError::HumanHasControl(t)) => { t.retry_after_release(Some(Duration::from_secs(600)))?; }
+    r => r?,
+}
+```
+
+On another machine (the tool call comes back to this app on its own node):
+
+```js
+const s = await app.machine("omarchy").agents.start({ harness: "claude", prompt: "remote", tools });
+const per = await app.machines("*").agents.sessions.list({ tags: { bead: "ts-r" } });   // [{node, ok, value}]
+```
+
+Session handle: `events({since})`, `send`, `approve(id)`, `deny(id)`, `interrupt`, `stop`, `resume`,
+`tag({set, remove})`, `tools.add/remove`, `waitFor(state | predicate, {timeout})`, `waitDone`,
+`detach`, `refresh`. In Rust the same names are snake_case: `events(since)` returns an iterator,
+`sessions_watch_with(filter, cb)` runs a callback, and `tools_add` / `tools_remove` manage tools.
+Filters: a bare tag key is this app's own (`bead` → `<app>/bead`), a key with `/` is sent as is,
+and `rawTags` holds a user's bare keys.
+
+**Legacy:** `app.agents.list(pane)`, `app.agents.wait(pane, states)` and
+`app.agents.waitDone(pane)` (Rust `agents_list` / `agents_wait` / `agents_wait_done`, or
+`agents().list/wait/wait_done`) still work on panes the engine sees. New code should use the
+session calls above.

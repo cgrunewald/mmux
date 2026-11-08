@@ -1,8 +1,9 @@
 // Every SDK command on any machine (CONTRACTS §18; bead f55). The same surface as the Rust SDK's
-// `mmux_app_sdk::remote`. Importing this module adds `app.machine(node)` / `app.machines(selector)`
-// to `App` (index.js stays self-contained for vendoring; this file only imports it):
+// `mmux_app_sdk::remote`. f51: part of the single-file SDK (scripts/bundle.mjs inlines it into
+// dist/index.js, which scaffolded and vendored apps ship); `app.machine(node)` / `app.machines(selector)`
+// are App methods:
 //
-//   import { App } from "@mmux/app-sdk"; import "@mmux/app-sdk/dist/remote.js";
+//   import { App } from "@mmux/app-sdk";
 //
 //   app.machine("omarchy").panes.spawn(argv)   this node? the method itself
 //                                              else remote.call{node, method, params, timeout_ms}
@@ -16,8 +17,12 @@
 // calls there).
 import * as net from "node:net";
 import * as readline from "node:readline";
-import type { AgentInfo, Duration, Pane } from "./index.js";
-import { App, ErrorCodes, parseDuration, RpcError } from "./index.js";
+import type { AgentInfo, Pane } from "./index.js";
+import type { Duration } from "./core.js";
+import type { App } from "./index.js"; // f51: types only from index (no ESM cycle)
+import { ErrorCodes, parseDuration, RpcError } from "./core.js"; // f51
+import { AgentsApi } from "./agents.js"; // f51
+import type { AgentSessionRecord, AgentsPort, SessionFilter } from "./agents.js"; // f51
 
 /** Which nodes `machines` fans out to. */
 export type Selector = "*" | { label: string } | { nodes: string[] } | { role: string };
@@ -92,7 +97,7 @@ function within<T>(p: Promise<T>, node: string, ms: number): Promise<T> {
   return Promise.race([p, t]).finally(() => clearTimeout(timer));
 }
 
-function paneId(p: Pane | string): string {
+function paneOf(p: Pane | string): string { // f51: renamed (one scope in the bundled dist/index.js)
   return typeof p === "string" ? p : p.pane;
 }
 
@@ -182,30 +187,28 @@ export class Machine {
     return {
       spawn: (argv, o = {}) => this.call<Pane>("pane.spawn", { argv, ...o }),
       write: async (pane, text) => {
-        await this.call("pane.write", { pane: paneId(pane), text });
+        await this.call("pane.write", { pane: paneOf(pane), text });
       },
-      read: (pane) => this.call("pane.read", { pane: paneId(pane) }),
+      read: (pane) => this.call("pane.read", { pane: paneOf(pane) }),
     };
   }
 
-  get agents(): {
-    list(pane?: Pane | string): Promise<AgentInfo[]>;
-    wait(pane: Pane | string, states: Array<AgentInfo["state"]>, opts?: { timeout?: Duration }): Promise<AgentInfo>;
-    waitDone(pane: Pane | string, opts?: { timeout?: Duration }): Promise<{ agent: AgentInfo; summary: string }>;
-  } {
+  /** Agent sessions on this node (§17, f51) and the older per-pane calls. */
+  get agents(): AgentsApi {
     const wait = async (pane: Pane | string, states: Array<AgentInfo["state"]>, o: { timeout?: Duration } = {}) => {
       const t = o.timeout === undefined ? this.timeoutMs : toMs(o.timeout);
       const m = new Machine(this.app, this.node, Math.max(this.timeoutMs, t + SLACK_MS));
-      return (await m.call<{ agent: AgentInfo }>("agents.wait", { pane: paneId(pane), states, timeout_ms: t })).agent;
+      return (await m.call<{ agent: AgentInfo }>("agents.wait", { pane: paneOf(pane), states, timeout_ms: t })).agent;
     };
-    return {
-      list: async (pane) => (await this.call<{ agents: AgentInfo[] }>("agents.list", pane === undefined ? {} : { pane: paneId(pane) })).agents,
+    const port: AgentsPort = { app: this.app, node: this.node, call: (m, p, t) => (t === undefined ? this : this.withTimeout(t)).call(m, p) }; // f51
+    return new AgentsApi(port, { // f51
+      list: async (pane) => (await this.call<{ agents: AgentInfo[] }>("agents.list", pane === undefined ? {} : { pane: paneOf(pane) })).agents,
       wait,
       waitDone: async (pane, o = {}) => {
         const agent = await wait(pane, ["done"], o);
         return { agent, summary: agent.detail ?? "" };
       },
-    };
+    }); // f51
   }
 
   /** This app's instances there: `{node, instances}`. */
@@ -273,8 +276,11 @@ export class Machines {
     return { spawn: (argv, o = {}) => this.each((m) => m.panes.spawn(argv, o)) };
   }
 
-  get agents(): { list(pane?: Pane | string): Promise<NodeResult<AgentInfo[]>[]> } {
-    return { list: (pane) => this.each((m) => m.agents.list(pane)) };
+  get agents(): { list(pane?: Pane | string): Promise<NodeResult<AgentInfo[]>[]>; sessions: { list(filter?: SessionFilter): Promise<NodeResult<AgentSessionRecord[]>[]> } } {
+    return {
+      list: (pane) => this.each((m) => m.agents.list(pane)),
+      sessions: { list: (filter) => this.each((m) => m.agents.sessions.list(filter)) }, // f51
+    };
   }
 
   status(): Promise<NodeResult<{ node: string; instances: Array<Record<string, unknown>> }>[]> {
@@ -285,19 +291,4 @@ export class Machines {
     return this.each((m) => m.logs(role, opts));
   }
 }
-
-declare module "./index.js" {
-  interface App {
-    /** The service API on `node` (§18): local calls stay local, others go through `remote.call`. */
-    machine(node: string, opts?: { timeout?: Duration }): Machine;
-    /** Fan out over `selector`'s nodes, each bounded by the per-node timeout (§18). */
-    machines(selector?: Selector, opts?: { timeout?: Duration }): Machines;
-  }
-}
-
-App.prototype.machine = function (this: App, node: string, opts: { timeout?: Duration } = {}): Machine {
-  return new Machine(this, node, opts.timeout === undefined ? DEFAULT_NODE_TIMEOUT_MS : toMs(opts.timeout));
-};
-App.prototype.machines = function (this: App, selector: Selector = "*", opts: { timeout?: Duration } = {}): Machines {
-  return new Machines(this, selector, opts);
-};
+// f51: machine() / machines() are App methods in index.ts (no module augmentation: one bundled file).
