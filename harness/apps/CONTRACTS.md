@@ -898,3 +898,27 @@ Pre-allowing the app's tools in the harness's permission settings needs `agents.
 `agents.read`, `agents.spawn`, `agents.control`, `agents.approve`, `agents.tag`, `agents.tools`.
 `agents.read` keeps its meaning (state of agents) and now includes listing sessions.
 
+## 18. Design principle: every SDK command can target any machine (f55; applies to all methods)
+
+1. Location transparency. Every app-socket method that acts on machine state (panes, agents and agent
+   sessions §17, logs, status, facts, and every future method) can run on another node. SDK:
+   `app.machine(node)` -> same API, scoped to that node; `app.machines(selector)` (`"*"`, `{label}`,
+   `{nodes: [...]}`, `{role}` = nodes hosting the role) -> fan-out returning `[{node, ok, value | error}]`
+   with a per-node timeout; unreachable nodes are reported (`unreachable`), never dropped. Default: local.
+   App-scoped fleet services (kv, queue, bus requests to roles, secrets) are already location-free and are
+   not affected.
+2. One wire. Local = the app-socket method. Remote = bus request topic `mmux.call` to `node:<b>`
+   `{method, params}` -> the same result/error shape; subscriptions (`agents.events`, `agents.watch`,
+   log follow) are carried as §7.5 streams. No per-method remote code: every method registered in the
+   daemon's method table is remotely callable unless marked `local_only` (`bus.serve`, `bus.respond`,
+   `health.ok`, `log`, `secret.get` (stays on §9.7)).
+3. Authorization at the target, fail closed. B's daemon verifies the signed `from` + `app` (§6.7), then
+   that the app holds the method's grant ON B in the signed Policy's `Consent.grants[B]` (§9.4, not
+   revoked), then policy. Holding a grant on B implies `<role> -> node:<b> topic:mmux.call` for methods
+   covered by that grant; nothing else. Errors: `PermissionDenied` reasons `grant_missing_on_target`,
+   `denied`; `NotFound` `unknown_method`; `Unavailable` `unreachable`. A's daemon never decides for B.
+4. Controller identity includes the node: a session/pane started from an instance on A against B records
+   `controller = {app, role, node: A}`; control checks (§17.5) compare all three.
+5. CLI and app follow the same rule: `--node <b>` / `--all-nodes` on every command.
+6. Old daemons without `mmux.call` -> `Unavailable reason old_daemon` per node (§14).
+

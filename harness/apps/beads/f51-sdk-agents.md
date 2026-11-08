@@ -9,6 +9,7 @@ Goal (same surface in both SDKs, idiomatic per language):
 - handle: `events({since})` async iterator (typed kinds), `send`, `approve(id)`, `deny(id)`, `interrupt`, `stop`, `resume`, `tag({set, remove})`, `tools.add/remove`, `waitFor(state | predicate, {timeout})`, `waitDone()` (keeps today's AgentDone shape), `detach`.
 - tool handlers run in the app process: the SDK serves `agent.tool.*` and dispatches by name; handler errors → isError; respects per-tool timeout.
 - `Busy human_has_control` surfaces as a typed error with `retryAfterRelease()` helper; reconnect resumes `events` from the last seq.
+- §18: everything above works on `app.machine(node)` and fans out on `app.machines(selector)` (f55 facade), e.g. `app.machines("*").agents.sessions.list({tags})`; tests cover a remote start + events + tool call from another node.
 - Keep existing `agents.list/wait/waitDone` working (compat; mark legacy in docs).
 - docs: `docs/apps.md` agents section with the examples from the design (claude session + approve Bash + tool).
 Prove: both SDK test suites against an in-process daemon with fake-claude: start → events → approve → tool call handled in-app → waitDone; attach to a detected session; list/watch by tag; human takeover error + release; reconnect replay without gaps or dups. Break: drop the since-seq resume → the reconnect test fails. Restore. Re-vendor the TS SDK into apps/beads-fleet and apps/fleet-health (update README shas).
