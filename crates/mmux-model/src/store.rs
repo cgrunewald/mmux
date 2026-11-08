@@ -1357,7 +1357,7 @@ impl AppState {
         }
         if t.resource.kind == crate::apps::APP_PANEL_KIND {
             let (app, panel) = crate::apps::parse_panel_uri(&t.resource.uri).unwrap_or_default();
-            return InspectorContentView::AppPanel { app, panel };
+            return InspectorContentView::AppPanel { entry: self.apps.app(&app).and_then(|a| a.panels.iter().find(|p| p.name == panel)).map(|p| p.entry.clone()).unwrap_or_default(), app, panel }; // f36
         }
         if t.resource.kind == crate::agents::AGENTS_KIND {
             return InspectorContentView::Agents(self.agents.view(self, self.agents.filter));

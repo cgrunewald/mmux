@@ -181,7 +181,7 @@ public enum CoreAdapter {
             // `{app, panel}`: WebPanel.swift loads mmux-app://<app>/<entry>
             out["kind"] = "app_panel"
             out["sub"] = sub("\(c["app"] as? String ?? "") · \(c["panel"] as? String ?? "")")
-            out["app_panel"] = ["app": c["app"] ?? "", "panel": c["panel"] ?? ""] as J
+            out["app_panel"] = ["app": c["app"] ?? "", "panel": c["panel"] ?? "", "entry": c["entry"] ?? ""] as J // f36
         case "error":
             // quiet state: a small red glyph, the message in muted text (no raw red developer error)
             out["kind"] = "error"

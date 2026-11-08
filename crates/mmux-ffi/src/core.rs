@@ -1418,6 +1418,19 @@ impl Inner {
         if let Some(o) = self.native_field_key(k) {
             return o;
         }
+        // f37: the apps consent sheet is modal: Esc = Cancel; no other key reaches a pane or a binding
+        // (Approve is the sheet's drawn button, or Return through Swift's ConsentSheet.key)
+        let consent_app = self.st.lock().unwrap().app.apps.consent.as_ref().map(|p| {
+            p.get("app").and_then(|a| a.as_str()).unwrap_or_default().to_owned()
+        }); // f37
+        if let Some(app) = consent_app {
+            // f37
+            if k.keycode == 53 {
+                let deselected = Vec::new(); // f37
+                self.apply(Intent::AppConsentAnswer { app, approved: false, deselected }); // f37
+            }
+            return KeyOutcome::Consumed; // f37
+        } // f37
         let ev = k.model_event();
         let now = self.now_ms();
         let (r, fx) = {
@@ -1719,7 +1732,7 @@ impl Inner {
             // V6: the exited / dead pane's action line sits inside the pane rect
             if let Some(h) = hit_id
                 .as_deref()
-                .filter(|h| h.starts_with("pane.restart:") || h.starts_with("pane.close:"))
+                .filter(|h| h.starts_with("pane.restart:") || h.starts_with("pane.close:") || h.starts_with("sheet.consent.")) // f37: + the consent sheet (it sits over panes)
             {
                 let h = h.to_string();
                 self.click_element_n(&h, 1);

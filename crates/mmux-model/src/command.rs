@@ -736,7 +736,7 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
                 Some("open") => {
                     let kind = rest.get(1).ok_or_else(|| CommandError { message: format!("usage: {u}") })?;
                     let k = kind.as_str();
-                    if !(["diff", "page", "file", "log", "url", "pr"].contains(&k) || k.starts_with("plugin:")) {
+                    if !(["diff", "page", "file", "log", "url", "pr"].contains(&k) || k.starts_with("plugin:") || k == crate::apps::APP_PANEL_KIND) { // f36: apps' open_panel
                         return cerr(format!("unknown resource kind `{k}` (diff|page|file|log|url|pr|plugin:<view>)"));
                     }
                     let target = rest.get(2).ok_or_else(|| CommandError { message: format!("usage: {u}") })?;

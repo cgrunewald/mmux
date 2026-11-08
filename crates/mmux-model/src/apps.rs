@@ -1099,7 +1099,7 @@ mod tests {
         let j = serde_json::to_value(&v).unwrap();
         assert_eq!(j["type"], "apps", "{j}");
         assert_eq!(serde_json::from_value::<InspectorContentView>(j).unwrap(), v);
-        let p = InspectorContentView::AppPanel { app: "beads-fleet".into(), panel: "board".into() };
+        let p = InspectorContentView::AppPanel { app: "beads-fleet".into(), panel: "board".into(), entry: "index.html".into() }; // f36
         let j = serde_json::to_value(&p).unwrap();
         assert_eq!(j["type"], "app_panel", "{j}");
         assert_eq!(serde_json::from_value::<InspectorContentView>(j).unwrap(), p);

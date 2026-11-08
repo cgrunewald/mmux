@@ -308,8 +308,11 @@ extension InspectorContentView {
     }
 
     func layoutAppPanel(_ c: InspectorContent, y: CGFloat, draw: Bool, els: inout [(String, CGRect)]) -> CGFloat {
-        _ = (c, draw, els)
-        return y // stub: f36 (WebPanelView fills the body)
+        // f36: the panel fills the content area edge to edge under the sub-header (like a page); WebPanelView draws it
+        let r = CGRect(x: 0, y: y, width: bounds.width, height: max(200, (superview?.bounds.height ?? 600) - y))
+        WebPanelView.place(in: self, rect: r)
+        if draw, let p = c.app_panel { els.append((p.id, r)) }
+        return r.maxY
     }
 
     // MARK: X4 plugin view model

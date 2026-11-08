@@ -9,7 +9,7 @@
       "status_text": "3 ready · 2 claimed",
       "panels": [{"name": "board", "title": "Board", "entry": "index.html"}],
       "files": "apps/board",
-      "ui": {"status": {"command": "beads.summary", "role": "server", "every_ms": 10000}, "commands": [{"title": "Sync now", "role": "server", "topic": "beads.sync"}], "notifications": ["beads.done"]},
+      "ui": {"status": {"command": "beads.summary", "role": "server", "every_ms": 10000}, "commands": [{"title": "Sync now", "role": "server", "topic": "beads.sync"}], "notifications": ["beads.done"], "badges": "beads.badge"},
       "instances": [
         {"role": "server", "node": "atlas", "state": "running", "health_ms": 4, "restarts": 0, "since_ms": 1767225600000},
         {"role": "worker", "node": "forge", "state": "running", "health_ms": 11, "restarts": 1, "since_ms": 1767229200000},

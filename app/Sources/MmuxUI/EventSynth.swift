@@ -218,6 +218,7 @@ public enum EventSynth {
 extension RootView {
     func scrollWheelSynth(_ e: NSEvent, at p: CGPoint, synthetic: Bool = true) {
         // h16: a herdr layout owns the window: the canvas routes the scroll (hosted pane, native block or herdr)
+        if !consent.isHidden { consent.scroll(by: e.scrollingDeltaY); return }   // f37: the consent sheet's list
         if let c = herdrCanvas, c.active { c.scroll(e, at: p); return }
         if !inspector.isHidden, inspector.frame.contains(p) {
             inspector.scroll.scrollWheel(with: e)
