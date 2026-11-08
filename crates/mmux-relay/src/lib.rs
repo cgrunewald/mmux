@@ -24,6 +24,7 @@ pub mod exposes;
 pub mod feed;
 pub mod fleet;
 pub mod gateway;
+pub mod lock; // f58: one relay per user (app or `mmux relay run`)
 pub mod nodes;
 pub mod policy;
 pub mod push;

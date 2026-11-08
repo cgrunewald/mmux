@@ -228,7 +228,7 @@ impl SshConnector {
                 Ok(())
             });
         }
-        let mut child = c.spawn().map_err(|e| Failure::io("auth", &e))?;
+        let mut child = super::process::spawn_std(&mut c).map_err(|e| Failure::io("auth", &e))?; // f58: one fork at a time
         let mut err = child.stderr.take().unwrap();
         let tail = std::thread::spawn(move || {
             let mut s = String::new();

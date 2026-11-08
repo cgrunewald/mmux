@@ -25,10 +25,12 @@
 # is fleet-wide (a signed doc, no per-machine override), so every ws link stays down, devbox-8's
 # included, and the 20-beads / proxy checks fail.
 #
-# macOS: the Mac side (the app's controller + Mac relay as a gateway) needs the app (only the app's
-# relay loads the signed fleet docs; `mmux relay run` does not), and the app runs only in the VM
-# (scripts/vm-run.sh). Every published port binds 127.0.0.1 on this host, so the VM cannot reach
-# the hub; `test --mac-vm` therefore stops with that explanation instead of weakening the rule.
+# macOS (f58): this host is the control node without the app — a host mmuxd (node `mac`) dialing the
+# hub on 127.0.0.1, and the headless `mmux relay run` (loads the signed fleet docs) as fabric home's hub
+# and the home<->devboxes gateway (e2e/fleet/mac-relay.sh). Checks: the Mac relay holds the docs; a
+# ≥ 3 MiB beads-fleet install onto devbox-7 by a controller with no direct path (bus only, through
+# the wss hub); home-1's request to the server through the Mac gateway (trace 3). The app itself runs
+# only in the VM (scripts/vm-run.sh), which cannot reach 127.0.0.1-only ports: `test --mac-vm` exits 2.
 #
 # Hard rules: compose project mmux-fleet-e2e, every container/network/volume named mmux-f42-*,
 # published ports on 127.0.0.1 only, mmux-e2e-* untouched, nothing written under the real HOME
@@ -53,6 +55,8 @@ APP=beads-fleet
 BUDGET=$("$ROOT/scripts/dist.sh" --print-budget)   # f56: CONTRACTS §11 budget, one source of truth in dist.sh
 BUDGET_MB=$(awk "BEGIN{printf \"%g\", $BUDGET/1000000}")  # f56
 C="$STATE/ctl"
+# shellcheck source=e2e/fleet/mac-relay.sh disable=SC1091  # f58
+. "$E2E/mac-relay.sh"  # f58: the Mac side (host mmuxd `mac` + headless relay), its checks
 
 say() { printf 'fleet-e2e: %s\n' "$*" >&2; }
 die() { say "ERROR: $*"; exit 1; }
@@ -123,7 +127,7 @@ ctl() {
     HOME="$C/home" XDG_CONFIG_HOME="$C/home/.config" XDG_DATA_HOME="$C/home/.local/share" \
     XDG_CACHE_HOME="$C/home/.cache" XDG_STATE_HOME="$C/home/.local/state" XDG_RUNTIME_DIR="$C/run" \
     CLAUDE_CONFIG_DIR="$C/claude" CODEX_HOME="$C/codex" MMUX_CONFIG="$C/config.toml" \
-    MMUX_SOCKET="$C/run/no-daemon.sock" MMUX_CTL="$C/run/no-app.sock" \
+    MMUX_SOCKET="$F58_SOCK" MMUX_CTL="$C/run/no-app.sock" MMUX_FLEET_CONTROL=mac \
     "$CARGO_TARGET_DIR/debug/mmux" "$@" --headless
 }
 
@@ -277,9 +281,12 @@ up() {
     echo "$pin" >"$STATE/broken-pin"
   fi
   sed "s/@HUB_PIN@/$pin/" "$E2E/network.toml.in" >"$STATE/network.toml"
+  f58_network "$STATE/network.toml"  # f58: mac = gateway, its link to the hub on 127.0.0.1
+  f58_config; f58_daemon_up  # f58: the host's daemon is node mac (the control node)
 
   say "enroll ${NODES[*]}"
   ctl fleet enroll "${NODES[@]}" >&2 || die "fleet enroll"
+  ctl fleet enroll mac >&2 || die "fleet enroll mac"  # f58
   ctl fleet network "$STATE/network.toml" >&2 || die "fleet network"
   if [ $brk = 0 ]; then
     links_up 60 hub devbox-7 devbox-8 beads-hub home-1 >/dev/null 2>&1 || true
@@ -290,6 +297,7 @@ up() {
   say "install $APP"
   ctl apps install "$STATE/app" --yes >&2 || die "apps install"
   ctl apps status "$APP" >&2 || true
+  [ $brk = 1 ] || f58_up  # f58: mac's devboxes link + the headless Mac relay
   say "up: ok (state $STATE)"
 }
 
@@ -306,10 +314,10 @@ per_node() { runs seen | awk -v p="$1" 'index($2, p) == 1 { c[$1]++ } END { for 
 t_twenty() {
   local i t0 per d n
   t0=$(now)
-  for i in $(seq -w 1 20); do ask devbox-7 beads.add "{\"prompt\": \"b-$i\"}" >/dev/null || { bad "20 beads: beads.add b-$i via devbox-7 failed"; return; }; done
-  if ! wait_board b- 20 90; then bad "20 beads: not all done within 90 s (per node: $(per_node b-))"; return; fi
-  per=$(per_node b-); d=$(dup_runs b-)
-  n=$(runs seen | awk 'index($2, "b-") == 1' | wc -l | tr -d ' ')
+  for i in $(seq -w 1 20); do ask devbox-7 beads.add "{\"prompt\": \"b-$RUN-$i\"}" >/dev/null || { bad "20 beads: beads.add b-$RUN-$i via devbox-7 failed"; return; }; done  # f58: per-run names
+  if ! wait_board "b-$RUN-" 20 90; then bad "20 beads: not all done within 90 s (per node: $(per_node "b-$RUN-"))"; return; fi  # f58
+  per=$(per_node "b-$RUN-"); d=$(dup_runs "b-$RUN-")  # f58
+  n=$(runs seen | awk -v p="b-$RUN-" 'index($2, p) == 1' | wc -l | tr -d ' ')  # f58
   local missing=""
   for w in "${WORKERS[@]}"; do grep -q "$w=" <<<"$per" || missing+="$w "; done
   if [ -n "$d" ] || [ "$n" != 20 ]; then bad "20 beads: $n runs, duplicates: ${d:-none} ($per)"
@@ -335,17 +343,17 @@ inflight() { comm -23 <(runs start | awk -v n="$1" -v p="$2" '$1 == n && index($
 
 t_partition() {
   local i end b t0 d per back
-  for i in $(seq 1 9); do ask devbox-8 beads.add "{\"prompt\": \"slow-cut-$i\"}" >/dev/null || { bad "partition: beads.add failed"; return; }; done
+  for i in $(seq 1 9); do ask devbox-8 beads.add "{\"prompt\": \"slow-cut-$RUN-$i\"}" >/dev/null || { bad "partition: beads.add failed"; return; }; done  # f58: per-run names
   end=$(( $(now) + 60 )); b=""
-  while [ -z "$b" ]; do b=$(inflight devbox-7 slow-cut- | head -1); [ -n "$b" ] && break; [ "$(now)" -ge "$end" ] && { bad "partition: devbox-7 never started a slow bead"; return; }; sleep 0.2; done
+  while [ -z "$b" ]; do b=$(inflight devbox-7 "slow-cut-$RUN-" | head -1); [ -n "$b" ] && break; [ "$(now)" -ge "$end" ] && { bad "partition: devbox-7 never started a slow bead"; return; }; sleep 0.2; done  # f58
   docker network disconnect "$NET" "$(c_of devbox-7)" || { bad "partition: docker network disconnect failed"; return; }
   say "partition: devbox-7 off the network for 10 s while it runs $b"
   sleep 10   # the outage itself (the story's duration), not a wait for a condition
   docker network connect --alias devbox-7 "$NET" "$(c_of devbox-7)" || { bad "partition: docker network connect failed"; return; }
   t0=$(now)
   links_up 60 devbox-7 && back=$(( $(now) - t0 )) || back=never
-  if ! wait_board slow-cut- 9 120; then bad "partition: slow-cut beads not all done (per node: $(per_node slow-cut-), link back: $back s)"; return; fi
-  d=$(dup_runs slow-cut-); per=$(per_node slow-cut-)
+  if ! wait_board "slow-cut-$RUN-" 9 120; then bad "partition: slow-cut beads not all done (per node: $(per_node "slow-cut-$RUN-"), link back: $back s)"; return; fi  # f58
+  d=$(dup_runs "slow-cut-$RUN-"); per=$(per_node "slow-cut-$RUN-")  # f58
   local by7; by7=$(runs seen | awk -v b="$b" '$2 == b { print $1 }' | tr '\n' ' ')
   if [ -n "$d" ]; then bad "partition: duplicates ${d} ($per)"
   elif [ "$by7" != "devbox-7 " ]; then bad "partition: $b finished by '${by7}' (want devbox-7 once: it resumes)"
@@ -354,10 +362,10 @@ t_partition() {
 
 t_hub_restart() {
   local i end fl t0 back d per since feeds
-  for i in $(seq 1 9); do ask devbox-7 beads.add "{\"prompt\": \"slow-hub-$i\"}" >/dev/null || { bad "hub restart: beads.add failed"; return; }; done
+  for i in $(seq 1 9); do ask devbox-7 beads.add "{\"prompt\": \"slow-hub-$RUN-$i\"}" >/dev/null || { bad "hub restart: beads.add failed"; return; }; done  # f58: per-run names
   end=$(( $(now) + 60 ))
   while :; do
-    fl=$(for w in "${WORKERS[@]}"; do inflight "$w" slow-hub- | sed "s/^/$w:/"; done | tr '\n' ' ')
+    fl=$(for w in "${WORKERS[@]}"; do inflight "$w" "slow-hub-$RUN-" | sed "s/^/$w:/"; done | tr '\n' ' ')  # f58
     [ "$(wc -w <<<"$fl")" -ge 2 ] && break
     [ "$(now)" -ge "$end" ] && { bad "hub restart: fewer than 2 beads in flight"; return; }
     sleep 0.2
@@ -367,8 +375,8 @@ t_hub_restart() {
   docker restart -t 2 "$(c_of hub)" >/dev/null || { bad "hub restart: docker restart failed"; return; }
   t0=$(now)
   links_up 90 devbox-7 devbox-8 beads-hub home-1 && back=$(( $(now) - t0 )) || back=never
-  if ! wait_board slow-hub- 9 150; then bad "hub restart: slow-hub beads not all done (per node: $(per_node slow-hub-), links back: $back s)"; return; fi
-  d=$(dup_runs slow-hub-); per=$(per_node slow-hub-)
+  if ! wait_board "slow-hub-$RUN-" 9 150; then bad "hub restart: slow-hub beads not all done (per node: $(per_node "slow-hub-$RUN-"), links back: $back s)"; return; fi  # f58
+  d=$(dup_runs "slow-hub-$RUN-"); per=$(per_node "slow-hub-$RUN-")  # f58
   local notonce=""
   for x in $fl; do local w=${x%%:*} b=${x#*:} by; by=$(runs seen | awk -v b="$b" '$2 == b { print $1 }' | tr '\n' ' ')
     [ "$by" = "$w " ] || notonce+="$b(started on $w, finished by '${by}') "; done
@@ -433,13 +441,14 @@ t_links() {
 test_() {
   for a in "$@"; do
     case "$a" in
-      --mac-vm) say "--mac-vm: not run. The Mac side needs the app (only its relay loads signed fleet docs; headless 'mmux relay run' does not), the app runs only in the VM, and the hub is published on 127.0.0.1 only, which the VM cannot reach. Run the Linux side: scripts/fleet-e2e.sh test"; exit 2 ;;
+      --mac-vm) say "--mac-vm: not run. The Mac side runs on this host headless (mmux relay run, f58 checks in 'test'); the app runs only in the VM, and the hub is published on 127.0.0.1 only, which the VM cannot reach. Run: scripts/fleet-e2e.sh test"; exit 2 ;;  # f58
       *) die "test: unknown arg $a" ;;
     esac
   done
   [ -f "$C/config.toml" ] || die "not up: scripts/fleet-e2e.sh up first"
   local t0; t0=$(now)
-  echo "== fleet-e2e test ($(date '+%H:%M:%S %Z'))"
+  RUN=$(date +%H%M%S)  # f58: bead names are per run (b-$RUN-01, slow-cut-$RUN-1 …), so `test` re-runs on one `up`
+  echo "== fleet-e2e test ($(date '+%H:%M:%S %Z'), run $RUN)"  # f58
   t_budget
   t_pin
   t_links
@@ -449,6 +458,7 @@ test_() {
   t_hub_restart
   t_forged
   t_netstatus
+  t_mac_relay; t_bus_install; t_gateway  # f58
   echo
   echo "== summary ($(( $(now) - t0 )) s)"
   printf '%s\n' "${SUMMARY[@]}"
@@ -459,6 +469,7 @@ test_() {
 # ------------------------------------------------------------------ down
 
 down() {
+  local f58_left=""; f58_down || f58_left=1  # f58: the host's mac daemon + relay first
   "${COMPOSE[@]}" down -v --remove-orphans -t 2 >&2 2>/dev/null || true
   # anything of ours compose did not know about (a half-made project)
   local left
@@ -472,7 +483,8 @@ down() {
   n=$(docker network ls -q --filter name=mmux-f42-)
   v=$(docker volume ls -q --filter name=mmux-f42- ; docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT")
   if [ -n "$c$n$v" ]; then die "down: left: containers=[$c] networks=[$n] volumes=[$v]"; fi
-  say "down: no mmux-f42-* / $PROJECT containers, networks or volumes left"
+  [ -z "$f58_left" ] || die "down: host processes of the Mac side were left (see above)"  # f58
+  say "down: no mmux-f42-* / $PROJECT containers, networks or volumes left; no host mac daemon / relay"  # f58
 }
 
 case "${1:-}" in

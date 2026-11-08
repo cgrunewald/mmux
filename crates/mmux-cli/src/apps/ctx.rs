@@ -40,6 +40,48 @@ use serde_json::Value;
 pub const ERROR: i32 = 1;
 /// One host connect (prepare + stream + handshake).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// f58: one bus probe of a node with no direct connection.
+pub const BUS_PROBE: Duration = Duration::from_secs(5);
+/// f58: the longest a headless fleet command (`mmux apps|fleet|net … --headless`) may run;
+/// `MMUX_CTL_DEADLINE=<seconds>` sets it, `0` turns it off.
+pub const DEADLINE: Duration = Duration::from_secs(600);
+
+/// f58: the headless command deadline ([`DEADLINE`], `MMUX_CTL_DEADLINE`).
+pub fn deadline() -> Option<Duration> {
+    match std::env::var("MMUX_CTL_DEADLINE").ok().and_then(|s| s.trim().parse::<u64>().ok()) {
+        Some(0) => None,
+        Some(s) => Some(Duration::from_secs(s)),
+        None => Some(DEADLINE),
+    }
+}
+
+/// f58: every headless command ends: a watchdog thread (outside the runtime, so a worker
+/// blocked in a system call cannot hold it up) exits with `timeout` (5) and says so once the
+/// deadline passes. Each call already has its own bound; this one covers what they cannot.
+fn arm_deadline() {
+    static ARMED: std::sync::Once = std::sync::Once::new();
+    let Some(d) = deadline() else { return };
+    ARMED.call_once(|| {
+        let _ = std::thread::Builder::new().name("mmux-deadline".into()).spawn(move || {
+            std::thread::sleep(d);
+            eprintln!(
+                "mmux: no answer within {} s: giving up (a machine or its bridge stopped responding; `mmux host test <host>`; MMUX_CTL_DEADLINE=<seconds> sets this bound)",
+                d.as_secs()
+            );
+            // the bridges (own sessions, so not our group) die with us: no exit runs their drops
+            if let Ok(out) = std::process::Command::new("pgrep").arg("-P").arg(std::process::id().to_string()).output() {
+                for pid in String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|p| p.parse::<i32>().ok()) {
+                    // SAFETY: plain kill(2) on our own children's process groups (setsid: pgid = pid) and on them.
+                    unsafe {
+                        libc::kill(-pid, libc::SIGKILL);
+                        libc::kill(pid, libc::SIGKILL);
+                    }
+                }
+            }
+            std::process::exit(exit::TIMEOUT);
+        });
+    });
+}
 
 // ------------------------------------------------------------------ paths
 
@@ -242,6 +284,7 @@ pub fn print_value(v: &Value, json: bool) {
 pub struct Headless {
     pub ctl: Controller,
     direct: Arc<DirectLink>,
+    bus: Arc<BusLink>, // f58: nodes with no direct path are probed over the bus (through hubs)
     reg: Registry,
     verbose: bool,
     failed: Mutex<BTreeMap<String, String>>,
@@ -250,12 +293,13 @@ pub struct Headless {
 impl Headless {
     /// Keys + secrets at [`fleet_dir`], state at [`state_dir`], hosts from `config.toml`.
     pub fn open(verbose: bool) -> Result<Headless, CtlError> {
+        arm_deadline(); // f58
         let reg = Registry::load_default().map_err(|e| CtlError::Other(format!("config: {e}")))?;
         let keys = fleet_dir();
         let direct = Arc::new(DirectLink::new());
         let socket = mmux_core::connector::local::socket_candidates().into_iter().next().unwrap_or_else(|| PathBuf::from("/nonexistent/mmuxd.sock"));
         let bus = Arc::new(BusLink::new(socket));
-        let link: Arc<dyn FleetLink> = Arc::new(MultiLink { direct: direct.clone(), bus });
+        let link: Arc<dyn FleetLink> = Arc::new(MultiLink { direct: direct.clone(), bus: bus.clone() }); // f58
         let ctl = Controller::new(link, Arc::new(FileKeyProvider::new(keys.clone())), Arc::new(FileSecrets::new(keys)), &state_dir())?;
         // [hosts.<name>] labels = [...] (mmux fleet label overrides win)
         let mut labels = BTreeMap::new();
@@ -266,7 +310,7 @@ impl Headless {
         }
         let control = std::env::var("MMUX_FLEET_CONTROL").ok().filter(|c| !c.is_empty());
         ctl.set_config(CtlConfig { control, labels, ..CtlConfig::default() });
-        Ok(Headless { ctl, direct, reg, verbose, failed: Mutex::new(BTreeMap::new()) })
+        Ok(Headless { ctl, direct, bus, reg, verbose, failed: Mutex::new(BTreeMap::new()) }) // f58
     }
 
     /// Connect `nodes` (concurrently; already connected ones are kept).
@@ -303,6 +347,27 @@ impl Headless {
                 Err(_) => {
                     self.failed.lock().unwrap().insert(n, format!("no connection within {}s", CONNECT_TIMEOUT.as_secs()));
                 }
+            }
+        }
+        self.probe_bus().await; // f58
+    }
+
+    /// f58: a node with no direct connection may still answer over the bus (the local daemon's
+    /// links, through hubs and the Mac relay): one `mmux.fleet.facts` request each marks it
+    /// reachable for the controller (`BusLink::reachable`), so plan/install/status reach it.
+    async fn probe_bus(&self) {
+        let failed: Vec<String> = self.failed.lock().unwrap().keys().cloned().collect();
+        let mut set = tokio::task::JoinSet::new();
+        for n in failed {
+            let bus = self.bus.clone();
+            set.spawn(async move {
+                let ok = matches!(tokio::time::timeout(BUS_PROBE, bus.call(&n, "fleet.facts", serde_json::json!({}))).await, Ok(Ok(_)));
+                (n, ok)
+            });
+        }
+        while let Some(Ok((n, ok))) = set.join_next().await {
+            if ok {
+                self.failed.lock().unwrap().remove(&n);
             }
         }
     }
