@@ -719,7 +719,7 @@ Preflight tests (orchestrator-owned, keep passing):
 native roots load), `cargo test -p mmux-fleet --test preflight_crypto` (Ed25519, ephemeral X25519 +
 HKDF + ChaCha seal/open, SHA-256), `cargo test -p mmux-appstate --test preflight_redb` (durable
 commit, reopen, reader during writer, second owner refused; ~5 ms per durable commit on this Mac).
-Budget: the musl `mmuxd` must stay ≤ 15 MB (`scripts/dist.sh`); f42 measures it.
+Budget: the musl `mmux` (CLI + mmuxd) must stay ≤ 30 MB raw per target (`scripts/dist.sh`; raised from 15 MB by the user on 2026-12-08 to keep herdr + panic=unwind — see docs/proof/size.txt); f42 measures it.
 
 ## 12. Client UI (f01c stubs, f33 model, f34 ffi, f35–f37 Swift)
 
