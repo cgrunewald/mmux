@@ -94,6 +94,32 @@ enum Cmd {
         #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// MCP over stdio for one agent session (CONTRACTS §17.7): splices stdin/stdout to the
+    /// session's MCP socket; the daemon serves the tools. Harness MCP configs run this. // f54
+    McpBridge { // f54
+        /// The agent session id (`as-<ULID>`). // f54
+        #[arg(long)] // f54
+        session: String, // f54
+        /// The daemon socket (the session socket is `<its dir>/agents/<id>/mcp.sock`). // f54
+        #[arg(long)] // f54
+        socket: Option<PathBuf>, // f54
+    }, // f54
+    /// Internal: a harness hook of one agent session (CONTRACTS §17.4). Claude's hooks pass the // f50
+    /// event JSON on stdin; Codex's notify appends it as the last argument. Prints nothing, exits 0. // f50
+    #[command(hide = true)] // f50
+    AgentHook { // f50
+        #[arg(long, default_value = "claude")] // f50
+        harness: String, // f50
+        #[arg(long)] // f50
+        session: String, // f50
+        #[arg(long)] // f50
+        event: String, // f50
+        /// The daemon socket (default: $MMUXD_SOCKET, then the default socket). // f50
+        #[arg(long)] // f50
+        socket: Option<PathBuf>, // f50
+        #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true)] // f50
+        payload: Vec<String>, // f50
+    }, // f50
     /// Delete everything saved for a session (journal records, screen files,
     /// nvim session). Kills the session if the daemon is running.
     Forget {
@@ -175,6 +201,8 @@ pub fn run(args: Vec<String>) -> i32 {
             Some(Cmd::Open { target }) => crate::open::cli(&target),
             Some(Cmd::Signal { args }) => crate::buscli::signal(&args),
             Some(Cmd::Listen { args }) => crate::buscli::listen(&args),
+            Some(Cmd::McpBridge { session, socket }) => crate::agents::mcp::bridge(&session, &socket.unwrap_or_else(paths::default_socket)), // f54
+            Some(Cmd::AgentHook { harness, session, event, socket, payload }) => crate::agents::hookcmd::cli(&harness, &session, &event, socket.unwrap_or_else(crate::open::cli_socket), &payload), // f50
             Some(Cmd::Forget { session, socket }) => crate::lifecycle::forget(&socket.unwrap_or_else(paths::default_socket), &session),
             None => {
                 eprintln!("usage: mmuxd serve [--daemonize] [--socket P] [--quic ADDR] | quic-pair | bridge | upgrade | forget <session> | --version | --selftest");
