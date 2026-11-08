@@ -151,7 +151,7 @@ public enum ConsentSheet {
     }
 
     static func answer(_ m: ConsentSheetModel, approved: Bool) -> String {
-        Intents.enc(["intent": "app_consent_answer", "app": m.app ?? "", "approved": approved, "deselected": [String]()])
+        Intents.appsConsent(approved: approved) // f62: `apps consent approve|cancel`
     }
 
     /// Keys while the sheet is open: Esc = Cancel, Return = Approve (when enabled), ↑/↓/page keys scroll,

@@ -78,6 +78,20 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
             case "app_consent": ConsentSheet.present(json)
             case "app_panel_reply": WebPanelView.reply(json)
             case "app_notify": AgentAlerts.post(AppContrib.alertJSON(json))   // f37: the agent-alert path (MMUX_ALERTS=log)
+            // f62: the `copy` / `about` / `quit` commands
+            case "copy":
+                let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+                if let t = o?["text"] as? String {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(t, forType: .string)
+                }
+            case "app":
+                let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+                switch o?["action"] as? String {
+                case "about": NSApp.orderFrontStandardAboutPanel(nil)
+                case "quit": NSApp.terminate(nil)
+                default: break
+                }
             default: break
             }
             return

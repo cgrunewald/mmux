@@ -109,6 +109,10 @@ pub const EVENT_APP_CONSENT: &str = "app_consent";
 pub const EVENT_APP_PANEL_REPLY: &str = "app_panel_reply";
 /// App notification: `{"app", "title", "body"}`.
 pub const EVENT_APP_NOTIFY: &str = "app_notify";
+/// f62: `copy <text>` (`Effect::Copy`): `{"text": "…"}` onto the general pasteboard.
+pub const EVENT_COPY: &str = "copy";
+/// f62: `about` / `quit` (`Effect::AppUi`): `{"action": "about" | "quit"}`.
+pub const EVENT_APP: &str = "app";
 
 /// `mmux-event:<kind>?<json, every byte but [A-Za-z0-9-._~] percent-encoded>`.
 pub fn event_url(kind: &str, json: &str) -> String {

@@ -196,7 +196,7 @@ struct AgentsView {
     static func activate(_ i: Int, rows: [AgentsViewModel.Row], sink: CoreSink?) {
         guard rows.indices.contains(i), let key = rows[i].key, !key.isEmpty else { return }
         selected = rows[i].id
-        sink?.dispatch(Intents.enc(["intent": "agent_alert_clicked", "key": key]))
+        sink?.dispatch(Intents.agentsFocus(key)) // f62: `agents focus <key>`
     }
 
     /// A click on `insp.agents.row:*`: select it and focus its pane. Filters are core's (click_element_n).
