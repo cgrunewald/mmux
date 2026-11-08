@@ -50,7 +50,8 @@ COMPOSE=(docker compose -p "$PROJECT" -f "$E2E/compose.yaml")
 NODES=(hub devbox-7 devbox-8 beads-hub home-1)
 WORKERS=(devbox-7 devbox-8 home-1)
 APP=beads-fleet
-BUDGET=$((15 * 1000 * 1000))   # CONTRACTS §11: musl mmuxd ≤ 15 MB (scripts/dist.sh's budget)
+BUDGET=$("$ROOT/scripts/dist.sh" --print-budget)   # f56: CONTRACTS §11 budget, one source of truth in dist.sh
+BUDGET_MB=$(awk "BEGIN{printf \"%g\", $BUDGET/1000000}")  # f56
 C="$STATE/ctl"
 
 say() { printf 'fleet-e2e: %s\n' "$*" >&2; }
@@ -96,11 +97,11 @@ build() {
   [ "$bin" -nt "$mark" ] || [ -z "$(find crates Cargo.lock -newer "$bin" -print -quit 2>/dev/null)" ] || die "musl build failed: $bin is older than the sources"
   sz=$(stat -f %z "$bin" 2>/dev/null || stat -c %s "$bin")
   file "$bin" | grep -q 'statically linked' || die "$bin is not static: $(file -b "$bin")"
-  say "musl mmuxd (mmux, R-SINGLE): $sz bytes ($(awk "BEGIN{printf \"%.2f\", $sz/1000000}") MB), budget < 15 MB"
+  say "musl mmuxd (mmux, R-SINGLE): $sz bytes ($(awk "BEGIN{printf \"%.2f\", $sz/1000000}") MB), budget ≤ $BUDGET_MB MB"  # f56
   echo "$sz" >"$STATE/musl-size"
-  if [ "$sz" -ge "$BUDGET" ]; then
-    [ "${FLEET_E2E_OVER_BUDGET:-}" = 1 ] || die "musl mmux is $sz bytes: over the 15 MB budget (CONTRACTS §11). FLEET_E2E_OVER_BUDGET=1 runs the rest anyway; test then reports the budget as FAIL"
-    say "WARNING: over the 15 MB budget; continuing because FLEET_E2E_OVER_BUDGET=1"
+  if [ "$sz" -gt "$BUDGET" ]; then  # f56
+    [ "${FLEET_E2E_OVER_BUDGET:-}" = 1 ] || die "musl mmux is $sz bytes: over the $BUDGET_MB MB budget (CONTRACTS §11). FLEET_E2E_OVER_BUDGET=1 runs the rest anyway; test then reports the budget as FAIL"
+    say "WARNING: over the $BUDGET_MB MB budget; continuing because FLEET_E2E_OVER_BUDGET=1"
   fi
   # 2. the e2e tools (CONNECT proxy, forger): outside the workspace, the workspace lock copied in
   say "build: fleet-proxy, fleet-forge -> $t"
@@ -408,8 +409,8 @@ t_netstatus() {
 
 t_budget() {
   local sz; sz=$(cat "$STATE/musl-size" 2>/dev/null || echo 0)
-  if [ "$sz" -gt 0 ] && [ "$sz" -lt "$BUDGET" ]; then ok "musl mmuxd (mmux) $sz bytes < 15 MB"
-  else bad "musl mmuxd (mmux) $sz bytes: over the 15 MB budget (CONTRACTS §11)"; fi
+  if [ "$sz" -gt 0 ] && [ "$sz" -le "$BUDGET" ]; then ok "musl mmuxd (mmux) $sz bytes ≤ $BUDGET_MB MB"  # f56
+  else bad "musl mmuxd (mmux) $sz bytes: over the $BUDGET_MB MB budget (CONTRACTS §11)"; fi  # f56
 }
 
 t_pin() {

@@ -12,13 +12,15 @@
 //! ```
 //!
 //! Daemons are real `mmuxd serve` processes (as tests/relay.rs) with the fake fleet's
-//! `fake-service` as the app service; the process env (HOME, MMUX_*) is per test, under [`ENV`].
+//! `fake-service` as the app service; the process env (HOME, MMUX_*) is per test, under [`env_lock`].
+//! f59: `mmuxd` is `tests/common`'s `bin` (built once per nextest run, not a `cargo build` per test
+//! process), `fake-service` is built next to it only when stale, and every daemon runs under f41's
+//! watchdog with the reaper's leftover assertion at the end.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -26,34 +28,58 @@ use mmux_ffi::ctl_client::Client;
 use mmux_ffi::CoreMode;
 use serde_json::{json, Value};
 
-static ENV: Mutex<()> = Mutex::new(());
-
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    ENV.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `target/debug/<bin>` of `pkg` (built once).
-fn bin(pkg: &str, name: &str) -> PathBuf {
-    let root = manifest().join("../..");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let st = Command::new(cargo).args(["build", "-q", "-p", pkg, "--bin", name]).current_dir(&root).status().expect("cargo build");
-    assert!(st.success(), "cargo build -p {pkg} --bin {name} failed");
-    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
-    target.join("debug").join(name).canonicalize().unwrap()
-}
-
+/// The live test's `mmuxd` (f59: [`common::bin`], built at most once per nextest run).
 fn mmuxd_bin() -> PathBuf {
-    static B: OnceLock<PathBuf> = OnceLock::new();
-    B.get_or_init(|| bin("mmuxd", "mmuxd")).clone()
+    bin("mmuxd")
 }
 
+/// f59: `$FAKE_SERVICE_BIN`, else mmux-fakefleet's `fake-service` in `tests/common`'s bins dir
+/// (`<target>/ffi-bins`, under its lock): no cargo at all when the binary is newer than every source
+/// its dep-info names and every manifest (a no-op `cargo build` costs 7–15 s on a loaded machine and
+/// queues on cargo's lock). Call it before the test changes HOME (cargo needs the real toolchain).
 fn fake_service_bin() -> PathBuf {
-    static B: OnceLock<PathBuf> = OnceLock::new();
-    B.get_or_init(|| bin("mmux-fakefleet", "fake-service")).clone()
+    if let Some(b) = std::env::var_os("FAKE_SERVICE_BIN") {
+        return PathBuf::from(b);
+    }
+    let root = manifest().join("../..");
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target")).join("ffi-bins");
+    std::fs::create_dir_all(&target).unwrap();
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(target.join(".lock")).unwrap();
+    // SAFETY: a valid open fd; the lock is released when `lock` drops (end of this fn).
+    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) }, 0, "flock");
+    let out = target.join("debug/fake-service");
+    if std::env::var_os("MMUX_TEST_REBUILD").is_some() || !fresh(&root, &out) {
+        let t = Instant::now();
+        let st = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .args(["build", "-q", "-p", "mmux-fakefleet", "--bin", "fake-service", "--target-dir"])
+            .arg(&target)
+            .current_dir(&root)
+            .status()
+            .expect("cargo build fake-service");
+        assert!(st.success(), "cargo build -p mmux-fakefleet --bin fake-service failed");
+        eprintln!("f59: built fake-service into {} in {:.1}s", target.display(), t.elapsed().as_secs_f64());
+    }
+    out.canonicalize().unwrap()
+}
+
+/// `bin` exists and is newer than every path its dep-info (`<bin>.d`) names that exists, and than
+/// every manifest and the lockfile (as `tests/common`'s check for mmuxd / mmux).
+fn fresh(root: &Path, bin: &Path) -> bool {
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let (Some(built), Ok(d)) = (mtime(bin), std::fs::read_to_string(bin.with_extension("d"))) else { return false };
+    let Some((_, deps)) = d.lines().next().and_then(|l| l.split_once(": ")) else { return false };
+    let deps = deps.replace("\\ ", "\0");
+    let mut paths: Vec<PathBuf> = deps.split(' ').filter(|x| !x.is_empty()).map(|x| PathBuf::from(x.replace('\0', " "))).collect();
+    if paths.is_empty() {
+        return false;
+    }
+    paths.extend([root.join("Cargo.toml"), root.join("Cargo.lock")]);
+    paths.extend(std::fs::read_dir(root.join("crates")).into_iter().flatten().flatten().map(|e| e.path().join("Cargo.toml")));
+    paths.iter().all(|p| !p.exists() || mtime(p).is_some_and(|m| m <= built))
 }
 
 /// A real `mmuxd serve` on a temp socket, HOME = its own dir.
@@ -61,6 +87,7 @@ struct Daemon {
     home: PathBuf,
     sock: PathBuf,
     child: Child,
+    watch: reap::Watchdog, // f59 (f41): killed with the test process, whatever kills it
 }
 
 impl Daemon {
@@ -69,25 +96,13 @@ impl Daemon {
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
         std::os::unix::fs::symlink(mmuxd_bin(), home.join(".local/bin/mmuxd")).unwrap();
         let sock = home.join("d.sock");
-        let child = clean(Command::new(mmuxd_bin()), &home)
-            .args(["serve", "--socket"])
-            .arg(&sock)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(home.join("mmuxd.log")).unwrap())
-            .spawn()
-            .unwrap();
-        let t = Instant::now();
-        while std::os::unix::net::UnixStream::connect(&sock).is_err() {
-            // a just-relinked 100 MB debug mmuxd's first exec can stall > 30 s here (shared
-            // target dir, memory pressure); the process state tells a stall from a crash
-            if t.elapsed() > Duration::from_secs(60) {
-                let ps = Command::new("ps").args(["-o", "pid,stat,time,etime", "-p", &child.id().to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-                panic!("mmuxd {name} did not start in 60 s\n{ps}log: {}", std::fs::read_to_string(home.join("mmuxd.log")).unwrap_or_default());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Daemon { home, sock, child }
+        let log = home.join("mmuxd.log");
+        let mut cmd = clean(Command::new(mmuxd_bin()), &home);
+        cmd.args(["serve", "--socket"]).arg(&sock).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&log).unwrap());
+        // watchdog + ≤ 60 s socket wait (ps state + log on a stall or an early exit)
+        let (child, watch) = spawn_daemon(cmd, &home, &sock, &log);
+        eprintln!("mmuxd {name} up");
+        Daemon { home, sock, child, watch }
     }
 }
 
@@ -100,28 +115,20 @@ impl Drop for Daemon {
         while t.elapsed() < Duration::from_secs(3) && matches!(self.child.try_wait(), Ok(None)) {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        kill_under(&self.home);
+        kill_daemon(&mut self.child, &mut self.watch);
+        reap::kill_under(&self.home);
     }
 }
 
-/// `pkill -9 -f <dir>`: processes whose command line names `dir`.
-fn kill_under(dir: &Path) {
-    let _ = Command::new("pkill").arg("-9").arg("-f").arg(dir).status();
-}
+use reap::procs_under;
 
-/// Processes whose command line names `dir` (`pgrep -fl`).
-fn procs_under(dir: &Path) -> String {
-    Command::new("pgrep").arg("-fl").arg(dir).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
-}
-
-/// Last line of defence on a panic: nothing started under the test's temp root survives it.
+/// Last line of defence on a panic: nothing started under the test's temp root survives it
+/// (f59: f41's `assert_none_under`, which only kills while the thread is already panicking).
 struct Reaper(PathBuf);
 
 impl Drop for Reaper {
     fn drop(&mut self) {
-        kill_under(&self.0);
+        reap::assert_none_under(&self.0);
     }
 }
 
@@ -412,12 +419,8 @@ fn live_install_consent_and_panel_bridge() {
     drop(c);
     drop(h);
     drop((mac, atlas));
-    // leak check: no daemon or app instance from this run is left
-    let t = Instant::now();
-    while !procs_under(&root).is_empty() && t.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(procs_under(&root), "", "processes left under {}", root.display());
+    // leak check: no daemon or app instance from this run is left (≤ 10 s for stragglers)
+    reap::assert_none_under(&root);
 }
 
 #[test]
