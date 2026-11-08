@@ -64,5 +64,6 @@
   "f61-gh-prs-app": "mr-4n3",
   "f62-command-coverage": "mr-zi6",
   "f63-app-commands": "mr-byq",
-  "f64-js-bindings": "mr-cgf"
+  "f64-js-bindings": "mr-cgf",
+  "f65-load-robustness": "mr-yy7"
 }
