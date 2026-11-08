@@ -32,7 +32,8 @@ from a file a passing test installs or asserts; the test is named next to it.
 
 An app is a directory with `app.toml` and the files its services run. `mmux apps new <name>
 --ts|--rust` scaffolds one. The reference app is `apps/beads-fleet/`: one machine holds a queue
-of beads, workers on other machines claim them, run an agent per bead in a pane and report back.
+of beads, workers on other machines claim them and run each in an interactive agent session
+(Claude Code or Codex, tagged with the bead) that finishes it through an injected MCP tool.
 `crates/mmux-fakefleet/tests/traces.rs` installs it on every trace.
 
 ```toml
@@ -43,14 +44,16 @@ version = "0.1.0"
 [roles.server]                 # exactly one machine; prefers the beads hub, else any
 place    = { count = 1, prefer = ["label:beads-hub"] }
 service  = { exec = ["node", "server.mjs"], restart = "always", health = "req:beads.ping" }
-serve    = ["beads.claim", "beads.renew", "beads.heartbeat", "beads.done", "beads.list", "beads.add", "beads.summary", "beads.ping"]
+serve    = ["beads.claim", "beads.renew", "beads.heartbeat", "beads.done", "beads.release", "beads.note", "beads.list", "beads.add", "beads.summary", "beads.ping"]
+grants   = ["agents.read"]     # the board's agent sessions per bead (read on the worker machines)
 queue    = "work"              # hosted here: leases, expiry, durable on disk
 failover = "none"              # the queue does not migrate
 
 [roles.worker]                 # every machine labelled `worker`
 place   = { every = true, where = ["label:worker"] }
-service = { exec = ["node", "worker.mjs"], restart = "on-failure" }
-grants  = ["pane.spawn", "agents.read"]
+service = { exec = ["node", "worker.mjs"], restart = "on-failure", health = "req:beads.worker.ping" }
+serve   = ["beads.worker.ping", "agent.tool.*"]   # agent.tool.*: the bead_done / bead_note handlers (§17.7)
+grants  = ["agents.spawn", "agents.control", "agents.tools", "agents.read"]
 
 [talk]
 "worker -> server" = ["topic:beads.*"]
@@ -63,19 +66,24 @@ The worker is the same code on a devbox and at home (trace `same_code_at_home` c
 bundle files and version are identical on both):
 
 ```js
-// apps/beads-fleet/worker.mjs (the design's loop)
+// apps/beads-fleet/worker.mjs (test/design-diff.sh checks this loop against the file)
 const server = { role: "server" };
+
 app.loop(async () => {
   const bead = await app.request(server, "beads.claim",
     { worker: app.node, max: app.config.max_agents },
     { timeout: "30s", key: app.newKey() });   // idempotent
   if (!bead) return app.sleep("10s");
-  const lease = app.keepAlive(server, "beads.renew", { id: bead.id }, "60s");
-  const pane = await app.panes.spawn(["claude", bead.prompt], { cwd: bead.repo });
-  const out = await app.agents.waitDone(pane);   // legacy per-pane call; §13 has agents.start
+
+  const job = beadJob(app, server, bead);   // bead_done / bead_note tools, the lease check
+  const lease = app.keepAlive(server, "beads.renew", { id: bead.id, lease: bead.lease }, "60s", job.lost);
+  const out = await app.agents.start({
+    harness: app.config.harness ?? "claude", prompt: job.prompt, cwd: bead.repo,
+    tags: { bead: bead.id }, tools: job.tools, yield: "pause",   // interactive: a human can step in
+  }).then(job.run, job.failed);   // until the agent calls bead_done, exits or gives up
   lease.stop();
-  await app.request(server, "beads.done",
-    { id: bead.id, summary: out.summary }, { durable: true });
+  if (!out.done && !out.lost)
+    await app.request(server, "beads.release", { id: bead.id, lease: bead.lease }, { durable: true });
 });
 ```
 

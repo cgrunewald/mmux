@@ -542,14 +542,22 @@ async fn a_cut_worker_loses_its_lease_and_the_bead_completes_once() {
                 assert!(b["attempt"].as_u64().unwrap() >= 2, "{b}");
                 println!("cut {victim} {cut:?} mid-job: reclaimed and done by {} after {} ms", b["node"], t_cut.elapsed().as_millis());
 
+                // f53: release the victim's run while it is still cut (it finishes and records the run),
+                // then heal: its late beads.done is refused; the job also stops a session whose lease is lost
+                std::fs::write(sh.dir.join("release-hold-cut"), "").unwrap();
+                let seen_at = Instant::now() + LONG;
+                while !seen(&f)[victim.as_str()].iter().any(|p| p == "hold-cut") && Instant::now() < seen_at {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
                 for fab in &cut {
                     f.heal_link(&victim, fab);
                 }
-                std::fs::write(sh.dir.join("release-hold-cut"), "").unwrap();
                 let end = Instant::now() + LONG;
                 loop {
                     let l = all_logs(&f, &victim, "worker").await;
-                    if l.iter().any(|x| x.contains("loop: ") && x.contains("lease lost")) {
+                    // f53: either the renew finds the lease gone first (the job stops the session:
+                    // "<id>: lease lost (session …)") or the late beads.done is refused ("loop: … lease lost")
+                    if l.iter().any(|x| (x.contains("loop: ") && x.contains("lease lost")) || x.contains(": lease lost (session ")) {
                         println!("{victim}'s late done refused: {:?}", l.iter().find(|x| x.contains("lease lost")).unwrap());
                         break;
                     }

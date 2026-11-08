@@ -1,9 +1,11 @@
-// beads-fleet worker role. From `const server` to the end, this is the design's worker code as
-// written (harness/apps/design.html, "The worker's code is the same in both"; test/design-diff.sh
-// checks it). `adapt` maps its literal `["claude", bead.prompt]` onto `config.agent_cmd` and
-// posts the pane badge; see lib.mjs.
+// beads-fleet worker role. From `const server` to the end, this is the worker loop of
+// docs/apps.md §1 as written (test/design-diff.sh checks it): each bead runs in an interactive,
+// steerable agent session tagged with the bead, and the agent finishes it by calling the
+// injected MCP tool `mmux__beads-fleet__bead_done`. `beadJob` (lib.mjs) holds the tools, the
+// lease check, nudges and the timeout; `adapt` maps the bead's own harness, a scripted
+// `config.agent_cmd`, the pane badge and the `[config]` timers.
 import { App } from "./vendor/mmux-app-sdk.mjs";
-import { adapt } from "./lib.mjs";
+import { adapt, beadJob } from "./lib.mjs";
 const app = new App();
 adapt(app);
 await app.ready();
@@ -16,10 +18,13 @@ app.loop(async () => {
     { timeout: "30s", key: app.newKey() });   // idempotent
   if (!bead) return app.sleep("10s");
 
-  const lease = app.keepAlive(server, "beads.renew", { id: bead.id }, "60s");
-  const pane = await app.panes.spawn(["claude", bead.prompt], { cwd: bead.repo });
-  const out = await app.agents.waitDone(pane);
+  const job = beadJob(app, server, bead);   // bead_done / bead_note tools, the lease check
+  const lease = app.keepAlive(server, "beads.renew", { id: bead.id, lease: bead.lease }, "60s", job.lost);
+  const out = await app.agents.start({
+    harness: app.config.harness ?? "claude", prompt: job.prompt, cwd: bead.repo,
+    tags: { bead: bead.id }, tools: job.tools, yield: "pause",   // interactive: a human can step in
+  }).then(job.run, job.failed);   // until the agent calls bead_done, exits or gives up
   lease.stop();
-  await app.request(server, "beads.done",
-    { id: bead.id, summary: out.summary }, { durable: true });
+  if (!out.done && !out.lost)
+    await app.request(server, "beads.release", { id: bead.id, lease: bead.lease }, { durable: true });
 });

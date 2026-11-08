@@ -1,5 +1,6 @@
 # beads-fleet: one machine keeps the bead queue, workers on every other
-# machine claim beads, run an agent per bead in a new pane and report back.
+# machine claim beads and run each in an interactive agent session (Claude Code,
+# Codex) tagged with the bead; the agent finishes it through an injected MCP tool.
 # The design's worked example (harness/apps/design.html), in the f01 schema.
 # Base: crates/mmux-fleet/tests/fixtures/manifests/good/beads-fleet.toml.
 name = "beads-fleet"
@@ -9,14 +10,16 @@ description = "A queue of beads on one machine, claimed by agent workers on ever
 [roles.server]                 # exactly one machine; prefers the beads hub, else any
 place    = { count = 1, prefer = ["label:beads-hub"] }
 service  = { exec = ["node", "server.mjs"], restart = "always", health = "req:beads.ping" }
-serve    = ["beads.claim", "beads.renew", "beads.heartbeat", "beads.done", "beads.list", "beads.add", "beads.summary", "beads.ping"]
+serve    = ["beads.claim", "beads.renew", "beads.heartbeat", "beads.done", "beads.release", "beads.note", "beads.list", "beads.add", "beads.summary", "beads.ping"]
+grants   = ["agents.read"]     # the board's agent sessions per bead (read on the worker machines)
 queue    = "work"              # hosted here: leases, expiry, durable on disk
 failover = "none"              # the queue does not migrate
 
 [roles.worker]                 # every machine labelled `worker`
 place   = { every = true, where = ["label:worker"] }
-service = { exec = ["node", "worker.mjs"], restart = "on-failure" }
-grants  = ["pane.spawn", "agents.read"]   # agents.read covers agents.wait
+service = { exec = ["node", "worker.mjs"], restart = "on-failure", health = "req:beads.worker.ping" }
+serve   = ["beads.worker.ping", "agent.tool.*"]   # agent.tool.*: the bead_done / bead_note handlers (§17.7)
+grants  = ["agents.spawn", "agents.control", "agents.tools", "agents.read"]
 
 [talk]
 "worker -> server" = ["topic:beads.*"]
@@ -44,9 +47,12 @@ role  = "server"
 
 [config]
 max_agents = { type = "int", default = 2, min = 1, max = 64, per_machine = true, description = "Sent with each claim (the design's field)" }
-agent_cmd  = { type = "string", default = "claude -p \"$BEAD\"", description = "Run with sh -c; $BEAD = the bead's prompt, $BEAD_ID = its id" }
+harness    = { type = "string", default = "claude", description = "The agent each bead runs in: claude or codex (a bead added with its own harness wins)" }
+agent_cmd  = { type = "string", default = "claude -p \"$BEAD\"", description = "Scripted agents only: when changed from this default, run it with sh -c as a generic session ($BEAD = prompt, $BEAD_ID = id; done = OSC 7501 done or exit 0)" }
 lease      = { type = "string", default = "5m", description = "How long a claim holds a bead without a renew" }
 import_bd  = { type = "bool", default = false, description = "On start, import `bd ready --json` when bd is on PATH" }
 idle       = { type = "string", default = "10s", description = "How long a worker waits after a claim that found nothing (the design's app.sleep)" }
 renew      = { type = "string", default = "60s", description = "How often a worker renews its lease while the agent runs (keep well under lease)" }
 retry_max  = { type = "string", default = "5s", description = "Longest backoff between a worker's request retries (SDK default)" }
+bead_timeout = { type = "string", default = "2h", description = "A worker gives a bead back after its agent worked this long without bead_done (time a human has the session does not count)" }
+nudges     = { type = "int", default = 2, min = 0, max = 20, description = "Turns that end without bead_done get a reminder this many times, then the bead is given back" }
