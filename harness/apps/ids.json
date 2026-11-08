@@ -59,5 +59,6 @@
   "f56-binary-size": "mr-om9",
   "f57-hub-reconnect": "mr-1oj",
   "f58-headless-relay": "mr-8s6",
-  "f59-ffi-test-stragglers": "mr-szp"
+  "f59-ffi-test-stragglers": "mr-szp",
+  "f60-apps-state-flake": "mr-68n"
 }

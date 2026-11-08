@@ -1,6 +1,6 @@
 # apps_state queue tests flake under full-suite load
 Owns: `crates/mmuxd/tests/apps_state.rs`
-Deps: (none)
+Deps: f50-harness-adapters
 
 Why: in the orchestrator's full `cargo nextest run -p mmuxd -p mmux-fleet -p mmux-fakefleet -p mmux-proto` (656 tests, commit after f50/f54), `apps_state queue_survives_a_daemon_restart` and `queue_over_the_bus_leases_expire_and_stay_app_scoped` failed on try 1 (0.8–1.0 s) and passed on retry. Alone, 0/15 failing runs with and without f50/f54 — load-dependent, pre-existing. f49 already fixed one cause (session store opened on first tick).
 
