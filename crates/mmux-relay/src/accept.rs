@@ -17,6 +17,16 @@
 //! stream; the hub drives it with an ordinary [`HostConn`] whose connector
 //! yields that stream. A node whose stream ended and that does not dial again
 //! within [`HubOpts::grace`] is dropped (its HostConn closed, its tasks gone).
+//!
+//! Reconnects (bead f57): the newest authenticated session of a node wins at
+//! once. Offering it closes the stream the HostConn holds (EOF now, `bye` to
+//! that dialer), whether the HostConn is attached on it, mid-call or
+//! mid-handshake, so it reconnects onto the newest stream within its backoff
+//! (20–500 ms) instead of waiting on a peer that is gone. Half-open dialers
+//! are detected by the session heartbeat, which the hub takes from the
+//! fabric's `heartbeat` in the signed network doc (never longer than
+//! [`HubOpts::session`]'s): silence for `2 × heartbeat + min(5 s, heartbeat)`
+//! detaches the transport (the session waits for a resume).
 
 use std::{
     collections::BTreeMap,
@@ -40,6 +50,7 @@ use mmux_fleet::{
 };
 use mmux_link::{
     session::{Accepted, AuthAttempt, Authenticator, SessionOpts, SessionServer},
+    stream::StreamCloser,
     ws::{ServerTls, WsListener},
     LinkListener, SessionStream,
 };
@@ -70,23 +81,45 @@ const STAGE_GONE: &str = "link-gone";
 /// Where accepted session streams wait for a node's HostConn.
 struct Slot {
     pending: Mutex<Option<(String /* session */, SessionStream)>>,
+    /// The stream the HostConn took last (attached, mid-call or mid-handshake).
+    current: Mutex<Option<StreamCloser>>,
     notify: Notify,
     /// The node was dropped: no stream will come.
     gone: AtomicBool,
+    /// Streams offered so far (tests: every redial reaches the slot).
+    offers: AtomicU64,
 }
 
 impl Slot {
-    fn new() -> Arc<Slot> { Arc::new(Slot { pending: Mutex::new(None), notify: Notify::new(), gone: AtomicBool::new(false) }) }
+    fn new() -> Arc<Slot> { Arc::new(Slot { pending: Mutex::new(None), current: Mutex::new(None), notify: Notify::new(), gone: AtomicBool::new(false), offers: AtomicU64::new(0) }) }
 
+    /// The node's newest session: it replaces an older unclaimed one (dropped: `bye`) and the
+    /// one the HostConn holds (closed: EOF now, `bye` to its dialer), so the HostConn moves to
+    /// it on its next connect (newest wins, f57).
     fn offer(&self, session: String, s: SessionStream) {
-        *self.pending.lock().unwrap() = Some((session, s)); // an older unclaimed stream is dropped (bye)
+        self.offers.fetch_add(1, Ordering::SeqCst);
+        let old = self.pending.lock().unwrap().replace((session, s));
+        drop(old);
+        if let Some(cur) = self.current.lock().unwrap().take() {
+            tracing::debug!(session = %cur.session(), "hub: a newer link session replaces the held one");
+            cur.close();
+        }
         self.notify.notify_one();
     }
 
-    fn take(&self) -> Option<(String, SessionStream)> { self.pending.lock().unwrap().take() }
+    fn take(&self) -> Option<(String, SessionStream)> {
+        let got = self.pending.lock().unwrap().take();
+        if let Some((_, s)) = &got {
+            *self.current.lock().unwrap() = Some(s.closer());
+        }
+        got
+    }
 
     fn close(&self) {
         self.gone.store(true, Ordering::SeqCst);
+        if let Some(cur) = self.current.lock().unwrap().take() {
+            cur.close();
+        }
         self.notify.notify_one();
     }
 }
@@ -240,6 +273,17 @@ impl AcceptNodes {
     /// HostConns created for accepted nodes so far (redials reuse them).
     pub fn conns_created(&self) -> u64 { self.inner.created.load(Ordering::SeqCst) }
 
+    /// The session id of the stream `node`'s HostConn holds now (`None`: none taken yet, or closed by a newer one).
+    pub fn session_of(&self, node: &str) -> Option<String> {
+        let nodes = self.inner.nodes.lock().unwrap();
+        let slot = nodes.get(node)?.slot.as_ref()?;
+        let cur = slot.current.lock().unwrap();
+        cur.as_ref().map(|c| c.session().to_owned())
+    }
+
+    /// Session streams offered to `node`'s HostConn so far (its first included); 0 = unknown node.
+    pub fn sessions_offered(&self, node: &str) -> u64 { self.inner.nodes.lock().unwrap().get(node).and_then(|e| e.slot.as_ref()).map_or(0, |s| s.offers.load(Ordering::SeqCst)) }
+
     /// Close every node (bye on each session) and stop the watchers.
     pub fn close_all(&self) {
         let all: Vec<Entry> = std::mem::take(&mut *self.inner.nodes.lock().unwrap()).into_values().collect();
@@ -267,11 +311,10 @@ impl AcceptNodes {
             if let Some(slot) = &e.slot {
                 let failed = e.conn.as_ref().is_some_and(|c| matches!(*c.state().borrow(), ConnState::Failed(_) | ConnState::Closed));
                 if !failed && !slot.gone.load(Ordering::SeqCst) {
-                    // The daemon dialed a new session (old one lost or replaced):
-                    // end the client on the old stream first, then offer the new one.
-                    if let Some(c) = e.conn.as_ref().and_then(HostConn::client) {
-                        c.shutdown("replaced by a new link session");
-                    }
+                    // The node dialed a new session (old one lost, or another process with its
+                    // identity): newest wins. The offer closes the stream the HostConn holds,
+                    // so its client ends now and it reconnects onto this one.
+                    tracing::info!(node = %acc.node, session = %&acc.session[..acc.session.len().min(8)], "hub: newer link session for a linked node; it replaces the held one");
                     slot.offer(acc.session, stream);
                     return;
                 }
@@ -613,6 +656,7 @@ impl Hub {
         let listener = WsListener::bind(&cfg.listen, tls).await.map_err(|e| err(format!("hub: listen {}: {e}", cfg.listen)))?;
         let (url, fingerprint) = (listener.local_url(), listener.fingerprint());
         let server = Arc::new(SessionServer::with_opts(Arc::new(listener), Arc::new(auth.clone()), opts.session.clone()));
+        apply_heartbeat(&server, &opts.session, &docs, &cfg.fabric);
 
         // 3. nodes + relay
         let nodes = AcceptNodes::with_opts(opts.clone());
@@ -640,7 +684,7 @@ impl Hub {
             })
             .abort_handle(),
         );
-        tasks.push(tokio::spawn(watch_docs(local, relay.clone(), auth.clone(), opts.docs_poll)).abort_handle());
+        tasks.push(tokio::spawn(watch_docs(local, relay.clone(), auth.clone(), opts.docs_poll, (server.clone(), opts.session.clone(), cfg.fabric.clone()))).abort_handle());
         tracing::info!(%url, fabric = %cfg.fabric, %node, "hub up");
         Ok(Hub { relay, nodes, url, fingerprint, node, auth, server: Mutex::new(Some(server)), tasks: Mutex::new(tasks) })
     }
@@ -673,9 +717,29 @@ fn hub_node_of(docs: &FleetDocs, fabric: &str) -> Option<String> {
     mmux_fleet::Topology::build(net, &roster).hub_of(fabric)?.node.filter(|n| n != "mac")
 }
 
+/// f57: the fabric's `heartbeat` from the signed network doc, when it sets one.
+pub fn fabric_heartbeat(docs: &FleetDocs, fabric: &str) -> Option<Duration> {
+    let (_, net) = docs.network.as_ref()?;
+    let f = net.fabric.iter().find(|f| f.name == fabric)?;
+    f.heartbeat.as_deref().and_then(mmux_fleet::network::parse_duration_ms).map(Duration::from_millis)
+}
+
+/// f57: the fabric's heartbeat when the doc sets one, capped at `base` (tests run shorter).
+fn hub_heartbeat(base: &SessionOpts, docs: &FleetDocs, fabric: &str) -> Duration { fabric_heartbeat(docs, fabric).map_or(base.heartbeat, |h| h.min(base.heartbeat)) }
+
+/// f57: the session heartbeat of new transports: the fabric's (daemons ping on it, so a
+/// half-open one is noticed in `2 × heartbeat + min(5 s, heartbeat)`), never longer than `base`.
+fn apply_heartbeat(server: &SessionServer, base: &SessionOpts, docs: &FleetDocs, fabric: &str) {
+    let hb = hub_heartbeat(base, docs, fabric);
+    if server.opts().heartbeat != hb {
+        tracing::info!(fabric, heartbeat_ms = hb.as_millis() as u64, "hub: link heartbeat");
+        server.set_heartbeat(hb);
+    }
+}
+
 /// Refresh the docs on the local daemon's `fleet.docs` events, after its
 /// reconnects, and every `poll`.
-async fn watch_docs(local: HostConn, relay: Relay, auth: RosterAuth, poll: Duration) {
+async fn watch_docs(local: HostConn, relay: Relay, auth: RosterAuth, poll: Duration, hb: (Arc<SessionServer>, SessionOpts, String)) {
     let mut events = local.events();
     let _ = local.subscribe(&[ft::FleetDocs::NAME.into()]).await;
     let mut state = local.state();
@@ -696,11 +760,44 @@ async fn watch_docs(local: HostConn, relay: Relay, auth: RosterAuth, poll: Durat
         match load_docs(&local).await {
             Ok(d) if d != last => {
                 auth.set_docs(&d);
+                apply_heartbeat(&hb.0, &hb.1, &d, &hb.2);
                 relay.set_fleet(d.clone());
                 last = d;
             }
             Ok(_) => {}
             Err(e) => tracing::warn!("hub: fleet docs: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn docs(net: &str) -> FleetDocs { FleetDocs { network: Some((1, mmux_fleet::network::parse(net).unwrap())), ..Default::default() } }
+
+    const NET: &str = "[[fabric]]\nname = \"devboxes\"\nmachines = [\"a\"]\nlink = \"ws\"\nhub = \"hubbox\"\n@HB@\n[[hub]]\nfabric = \"devboxes\"\non = \"hubbox\"\nlisten = \"wss://0.0.0.0:8443/bus\"\ntls = \"self-signed\"\n";
+
+    #[test]
+    fn hub_timer_defaults_are_unchanged() {
+        // f57: production timers of `mmux hub run` (HubOpts::default)
+        let o = HubOpts::default();
+        assert_eq!((o.session.heartbeat, o.session.resume_window, o.session.handshake), (Duration::from_secs(15), Duration::from_secs(120), Duration::from_secs(10)));
+        assert_eq!((o.grace, o.backoff, o.docs_poll), (Duration::from_secs(60), (Duration::from_millis(20), Duration::from_millis(500)), Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn hub_heartbeat_follows_the_fabric_never_longer_than_its_own() {
+        // f57: no doc / no heartbeat in the doc: the hub's own (15 s); the fabric's when shorter
+        let base = SessionOpts::default();
+        assert_eq!(hub_heartbeat(&base, &FleetDocs::default(), "devboxes"), Duration::from_secs(15));
+        assert_eq!(hub_heartbeat(&base, &docs(&NET.replace("@HB@", "")), "devboxes"), Duration::from_secs(15));
+        let d = docs(&NET.replace("@HB@", "heartbeat = \"1s\""));
+        assert_eq!(fabric_heartbeat(&d, "devboxes"), Some(Duration::from_secs(1)));
+        assert_eq!(fabric_heartbeat(&d, "other"), None);
+        assert_eq!(hub_heartbeat(&base, &d, "devboxes"), Duration::from_secs(1));
+        let short = SessionOpts { heartbeat: Duration::from_millis(500), ..SessionOpts::default() };
+        assert_eq!(hub_heartbeat(&short, &d, "devboxes"), Duration::from_millis(500), "a test's shorter heartbeat wins");
+        assert_eq!(hub_heartbeat(&base, &docs(&NET.replace("@HB@", "heartbeat = \"30s\"")), "devboxes"), Duration::from_secs(15));
     }
 }

@@ -255,6 +255,31 @@ impl SessionStream {
 
     /// Buffer counters, usable while the stream is borrowed elsewhere.
     pub fn meter(&self) -> StreamMeter { StreamMeter(self.shared.clone()) }
+
+    /// f57: ends this stream from outside its owner (a hub whose node dialed a newer session).
+    pub fn closer(&self) -> StreamCloser { StreamCloser(self.shared.clone()) } // f57
+}
+
+/// f57: [`SessionStream::closer`]. `close()` = what dropping the stream does (the session ends with
+/// `close{bye}` once the written bytes are out, or when a transport resumes it) and, at once,
+/// reads see EOF and writes fail, so the stream's owner (a `Client` mid-call or mid-handshake)
+/// lets go now instead of waiting on a peer that is gone.
+#[derive(Clone)]
+pub struct StreamCloser(Arc<Shared>); // f57
+
+impl StreamCloser {
+    // f57
+    pub fn close(&self) {
+        let mut c = self.0.lock();
+        c.local_shutdown = true;
+        c.peer_eof = true;
+        c.wake_all();
+        drop(c);
+        self.0.wake.notify_one();
+    }
+
+    /// The session id of the stream.
+    pub fn session(&self) -> &str { &self.0.id } // f57
 }
 
 fn lost(why: &str) -> io::Error { io::Error::new(io::ErrorKind::ConnectionAborted, why.to_owned()) }

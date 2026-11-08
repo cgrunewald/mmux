@@ -64,6 +64,21 @@ pub const PING_TIMEOUT: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(200);
 /// Rate-limit bucket of the daemon's own pings.
 const PING_CONN: u64 = u64::MAX - 3;
+/// f57: default cap of the redial backoff (daemon.toml `[net] redial_max_ms`): a hub that is
+/// reachable again is redialed within this (+20 % jitter), so a link recovers in ≤ 5 s, well
+/// inside app leases (CONTRACTS §5.2.3 had 30 s; a hub restart then cost devboxes their leases).
+pub const REDIAL_MAX: Duration = Duration::from_secs(3);
+
+/// f57: how long the hub may leave a ping unanswered before the link reports `stale` instead of
+/// `up` (and stops counting as up for routing): `[net] stale_after_ms`, else 2 × the fabric
+/// heartbeat (one pong missed, plus slack; the session gives up at 2 × heartbeat + min(5 s, heartbeat)).
+pub fn stale_after(cfg: &crate::config::NetSection, heartbeat: Duration) -> Duration {
+    if cfg.stale_after_ms > 0 {
+        Duration::from_millis(cfg.stale_after_ms)
+    } else {
+        heartbeat * 2
+    }
+}
 
 /// Link sessions of this daemon, one per fabric it dials.
 pub struct Net {
@@ -120,6 +135,7 @@ struct Shared {
     drivers: RwLock<BTreeMap<String, Arc<dyn LinkDriver>>>,
     opts: RwLock<SessionOpts>,
     ticker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    net_cfg: RwLock<crate::config::NetSection>, // f57: [net] redial / stale timers
 }
 
 impl Drop for Shared {
@@ -141,6 +157,16 @@ fn state_name(s: &LinkState) -> &'static str {
     }
 }
 
+/// f57: `up`, or `stale` when the hub has not answered a ping within `stale_after` (half-open,
+/// frozen hub, our writes stuck): the link must not claim `up` while the hub cannot hear us.
+fn live_state(h: &SessionHandle, stale_after: Duration) -> &'static str {
+    match h.silent_for() {
+        Some(silent) if silent > stale_after => "stale",
+        Some(_) => "up",
+        None => state_name(&h.state().borrow()),
+    }
+}
+
 impl Net {
     pub fn new(bus: Arc<Bus>) -> Arc<Net> {
         let sh = Arc::new(Shared {
@@ -151,8 +177,9 @@ impl Net {
             tracked: Mutex::new(BTreeMap::new()),
             env: RwLock::new(dial::process_env()),
             drivers: RwLock::new(BTreeMap::new()),
-            opts: RwLock::new(SessionOpts::default()),
+            opts: RwLock::new(SessionOpts { backoff_max: REDIAL_MAX, ..SessionOpts::default() }), // f57: redial cap
             ticker: Mutex::new(None),
+            net_cfg: RwLock::new(crate::config::NetSection::default()), // f57
         });
         bus.set_router(Arc::new(NetRouter(Arc::downgrade(&sh))));
         Arc::new(Net { sh })
@@ -165,6 +192,12 @@ impl Net {
         let _ = self.sh.daemon.set(Arc::downgrade(d));
         if !d.apps.enabled() {
             return;
+        }
+        {
+            // f57: [net] timers from daemon.toml (set_session_opts, a test seam, still wins)
+            let net = d.cfg.daemon.net.clone();
+            self.sh.opts.write().unwrap().backoff_max = Duration::from_millis(net.redial_max_ms.max(1));
+            *self.sh.net_cfg.write().unwrap() = net;
         }
         d.bus.set_sinks(SINK_SOURCE, vec![Arc::new(PingSink(Arc::downgrade(&d.bus))) as Arc<dyn BusSink>]);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
@@ -190,6 +223,9 @@ impl Net {
 
     /// Session timers (backoff, resume window); the heartbeat comes from each fabric.
     pub fn set_session_opts(&self, opts: SessionOpts) { *self.sh.opts.write().unwrap() = opts; }
+
+    /// f57 test seam: the `[net]` timers (stale window) without a daemon.toml.
+    pub fn set_net_config(&self, cfg: crate::config::NetSection) { *self.sh.net_cfg.write().unwrap() = cfg; }
 
     /// Re-read the held Network, Roster and Placement docs and apply them.
     /// Called at boot and whenever a doc is accepted.
@@ -381,13 +417,16 @@ impl Shared {
     /// Fabrics the bus holds a relay attachment for.
     fn attached(&self) -> BTreeSet<String> { self.bus.upgrade().map(|b| b.relay_conns().into_iter().map(|(f, _)| f).collect()).unwrap_or_default() }
 
-    /// Whether a dialed fabric's session is up (`true` for fabrics not dialed).
+    /// Whether a dialed fabric's session is up and the hub answers its pings (`true` for fabrics not dialed).
     fn link_up(&self, fabric: &str) -> bool {
         match self.links.lock().unwrap().get(fabric) {
             None => true,
-            Some(l) => l.handle.lock().unwrap().as_ref().is_some_and(|h| matches!(*h.state().borrow(), LinkState::Up { .. })),
+            Some(l) => l.handle.lock().unwrap().as_ref().is_some_and(|h| live_state(h, self.stale_after(&l.plan)) == "up"), // f57: stale is not up
         }
     }
+
+    /// f57: the stale window of a link (its fabric's heartbeat).
+    fn stale_after(&self, plan: &LinkPlan) -> Duration { stale_after(&self.net_cfg.read().unwrap(), Duration::from_millis(plan.heartbeat_ms.max(100))) }
 
     /// The attachment a topology fabric is filed under (`default` for the Mac relay).
     fn attachment(view: &View, attached: &BTreeSet<String>, fabric: &str) -> Option<String> {
@@ -531,18 +570,20 @@ impl Shared {
                     s.hub = l.hub.clone();
                     s.describe = dial::describe(&l.plan);
                     s.last_error = l.error.lock().unwrap().clone();
-                    let st = l.handle.lock().unwrap().as_ref().map(|h| h.state().borrow().clone());
-                    match st {
-                        Some(LinkState::Up { since_ms, rtt_ms }) => {
+                    let stale_after = self.stale_after(&l.plan); // f57
+                    let st = l.handle.lock().unwrap().as_ref().map(|h| (h.state().borrow().clone(), live_state(h, stale_after))); // f57: + liveness
+                    match st.map(|(st, live)| (st, live == "stale")) {
+                        Some((LinkState::Up { .. }, true)) => s.state = "stale".into(), // f57: no pong within the window
+                        Some((LinkState::Up { since_ms, rtt_ms }, false)) => {
                             s.state = "up".into();
                             s.since_ms = since_ms;
                             s.rtt_ms = rtt_ms;
                         }
-                        Some(LinkState::Down { retry_in_ms, .. }) => {
+                        Some((LinkState::Down { retry_in_ms, .. }, _)) => {
                             s.state = "down".into();
                             s.retry_in_ms = Some(retry_in_ms);
                         }
-                        Some(st) => s.state = state_name(&st).into(),
+                        Some((st, _)) => s.state = state_name(&st).into(), // f57: tuple
                         None if s.last_error.is_some() => s.state = "down".into(),
                         None => s.state = "connecting".into(),
                     }
@@ -731,6 +772,7 @@ pub fn status_text(s: &NetStatus, now_ms: u64) -> String {
                 l
             }
             "connecting" => format!("{}: hub {} connecting {age} · {} durable queued", f.fabric, f.hub, f.queued),
+            "stale" => format!("{}: hub {} not answering {age} · {} durable queued", f.fabric, f.hub, f.queued), // f57
             _ => format!("{}: hub {} unreachable {age} · {} durable queued · links: {}", f.fabric, f.hub, f.queued, links.join(", ")),
         };
         if f.state != "up" {
@@ -772,5 +814,20 @@ mod tests {
         };
         let text = status_text(&s, now);
         assert_eq!(text.lines().nth(1), Some("home: hub mac unreachable 14m · 1 durable queued · links: tailscale down, relay-mac down"), "{text}");
+    }
+
+    #[test]
+    fn redial_cap_keeps_recovery_under_5s() {
+        // f57: default redial cap 3 s (+20 % jitter = 3.6 s) — a reachable hub is redialed in < 5 s
+        assert_eq!(REDIAL_MAX, Duration::from_secs(3));
+        assert_eq!(crate::config::NetSection::default().redial_max_ms, 3_000);
+        assert!(REDIAL_MAX.mul_f64(1.2) < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stale_link_reads_as_not_answering() {
+        // f57
+        let s = NetStatus { node: "devbox-7".into(), fabrics: vec![FabricStatus { fabric: "devboxes".into(), hub: "hub".into(), state: "stale".into(), since_ms: 1_000, ..Default::default() }], ..Default::default() };
+        assert_eq!(status_text(&s, 4_000), "devboxes: hub hub not answering 3s · 0 durable queued");
     }
 }
