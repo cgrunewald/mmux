@@ -48,6 +48,7 @@ usage: mmux agents <verb>
                                        (the app's view when it runs; --direct asks each host)
   json [--host H]…                     = ls --json
   watch [--json] [--host H]…           one line per state change, across machines; reconnects
+                                       (--node N = --host N; --all-nodes: every machine, the default)
   report --from claude|codex [--state S] [--ended] [--event E] [--detail D] [JSON]
                                        (agent hooks, inside a pane) tell this pane's mmuxd;
                                        JSON = last argument, else stdin; never fails
@@ -545,6 +546,7 @@ struct HostArgs {
 
 fn parse_hosts(args: &[String], json: bool) -> Result<HostArgs, String> {
     let mut h = HostArgs { json, direct: false, hosts: vec![] };
+    let mut all_nodes = false; // f55
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -552,9 +554,14 @@ fn parse_hosts(args: &[String], json: bool) -> Result<HostArgs, String> {
             "--direct" => h.direct = true,
             "--host" | "-H" => h.hosts.push(it.next().ok_or("--host needs a name")?.clone()),
             x if x.starts_with("--host=") => h.hosts.push(x["--host=".len()..].to_string()),
+            "--node" => h.hosts.push(it.next().ok_or("--node needs a name")?.clone()), // f55: = --host
+            "--all-nodes" => all_nodes = true, // f55: every machine (the default)
             x => return Err(format!("unexpected `{x}`")),
         }
     }
+    if all_nodes && !h.hosts.is_empty() { // f55
+        return Err("--all-nodes and --host/--node name different machines: pass one".into()); // f55
+    } // f55
     Ok(h)
 }
 

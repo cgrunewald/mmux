@@ -179,6 +179,10 @@ impl FleetPolicy {
         if let Some(r) = self.rules.iter().find(|r| scope_ok(r, &ctx.app) && topic_ok(r, &ctx.topic) && ends(r)) {
             return Decision { allow: true, rule: Some(r.text.clone()), reason: String::new(), hint: None };
         }
+        // f55 (§18.3): an app instance may send topic:mmux.call to a node where its app holds a grant or a role; the target checks the method's own grant
+        if ctx.topic == "mmux.call" && !ctx.app.is_empty() && roles_on(placement, &ctx.app, &ctx.from).next().is_some() && (roles_on(placement, &ctx.app, &ctx.to).next().is_some() || self.consent.get(&ctx.app).is_some_and(|c| !crate::consent::grants_for(c, &ctx.to).is_empty())) { // f55
+            return Decision { allow: true, rule: Some(format!("(built-in) role:{}/* -> node:{} topic:mmux.call (grant or role there)", ctx.app, ctx.to)), reason: String::new(), hint: None }; // f55
+        } // f55
         // Another app's rule would carry this topic to this target: the
         // message is not that app's (a forged or confused `app`).
         let foreign = self.rules.iter().find(|r| {

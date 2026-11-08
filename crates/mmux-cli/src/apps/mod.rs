@@ -43,14 +43,14 @@ pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed 
   new <name> [--role R]… [--ts|--rust] [--dir D]   scaffold app.toml + a service into an empty dir (default ./<name>)
   dev <dir> [--on a,b]                           install on those machines (auto-approved), re-push on change, stream logs
   install <dir|git+…#sha> [--yes] [--json]       print the consent plan, ask y/N (a tty), --yes approves it; else exit 7
-  status [<app>] [--json]                        every instance on every machine
-  logs <app>[/<role>] [--on N] [-f]              instance logs (-f: follow)
+  status [<app>] [--node N] [--json]             every instance on every machine (--node: only N's)
+  logs <app>[/<role>] [--node N] [-f]            instance logs (-f: follow; --node = --on)
   rollout <app> --on a,b [<src>] [--yes]         canary the newest staged version (or <src>) on those machines
   rollback <app> [<tree>]                        activate an earlier version (default: the one before)
   rm <app>                                       stop it and remove its bundles everywhere
   revoke <app> <grant> --on <node>               withdraw one granted permission on one machine
   secret set <app> <name>                        the value is read from stdin, never from argv
-flags: --headless (never the running app) · --json · -v
+flags: --headless (never the running app) · --json · -v · --all-nodes (every machine: the default)
 the running app's controller is used when its ctl socket answers ($MMUX_CTL); else this process is the controller:
   keys + secrets $XDG_CONFIG_HOME/mmux/fleet/ · state $XDG_DATA_HOME/mmux/fleet/ · machines from config.toml
 exit: 0 ok · 1 error · 2 usage · 3 denied · 4 unreachable · 5 timeout · 6 no instance · 7 consent declined · 8 verification failed";
@@ -111,8 +111,8 @@ fn check_args(verb: &str, a: &Args) -> Result<(), String> {
     match verb {
         "dev" if n != 1 => bad("apps dev <dir> [--on a,b]"),
         "install" if n != 1 => bad("apps install <dir|git+…#sha> [--yes]"),
-        "status" if n > 1 => bad("apps status [<app>] [--json]"),
-        "logs" if n != 1 => bad("apps logs <app>[/<role>] [--on N] [-f]"),
+        "status" if n > 1 => bad("apps status [<app>] [--node N|--all-nodes] [--json]"), // f55
+        "logs" if n != 1 => bad("apps logs <app>[/<role>] [--node N|--all-nodes] [-f]"), // f55
         "rollout" if !(1..=2).contains(&n) || a.on.is_empty() => bad("apps rollout <app> --on a,b [<src>]"),
         "rollback" if !(1..=2).contains(&n) => bad("apps rollback <app> [<tree>]"),
         "rm" if n != 1 => bad("apps rm <app>"),
@@ -142,7 +142,7 @@ async fn headless(verb: &str, a: &Args, h: &Headless) -> i32 {
         "dev" => dev::run(h, p(1), a).await,
         "status" => {
             h.connect_roster().await;
-            status(&h.ctl, (!p(1).is_empty()).then(|| p(1)), a.json).await
+            status(&h.ctl, (!p(1).is_empty()).then(|| p(1)), &a.on, a.json).await // f55
         }
         "logs" => {
             h.connect_roster().await;
@@ -334,11 +334,12 @@ fn instance_lines(is: &[InstanceStatus]) -> String {
 }
 
 /// `apps status [<app>]`.
-async fn status(ctl: &Controller, app: Option<&str>, json_out: bool) -> i32 {
+async fn status(ctl: &Controller, app: Option<&str>, on: &[String], json_out: bool) -> i32 { // f55
     let mut s = match ctl.status().await {
         Ok(s) => s,
         Err(e) => return fail(NOUN, &e),
     };
+    on_nodes(&mut s, on); // f55
     if let Some(app) = app {
         s.apps.retain(|a| a.name == app);
     }
@@ -367,6 +368,17 @@ async fn status(ctl: &Controller, app: Option<&str>, json_out: bool) -> i32 {
     }
     exit::OK
 }
+
+/// `--node`/`--on`: only those machines' instances and node rows (empty: every machine). // f55
+fn on_nodes(s: &mut FleetStatus, on: &[String]) { // f55
+    if on.is_empty() { // f55
+        return; // f55
+    } // f55
+    s.nodes.retain(|n| on.contains(&n.name)); // f55
+    for a in &mut s.apps { // f55
+        a.instances.retain(|i| on.contains(&i.node)); // f55
+    } // f55
+} // f55
 
 /// `(role, node)` pairs of `app[/role]` in the newest placement, `--on` filtered.
 fn targets(ctl: &Controller, spec: &str, on: &[String]) -> Result<(String, Vec<(String, String)>), String> {
@@ -652,7 +664,22 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
             eprintln!("mmux apps dev: runs its own controller; close the app or pass --headless");
             exit::USAGE
         }
-        "status" => ctx::ctl_print(NOUN, sock, "apps.status", json!({"app": a.pos.get(1)}), a.json),
+        "status" if a.on.is_empty() => ctx::ctl_print(NOUN, sock, "apps.status", json!({"app": a.pos.get(1)}), a.json), // f55
+        "status" => match ctx::ctl(sock, "apps.status", json!({"app": a.pos.get(1)})).map(serde_json::from_value::<FleetStatus>) { // f55: --node filters here
+            Ok(Ok(mut s)) => { // f55
+                on_nodes(&mut s, &a.on); // f55
+                ctx::print_value(&serde_json::to_value(&s).unwrap_or_default(), a.json); // f55
+                exit::OK // f55
+            } // f55
+            Ok(Err(e)) => { // f55
+                eprintln!("mmux {NOUN}: apps.status: {e}"); // f55
+                ERROR // f55
+            } // f55
+            Err(e) => { // f55
+                eprintln!("mmux {NOUN}: {e}"); // f55
+                ctx::ctl_exit(&e) // f55
+            } // f55
+        }, // f55
         "logs" => ctx::ctl_print(NOUN, sock, "apps.logs", json!({"target": p(1), "on": a.on, "follow": false}), a.json),
         "rollout" => ctx::ctl_print(NOUN, sock, "apps.rollout", json!({"app": p(1), "on": a.on, "source": a.pos.get(2), "approve": a.yes}), a.json),
         "rollback" => ctx::ctl_print(NOUN, sock, "apps.rollback", json!({"app": p(1), "tree": a.pos.get(2)}), a.json),

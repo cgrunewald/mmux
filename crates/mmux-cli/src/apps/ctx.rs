@@ -74,6 +74,8 @@ pub struct Args {
     pub help: bool,
     /// `--on a,b` (repeatable, comma lists).
     pub on: Vec<String>,
+    /// `--all-nodes`: every machine (the default when no `--on`/`--node`; refuses both). // f55
+    pub all_nodes: bool, // f55
     /// `--role r` (repeatable).
     pub roles: Vec<String>,
     pub dir: Option<PathBuf>,
@@ -103,11 +105,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "-v" | "--verbose" => a.verbose = true,
             "-h" | "--help" => a.help = true,
             "--on" => a.on.extend(val("--on")?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)),
+            "--node" => a.on.extend(val("--node")?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)), // f55: = --on
+            "--all-nodes" => a.all_nodes = true, // f55
             "--role" => a.roles.push(val("--role")?),
             "--dir" => a.dir = Some(PathBuf::from(val("--dir")?)),
             f => return Err(format!("unknown flag {f}")),
         }
     }
+    if a.all_nodes && !a.on.is_empty() { // f55
+        return Err("--all-nodes and --on/--node name different machines: pass one".into()); // f55
+    } // f55
     Ok(a)
 }
 

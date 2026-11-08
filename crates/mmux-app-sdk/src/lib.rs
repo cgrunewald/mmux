@@ -42,6 +42,7 @@ pub mod client;
 pub mod error;
 pub mod keepalive;
 mod pool;
+pub mod remote; // f55
 pub mod services;
 pub mod state;
 pub mod streams;
@@ -52,6 +53,7 @@ pub use client::{Client, Notification};
 pub use error::{AppError, ErrorCode};
 pub use keepalive::KeepAlive;
 pub use pool::{pattern_specificity, topic_matches, MAX_WORKERS};
+pub use remote::{LogFollow, Machine, Machines, NodeResult, RemoteError, Selector}; // f55
 pub use services::{Exposed, Pane, SpawnOpts};
 pub use state::{AppQueue, Kv, KvEntry, KvEvent, Lease, PutOpts, QueueStats};
 pub use streams::{Incoming, Stream};

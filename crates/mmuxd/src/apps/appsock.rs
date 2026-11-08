@@ -227,18 +227,37 @@ pub enum Need {
 
 /// The grant `method` needs (CONTRACTS §7.2 table). `secret.get` needs `secrets:<name>`.
 pub fn need_for(method: &str, params: &Json) -> Need {
-    match method {
-        "app.hello" | "bus.request" | "bus.signal" | "bus.serve" | "bus.on" | "bus.respond" | "health.ok" | "log" => Need::Free,
-        m if m.starts_with("kv.") || m.starts_with("queue.") => Need::Free,
-        "stream.open" | "stream.accept" => Need::Free,
-        "secret.get" => Need::Grant(Grant::Secrets(params.get("name").and_then(Json::as_str).unwrap_or_default().to_owned())),
-        "pane.spawn" => Need::Grant(Grant::PaneSpawn),
-        "pane.write" => Need::Grant(Grant::PaneWrite),
-        "pane.read" => Need::Grant(Grant::PaneRead),
-        "agents.list" | "agents.wait" => Need::Grant(Grant::AgentsRead),
-        _ => Need::Unknown,
+    match method_meta(method, params) { // f55: derived from the method table
+        None => Need::Unknown, // f55
+        Some(MethodMeta { grant: Some(g), .. }) => Need::Grant(g), // f55
+        Some(_) => Need::Free, // f55
     }
 }
+
+/// f55: one row per app-socket method (CONTRACTS §18.2). `grant`: what the app must hold on the
+/// node that runs it; `local_only`: never over `mmux.call` (registrations, replies, the instance's
+/// own bus/state/streams/secrets, and remote.* itself); `stream`: answers with a stream of events.
+/// A new method registers here and is remotely callable unless it is marked local_only.
+#[derive(Debug, Clone, PartialEq, Eq)] // f55
+pub struct MethodMeta { pub grant: Option<Grant>, pub local_only: bool, pub stream: bool } // f55
+
+/// f55: the method table (`None` = not an app socket method).
+pub fn method_meta(method: &str, params: &Json) -> Option<MethodMeta> { // f55
+    let row = |grant: Option<Grant>, local_only: bool| Some(MethodMeta { grant, local_only, stream: false }); // f55
+    match method { // f55
+        "app.hello" | "bus.request" | "bus.signal" | "bus.serve" | "bus.on" | "bus.respond" | "health.ok" | "log" => row(None, true), // f55
+        m if m.starts_with("kv.") || m.starts_with("queue.") => row(None, true), // f55
+        "stream.open" | "stream.accept" | "remote.call" | "remote.nodes" => row(None, true), // f55
+        "secret.get" => row(Some(Grant::Secrets(params.get("name").and_then(Json::as_str).unwrap_or_default().to_owned())), true), // f55
+        "pane.spawn" => row(Some(Grant::PaneSpawn), false), // f55
+        "pane.write" => row(Some(Grant::PaneWrite), false), // f55
+        "pane.read" => row(Some(Grant::PaneRead), false), // f55
+        "agents.list" | "agents.wait" => row(Some(Grant::AgentsRead), false), // f55
+        "app.status" => row(None, false), // f55: this app's instances on that node
+        "app.logs" => Some(MethodMeta { grant: None, local_only: false, stream: params.get("follow").and_then(Json::as_bool).unwrap_or(false) }), // f55
+        _ => None, // f55
+    } // f55
+} // f55
 
 // ------------------------------------------------------------------ framing
 
@@ -377,7 +396,10 @@ impl AppSink {
         }
     }
 
-    fn take_token(&self) -> bool { self.bucket.lock().unwrap().take() }
+    pub(crate) fn take_token(&self) -> bool { self.bucket.lock().unwrap().take() } // f55: pub(crate) (remote callers' bucket)
+
+    /// f55: a sink for a remote caller `{app, role, node: from}` (no socket; its own rate bucket and internal conn).
+    pub(crate) fn for_caller(ident: AppIdent) -> Arc<AppSink> { AppSink::new(ident) } // f55
 
     fn push_log(&self, level: String, mut msg: String) {
         if msg.len() > MAX_LOG_LEN {
@@ -696,7 +718,7 @@ fn patterns(p: &Json) -> Result<Vec<String>, RpcError> {
     Ok(v)
 }
 
-async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64, method: &str, p: Json) -> Result<Json, RpcError> {
+pub(crate) async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64, method: &str, p: Json) -> Result<Json, RpcError> { // f55: pub(crate) (remotecall runs the same handler)
     let d = daemon.upgrade().ok_or_else(|| rpc(ErrorCode::RelayDown, "the daemon is shutting down"))?;
     let ident = &sink.ident;
     match need_for(method, &p) {
@@ -712,6 +734,7 @@ async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64, method: &
         "bus.request" | "bus.signal" => {
             let kind = if method == "bus.request" { BusKind::Request } else { BusKind::Signal };
             let params = publish_params(&p, kind)?;
+            if params.topic == super::remotecall::TOPIC { return Err(rpc(ErrorCode::InvalidParams, "mmux.call is sent by the daemon: use remote.call")); } // f55
             let origin = AppOrigin { app: ident.app.clone(), role: ident.role.clone(), node: node_of(&d, ident), conn };
             let r = d.bus.publish_app(origin, params).await?;
             Ok(match kind {
@@ -802,6 +825,7 @@ async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64, method: &
             Ok(json!({"agents": l.agents, "rev": l.rev}))
         }
         "agents.wait" => agents_wait(&d, sink, &p).await,
+        "app.status" | "app.logs" | "remote.call" | "remote.nodes" => super::remotecall::handle(&d, sink, method, p).await, // f55
         m => Err(rpc(ErrorCode::UnknownMethod, format!("{m} is not an app socket method"))),
     }
 }
