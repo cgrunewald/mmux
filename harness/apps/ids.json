@@ -46,5 +46,7 @@
   "f43-ux-pass": "mr-56d",
   "f44-local-policy": "mr-0v2",
   "f45-control-sink": "mr-vnh",
-  "f46-secret-serve": "mr-89s"
+  "f46-secret-serve": "mr-89s",
+  "f47-test-timers": "mr-06j",
+  "f48-slow-ffi-tests": "mr-8yt"
 }
