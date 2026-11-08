@@ -1,0 +1,52 @@
+{
+  "base": "agents.json",
+  "agent_sessions": [
+    {
+      "id": "as-01JFXA0000000000000000HMN1",
+      "pane": "test",
+      "address": "t1",
+      "harness": "claude",
+      "cwd": "~/src/mmux",
+      "argv_hint": "claude",
+      "started_by": {"kind": "app", "app": "beads-fleet", "role": "worker"},
+      "controller": {"app": "beads-fleet", "role": "worker", "node": "forge"},
+      "mode": "human",
+      "state": "blocked",
+      "tags": {"beads-fleet/bead": "mr-4kq", "epic": "auth"},
+      "created_ms": 1767225000000,
+      "updated_ms": 1767225500000,
+      "seq": 12
+    },
+    {
+      "id": "as-01JFXA0000000000000000AB01",
+      "pane": "ledger",
+      "address": "t1",
+      "harness": "codex",
+      "cwd": "~/src/ledger-api",
+      "argv_hint": "codex",
+      "started_by": {"kind": "app", "app": "beads-fleet", "role": "worker"},
+      "controller": {"app": "beads-fleet", "role": "worker", "node": "forge"},
+      "mode": "auto",
+      "state": "working",
+      "tags": {"beads-fleet/bead": "mr-9tz", "epic": "billing"},
+      "created_ms": 1767225100000,
+      "updated_ms": 1767225400000,
+      "seq": 7
+    },
+    {
+      "id": "as-01JFXA0000000000000000DTC1",
+      "pane": "bench",
+      "address": "t1",
+      "harness": "claude",
+      "cwd": "~/src/mmux",
+      "argv_hint": "claude",
+      "started_by": {"kind": "detected"},
+      "mode": "auto",
+      "state": "done",
+      "tags": {"epic": "auth"},
+      "created_ms": 1767225200000,
+      "updated_ms": 1767225300000,
+      "seq": 4
+    }
+  ]
+}

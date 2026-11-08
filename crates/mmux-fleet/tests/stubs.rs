@@ -12,7 +12,7 @@ use std::{
 };
 
 use mmux_fleet::{
-    consent, network, placement, route, seal, selector, AppManifest, AppPlacement, AuthDecl, AuthKind, CommandDecl, ConfigField, ConfigType, Consent,
+    consent, network, placement, route, seal, selector, AgentToolDecl /* f52 */, AppManifest, AppPlacement, AuthDecl, AuthKind, CommandDecl, ConfigField, ConfigType, Consent,
     ConsentPlan, Decision, Diag, DocKind, DriverDecl, End, FabricDecl, Failover, FleetError, FleetPolicy, FleetRule, GatewayDecl, Grant, Health, HubDecl, HubTls, Limits,
     LinkDecl, Machine, MachineConsent, MachineNet, MsgCtx, Need, NetworkConfig, NetworkNeeds, NextHop, PanelDecl, Place, Placement, PlanWarning, PublicKey, Restart, Role,
     RolePlacement, Roster, Runtime, SecretDecl, Selector, Service, SignedDoc, StatusDecl, Topology, UiDecl,
@@ -145,7 +145,7 @@ fn every_type_round_trips_msgpack_and_json() {
         version: "1".into(),
         machines: [(
             "forge".to_owned(),
-            MachineConsent { roles: vec!["worker".into()], grants: [Grant::Net].into(), talk: vec!["worker -> server".into()], drivers: [("d".to_owned(), "ab".to_owned())].into(), secrets: vec![] },
+            MachineConsent { roles: vec!["worker".into()], grants: [Grant::Net].into(), talk: vec!["worker -> server".into()], drivers: [("d".to_owned(), "ab".to_owned())].into(), secrets: vec![], tools: vec![AgentToolDecl { name: "lookup".into(), description: "d".into() }] }, // f52: + tools
         )]
         .into(),
         warnings: vec![PlanWarning { node: Some("old".into()), reason: wire::reason::OLD_DAEMON.into(), text: "no apps cap".into() }],

@@ -18,6 +18,8 @@
 //! ```
 
 pub mod hooks;
+#[path = "../agents_sessions.rs"]
+pub mod sessions; // f52: agent-session verbs (§17)
 
 use std::{
     io::{IsTerminal, Read, Write},
@@ -70,15 +72,22 @@ pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("hooks") => hooks::run(rest),
         Some("report") => report(rest),
+        Some("ls") if sessions::wants(rest) => with_rt(|| sessions::ls(rest, false)), // f52
+        Some("json") if sessions::wants(rest) => with_rt(|| sessions::ls(rest, true)), // f52
+        Some("sessions") => with_rt(|| sessions::ls(rest, false)), // f52
+        Some("watch") if sessions::wants(rest) => with_rt(|| sessions::watch(rest)), // f52
+        Some("tag") => with_rt(|| sessions::tag(rest)), // f52
+        Some("release") => with_rt(|| sessions::release(rest)), // f52
+        Some("events") => with_rt(|| sessions::events(rest)), // f52
         Some("ls") => with_rt(|| ls(rest, false)),
         Some("json") => with_rt(|| ls(rest, true)),
         Some("watch") => with_rt(|| watch(rest)),
         Some("-h" | "--help" | "help") => {
-            println!("{USAGE}");
+            println!("{USAGE}\n{}", sessions::USAGE); // f52
             0
         }
         Some(v) => {
-            eprintln!("mmux agents: unknown verb `{v}`\n{USAGE}");
+            eprintln!("mmux agents: unknown verb `{v}`\n{USAGE}\n{}", sessions::USAGE); // f52
             2
         }
         None => {

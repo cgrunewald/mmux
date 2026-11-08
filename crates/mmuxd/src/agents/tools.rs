@@ -356,6 +356,22 @@ pub(crate) fn session_started(d: &Arc<Daemon>, s: &AgentSession) {
     }
 }
 
+/// f52: when the app's manifest declares `[[roles.<r>.agent_tools]]` for the caller's role, only // f52
+/// those names register (any other → `PermissionDenied` reason `denied`). A role that declares // f52
+/// none (older manifests) keeps registering any valid tool; so does an app with no bundle here. // f52
+pub(crate) fn check_declared(d: &Daemon, c: &Controller, tools: &[ToolDecl]) -> Result<(), RpcError> { // f52
+    let Some(dir) = d.apps.bundles.active_dir(&c.app) else { return Ok(()) }; // f52
+    let Ok(m) = crate::apps::compat::load_any(&dir) else { return Ok(()) }; // f52
+    let declared = m.roles.get(&c.role).map(|r| r.agent_tools.as_slice()).unwrap_or_default(); // f52
+    if declared.is_empty() { // f52
+        return Ok(()); // f52
+    } // f52
+    match tools.iter().find(|t| !declared.iter().any(|x| x.name == t.name)) { // f52
+        Some(t) => Err(fleet_error(ErrorCode::PermissionDenied, mmux_proto::fleet::reason::DENIED, format!("{}/{}: tool `{}` is not in the role's [[agent_tools]] ({})", c.app, c.role, t.name, declared.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join(", ")))), // f52
+        None => Ok(()), // f52
+    } // f52
+} // f52
+
 /// `agents.start{tools}` (validated and granted by the start): the starter's tools.
 pub(crate) fn register_start(d: &Arc<Daemon>, caller: &Caller, s: &AgentSession, tools: &[ToolDecl]) {
     let Caller::App(c) = caller else { return };
@@ -379,6 +395,7 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             for t in &p.tools {
                 t.validate().map_err(bad)?;
             }
+            check_declared(d, c, &p.tools)?; // f52: only the manifest's declared tools
             let rec = record(d, &p.session).await.ok_or_else(|| rpc(ErrorCode::NotFound, format!("no agent session {}", p.session)))?;
             if !rec.live() {
                 return Err(fleet_error(ErrorCode::NotFound, why::EXITED, format!("agent session {} has exited", rec.id)));

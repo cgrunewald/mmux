@@ -71,6 +71,9 @@ pub struct PaneHeader {
     /// App badges (`pane.appbadge:<app>/<host>/<pane>`, `[ui] badges`; harness/apps/CONTRACTS.md §12).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub app_badges: Vec<crate::apps::AppBadge>,
+    /// f52: a human has control of this pane's agent session (`pane.agenthuman:<sid>`, Release `pane.agentrelease:<sid>`). // f52
+    #[serde(default, skip_serializing_if = "Option::is_none")] // f52
+    pub agent_human: Option<crate::agent_sessions::HumanView>, // f52
 }
 
 /// Diagnostic counts for a pane header badge (mock: red `2` / amber `1`).

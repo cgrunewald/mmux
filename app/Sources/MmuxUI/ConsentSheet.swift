@@ -24,6 +24,12 @@ public struct ConsentSheetModel: Codable, Equatable, Sendable {
         public var checked: Bool?
         /// New since the installed version.
         public var added: Bool?
+        /// f52: core's plain-language line (agents.* grants); absent → `ConsentSheet.meaning`.
+        public var meaning: String? = nil   // f52
+        /// f52: flagged "powerful" (agents.approve).
+        public var powerful: Bool? = nil   // f52
+        /// f52: agents.tools: the declared tools (`name — description`).
+        public var tools: [Line]? = nil   // f52
     }
     /// A talk / driver / secret line.
     public struct Line: Codable, Equatable, Sendable {
@@ -245,7 +251,10 @@ public final class ConsentOverlay: ChromeView {
             if i > 0 { out.append(.rule) }
             out.append(.machine(node, mc.roles ?? []))
             let grants = mc.grants ?? []
-            for g in grants { out.append(.grant(g)) }
+            for g in grants {
+                out.append(.grant(g))
+                for l in g.tools ?? [] { out.append(.line("tool", l.text ?? "", update && l.added == true)) }   // f52: agents.tools names
+            }
             for l in mc.talk ?? [] { out.append(.line("talks", l.text ?? "", update && l.added == true)) }
             for x in extras?.exposes[node] ?? [] { out.append(.line("exposes", x, false)) }
             for l in mc.secrets ?? [] { out.append(.line("secret", l.text ?? "", update && l.added == true)) }
@@ -345,13 +354,15 @@ public final class ConsentOverlay: ChromeView {
                 }
                 let grant = g.grant ?? ""
                 let gx = Draw.text(grant, x: cb.maxX + 10, midY: mid, font: UITheme.mono(12, .medium), color: on ? t["fg"] : t["faint"])
-                let tagW: CGFloat = added ? 40 : 0
-                let meaning = ConsentSheet.meaning(grant)
+                let powerful = g.powerful == true   // f52
+                let tagW: CGFloat = (added ? 40 : 0) + (powerful ? 74 : 0)   // f52: + powerful
+                let meaning = g.meaning.flatMap { $0.isEmpty ? nil : $0 } ?? ConsentSheet.meaning(grant)   // f52: core's line first
                 if !meaning.isEmpty {
                     Draw.text("— " + meaning, x: gx + 8, midY: mid, font: UITheme.sans(12.5), color: on ? t["muted"] : t["faint"],
                               maxWidth: rx - tagW - gx - 8)
                 }
                 if added { tag("new", right: rx, midY: mid) }
+                if powerful { tag("powerful", right: rx - (added ? 40 : 0), midY: mid, token: "err") }   // f52
                 // the whole row is the click target (Fitts): checkbox + words
                 let vis = rowR.intersection(list)
                 if vis.height >= rowR.height / 2 { els.append((g.id, vis)) }
@@ -406,11 +417,11 @@ public final class ConsentOverlay: ChromeView {
         elements = els
     }
 
-    private func tag(_ s: String, right: CGFloat, midY: CGFloat) {
+    private func tag(_ s: String, right: CGFloat, midY: CGFloat, token: String = "warn") {   // f52: + token
         let f = UITheme.sans(10.5, .semibold)
         let w = Draw.width(s, f) + 12
         let r = CGRect(x: right - w, y: (midY - 8).rounded(), width: w, height: 16)
-        Draw.fill(r, theme["warn"].withAlphaComponent(0.22), radius: 8)
-        Draw.text(s, x: r.minX + 6, midY: r.midY, font: f, color: theme.isLight ? theme["fg"] : theme["warn"])
+        Draw.fill(r, theme[token].withAlphaComponent(0.22), radius: 8)
+        Draw.text(s, x: r.minX + 6, midY: r.midY, font: f, color: theme.isLight ? theme["fg"] : theme[token])
     }
 }

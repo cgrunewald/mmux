@@ -420,7 +420,7 @@ impl Cx<'_> {
 // ------------------------------------------------------------------ unknown keys
 
 const TOP_KEYS: &[&str] = &["name", "version", "description", "roles", "talk", "network", "ui", "config", "secrets", "driver"];
-const ROLE_KEYS: &[&str] = &["place", "service", "serve", "on", "queue", "kv", "grants", "exposes", "streams", "failover", "failover_after"];
+const ROLE_KEYS: &[&str] = &["place", "service", "serve", "on", "queue", "kv", "grants", "exposes", "streams", "failover", "failover_after", "agent_tools"]; // f52: agent_tools
 const PLACE_KEYS: &[&str] = &["count", "every", "where", "prefer"];
 const SERVICE_KEYS: &[&str] = &["exec", "restart", "health", "env", "limits", "runtime"];
 const LIMITS_KEYS: &[&str] = &["memory_mb", "cpu_secs", "nofile"];
@@ -432,6 +432,7 @@ const COMMAND_KEYS: &[&str] = &["title", "topic", "role"];
 const CONFIG_KEYS: &[&str] = &["type", "default", "per_machine", "min", "max", "enum", "description"];
 const SECRET_KEYS: &[&str] = &["name", "roles", "persist"];
 const DRIVER_KEYS: &[&str] = &["name", "exec", "sha256"];
+const AGENT_TOOL_KEYS: &[&str] = &["name", "description"]; // f52
 
 fn unknown_keys(cx: &mut Cx, root: &Node) {
     keys_in(cx, root, TOP_KEYS, "the top level");
@@ -446,6 +447,7 @@ fn unknown_keys(cx: &mut Cx, root: &Node) {
                         let v2 = &v2.node;
                         match k2.name.as_str() {
                             "place" => keys_in(cx, v2, PLACE_KEYS, &format!("roles.{}.place", r.name)),
+                            "agent_tools" => array_keys(cx, v2, AGENT_TOOL_KEYS, &format!("[[roles.{}.agent_tools]]", r.name)), // f52
                             "service" => {
                                 keys_in(cx, v2, SERVICE_KEYS, &format!("roles.{}.service", r.name));
                                 if let Some((_, l)) = v2.entries().iter().find(|(k3, _)| k3.name == "limits") {
@@ -723,12 +725,33 @@ fn check_role(cx: &mut Cx, name: &str, role: &Role, roles: &BTreeSet<&str>, secr
             }
         }
     }
+    check_agent_tools(cx, name, role); // f52
     if let Some(d) = &role.failover_after {
         if parse_duration_ms(d).is_none() {
             cx.err(&rp("failover_after"), At::Val, format!("role `{name}`: bad failover_after `{d}` (want e.g. \"90s\", \"2m\")"));
         }
     }
 }
+
+/// f52: `[[roles.<r>.agent_tools]]`: names as `ToolDecl` (`[a-z0-9_]{1,48}`), unique, a // f52
+/// description ≤ 1 KiB, and only on a role that holds the `agents.tools` grant. // f52
+fn check_agent_tools(cx: &mut Cx, name: &str, role: &Role) { // f52
+    let mut seen = BTreeSet::new(); // f52
+    for (i, t) in role.agent_tools.iter().enumerate() { // f52
+        let p = [K("roles"), K(name), K("agent_tools"), I(i), K("name")]; // f52
+        if t.name.is_empty() || t.name.len() > 48 || !t.name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') { // f52
+            cx.err(&p, At::Val, format!("role `{name}`: bad agent tool name `{}` (want [a-z0-9_]{{1,48}})", t.name)); // f52
+        } else if !seen.insert(t.name.as_str()) { // f52
+            cx.err(&p, At::Val, format!("role `{name}`: agent tool `{}` declared twice", t.name)); // f52
+        } // f52
+        if t.description.len() > 1024 { // f52
+            cx.err(&[K("roles"), K(name), K("agent_tools"), I(i), K("description")], At::Val, format!("role `{name}`: agent tool `{}`: description over 1 KiB", t.name)); // f52
+        } // f52
+    } // f52
+    if !role.agent_tools.is_empty() && !role.grants.contains(&Grant::AgentsTools) { // f52
+        cx.err(&[K("roles"), K(name), K("agent_tools")], At::Key, format!("role `{name}`: agent_tools needs the `agents.tools` grant")); // f52
+    } // f52
+} // f52
 
 fn check_talk(cx: &mut Cx, m: &AppManifest, roles: &BTreeSet<&str>) {
     if m.talk.len() > MAX_TALK_RULES {

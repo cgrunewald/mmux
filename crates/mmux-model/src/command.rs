@@ -175,6 +175,14 @@ pub enum AgentsCmd {
     Next,
     /// Alerts on (`Some(true)`), off (`Some(false)`) or toggle (`None`).
     Alerts(Option<bool>),
+    /// f52: `agents release <sid>`: end human mode (CONTRACTS §17.6). // f52
+    Release(String), // f52
+    /// f52: `agents tag <sid> k=v …` (no tags: ask for them). // f52
+    Tag(String, Vec<String>), // f52
+    /// f52: `agents untag <sid> <k> …`. // f52
+    Untag(String, Vec<String>), // f52
+    /// f52: `agents tagfilter <k>=<v>|<k>|clear`: the Agents tab's tag filter. // f52
+    TagFilter(Option<String>), // f52
 }
 
 /// `apps open` · `apps restart|rollback <app>` · `apps logs <app>[/<role>@<node>]`
@@ -757,7 +765,12 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["alerts", "on"] => Command::Agents(AgentsCmd::Alerts(Some(true))),
             ["alerts", "off"] => Command::Agents(AgentsCmd::Alerts(Some(false))),
             ["alerts", "toggle"] => Command::Agents(AgentsCmd::Alerts(None)),
-            _ => return cerr("usage: agents open|next | agents alerts on|off|toggle"),
+            ["release", sid] => Command::Agents(AgentsCmd::Release(sid.to_owned())), // f52
+            ["tag", sid, ref kv @ ..] => Command::Agents(AgentsCmd::Tag(sid.to_owned(), kv.iter().map(|s| (*s).to_owned()).collect())), // f52
+            ["untag", sid, ref ks @ ..] if !ks.is_empty() => Command::Agents(AgentsCmd::Untag(sid.to_owned(), ks.iter().map(|s| (*s).to_owned()).collect())), // f52
+            ["tagfilter", "clear"] => Command::Agents(AgentsCmd::TagFilter(None)), // f52
+            ["tagfilter", t] => Command::Agents(AgentsCmd::TagFilter(Some(t.to_owned()))), // f52
+            _ => return cerr("usage: agents open|next | agents alerts on|off|toggle | agents release|tag|untag <session> … | agents tagfilter <k=v>|clear"), // f52: + release/tag/untag/tagfilter
         },
         "apps" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["open"] => Command::Apps(AppsCmd::Open),
@@ -963,6 +976,11 @@ impl fmt::Display for Command {
             Agents(AgentsCmd::Alerts(Some(true))) => f.write_str("agents alerts on"),
             Agents(AgentsCmd::Alerts(Some(false))) => f.write_str("agents alerts off"),
             Agents(AgentsCmd::Alerts(None)) => f.write_str("agents alerts toggle"),
+            Agents(AgentsCmd::Release(s)) => write!(f, "agents release {}", quote(s)), // f52
+            Agents(AgentsCmd::Tag(s, kv)) => write!(f, "agents tag {}{}", quote(s), kv.iter().map(|x| format!(" {}", quote(x))).collect::<String>()), // f52
+            Agents(AgentsCmd::Untag(s, ks)) => write!(f, "agents untag {}{}", quote(s), ks.iter().map(|x| format!(" {}", quote(x))).collect::<String>()), // f52
+            Agents(AgentsCmd::TagFilter(None)) => f.write_str("agents tagfilter clear"), // f52
+            Agents(AgentsCmd::TagFilter(Some(t))) => write!(f, "agents tagfilter {}", quote(t)), // f52
             Apps(AppsCmd::Open) => f.write_str("apps open"),
             Apps(AppsCmd::Restart(a)) => write!(f, "apps restart {}", quote(a)),
             Apps(AppsCmd::Rollback(a)) => write!(f, "apps rollback {}", quote(a)),
@@ -1133,6 +1151,10 @@ impl Command {
             Agents(AgentsCmd::Alerts(Some(true))) => "Agents: alerts on".into(),
             Agents(AgentsCmd::Alerts(Some(false))) => "Agents: alerts off".into(),
             Agents(AgentsCmd::Alerts(None)) => "Agents: toggle alerts".into(),
+            Agents(AgentsCmd::Release(_)) => "Agents: release control".into(), // f52
+            Agents(AgentsCmd::Tag(..)) => "Agents: tag session".into(), // f52
+            Agents(AgentsCmd::Untag(..)) => "Agents: remove tag".into(), // f52
+            Agents(AgentsCmd::TagFilter(_)) => "Agents: filter by tag".into(), // f52
             Apps(AppsCmd::Open) => "Apps: open".into(),
             Apps(AppsCmd::Restart(a)) => format!("Apps: restart {a}"),
             Apps(AppsCmd::Rollback(a)) => format!("Apps: roll back {a}"),
