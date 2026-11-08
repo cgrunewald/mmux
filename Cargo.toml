@@ -48,6 +48,14 @@ redb = "5"
 sha2 = "0.10"
 async-trait = "0.1"
 
+# Faster dev/test builds: dependencies optimised (smaller, faster test daemons), our crates stay
+# unoptimised for quick rebuilds; line tables keep backtraces and panics readable, cut link time and size.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+
 # Shipped mmuxd binaries (scripts/dist.sh): size-optimised release. panic stays unwind (the default) —
 # tokio relies on it to isolate a panicking task. MMUX_DIST_OPT=<level> in dist.sh overrides opt-level.
 [profile.ship]  # scripts/dist.sh. Not "dist": cargo writes host artifacts to target/<profile>, which is the staging dir
