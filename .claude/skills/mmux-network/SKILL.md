@@ -1,0 +1,124 @@
+---
+name: mmux-network
+description: Add and connect machines in mmux. Covers config.toml host entries (`[hosts.X]`, ssh config, password ssh, OTP/VPN/Kerberos connectors, QUIC, auto_connect), the remote mmuxd bootstrap and its embedded binary hashes, the fleet (`mmux fleet enroll/label/network/docs`, `mmux net status/path`, hubs), the Mac relay (`relay.toml`, `mmux relay run` headless, bridges, push), and troubleshooting with `mmux host test`. Use when someone says "add my server", "connect to <host>", "it asks for a password/OTP", "host is offline/reconnecting/failed", "update mmuxd on a host", "label a machine", "set up a hub", "relay/bridge a port", or "why can't machine A reach B".
+---
+
+# mmux network: machines, connectors, fleet, relay
+
+```text
+ Mac app / mmux CLI ──connector (ssh | command | script | quic | local)──► host: ~/.local/bin/mmuxd bridge
+     │                    first connect: probe → upload mmux (sha256-checked) → mmuxd upgrade → service
+     ├─ relay (deny by default, relay.toml)    signals / requests / TCP bridges, hub-and-spoke via the Mac
+     └─ fleet (signed roster + labels + network.toml)   apps' roles placed by label, hubs/gateways
+```
+
+Config: `$MMUX_CONFIG`, else `~/.config/mmux/config.toml`. Reference tables:
+[references/connectors.md](references/connectors.md) (every host/connector key, script protocol, QUIC, bootstrap),
+[references/fleet-relay.md](references/fleet-relay.md) (fleet, network.toml, relay.toml, hooks).
+
+## A. Add a machine
+
+1. Plain ssh (uses `~/.ssh/config`, agent, ProxyJump, ControlMaster):
+
+```toml
+[hosts.atlas]                 # name: sidebar label, `mmux ls atlas`, `atlas/t3`
+target = "me@atlas.example.com"   # default: the name itself (so a ~/.ssh/config Host alias is enough)
+color  = "#ff8fb1"            # optional machine color
+# ssh_args = ["-F", "/path/ssh_config"]   # extra ssh options
+# auto_connect = false        # don't connect at launch; sidebar says "click to connect"
+# default_session = "main"    # env = { FOO = "bar" }  shell = "/bin/zsh"
+```
+
+   - Or from a shell: `hc machine add me@atlas.example.com --name atlas` (appends `[hosts.atlas]`, keeps comments).
+   - Names `hc` accepts: `[a-z0-9][a-z0-9_.-]{0,31}`, not `local`.
+2. Check it parsed: `mmux hosts` → `atlas  ssh  me@atlas.example.com` (offline; no connect).
+3. Connect: `mmux host test atlas` (5 steps: config → prepare → exec probe → bootstrap → stream + handshake).
+   - It **installs/upgrades mmuxd** on the host; `--no-install` only reports.
+4. Use it: `mmux new atlas` (session, attached; `C-\ d` detaches), `mmux ls atlas`, `mmux attach atlas:<session>`; in the app the host appears in the sidebar (`mmux app reload-config` if it was already open).
+
+## B. Password ssh, OTP, VPN, bastions
+
+1. **Password / keyboard-interactive ssh**: nothing to configure. mmux runs ssh with its own askpass; the connect sheet asks once per connect (one ControlMaster, `ControlPersist 10m`, under `/tmp/mmux-<uid>/`) and can remember it in the Keychain (`connect remember on`). `MMUX_SSH_ASKPASS=0` = plain ssh.
+2. **VPN + Kerberos + bastion** (`command` connector; `{target}`, `{remote_mmuxd}`, `{cmd}`, `{host.<key>}` templates):
+
+```toml
+[hosts.prod-box]
+connect = "corp"
+target  = "prod-box-17.internal"
+
+[connectors.corp]
+kind   = "command"
+before = [
+  { run = "corp-vpn status || corp-vpn up", interactive = true },
+  { run = "klist -s || kinit",              interactive = true },
+]
+stream = "corp-ssh --bastion bastion.corp {target} -- {remote_mmuxd} bridge"
+exec   = "corp-ssh --bastion bastion.corp {target} -- {cmd}"
+upload = "corp-scp {src} {target}:{dst}"
+reauth_on   = ["exit:255", "stderr~=(?i)token expired|kerberos"]
+session_ttl = "10h"
+```
+
+3. **OTP / MFA / SSO URL** (`script` connector): `[connectors.vault-mfa] kind = "script"`, `path = "~/.config/mmux/connectors/vault-mfa"`. The script is called `<path> stream|exec|prepare`, gets the host table as JSON on fd 3, asks the user via JSON lines on fd 4 (`{"prompt":"Okta verification code","secret":true,"id":"otp"}`) and reads answers on fd 5. Exit 75 = retry, 77 = reauth. Full protocol: references/connectors.md.
+4. **QUIC** (no ssh in the data path): on the host `mmux daemon quic-pair` (prints the fingerprint) and run `mmux daemon serve --quic 0.0.0.0:7787`; on the Mac `[connectors.q] kind = "quic"`, `fingerprint = "sha256:…"`, `addr = "{target}:7787"`. See references/connectors.md for client pinning.
+
+## C. Auto-connect and reconnect
+
+```toml
+[ui]
+auto_connect = true            # connect configured hosts at launch, retry failed ones (default)
+auto_connect_retry = "1m"      # first retry (doubles); seconds or "30s"/"1m"
+auto_connect_max   = "15m"     # retry cap
+```
+
+- States: `connecting → connected`, `reconnecting` (live drop; sessions resume with snapshot + missed output), `disconnected`, `failed`.
+- Retry now: `mmux app host reconnect atlas` (palette: `host reconnect atlas`).
+
+## D. The remote daemon (bootstrap, hashes, upgrades)
+
+1. First connect probes `uname -sm; ~/.local/bin/mmuxd --version` + its sha256.
+2. Installs only a binary whose sha256 is **compiled into the app** (from `scripts/dist.sh`'s `SHA256SUMS`); `$MMUX_DIST` files are never trusted on their own.
+3. Uploads `~/.local/bin/mmux.new` → verify → `mv` → `~/.local/bin/mmuxd` link → `mmuxd upgrade` (re-exec: same pid, live panes survive) → registers `mmuxd.service` (systemd --user) or `dev.mmux.mmuxd` (launchd).
+4. Policy `$MMUX_BOOTSTRAP` = `auto` (missing/older, default) · `hash` (sha differs; dev) · `always` · `never`.
+5. Dist dir: `$MMUX_DIST`, else `mmux.app/Contents/Resources/dist`, else `<repo>/target/dist`. Targets: Linux x86_64/aarch64 (static musl), macOS arm64/x86_64.
+6. Old daemon (banner `atlas: limited detection · update mmuxd`): `mmux host test atlas`.
+
+## E. Fleet: labels and placement (for apps)
+
+1. Enroll (pins the fleet key, signs the roster): `mmux fleet enroll atlas forge`.
+2. Label: `mmux fleet label forge gh` (`--rm` removes). Apps place roles with `where`/`prefer = ["label:gh"]`.
+3. Inspect: `mmux fleet docs [--json]` (roster, policy, placement, network).
+4. Network (optional; default = every machine reaches the Mac relay): write `network.toml`, then `mmux fleet network network.toml` (validates with file:line:col, signs, pushes).
+5. Diagnose: `mmux net status [--on a,b] [--json]`, `mmux net path omarchy beads-hub`.
+6. Hub on a machine: `mmux hub run --fabric devboxes --listen wss://0.0.0.0:8443/bus --self-signed <dir>`.
+- `--headless` = never use the running app's controller (keys `$XDG_CONFIG_HOME/mmux/fleet/`, state `$XDG_DATA_HOME/mmux/fleet/`).
+
+## F. Relay: signals, requests, port bridges via the Mac
+
+1. Allow (deny by default; file `~/.config/mmux/relay.toml`, re-read every second): `mmux relay allow 'forge -> atlas topic:deploy.**'`.
+2. Bridge a port: `mmux relay allow 'atlas -> forge port:5432'` then `mmux bridge add atlas:5432 forge:5432` (atlas `127.0.0.1:5432` → forge `127.0.0.1:5432`).
+3. Test: `mmux relay check forge atlas deploy.done` (exit 0 allowed / 3 denied + the allow line), `mmux relay list`.
+4. Headless relay on a Mac (no app): `mmux relay run [--hosts a,b]` in the foreground. Run only one: the app and a headless relay steal nodes from each other ("last relay wins").
+5. Send / listen on any node: `mmux signal deploy.done '{"sha":"abc"}' --to atlas` · `mmux listen 'notify.*' --json`.
+
+## Verify
+
+1. `mmux hosts` lists the host with the right connector/target.
+2. `mmux host test <name>` prints `welcome: proto … · mmuxd <version> …` then `<name>: all checks passed`, exit 0.
+3. `mmux ls <name>` prints sessions (or `<name>: no sessions`).
+4. Fleet: `mmux fleet docs` shows the machine in the roster with its labels; `mmux net status` shows `up`.
+
+## Common errors
+
+| Symptom | Cause → fix |
+| --- | --- |
+| `host test` exit 2 `[hosts.X]: connect = "c": no [connectors.c] …` | add the connector or fix `connect` |
+| exit 3 (prepare) | a `before` step/script failed; run it by hand |
+| exit 4 (exec/probe) | ssh can't reach/auth: `ssh -T <target> true`, check `ssh_args` |
+| exit 5 `refusing to install …: no sha256 for <triple> embedded` / `does not match the embedded` | build mismatch: run `scripts/dist.sh`, rebuild the app/CLI; or install a released app |
+| exit 6 (stream/handshake) | `~/.local/bin/mmuxd bridge` fails on the host; check `remote_mmuxd`, fish/odd shells are wrapped in `sh -c` |
+| Host keeps `reconnecting` | network/VPN: `host reconnect <name>`; `reauth_on` rules decide Retry vs Reauth |
+| `mmux signal` exit 3 / 4 / 5 / 6 | no rule (run the printed `mmux relay allow …`) / no relay attached / handler timeout / nobody serves the topic |
+| Bridge `denied: …` | add the `port:` rule; `topic:` rules never grant ports |
+| `fleet` exit 8 | the machine pins another fleet's key |
+| Agent state from a host missing in the Mac's bus | relay built-in `* -> mac topic:agent.*` was turned off (`builtin = { agents = false }`) |
