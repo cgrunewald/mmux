@@ -19,7 +19,8 @@ stay mmux panes on every machine you connect to. herdr draws everything around t
      keys follow): for a layout whose name you already have.
    - A repo with exactly one layout folder installs it without `--path`.
 2. Pick it: `mmux herdr use pixel-hq`, or in the app run the command `herdr layout pixel-hq`.
-3. Turn it off: `mmux herdr use off` (`herdr layout off`) brings mmux's own UI back.
+3. Turn it off: `mmux herdr use off` (`herdr layout off`) brings mmux's own UI back. To take a skin out of the
+   pickers (its mods stop too) or remove it: `mmux herdr disable|enable|rm <skin>` ([§9](#9-skins-on-off-removed)).
 4. Themes: `mmux herdr theme <name>` (`herdr theme <name>`). Names: a `themes/<name>.json` in the home, or an
    engine preset: `graphite`, `ink`, `moss`, `paper` and mmux's own `dracula`, `nightfall` (built from mmux's
    theme data; no file is written). A layout's `"theme"` takes the same names. `mmux herdr list` shows them all.
@@ -45,6 +46,8 @@ The most recent explicit choice wins, whoever made it:
    `herdr.json` > `shared.json` `layout`.
 4. A picked theme overrides the layout's own `"theme"` (herdr's theme picker rule); with no pick, the layout's
    theme, then `settings.json` `theme`, then graphite.
+5. A skin that is off never opens ([§9](#9-skins-on-off-removed)): `use`/`herdr layout` refuse it, and turning off
+   the showing one is `use off` (its picked theme is dropped too).
 
 The home is `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`. `mmux herdr list` shows what's in it.
 
@@ -246,3 +249,54 @@ same way without the notice (the UI test fixture homes, which stand for setups m
 - Anything with write access to the home: the store is a file there (a process that can write it can also edit
   the mods). Mod review is about reviewing code you download, not a sandbox against local malware.
 
+## 9. Skins: on, off, removed
+
+A **skin** is an installed bundle, the same grouping mod review uses ([§8](#8-mod-review-third-party-code)): what one
+`add`/`import` installed (its layouts, mods, themes, plus `themes/<layout>.json`), or a grandfathered layout with the
+mods it names. A layout no bundle lists is a skin of its own (mmux's seeded `mmux` is one: first-party).
+
+```text
+ mmux herdr disable pixel-hq ──► <home>/.state/skins.json {"disabled": {"pixel-hq": {"at": …}}}
+        │                          (next to approvals.json; merge-on-write under a lock; approvals untouched)
+        ├─► running app (ctl: herdr disable pixel-hq): was showing → mmux's own UI; palette rows updated
+        └─► engine: layout refused, its own mods never open, layouts() leaves it out
+ mmux herdr enable pixel-hq [--use] ──► on again (approval as before while its files hash the same)
+ mmux herdr rm pixel-hq ──► its own files → <home>/.trash/pixel-hq-<UTC>/ ──► mmux herdr restore pixel-hq
+```
+
+| command | does |
+| --- | --- |
+| `mmux herdr list [--json]` | `●` on / `○` off, `*` showing, approval status (`first-party`, `approved`, `grandfathered`, `changed`, `pending`, `revoked`, `layout only`); off layouts/themes/mods marked `(off: skin X)` |
+| `mmux herdr disable <skin>` | layouts hidden (`use`, palette, herdr `layouts()`), its mods do not load, its themes not offered. A mod or theme an **enabled** skin also uses keeps working there. Showing → `use off` (fallback is always mmux's own UI, never a guessed other layout); a theme pick it hid is dropped |
+| `mmux herdr enable <skin> [--use]` | back on; never shows it by itself (`--use` = `use <its layout>`) |
+| `mmux herdr toggle <skin>` | flips |
+| `mmux herdr rm <skin> [--yes] [--purge]` (alias `uninstall`) | lists what goes and what stays, asks (no terminal: refuses, exit 3, unless `--yes`), moves its own files to `<home>/.trash/<skin>-<YYYYMMDDTHHMMSSZ>/` (`--purge`: deletes). Drops its approval record, on/off entry and a pick that points at it (→ `use off`) |
+| `mmux herdr restore <skin>` | the latest trashed copy back; refuses if any of its paths exists now |
+| `mmux herdr trash [--empty [--yes]]` | lists / deletes the trash |
+
+1. `<skin>`: a skin name, or a layout / mod / theme of one. A bare name is the layout when there is one (`check`'s
+   rule); `mods/<name>` is the mod's skin, `themes/<name>` the theme's.
+2. Off ≠ revoked. Off is about what loads; approval is about what loaded code may run. Re-enabling needs no
+   re-approval while the files are unchanged; `revoke` and `approve` still work on a skin that is off.
+3. `rm` never removes:
+   - files another installed skin (on or off) uses: a mod its layout names, its JS names (`"name"`) or imports from,
+     a theme its layout names. Kept mods move to that skin's approval record at the hash they were approved at
+     (only when the removed skin's record allowed them).
+   - mmux's seeded mods (first-party) and the `mmux` layout (`rm mmux` refuses; `disable mmux` works).
+4. What `rm` moves: `layouts/<l>.*` (JSON + previews), `layouts/.state/<l>.json` (saved sizes), `mods/<m>/`,
+   `.state/storage/<m>-*.json` (its localStorage), `themes/<t>.json`, with a `skin.json` manifest (files, kept, the
+   approval record, on/off). Its `layout:<l>` sections in `keys.json` / `keys.macos.json` come out too (atomic edit,
+   every other byte as it was) and go in the manifest's `keys`; `--purge` drops them.
+5. `restore` puts the approval record back as it was (status, hashes, kinds) when no bundle of that name exists:
+   the gate still checks every mod's hash, so restored bytes run as before; anything edited since needs
+   `mmux herdr approve <skin>`. Mods another skin took over meanwhile stay with it. Its key sections go back at the
+   end of their file, as written (`key section back: …`); a section of that name written since is yours and stays
+   (`key section not put back: …`).
+6. Live: the CLI tells a running app (`herdr enable|disable <skin>`, `herdr skins` after `rm`/`restore`) over its ctl
+   socket, like `use`. Without an app, the next start reads the same files. The engine also re-reads
+   `.state/skins.json` by itself (size/mtime) at its next layout or mod open.
+7. In the app: palette `herdr enable|disable|toggle <skin>`. The palette lists each installed skin: on →
+   `herdr layout <its layout>` and `herdr disable <skin>`; off → only `herdr enable <skin>` (the layout row comes
+   back once enabled).
+8. Upgrades: no `skins.json` = every skin on (existing homes keep showing what they showed). `check` checks every
+   skin, on or off, and skips `.trash/`.

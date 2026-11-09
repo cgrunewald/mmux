@@ -322,7 +322,8 @@ pub enum Command {
     ReloadConfig,
     /// R-SINGLE: copy the bundled `mmux` to ~/.local/bin (+ `mmuxd` link).
     InstallCli,
-    /// herdr-app layouts and themes: `herdr layout <name>|off`, `herdr theme <name>`, `herdr reload`.
+    /// herdr-app layouts and themes: `herdr layout <name>|off`, `herdr theme <name>`, `herdr reload`; skins:
+    /// `herdr enable|disable|toggle <skin>`, `herdr skins` (re-read the installed skins).
     Herdr(Vec<String>),
     ExecAndForget(String),
     /// R-AUTOCONNECT: `system wake|network`, posted by the app on NSWorkspace
@@ -940,8 +941,9 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             Command::ExecAndForget(rest.join(" "))
         }
         "herdr" => match rest.iter().map(|s| s.as_str()).collect::<Vec<_>>().as_slice() {
-            ["layout", _] | ["theme", _] | ["reload"] => Command::Herdr(rest.to_vec()),
-            _ => return cerr("usage: herdr layout <name>|off | herdr theme <name> | herdr reload"),
+            ["layout", _] | ["theme", _] | ["reload"] | ["skins"] => Command::Herdr(rest.to_vec()),
+            ["enable" | "disable" | "toggle", _] => Command::Herdr(rest.to_vec()),
+            _ => return cerr("usage: herdr layout <name>|off | herdr theme <name> | herdr enable|disable|toggle <skin> | herdr reload"),
         },
         "system" => match rest.first().map(|s| s.as_str()) {
             Some(e @ ("wake" | "network")) if rest.len() == 1 => Command::System(e.into()),
@@ -1808,7 +1810,7 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("repeat", "repeat", Other, "Repeat the last command", ["repeat"], []),
     spec!("talk", "talk [text]", Other, "Send a message to a connected assistant", ["talk"], [arg!("text", String, optrest)]),
     spec!("cancel", "cancel", Other, "Close popovers / take back control", ["cancel"], []),
-    spec!("herdr", "herdr layout <name>|off · herdr theme <name> · herdr reload", Other, "herdr-app layouts, themes and mods (layout off = mmux's own UI)", ["herdr layout pixel-hq", "herdr layout off", "herdr theme graphite", "herdr reload"], [arg!("op", ["layout", "theme", "reload"]), arg!("name", String, opt)]),
+    spec!("herdr", "herdr layout <name>|off · herdr theme <name> · herdr enable|disable|toggle <skin> · herdr reload", Other, "herdr-app layouts, themes and mods (layout off = mmux's own UI); skins on/off (a skin = an installed bundle)", ["herdr layout pixel-hq", "herdr layout off", "herdr theme graphite", "herdr disable pixel-hq", "herdr enable pixel-hq", "herdr reload"], [arg!("op", ["layout", "theme", "reload", "enable", "disable", "toggle", "skins"]), arg!("name", String, opt)]),
 ];
 
 pub fn registry() -> &'static [BuiltinSpec] {

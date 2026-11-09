@@ -245,7 +245,10 @@ fn layout_options(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 }
 
 fn layouts(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let v = api(ctx).borrow_mut().layouts();
+    let mut v = api(ctx).borrow_mut().layouts();
+    // a turned-off skin's layouts are not offered (skins)
+    let hidden = crate::js::runtime::skins_hidden(ctx);
+    v.retain(|l| hidden.layout(l).is_none());
     json(&Value::from(v), ctx)
 }
 
