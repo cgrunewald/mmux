@@ -35,6 +35,8 @@ pub(crate) struct JsState {
     pub ops: HashMap<u64, (RunId, ResolvingFunctions)>,
     pub sleeps: Vec<(Instant, u64)>,
     pub next_op: u64,
+    /// Progress listeners (`mmux.sh.run`'s `onOutput`) by op.
+    pub listeners: HashMap<u64, boa_engine::JsObject>,
 }
 
 pub(crate) type StateRef = Rc<RefCell<JsState>>;
@@ -57,6 +59,7 @@ impl JsState {
         self.ops.retain(|_, (r, _)| *r != run);
         let ops = &self.ops;
         self.sleeps.retain(|(_, op)| ops.contains_key(op));
+        self.listeners.retain(|op, _| ops.contains_key(op));
     }
 }
 
@@ -135,12 +138,28 @@ fn parse_call(kind: &str, a: &Value) -> JsResult<HostCall> {
             title: s(a, "title").ok_or_else(|| type_err("mmux.prompt(title, placeholder?): title must be a string"))?,
             placeholder: s(a, "placeholder").unwrap_or_default(),
         },
+        "sh.run" => HostCall::ShRun {
+            cmd: s(a, "cmd").filter(|c| !c.trim().is_empty()).ok_or_else(|| type_err("mmux.sh.run(cmd, opts?): cmd must be a non-empty string"))?,
+            timeout_ms: a.get("timeout_ms").and_then(Value::as_u64).unwrap_or(0),
+            stream: a.get("stream").and_then(Value::as_bool).unwrap_or(false),
+        },
+        "ui.sheet" => HostCall::UiSheet { opts: a.get("opts").cloned().unwrap_or(Value::Null) },
+        "ui.sheet.op" => HostCall::UiSheetOp {
+            id: a.get("id").and_then(Value::as_u64).ok_or_else(|| type_err("sheet handle: bad id"))?,
+            op: s(a, "op").unwrap_or_default(),
+            opts: a.get("opts").cloned().unwrap_or(Value::Null),
+        },
+        "ui.sheet.wait" => HostCall::UiSheetWait { id: a.get("id").and_then(Value::as_u64).ok_or_else(|| type_err("sheet handle: bad id"))? },
+        "ui.toast" => HostCall::UiToast {
+            text: s(a, "text").ok_or_else(|| type_err("mmux.ui.toast(text, opts?): text must be a string"))?,
+            level: s(a, "level").unwrap_or_else(|| "info".into()),
+        },
         k => return Err(type_err(format!("mmux: unknown host call `{k}`"))),
     })
 }
 
 fn is_async(c: &HostCall) -> bool {
-    matches!(c, HostCall::CommandsRun { .. } | HostCall::Call { .. } | HostCall::Prompt { .. })
+    matches!(c, HostCall::CommandsRun { .. } | HostCall::Call { .. } | HostCall::Prompt { .. } | HostCall::ShRun { .. } | HostCall::UiSheetWait { .. })
 }
 
 /// `host(kind, args)`: every SDK call of the prelude.
@@ -170,16 +189,23 @@ pub(crate) fn host_fn(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
             tracing::trace!(target: "mmux_js", call = call.name(), "host call");
             if is_async(&call) {
                 let (p, res) = JsPromise::new_pending(ctx);
-                let (op, host, tx) = {
+                let listener = arg(args, 2).as_object().filter(|o| o.is_callable());
+                let (op, run, host, tx) = {
                     let mut s = st.borrow_mut();
                     let op = s.alloc(res);
-                    (op, s.host.clone(), s.tx.clone())
+                    if let Some(l) = listener {
+                        s.listeners.insert(op, l);
+                    }
+                    (op, s.run, s.host.clone(), s.tx.clone())
                 };
-                host.start(call, Reply { op, tx: Some(tx) });
+                host.start(call, Reply { op, run, tx: Some(tx) });
                 Ok(p.into())
             } else {
-                let host = st.borrow().host.clone();
-                match host.sync(call) {
+                let (host, run) = {
+                    let b = st.borrow();
+                    (b.host.clone(), b.run)
+                };
+                match host.sync_of(run, call) {
                     Ok(v) => JsValue::from_json(&v, ctx),
                     Err(e) => Err(JsError::from_opaque(host_error(e, ctx))),
                 }
@@ -194,8 +220,12 @@ pub(crate) fn log_fn(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     let text = js_str(&arg(args, 1)).unwrap_or_default();
     tracing::debug!(target: "mmux_js", level = level.as_str(), bytes = text.len(), "console");
     tracing::trace!(target: "mmux_js", level = level.as_str(), text = text.as_str(), "console");
-    let host = state(ctx).borrow().host.clone();
-    host.console(&level, &text);
+    let (host, run) = {
+        let st = state(ctx);
+        let b = st.borrow();
+        (b.host.clone(), b.run)
+    };
+    host.console_of(run, &level, &text);
     Ok(JsValue::undefined())
 }
 

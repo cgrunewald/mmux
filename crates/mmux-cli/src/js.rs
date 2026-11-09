@@ -8,7 +8,7 @@
 //!                                         (the user's authority, as `mmux agents …` has)
 //!    mmux.commands.run ─▶ the running app over its ctl socket (`mmux ctl run`), else `no_ui`
 //!    mmux.commands.list ─▶ the builtin registry       mmux.notify ─▶ stderr
-//!    mmux.state / mmux.prompt ─▶ error `ui_only`      console.* ─▶ stderr
+//!    mmux.state / mmux.prompt / mmux.ui / mmux.sh ─▶ error `ui_only`      console.* ─▶ stderr
 //!  ─▶ stdout: the return value (a string as is, anything else as JSON; nothing for undefined)
 //! ```
 //! Exit codes (§13): 0 ok, 1 the snippet failed, 2 usage, 5 over the CPU budget.
@@ -214,6 +214,8 @@ impl Host for CliHost {
                 Ok(Value::Null)
             }
             HostCall::State => Err(HostError::ui_only("mmux.state()")),
+            HostCall::UiSheet { .. } | HostCall::UiSheetOp { .. } => Err(HostError::ui_only("mmux.ui.sheet()")),
+            HostCall::UiToast { .. } => Err(HostError::ui_only("mmux.ui.toast()")),
             c => Err(HostError::new(code::INVALID, format!("{} is async", c.name()))),
         }
     }
@@ -221,6 +223,9 @@ impl Host for CliHost {
     fn start(&self, call: HostCall, reply: Reply) {
         match call {
             HostCall::Prompt { .. } => reply.send(Err(HostError::ui_only("mmux.prompt()"))),
+            // the shell is for the app's own config (hooks, keys): never a headless snippet
+            HostCall::ShRun { .. } => reply.send(Err(HostError::ui_only("mmux.sh.run()"))),
+            HostCall::UiSheetWait { .. } => reply.send(Err(HostError::ui_only("mmux.ui.sheet()"))),
             HostCall::CommandsRun { commands } => {
                 let sock: PathBuf = crate::app::default_socket();
                 if !sock.exists() {

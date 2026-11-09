@@ -716,6 +716,10 @@ pub static ROUTES: &[Route] = &[
     Route { prefix: "sheet.consent.grant:", exact: false, commands: &["apps"], sample: "sheet.consent.grant:forge:pane.spawn", history: true, resolve: |_, ng, _| Some(vec![Command::Apps(command::AppsCmd::Consent(command::ConsentCmd::Toggle(ng.to_string())))]) },
     Route { prefix: "sheet.consent.approve", exact: true, commands: &["apps"], sample: "sheet.consent.approve", history: true, resolve: |_, _, _| p("apps consent approve") },
     Route { prefix: "sheet.consent.cancel", exact: true, commands: &["apps"], sample: "sheet.consent.cancel", history: true, resolve: |_, _, _| p("apps consent cancel") },
+    // the hook sheet (docs/hooks.md)
+    Route { prefix: "sheet.hook.button:", exact: false, commands: &["hooks"], sample: "sheet.hook.button:retry", history: false, resolve: |_, b, _| Some(vec![Command::Hooks(command::HooksCmd::Press(b.to_string()))]) },
+    Route { prefix: "toast.hook.show:", exact: false, commands: &["hooks"], sample: "toast.hook.show:security-key", history: false, resolve: |_, n, _| Some(vec![Command::Hooks(command::HooksCmd::Show(n.to_string()))]) },
+    Route { prefix: "toast.hook.retry:", exact: false, commands: &["hooks"], sample: "toast.hook.retry:security-key", history: true, resolve: |_, n, _| Some(vec![Command::Hooks(command::HooksCmd::Run(n.to_string()))]) },
     // agents (a10, a11, f52)
     Route { prefix: "insp.agents.filter:", exact: false, commands: &["agents"], sample: "insp.agents.filter:all", history: true, resolve: |_, f, _| crate::agents::AgentFilter::parse(f).map(|_| vec![Command::Agents(command::AgentsCmd::Filter(f.to_string()))]) },
     Route {
@@ -783,6 +787,7 @@ pub static ALLOWED: &[Allowed] = &[
     Allowed { what: "sheet.connect.remember", reason: "a Swift control over the panes: Swift dispatches `connect remember on|off` itself", equivalent: Some("connect remember") },
     Allowed { what: "sheet.connect.otp", reason: "text field: typing is text editing", equivalent: None },
     Allowed { what: "sheet.connect.step:", reason: "progress line, not a control", equivalent: None },
+    Allowed { what: "sheet.hook.output", reason: "the hook's output text, not a control", equivalent: None },
     Allowed { what: "palette", reason: "the popover's frame (clicks inside it that hit no row do nothing)", equivalent: None },
     Allowed { what: "picker", reason: "the popover's frame", equivalent: None },
     Allowed { what: "picker.input", reason: "text field: typing is text editing", equivalent: None },

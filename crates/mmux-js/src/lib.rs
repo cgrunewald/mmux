@@ -198,6 +198,19 @@ pub enum HostCall {
     State,
     /// `mmux.prompt(title, placeholder?)` (async): palette text input → string, or null on Esc (UI only).
     Prompt { title: String, placeholder: String },
+    /// `mmux.sh.run(cmd, {onOutput, timeout})` (async): the user's login shell (`$SHELL -lc`) →
+    /// `{code, stdout, stderr}`. Output chunks go to `onOutput` through [`Reply::progress`] when
+    /// `stream`. Only the user's own config (key bindings, hooks, js-files) reaches this engine:
+    /// apps can't run `js` (mmux-fleet FORBIDDEN) and herdr mods have their own engine.
+    ShRun { cmd: String, timeout_ms: u64, stream: bool },
+    /// `mmux.ui.sheet({title, message, buttons})` (sync) → the sheet's id (UI only).
+    UiSheet { opts: Value },
+    /// `handle.update({title, message, buttons, state, status})` / `.output(text)` / `.close()` (sync).
+    UiSheetOp { id: u64, op: String, opts: Value },
+    /// `handle.wait()` (async): the key of the button pressed, or null when the sheet closed.
+    UiSheetWait { id: u64 },
+    /// `mmux.ui.toast(text, {level})` (sync).
+    UiToast { text: String, level: String },
 }
 
 impl HostCall {
@@ -211,6 +224,11 @@ impl HostCall {
             HostCall::Notify { .. } => "notify",
             HostCall::State => "state",
             HostCall::Prompt { .. } => "prompt",
+            HostCall::ShRun { .. } => "sh.run",
+            HostCall::UiSheet { .. } => "ui.sheet",
+            HostCall::UiSheetOp { .. } => "ui.sheet.op",
+            HostCall::UiSheetWait { .. } => "ui.sheet.wait",
+            HostCall::UiToast { .. } => "ui.toast",
         }
     }
 }
@@ -219,10 +237,43 @@ impl HostCall {
 /// unanswered rejects the call (`internal`).
 pub struct Reply {
     op: u64,
+    run: RunId,
     tx: Option<mpsc::Sender<engine::Msg>>,
 }
 
+/// Progress values of one call ([`Reply::progress_sender`]); dropped silently after the call settled.
+#[derive(Clone)]
+pub struct Progress {
+    op: u64,
+    tx: Option<mpsc::Sender<engine::Msg>>,
+}
+
+impl Progress {
+    pub fn send(&self, v: Value) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(engine::Msg::Event { op: self.op, value: v });
+        }
+    }
+}
+
 impl Reply {
+    /// The run that made the call (a host can tie work to it: kill a process when the run ends).
+    pub fn run(&self) -> RunId {
+        self.run
+    }
+
+    /// A progress value for the call's listener (`mmux.sh.run`'s `onOutput`); the call stays open.
+    pub fn progress(&self, v: Value) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(engine::Msg::Event { op: self.op, value: v });
+        }
+    }
+
+    /// A sender for progress values that outlives this reply's borrow (another thread streams).
+    pub fn progress_sender(&self) -> Progress {
+        Progress { op: self.op, tx: self.tx.clone() }
+    }
+
     pub fn send(mut self, r: Result<Value, HostError>) {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(engine::Msg::Reply { op: self.op, result: r });
@@ -243,10 +294,18 @@ impl Drop for Reply {
 pub trait Host: Send + Sync + 'static {
     /// A synchronous call (`commands.list`, `nodes`, `notify`, `state`).
     fn sync(&self, call: HostCall) -> Result<Value, HostError>;
+    /// [`Host::sync`] for run `run` (default: `sync`); `mmux.ui.sheet` ties the sheet to its run.
+    fn sync_of(&self, _run: RunId, call: HostCall) -> Result<Value, HostError> {
+        self.sync(call)
+    }
     /// An async call (`commands.run`, `call`, `prompt`): answer via `reply` now or later.
     fn start(&self, call: HostCall, reply: Reply);
     /// `console.log` & co. (text already formatted). The engine itself logs only the length.
     fn console(&self, _level: &str, _text: &str) {}
+    /// `console.*` of run `run` (default: [`Host::console`]); a hook's sheet shows its run's lines.
+    fn console_of(&self, _run: RunId, level: &str, text: &str) {
+        self.console(level, text)
+    }
     /// A run ended (UI: toast on failure).
     fn finished(&self, _run: RunId, _outcome: &Outcome) {}
     /// A run started (true) / the engine went idle (false). UI: the Esc binding's `js.running`.

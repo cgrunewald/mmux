@@ -419,6 +419,14 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
         }
         kids.push(Element::new(&c.id, "sheet", format!("install {} {}", c.app, c.version)).at(f(&c.id, None)).kids(items));
     }
+    if let Some(h) = &vm.hook {
+        // the hook sheet (docs/hooks.md): its output and buttons
+        let mut items = vec![Element::new("sheet.hook.output", "text", h.output.join("\n")).at(f("sheet.hook.output", None))];
+        for b in &h.buttons {
+            items.push(Element::new(&b.id, "button", b.label.clone()).at(f(&b.id, None)).st(b.primary, "primary"));
+        }
+        kids.push(Element::new(&h.id, "sheet", format!("{} {}", h.title, h.state)).at(f(&h.id, None)).st(true, &h.state).kids(items));
+    }
     for t in &vm.toasts {
         let id = t.key.as_deref().and_then(crate::paste::toast_element_id).unwrap_or_else(|| format!("toast:{}", t.id));
         let mut el = Element::new(&id, "toast", t.text.clone()).at(f(&id, None)).st(true, &t.level);

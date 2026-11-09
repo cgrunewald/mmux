@@ -1,20 +1,36 @@
-// R-AUTOCONNECT: tell the core when the Mac wakes or the network path changes, so offline
-// hosts retry right away. View-only: it posts `system wake|network`; the retry policy
-// (eligibility, rate limit, cadence) lives in Rust (mmux-ffi autoconnect.rs).
+// R-AUTOCONNECT + lifecycle hooks: tell the core when the Mac sleeps / wakes, the screen locks /
+// unlocks, the user comes back from idle, or the network path changes. View-only: it posts
+// `system wake <s>|lock|unlock <s>|active <s>|network`; retry policy (autoconnect.rs) and hook
+// events (`resume` threshold + debounce, mmux-model hooks.rs) live in Rust.
 import AppKit
+import CoreGraphics
+import MmuxUI
 import Network
 
 final class SystemWatch {
     private let post: (String) -> Void
     private let monitor = NWPathMonitor()
     private var lastPath: String?
-    private var wakeObs: NSObjectProtocol?
+    private var obs: [(NotificationCenter, NSObjectProtocol)] = []
+    private var reports = PresenceReports()
+    private var idleTimer: Timer?
 
     init(post: @escaping (String) -> Void) {
         self.post = post
-        wakeObs = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.post("wake") }
+        let ws = NSWorkspace.shared.notificationCenter
+        on(ws, NSWorkspace.willSleepNotification) { $0.reports.willSleep(at: Date()) }
+        on(ws, NSWorkspace.didWakeNotification) { $0.post($0.reports.didWake(at: Date())) }
+        let dist = DistributedNotificationCenter.default()
+        on(dist, Notification.Name("com.apple.screenIsLocked")) { $0.post($0.reports.locked(at: Date())) }
+        on(dist, Notification.Name("com.apple.screenIsUnlocked")) { $0.post($0.reports.unlocked(at: Date())) }
+        // HID idle (any key / mouse / trackpad), every 2 s: cheap, no permissions needed
+        idleTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let any = CGEventType(rawValue: ~0)!
+            let s = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+            if let r = self.reports.idle(s) { self.post(r) }
+        }
+        idleTimer?.tolerance = 1
         monitor.pathUpdateHandler = { [weak self] path in
             // interfaces + status: a VPN coming up or Wi-Fi switching changes it
             let key = "\(path.status) " + path.availableInterfaces.map { $0.name }.joined(separator: ",")
@@ -28,8 +44,16 @@ final class SystemWatch {
         monitor.start(queue: DispatchQueue(label: "mmux.netpath"))
     }
 
+    private func on(_ c: NotificationCenter, _ name: Notification.Name, _ f: @escaping (SystemWatch) -> Void) {
+        let o = c.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            if let self { f(self) }
+        }
+        obs.append((c, o))
+    }
+
     deinit {
         monitor.cancel()
-        if let wakeObs { NSWorkspace.shared.notificationCenter.removeObserver(wakeObs) }
+        idleTimer?.invalidate()
+        for (c, o) in obs { c.removeObserver(o) }
     }
 }

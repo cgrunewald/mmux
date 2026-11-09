@@ -133,8 +133,9 @@ async fn machine_calls_reach_other_nodes_as_the_user() {
     assert_eq!(v, json!("not_found"));
 
     // UI-only bits are clear errors headless; commands.run needs the app
-    let v = home.json(r#"const out = []; try { mmux.state() } catch (e) { out.push(e.code) } try { await mmux.prompt("x") } catch (e) { out.push(e.code) } try { await mmux.commands.run("split") } catch (e) { out.push(e.code) } return out"#).await;
-    assert_eq!(v, json!(["ui_only", "ui_only", "no_ui"]));
+    let v = home.json(r#"const out = []; try { mmux.state() } catch (e) { out.push(e.code) } try { await mmux.prompt("x") } catch (e) { out.push(e.code) } try { await mmux.commands.run("split") } catch (e) { out.push(e.code) } try { await mmux.sh.run("id") } catch (e) { out.push(e.code) } try { mmux.ui.sheet({}) } catch (e) { out.push(e.code) } try { mmux.ui.toast("x") } catch (e) { out.push(e.code) } return out"#).await;
+    // no shell nor sheets headless: mmux.sh is for the app's own config (hooks, keys)
+    assert_eq!(v, json!(["ui_only", "ui_only", "no_ui", "ui_only", "ui_only", "ui_only"]));
     assert!(home.json("return mmux.commands.list().map(c => c.name)").await.as_array().unwrap().contains(&json!("js-cancel")));
 
     // output, exit codes, the [js] budget from config.toml (400 ms)

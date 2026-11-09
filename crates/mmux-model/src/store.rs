@@ -604,6 +604,8 @@ pub enum Effect {
     RunRegistered { name: String, source: String, handler: crate::registry::Handler, args: Vec<String>, context: serde_json::Value },
     /// f64: `js` / `js-file` / `js-cancel` / `js-answer` for the UI process's JS engine (`context` = [`AppState::plugin_context`]).
     Js { cmd: crate::command::JsCmd, context: serde_json::Value }, // f64
+    /// `hooks run|press|show`: the hook runner (mmux-ffi hooks.rs; docs/hooks.md).
+    Hooks { cmd: crate::command::HooksCmd },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -871,6 +873,9 @@ pub struct AppState {
     /// f64: a JS snippet is running (`Intent::JsRunning`); the default `esc` → `js-cancel` binding's `when`.
     #[serde(default)]
     pub js_running: bool, // f64
+    /// The front hook sheet (set by the I/O layer's hook runner; docs/hooks.md).
+    #[serde(default, skip)]
+    pub hook_sheet: Option<crate::hooks::HookSheetView>,
     /// f62: bumped by every `say`; a `say --ttl` clears only its own line (`Effect::SayExpire`).
     #[serde(default)]
     pub say_seq: u64,
@@ -981,6 +986,7 @@ impl AppState {
             nvim_keep_focus: false,
             commands: Default::default(), // f62
             js_running: false, // f64
+            hook_sheet: None,
             say_seq: 0, // f62
             next_id: 1,
             now_ms: 0,
@@ -2104,6 +2110,15 @@ impl AppState {
         id
     }
 
+    /// [`Self::push_toast`] with a button (`Show`, `Retry`); `key` replaces an older toast with the same key.
+    pub fn push_toast_action(&mut self, text: String, level: &str, key: Option<String>, action: Option<crate::view::ToastAction>) -> u64 {
+        let id = self.push_toast(text, level, key);
+        if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
+            t.action = action;
+        }
+        id
+    }
+
     // ---------------------------------------------------------------- config
 
     fn load_config(&mut self, file: &str, text: &str, fx: &mut Vec<Effect>) {
@@ -2675,6 +2690,7 @@ impl AppState {
             Command::PaletteOp(_) | Command::Picker(_) | Command::Connect(_) | Command::ToastDismiss(_) | Command::HostReconnect(_) | Command::PluginView(_) | Command::Press(_) | Command::Copy(_) | Command::Open { .. } | Command::OpenUrl(_)
             | Command::SendKeysTo { .. } | Command::NvimOpenKeepFocus(_) | Command::SayTtl { .. } | Command::NotifySystem(_) | Command::TalkText(_) | Command::About | Command::Quit | Command::Run { .. } => {}
             Command::Js(_) => {} // f64: run_f62
+            Command::Hooks(_) => {} // run_f62
         }
         fx
     }
@@ -3932,6 +3948,7 @@ impl AppState {
                 on_color: Some(full(c.host_id).text_on(&[self.active.theme.token("term").unwrap_or(Color::rgb(0, 0, 0)), self.active.theme.token("fg").unwrap_or(Color::rgb(255, 255, 255))])),
             }),
             consent: self.apps.consent_view(),
+            hook: self.hook_sheet.clone(),
             theme: self.active.theme.clone(),
             host_colors: self.hosts.values().map(|h| (h.name.clone(), full(h.id))).collect(),
             focus: self.focus.name(),
@@ -4772,6 +4789,7 @@ impl AppState {
             Command::Copy(text) => fx.push(Effect::Copy { text }),
             Command::OpenUrl(url) => fx.push(Effect::OpenUrl { url }), // f63
             Command::Js(cmd) => fx.push(Effect::Js { cmd, context: self.plugin_context() }), // f64
+            Command::Hooks(cmd) => fx.push(Effect::Hooks { cmd }),
             Command::Open { target, pane } => match pane.map(|r| self.resolve_pane_any(&r).ok_or(r)).unwrap_or_else(|| self.focused_pane().ok_or_else(|| "focused".into())) {
                 Ok(p) => fx.push(Effect::PaneOpen { pane: p, target }),
                 Err(r) => self.toast(format!("open: no pane `{r}`"), "error"),

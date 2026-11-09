@@ -248,7 +248,7 @@ fn auto_retry_default() -> u64 { 60 }
 fn auto_max_default() -> u64 { 15 * 60 }
 
 /// `"90"`, `"30s"`, `"1m"`, `"15m"`, `"1h"`, `"1m30s"` → seconds.
-fn parse_secs(s: &str) -> Option<u64> {
+pub(crate) fn parse_secs(s: &str) -> Option<u64> {
     let s = s.trim();
     if let Ok(n) = s.parse::<u64>() {
         return Some(n);
@@ -331,6 +331,9 @@ pub struct Config {
     pub ui: UiConfig,
     pub ui_set: Vec<String>,
     pub hooks: BTreeMap<String, Vec<Spanned>>,
+    /// `[[hook]]`: lifecycle hooks (docs/hooks.md; `crate::hooks`).
+    #[serde(default)]
+    pub hook: Vec<crate::hooks::HookSpec>,
     pub ctl: CtlConfig,
     pub ctl_set: bool,
     pub restore: serde_json::Value,
@@ -576,6 +579,11 @@ pub fn parse_config(file: &str, text: &str) -> (Option<Config>, Vec<Diagnostic>)
                         }
                     }
                 }
+            }
+            "hook" => {
+                let (h, d) = crate::hooks::parse(it, &sm);
+                c.hook = h;
+                cx.diags.extend(d);
             }
             "ctl" => {
                 c.ctl_set = true;
@@ -1237,6 +1245,7 @@ pub fn merge_settings(defaults: &Config, user: &Config) -> Config {
         m.ui_set = user.ui_set.clone();
     }
     m.hooks.extend(user.hooks.clone());
+    m.hook = user.hook.clone();
     if user.ctl_set {
         m.ctl = user.ctl.clone();
     }

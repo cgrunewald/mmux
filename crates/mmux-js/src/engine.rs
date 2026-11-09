@@ -33,6 +33,8 @@ pub const NEVER_SETTLES: &str = "the snippet awaits a promise nothing will settl
 pub(crate) enum Msg {
     Run { id: RunId, script: Script, context: Value, done: Option<mpsc::Sender<Outcome>> },
     Reply { op: u64, result: Result<Value, HostError> },
+    /// A progress value for op's listener (the call stays open).
+    Event { op: u64, value: Value },
     Reconfigure(EngineConfig),
     /// Wake the loop (cancel flag set).
     Poke,
@@ -82,6 +84,22 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         self.submit(script, context, Some(tx));
         rx.recv_timeout(timeout).ok()
+    }
+
+    /// Queue `script`; its outcome also arrives on the returned channel (a hook waits on it).
+    pub fn run_notify(&self, script: Script, context: Value) -> (RunId, mpsc::Receiver<Outcome>) {
+        let (tx, rx) = mpsc::channel();
+        (self.submit(script, context, Some(tx)), rx)
+    }
+
+    /// Cancel run `id` if it is the one executing (a queued one: false).
+    pub fn cancel_run(&self, id: RunId) -> bool {
+        if self.shared.current.load(Ordering::SeqCst) != id {
+            return false;
+        }
+        self.shared.cancel.store(id, Ordering::SeqCst);
+        let _ = self.tx.send(Msg::Poke);
+        true
     }
 
     fn submit(&self, script: Script, context: Value, done: Option<mpsc::Sender<Outcome>>) -> RunId {
@@ -180,7 +198,7 @@ impl Worker {
                     self.cfg = c;
                     self.js = None;
                 }
-                Msg::Reply { .. } | Msg::Poke => {} // late answer of a finished run
+                Msg::Reply { .. } | Msg::Event { .. } | Msg::Poke => {} // late answer of a finished run
                 Msg::Shutdown => return,
             }
         }
@@ -202,6 +220,7 @@ impl Worker {
             ops: Default::default(),
             sleeps: Vec::new(),
             next_op: 0,
+            listeners: Default::default(),
         }));
         ctx.insert_data(st.clone());
         let f = ctx
@@ -377,6 +396,12 @@ impl Worker {
             let wait = next_sleep.map(|t| t.saturating_duration_since(Instant::now()).min(WAIT_SLICE)).unwrap_or(WAIT_SLICE);
             match rx.recv_timeout(wait) {
                 Ok(Msg::Reply { op, result }) => self.settle(op, result),
+                Ok(Msg::Event { op, value }) => {
+                    // the listener runs JS: its time is CPU
+                    let t = Instant::now();
+                    self.event(op, value);
+                    cpu += t.elapsed();
+                }
                 Ok(m @ Msg::Run { .. }) => self.enqueue(m),
                 Ok(Msg::Reconfigure(c)) => self.next_cfg = Some(c),
                 Ok(Msg::Poke) => {}
@@ -404,8 +429,19 @@ impl Worker {
         self.queue.push_back(m);
     }
 
+    /// Call op's listener with `value` (a throw in it is ignored: the call goes on).
+    fn event(&mut self, op: u64, value: Value) {
+        let Some(js) = self.js.as_mut() else { return };
+        let Some(f) = js.st.borrow().listeners.get(&op).cloned() else { return };
+        let v = JsValue::from_json(&value, &mut js.ctx).unwrap_or_default();
+        if let Err(e) = f.call(&JsValue::undefined(), &[v], &mut js.ctx) {
+            tracing::trace!(target: "mmux_js", op, "listener threw: {e}");
+        }
+    }
+
     fn settle(&mut self, op: u64, result: Result<Value, HostError>) {
         let Some(js) = self.js.as_mut() else { return };
+        js.st.borrow_mut().listeners.remove(&op);
         let Some((_, res)) = js.st.borrow_mut().ops.remove(&op) else { return };
         let ctx = &mut js.ctx;
         let _ = match result {

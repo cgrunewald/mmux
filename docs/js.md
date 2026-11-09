@@ -50,6 +50,9 @@ One snippet runs at a time; keys pressed meanwhile queue (up to 16).
 | `mmux.state()` | `{focus, mode, workspace, tab, pane, hosts}` | read-only snapshot (app only) |
 | `mmux.prompt(title, placeholder?)` | `Promise<string \| null>` | palette text input; Esc → `null` (app only) |
 | `mmux.sleep(ms \| "2s")` | `Promise` | waiting is not CPU |
+| `mmux.sh.run(cmd, {onOutput, timeout})` | `Promise<{code, stdout, stderr}>` | `$SHELL -lc`, cwd `$HOME`; `onOutput(text)` streams; Esc / the run ending kill its process group; waiting is not CPU (app only: §Limits 2) |
+| `mmux.ui.sheet({title, message, buttons})` | `{id, update(opts), output(text), close(), wait()}` | the hook sheet ([hooks.md](hooks.md) §5); closed when the run ends (app only) |
+| `mmux.ui.toast(text, {level})` | — | `info` \| `warn` \| `error` (app only) |
 | `mmux.context` | `{host, pane, worktree, cwd}` | the focused pane when the key was pressed (+ `args` for registered commands) |
 | `console.log/info/warn/error/debug` | — | debug log (length only; the text at trace); headless: stderr |
 
@@ -66,14 +69,17 @@ Machine API (the same on every machine, §18):
 | `.apps.status(app?)` / `.logs(app, role)` / `.restart(app, role?)` | `app.status` / `app.logs` / `app.restart` |
 
 Errors are `Error`s with `.code`: `unreachable`, `denied`, `timeout`, `not_found`, `invalid`,
-`busy`, `ui_only` (`state`/`prompt` headless), `no_ui` (`commands.run` headless with no app
+`busy`, `ui_only` (`state`/`prompt`/`sh`/`ui` headless), `no_ui` (`commands.run` headless with no app
 running), `internal`. Calls time out after 30 s unless `{timeout}` says otherwise.
 
 ## Limits and sandbox
 
 1. **Who**: a snippet acts as you, with the authority the `mmux` CLI has on your own machines.
    Bus requests to apps still follow their talk rules.
-2. **Nothing else**: no files, processes, network, timers or `import`: only `mmux`.
+2. **Nothing else**: no files, network, timers or `import`: only `mmux`. Processes only through
+   `mmux.sh.run`, and only in the app for your own config (key bindings, `js` / `js-file`,
+   `[[hook]]`s). Apps and plugins can't run `js`, `js-file` or `hooks` (`ui.commands` refuses
+   them), herdr mods have their own engine without `mmux.sh`, headless `mmux js` gets `ui_only`.
 3. **CPU budget** (`[js] budget_ms`): time spent running JS, not waiting. Over it, the run stops
    ("over the … CPU budget" toast) and the context is rebuilt (globals reset).
 4. **Backstop**: code in callbacks (`[].forEach(…)`) and after an `await` runs outside the budget

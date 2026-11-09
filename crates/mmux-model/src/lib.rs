@@ -27,6 +27,7 @@ pub mod diffrows;
 pub mod element;
 pub mod expr;
 pub mod ghostty;
+pub mod hooks; // lifecycle hooks: [[hook]], events, the hook sheet (docs/hooks.md)
 pub mod keymap;
 pub mod keys;
 pub mod layout;

@@ -13,6 +13,7 @@
 pub mod bootstrap;
 pub mod conn;
 pub mod connector;
+pub mod hookproc; // lifecycle hooks + mmux.sh.run: one login-shell command in its own process group (docs/hooks.md)
 
 /// Version of this build; the daemon version bootstrap installs/expects.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

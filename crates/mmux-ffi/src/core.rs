@@ -164,6 +164,8 @@ pub struct Inner {
     pub clip: crate::clip::Gate,
     /// f64: the JS engine (created on the first `js` run).
     pub js: crate::js::JsSlot, // f64
+    /// Lifecycle hooks: queue, sheets, connect gate, run log (docs/hooks.md).
+    pub hooks: crate::hooks::Hooks,
 }
 
 /// The one core object.
@@ -255,6 +257,7 @@ impl Core {
             herdr: Default::default(),
             clip: Default::default(),
             js: Default::default(), // f64
+            hooks: Default::default(),
         });
         // emitter thread
         let th = std::thread::Builder::new()
@@ -308,6 +311,7 @@ impl Core {
         }
         let i = &self.inner;
         crate::herdr::stop_inner(i);
+        crate::hooks::shutdown(i); // every hook / mmux.sh.run process group
         // final journal write
         let json = i.st.lock().unwrap().app.persist_json();
         i.journal.write_now(&json);
@@ -607,13 +611,24 @@ impl Inner {
         if self.down.load(Ordering::SeqCst) {
             return;
         }
-        let fx = {
+        // hooks: a host's connected / dropped transition (host-connect / host-disconnect)
+        let host = match &i {
+            Intent::HostUpdate { host_id, name, state, .. } => Some((*host_id, name.clone(), *state)),
+            _ => None,
+        };
+        let (fx, before) = {
             let mut s = self.st.lock().unwrap();
+            let before = host.as_ref().and_then(|(id, _, _)| s.app.hosts.get(id).map(|h| h.state));
             let fx = reduce(&mut s.app, i);
             self.publish_locked(&mut s);
-            fx
+            (fx, before)
         };
         self.run_effects(fx);
+        if let Some((_, name, state)) = host {
+            if before != Some(state) {
+                crate::hooks::on_host_state(self, &name, before, state);
+            }
+        }
     }
 
     /// Mutate the state directly (helpers for intents the model doesn't have).
@@ -720,6 +735,8 @@ impl Inner {
     fn startup(self: &Arc<Self>) -> Result<(), String> {
         // config first (keymap, theme, ctl settings)
         crate::config_watch::load_now(self);
+        // [[hook]] on = "startup": queued now, so a blocks = "connect" one holds the launch connects
+        crate::hooks::startup(self);
         // first full state
         {
             let mut s = self.st.lock().unwrap();
@@ -1084,7 +1101,14 @@ impl Inner {
                         .await;
                 });
             }
-            Effect::SystemEvent { event } => crate::autoconnect::nudge(self, &event),
+            Effect::SystemEvent { event } => {
+                // hooks first: a resume hook with blocks = "connect" holds the retries the nudge starts
+                crate::hooks::on_system(self, &event);
+                let word = event.split_whitespace().next().unwrap_or_default();
+                if matches!(word, "wake" | "network") {
+                    crate::autoconnect::nudge(self, word);
+                }
+            }
             Effect::Notify { text } => {
                 self.send(Out::Toast(
                     json!({"id": 0, "text": text, "level": "notify"}).to_string(),
@@ -1262,6 +1286,7 @@ impl Inner {
             Effect::RunRegistered { name, handler: mmux_model::registry::Handler::Bus { app, role, topic }, args, context, .. } => crate::app_commands::run_bus(self, name, app, role, topic, args, context), // f63
             Effect::RunRegistered { name, handler: mmux_model::registry::Handler::Js { source }, args, context, .. } => crate::js::run_registered(self, name, source, args, context), // f64
             Effect::Js { cmd, context } => crate::js::handle(self, cmd, context), // f64
+            Effect::Hooks { cmd } => crate::hooks::handle(self, cmd),
             Effect::RunRegistered { name, source, handler, .. } => {
                 // stub: f63 (Handler::Bus: the app's role/topic request), f64 (Handler::Js: the Boa runtime)
                 self.emit_event(json!({"type": "command_run", "name": name, "source": source}));

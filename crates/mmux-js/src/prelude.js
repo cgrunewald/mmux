@@ -117,6 +117,32 @@
     state: () => host("state"),
     prompt: (title, placeholder) => host("prompt", { title: String(title), placeholder: placeholder == null ? "" : String(placeholder) }),
     sleep: (d) => host("sleep", { ms: ms(d) }),
+    // the login shell, for the user's own config only (key bindings, hooks, js-files; docs/hooks.md)
+    sh: Object.freeze({
+      run: (cmd, opts = {}) => {
+        const on = typeof opts.onOutput === "function" ? opts.onOutput : null;
+        return host("sh.run", { cmd: String(cmd), timeout_ms: ms(opts.timeout), stream: !!on }, on);
+      },
+    }),
+    // the hook sheet and toasts (UI only)
+    ui: Object.freeze({
+      sheet: (opts = {}) => {
+        const id = host("ui.sheet", { opts });
+        const op = (name, o) => {
+          host("ui.sheet.op", { id, op: name, opts: o ?? null });
+        };
+        return Object.freeze({
+          id,
+          update: (o) => op("update", o),
+          output: (text) => op("output", { text: String(text) }),
+          close: () => op("close"),
+          wait: () => host("ui.sheet.wait", { id }),
+        });
+      },
+      toast: (text, opts = {}) => {
+        host("ui.toast", { text: String(text), level: opts.level == null ? "info" : String(opts.level) });
+      },
+    }),
     get context() {
       return host("context");
     },

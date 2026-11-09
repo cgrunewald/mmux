@@ -647,6 +647,9 @@ pub struct ViewModel {
     /// The apps consent sheet (`sheet.consent`; harness/apps/CONTRACTS.md §9.4, §12.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consent: Option<crate::apps::ConsentView>,
+    /// The hook sheet (`sheet.hook`; docs/hooks.md): a lifecycle hook or a JS `mmux.ui.sheet`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<crate::hooks::HookSheetView>,
     pub theme: Theme,
     pub host_colors: BTreeMap<String, Color>,
     pub focus: String,

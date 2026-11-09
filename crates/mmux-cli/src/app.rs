@@ -39,8 +39,13 @@ pub fn join(words: &[String]) -> String {
 
 /// One request/reply on the ctl socket.
 pub fn ctl_call(sock: &Path, cmd: &str, args: Value) -> Result<Value> {
+    ctl_call_timeout(sock, cmd, args, Duration::from_secs(30))
+}
+
+/// [`ctl_call`] that waits up to `timeout` for the reply (`mmux hooks run` waits for the hook).
+pub fn ctl_call_timeout(sock: &Path, cmd: &str, args: Value, timeout: Duration) -> Result<Value> {
     let s = UnixStream::connect(sock).with_context(|| format!("no running mmux app at {} (is the app open? set $MMUX_CTL)", sock.display()))?;
-    s.set_read_timeout(Some(Duration::from_secs(30))).ok();
+    s.set_read_timeout(Some(timeout)).ok();
     let mut w = s.try_clone()?;
     let agent = std::env::var("MMUX_AGENT").unwrap_or_else(|_| "mmux-cli".into());
     writeln!(w, "{}", json!({"id": 1, "cmd": cmd, "args": args, "agent": agent}))?;
