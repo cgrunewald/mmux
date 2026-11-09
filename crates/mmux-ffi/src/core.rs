@@ -162,6 +162,8 @@ pub struct Inner {
     pub herdr: crate::herdr::Slot,
     /// p07: clipboard bridge gate (Ctrl+V per pane, image rate limit).
     pub clip: crate::clip::Gate,
+    /// f64: the JS engine (created on the first `js` run).
+    pub js: crate::js::JsSlot, // f64
 }
 
 /// The one core object.
@@ -252,6 +254,7 @@ impl Core {
             auto: Default::default(),
             herdr: Default::default(),
             clip: Default::default(),
+            js: Default::default(), // f64
         });
         // emitter thread
         let th = std::thread::Builder::new()
@@ -1257,6 +1260,8 @@ impl Inner {
             }
             Effect::OpenUrl { url } => self.send(Out::Url(url)), // f63: `open-url` (https only, checked by the parser)
             Effect::RunRegistered { name, handler: mmux_model::registry::Handler::Bus { app, role, topic }, args, context, .. } => crate::app_commands::run_bus(self, name, app, role, topic, args, context), // f63
+            Effect::RunRegistered { name, handler: mmux_model::registry::Handler::Js { source }, args, context, .. } => crate::js::run_registered(self, name, source, args, context), // f64
+            Effect::Js { cmd, context } => crate::js::handle(self, cmd, context), // f64
             Effect::RunRegistered { name, source, handler, .. } => {
                 // stub: f63 (Handler::Bus: the app's role/topic request), f64 (Handler::Js: the Boa runtime)
                 self.emit_event(json!({"type": "command_run", "name": name, "source": source}));

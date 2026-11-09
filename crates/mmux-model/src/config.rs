@@ -118,6 +118,8 @@ pub enum BindingKind {
     #[default]
     Mmux,
     Shell,
+    /// f64: `[[keys.command]] type = "js"`: `command` is a JS snippet (CONTRACTS §19.5).
+    Js, // f64
 }
 
 /// A binding before compilation: one key spec → command strings.
@@ -340,7 +342,22 @@ pub struct Config {
     /// `[paste]` (harness/agents/CONTRACTS.md §11): images/files pasted onto any machine.
     #[serde(default)]
     pub paste: crate::paste::PasteConfig,
+    /// f64: `[js]` (CONTRACTS §19.5).
+    #[serde(default)]
+    pub js: JsConfig, // f64
 }
+
+/// f64: `[js] budget_ms` — CPU time one snippet run may use (waiting on machines / the palette is free).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] // f64
+pub struct JsConfig { // f64
+    pub budget_ms: u64, // f64
+} // f64
+
+impl Default for JsConfig { // f64
+    fn default() -> Self { // f64
+        JsConfig { budget_ms: 2000 } // f64
+    } // f64
+} // f64
 
 // ---------------------------------------------------------------- parsing
 
@@ -625,6 +642,20 @@ pub fn parse_config(file: &str, text: &str) -> (Option<Config>, Vec<Diagnostic>)
                 c.paste = p;
                 cx.diags.extend(d);
             }
+            "js" => { // f64
+                if let Some(t) = as_table(&mut cx, it, &ks, "[js]") { // f64
+                    for (k2, s2, v) in entries(t) { // f64
+                        match k2.as_str() { // f64
+                            "budget_ms" => match get_u64(&mut cx, v, &s2, "js.budget_ms") { // f64
+                                Some(ms) if (10..=600_000).contains(&ms) => c.js.budget_ms = ms, // f64
+                                Some(_) => cx.err(item_span(v, &s2), "js.budget_ms must be 10..=600000"), // f64
+                                None => {} // f64
+                            }, // f64
+                            _ => cx.warn(s2, format!("unknown key `js.{k2}`")), // f64
+                        } // f64
+                    } // f64
+                } // f64
+            } // f64
             _ => cx.warn(ks, format!("unknown section `{k}`")),
         }
     }
@@ -755,8 +786,9 @@ fn parse_custom_command(cx: &mut Cx, t: &dyn TableLike, span: Option<std::ops::R
                     kind = match s.value.as_str() {
                         "shell" => BindingKind::Shell,
                         "mmux" => BindingKind::Mmux,
+                        "js" => BindingKind::Js, // f64
                         o => {
-                            cx.diags.push(Diagnostic::error(s.loc, format!("type `{o}`: use shell|mmux")));
+                            cx.diags.push(Diagnostic::error(s.loc, format!("type `{o}`: use shell|mmux|js")));
                             BindingKind::Mmux
                         }
                     }
@@ -1120,6 +1152,12 @@ alt-shift-j = ["join-with down", "mode main"]
 alt-shift-k = ["join-with up", "mode main"]
 alt-shift-l = ["join-with right", "mode main"]
 
+# f64: Esc stops a running JS snippet (CONTRACTS §19.5)
+[[keys.when]]
+label = "js-running"
+when = "js.running"
+binding = { esc = "js-cancel" }
+
 [[keys.when]]
 label = "nested-mux"
 when = "pane.program in ['herdr','tmux','zellij','screen'] || pane.title =~ /herdr/"
@@ -1197,6 +1235,7 @@ pub fn merge_settings(defaults: &Config, user: &Config) -> Config {
     m.workspaces.extend(user.workspaces.clone());
     m.agents = user.agents.clone();
     m.paste = user.paste.clone();
+    m.js = user.js.clone(); // f64
     m
 }
 

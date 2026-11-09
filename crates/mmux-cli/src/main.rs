@@ -39,6 +39,7 @@ mod fleet;
 mod herdr;
 mod hosttest;
 mod hub;
+mod js; // f64: `mmux js` (CONTRACTS §19.5)
 mod net;
 mod relay;
 
@@ -204,6 +205,7 @@ fn multi_call(args: &[String]) -> Option<i32> {
         "fleet" => Some(fleet::run(&args[2..])),
         "hub" => Some(hub::run(&args[2..])),
         "commands" => Some(commands::run(&args[2..])), // f62: the command registry (CONTRACTS §19.1)
+        "js" => Some(js::run(&args[2..])), // f64: the JS runtime of key bindings, headless
         // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
         "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,

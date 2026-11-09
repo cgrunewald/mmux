@@ -22,6 +22,7 @@ mmux-fleet = { path = "../mmux-fleet" }
 mmux-fleetctl = { path = "../mmux-fleetctl" }
 mmux-model = { path = "../mmux-model" }
 mmux-herdr = { path = "../mmux-herdr" }
+mmux-js = { path = "../mmux-js" } # f64
 mmux-proto = { path = "../mmux-proto" }
 mmux-vt = { path = "../mmux-vt" }
 # `fake` = in-process fake daemon + connector, used by Fixture mode (Z7).
