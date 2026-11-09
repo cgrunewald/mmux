@@ -15,6 +15,8 @@
 //! mmux herdr seed                         write the shipped defaults (every command but check does this first)
 //! mmux herdr audit <source|name> [--json]  list a bundle's exec/hc/fetch/file writes, linked to the code (mod-audit)
 //! mmux herdr approve <name> [--yes] / revoke <name>   approve / take back a bundle's capabilities
+//! mmux herdr enable|disable|toggle <skin>   turn a skin (an installed bundle) on / off (approval kept)
+//! mmux herdr rm|uninstall <skin> [--yes] [--purge] / restore <skin> / trash [--empty]   remove to the trash
 //! ```
 //!
 //! The home is `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`. Seeding never overwrites a file (see
@@ -36,6 +38,7 @@ use mmux_herdr::layout::builtin::BUILTIN_BLOCKS;
 use mmux_herdr::{Diag, Home, MonoMeasure};
 
 mod audit; // mod-audit
+mod skins; // skins on/off, rm/restore
 
 /// The shipped defaults (`FILES`, `seed`), embedded from `crates/mmux-herdr/defaults/`.
 pub mod defaults {
@@ -57,8 +60,43 @@ struct HerdrCli {
 
 #[derive(Subcommand)]
 enum HerdrCmd {
-    /// Layouts, themes and mods in the home (* = in use).
-    List,
+    /// Skins (● on, ○ off, * showing, approval), layouts, themes and mods in the home (* = in use).
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Turn a skin back on (its layouts are offered again, its mods load). Never shows it: `--use` does.
+    Enable {
+        skin: String,
+        /// Show it too (`use <its layout>`).
+        #[arg(long = "use")]
+        show: bool,
+    },
+    /// Turn a skin off: its layouts are hidden, its mods do not load, its themes are not offered. Its approval
+    /// stays. The showing skin goes back to mmux's own UI.
+    Disable { skin: String },
+    /// Turn a skin on when it is off, off when it is on.
+    Toggle { skin: String },
+    /// Remove a skin: its own files (not ones another skin uses, not mmux's seeded mods) go to
+    /// <home>/.trash/<skin>-<time>/. Asks first; without a terminal needs --yes.
+    #[command(visible_alias = "uninstall")]
+    Rm {
+        skin: String,
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Delete for good instead of moving to the trash.
+        #[arg(long)]
+        purge: bool,
+    },
+    /// Bring the latest trashed copy of a skin back.
+    Restore { skin: String },
+    /// List the trash (`--empty`: delete it for good).
+    Trash {
+        #[arg(long)]
+        empty: bool,
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
     /// Show this layout (`off` = mmux's own UI).
     Use { layout: String },
     /// Use this theme (a themes/<name>.json or a built-in mmux theme).
@@ -185,7 +223,13 @@ fn run(cmd: HerdrCmd) -> Result<i32> {
             }
             Ok(0)
         }
-        HerdrCmd::List => list(&home),
+        HerdrCmd::List { json } => skins::list(&home, json),
+        HerdrCmd::Enable { skin, show } => skins::set(&home, &skin, Some(true), show),
+        HerdrCmd::Disable { skin } => skins::set(&home, &skin, Some(false), false),
+        HerdrCmd::Toggle { skin } => skins::set(&home, &skin, None, false),
+        HerdrCmd::Rm { skin, yes, purge } => skins::rm(&home, &skin, yes, purge),
+        HerdrCmd::Restore { skin } => skins::restore(&home, &skin),
+        HerdrCmd::Trash { empty, yes } => skins::trash(&home, empty, yes),
         HerdrCmd::Use { layout } => use_layout(&home, &layout),
         HerdrCmd::Theme { name } => theme(&home, &name),
         HerdrCmd::Add {
@@ -283,37 +327,6 @@ pub fn theme_names(home: &Home) -> Vec<(String, ThemeSource)> {
     out
 }
 
-fn list(home: &Home) -> Result<i32> {
-    let mark = |cur: &Option<String>, n: &str| if cur.as_deref() == Some(n) { "*" } else { " " };
-    println!("home {}", home.root().display());
-    let layout = current_layout(home);
-    println!(
-        "layouts{}",
-        if layout.is_none() {
-            " (none in use: mmux's own UI)"
-        } else {
-            ""
-        }
-    );
-    for l in home.layouts() {
-        println!("  {} {l}", mark(&layout, &l));
-    }
-    let theme = current_theme(home);
-    println!("themes");
-    for (t, src) in theme_names(home) {
-        let note = match src {
-            ThemeSource::File => "",
-            ThemeSource::Preset => " (built-in)",
-        };
-        println!("  {} {t}{note}", mark(&theme, &t));
-    }
-    println!("mods");
-    for m in home.mods() {
-        println!("    {m}");
-    }
-    Ok(0)
-}
-
 fn print_diags(ds: &[Diag]) {
     for d in ds {
         eprintln!("{d}");
@@ -343,6 +356,9 @@ fn use_layout(home: &Home, name: &str) -> Result<i32> {
         tell_app("herdr layout off");
         return Ok(0);
     }
+    if let Some(code) = skins::refuse_hidden(home, Some(name), None) {
+        return Ok(code);
+    }
     if !home.layout_path(name).is_file() {
         bail!(
             "no layout {name:?} in {} (have: {})",
@@ -371,6 +387,9 @@ fn theme(home: &Home, name: &str) -> Result<i32> {
     if !names.iter().any(|(n, _)| n == name) {
         let have: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
         bail!("no theme {name:?} (have: {})", have.join(", "));
+    }
+    if let Some(code) = skins::refuse_hidden(home, None, Some(name)) {
+        return Ok(code);
     }
     if home.theme_path(name).is_file() {
         match home.load_theme(name) {
