@@ -125,6 +125,10 @@ pub struct Args {
     pub template: Option<String>, // f61
     /// `--set k=v` (repeatable, `apps install`): config overrides. // f43
     pub sets: Vec<(String, String)>, // f43
+    /// `--fabric f` (repeatable, comma lists; `net wait`).
+    pub fabrics: Vec<String>,
+    /// `--timeout 30s` (`net wait`).
+    pub timeout: Option<String>,
 }
 
 /// Parse flags anywhere on the line; `--` ends flags.
@@ -156,6 +160,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--role" => a.roles.push(val("--role")?),
             "--dir" => a.dir = Some(PathBuf::from(val("--dir")?)),
             "--template" => a.template = Some(val("--template")?), // f61
+            "--fabric" => a.fabrics.extend(val("--fabric")?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)),
+            "--timeout" => a.timeout = Some(val("--timeout")?),
             "--set" => a.sets.push(mmux_fleetctl::stage::parse_set(&val("--set")?)?), // f43
             f => return Err(format!("unknown flag {f}")),
         }

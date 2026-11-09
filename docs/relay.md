@@ -267,3 +267,39 @@ segments, then most segments) answers.
 | Bridge `listen on atlas:5432: …` | Port busy on atlas; free it or change `from`. |
 | Hook never runs | Not in `[push]` for that host, `on` doesn't match, or the topic edge is denied. `mmux relay check <from> <to> <topic>`. |
 | Hook loop stops after 4 runs | Hop limit (§7): working as intended. |
+| `mmux net status` shows `up (attaching)`, sends get `no_route` | The fabric's link is up but its hub has not re-attached over the new session yet (§11). Normally gone in tens of ms; scripts: `mmux net wait <node>` before sending. Stuck: the hub cannot drive the node (check the hub's log). |
+
+## 11. Fabric links: `up` vs `attached`
+
+With a signed network doc, a node reaches some fabrics through a hub it dials
+(`[[fabric]] link = "ws"` or a `[[link]]` driver). Two things must hold before
+a message leaves on such a fabric:
+
+```text
+ node ══ link session ══► hub         state: connecting → up        (transport + session handshake)
+ node ◄── hub's HostConn ── hub       attached: false → true        (the hub opens its connection over
+                     relay.attach{fabric}                             that session and attaches)
+```
+
+1. **`state`** (`net.status` / topic `net.link`): `connecting` · `up` · `stale`
+   (no pong within the stale window) · `down` · `closed`. It describes the link only.
+2. **`attached`** (`true`/`false`, plus `attached_since_ms`): the bus holds the
+   hub's attachment for the fabric **over the link's current session** and the
+   link is `up`. This is exactly the router's set of usable fabrics: a send
+   routes over a fabric only while it is `attached`.
+3. **The window.** After a (re)dial the link reads `up` first; the hub's
+   connection for the node moves onto the new session after its reconnect
+   backoff (20 ms ± 20 %) and re-attaches. Until then sends to nodes behind that
+   fabric fail with the retryable `no_route` (SDK calls retry; `--durable`
+   messages queue). An attachment made over an earlier session (plan replaced,
+   resume lost) does not count. A resumed session keeps its attachment.
+4. **Seeing it.** `mmux net status` prints `up (attaching)` in the window;
+   `--json` carries `attached`. `net.link` fires when `attached` changes.
+   Daemons from before this field send no `attached` key (read it as unknown;
+   `up` is all they can say).
+5. **Waiting for it.** `mmux net wait <node> [--fabric f,g] [--timeout 30s]
+   [--json]` exits `0` once every fabric of the node (or each `--fabric`) is
+   attached, so a send right after routes; `4` (with what is still missing) if
+   not within the timeout. Fabrics on the Mac relay (`relay-mac`) and a hub on
+   the node itself are attached exactly when `up`.
+
