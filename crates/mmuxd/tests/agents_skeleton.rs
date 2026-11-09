@@ -17,14 +17,15 @@ use mmuxd::testclient::TestClient;
 /// Condition waits (CONTRACTS: ≤ 3 s, never fixed sleeps).
 const WAIT: Duration = Duration::from_secs(3);
 
-/// `fake-agent.py` copied into `<dir>/bin/<name>`.
+/// `fake-agent.py` linked as `<dir>/bin/<name>` (a symlink, not a copy: macOS assesses every
+/// new executable file on its first exec, and right after a rebuild that queue holds every
+/// freshly linked test binary, so a per-test copy could wait seconds before it ran at all).
 fn fake_agent(dir: &std::path::Path, name: &str) -> PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let dst = bin.join(name);
-    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/agents/fake-agent.py"), &dst).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_file(&dst); // a second agent of the same name: relink, as the copy overwrote
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/agents/fake-agent.py"), &dst).unwrap();
     dst
 }
 

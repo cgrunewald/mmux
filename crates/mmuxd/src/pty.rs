@@ -145,7 +145,12 @@ fn spawn_once(spec: &SpawnSpec) -> io::Result<PtyChild> {
     }
     cmd.env_clear();
     cmd.envs(spec.env.iter().map(|(k, v)| (k, v)));
-    let cwd = if spec.cwd.is_dir() { spec.cwd.clone() } else { crate::paths::home() };
+    // else the pane's own HOME (an in-process test daemon gives panes one), else the daemon's
+    let cwd = if spec.cwd.is_dir() {
+        spec.cwd.clone()
+    } else {
+        spec.env.iter().rev().find(|(k, v)| k == "HOME" && !v.is_empty()).map(|(_, v)| PathBuf::from(v)).filter(|h| h.is_dir()).unwrap_or_else(crate::paths::home)
+    };
     cmd.current_dir(cwd);
     cmd.stdin(Stdio::from(slave.try_clone()?));
     cmd.stdout(Stdio::from(slave.try_clone()?));
