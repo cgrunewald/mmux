@@ -1,6 +1,6 @@
 ---
 name: mmux-skins
-description: Change how mmux looks. Installs and switches herdr layouts, themes and mods (Pixel HQ and others) with `mmux herdr add/use/theme/check/import`, writes your own layout, theme, mod, keys.json or programs.json, wires agent states (OSC 7501) and HP/SP labels (`hc label`), and sets or overrides mmux's own built-in themes (graphite, paper, dracula, nightfall) in config.toml. Use when someone says "make mmux look like X", "install Pixel HQ", "change the theme", "dark/light mode", "custom colors", "write a herdr layout/mod", "skin mmux", or "show my agents' context/quota".
+description: Change how mmux looks. Installs, switches, turns on/off and removes herdr layouts, themes and mods (Pixel HQ and others) with `mmux herdr add/use/theme/check/import/enable/disable/rm/restore`, writes your own layout, theme, mod, keys.json or programs.json, wires agent states (OSC 7501) and HP/SP labels (`hc label`), and sets or overrides mmux's own built-in themes (graphite, paper, dracula, nightfall) in config.toml. Use when someone says "make mmux look like X", "install Pixel HQ", "turn Pixel HQ off/on", "uninstall/remove a skin", "change the theme", "dark/light mode", "custom colors", "write a herdr layout/mod", "skin mmux", or "show my agents' context/quota".
 ---
 
 # mmux skins: herdr layouts, themes, mods + mmux's own themes
@@ -58,6 +58,26 @@ Review before install; the app runs these calls only for approved bundles ([refe
    - Bundles installed before mod review existed were grandfathered once at their hash (one-time notice).
 
 Precedence: the most recent explicit choice wins, CLI or app. Both record it in `<home>/picks.json`; the CLI also tells a running app over its ctl socket. A picked theme overrides the layout's own `"theme"`. Full rule: docs/herdr.md "Which layout and theme open".
+
+## A2. Turn a skin off / on / remove it
+
+A skin = an installed bundle (layout + the mods/themes it owns; the grouping `audit --installed` shows).
+Full flow, edge cases and exit codes: [references/skins.md](references/skins.md).
+
+```text
+ ● on ──disable──► ○ off (layout hidden, mods don't load; approval kept) ──enable [--use]──► ● on
+   └──rm──► .trash/<skin>-<UTC>/ ──restore──► ● on (approval record back)      trash --empty = gone
+```
+
+1. See: `mmux herdr list` (`●` on, `○` off, `*` showing, approval status; `--json` for scripts).
+2. Off: `mmux herdr disable pixel-hq` (palette `herdr disable pixel-hq`). If it was showing → mmux's own UI.
+3. On: `mmux herdr enable pixel-hq` (doesn't show it) or `enable pixel-hq --use` (shows it). `toggle` flips.
+4. Remove: `mmux herdr rm pixel-hq` lists what goes / stays and asks. Agent shell (no TTY): show the person the
+   list, then `rm pixel-hq --yes` only after their yes. `--purge` = no trash. Shared mods/themes and mmux's own
+   seeded mods stay (reported). `mmux` (seeded layout) can be disabled, not removed.
+5. Undo: `mmux herdr restore pixel-hq`; `mmux herdr trash` lists, `trash --empty --yes` deletes for good.
+- Off ≠ revoke: approvals untouched. `<skin>` also takes a layout/mod name (bare name = layout; `mods/<n>` = mod).
+- A running app follows the CLI live (ctl socket), like `use`.
 
 ## B. Pick or write a herdr theme
 
@@ -173,6 +193,9 @@ Apply: `mmux app reload-config` (or `⌃S ⇧R`). Colors: `#rgb`, `#rrggbb`, `#r
 | Symptom | Fix |
 | --- | --- |
 | `layouts/<n>.json has errors; not switching` | run `mmux herdr check <n>`, fix file:line |
+| `layout X is part of skin Y, which is off` | `mmux herdr enable Y` (or `enable Y --use`) |
+| `not removed (no terminal to ask on)` (exit 3) | show the person the rm list; after their yes: `rm <skin> --yes` |
+| `… already in the home; move them away first` (restore) | a file of that name came back since; move it, then `restore` |
 | `no theme "<n>" (have: …)` | name must be a themes/*.json, an engine preset or an mmux built-in (`mmux herdr list`) |
 | `herdr: the engine is not running` toast | turn a layout on first: `herdr layout <name>` |
 | `N file(s) differ from yours; nothing copied` | re-run `add`/`import` with `--force` |

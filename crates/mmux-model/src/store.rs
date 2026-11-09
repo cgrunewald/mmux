@@ -98,6 +98,20 @@ pub fn hosted_grid(h: &HostedPane, vp: &Viewport) -> (u16, u16) {
     (cols, rows)
 }
 
+/// A herdr skin the app knows about (mmux-ffi herdr.rs sends them: `Intent::HerdrSkins`): the palette offers
+/// `herdr layout <layout>` for one that is on, `herdr enable <name>` for one that is off.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HerdrSkin {
+    pub name: String,
+    pub enabled: bool,
+    /// Its layout is the one showing.
+    #[serde(default)]
+    pub showing: bool,
+    /// Its layout(s), first = the one `herdr layout` shows.
+    #[serde(default)]
+    pub layouts: Vec<String>,
+}
+
 /// h16: a pane shown by another view (a herdr pane slot): its terminal area (grid, minus padding) in window
 /// points.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -677,6 +691,8 @@ pub enum Intent {
     /// h16: the panes a herdr layout hosts in `window` (replaces the window's list; empty = none). Their
     /// terminal areas set their cols/rows (`Effect::Resize`) and take their mouse.
     HostedPanes { window: u64, panes: Vec<HostedPane> },
+    /// The installed herdr skins and their on/off state (mmux-ffi herdr.rs, after a start or a change).
+    HerdrSkins { skins: Vec<HerdrSkin> },
     PickerQuery { query: String },
     PickerMove { delta: i32 },
     /// Host chip (`None` = all machines).
@@ -890,6 +906,9 @@ pub struct AppState {
     /// points. These size the panes' grids (cols/rows) instead of mmux's own layout, and take their mouse.
     #[serde(default)]
     pub hosted: BTreeMap<u64, Vec<HostedPane>>,
+    /// herdr skins (`Intent::HerdrSkins`); `None` = the herdr engine never reported (no palette rows).
+    #[serde(default)]
+    pub herdr_skins: Option<Vec<HerdrSkin>>,
     /// Element frames reported by Swift: window → id → rect.
     pub frames: BTreeMap<u64, BTreeMap<String, RectF>>,
     /// Loaded inspector bodies, by [`resource_key`].
@@ -995,6 +1014,7 @@ impl AppState {
             theme_sources: BTreeMap::new(),
             sizes: BTreeMap::new(),
             hosted: BTreeMap::new(),
+            herdr_skins: None,
             frames: BTreeMap::new(),
             contents: BTreeMap::new(),
             selection: None,
@@ -3098,6 +3118,11 @@ impl AppState {
         cmds.extend(runtime.iter().map(|(c, _)| c.clone()));
         for c in cmds {
             let s = c.to_string();
+            // skins: once the herdr engine reported the installed skins, their rows below replace the examples
+            // that name one (`herdr layout pixel-hq` must not be offered while pixel-hq is off or not installed)
+            if self.herdr_skins.is_some() && matches!(&c, Command::Herdr(a) if a.len() == 2 && a[0] != "theme" && a[1] != "off") {
+                continue;
+            }
             if matches!(c, Command::Palette | Command::Cancel) || !c.in_palette() && !matches!(c, Command::Run { .. }) || !seen.insert(s.clone()) {
                 continue;
             }
@@ -3137,6 +3162,38 @@ impl AppState {
             }
         }
         out.extend(choose);
+        // skins: an enabled one offers its layout and `herdr disable`; one that is off only `herdr enable` (its
+        // layout is hidden until then)
+        for k in self.herdr_skins.iter().flatten() {
+            let mut rows: Vec<(String, String)> = Vec::new();
+            if k.enabled {
+                if let Some(l) = k.layouts.first().filter(|_| !k.showing) {
+                    rows.push((format!("herdr layout {}", command::quote_arg(l)), format!("skin {} · show it", k.name)));
+                }
+                let sub = if k.showing { "showing · turn off: back to mmux's own UI" } else { "turn off: hide its layout, its mods stop" };
+                rows.push((format!("herdr disable {}", command::quote_arg(&k.name)), format!("skin {} · {sub}", k.name)));
+            } else {
+                rows.push((format!("herdr enable {}", command::quote_arg(&k.name)), format!("skin {} · off: its layout is hidden until enabled", k.name)));
+            }
+            for (run, subtitle) in rows {
+                let Ok(c) = command::parse(&run) else { continue };
+                let title = c.title();
+                if !seen.insert(run.clone()) || !titles.insert(title.clone()) {
+                    continue;
+                }
+                out.push(Candidate {
+                    kind: ItemKind::Command,
+                    title,
+                    subtitle,
+                    binding: km.display_binding(&c),
+                    host: None,
+                    action: PaletteAction::Run { commands: vec![run.clone()] },
+                    history_key: Some(run.clone()),
+                    icon: palette_icon(&run).into(),
+                    search: run,
+                });
+            }
+        }
         // a query word naming a machine (`omarchy`, `new session oma`) offers
         // "New session / Split right / Split down on omarchy"
         let words: Vec<String> = self.palette.query.split_whitespace().filter(|w| w.len() >= 2).map(|w| w.to_lowercase()).collect();
@@ -4397,6 +4454,12 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
         Intent::PaletteAccept => fx.extend(s.run_inner(Command::PaletteOp(PaletteCmd::Accept(None)))),
         Intent::PaletteClose => fx.extend(s.run_inner(Command::PaletteOp(PaletteCmd::Close))),
         Intent::PickerCatalog { entries } => s.picker_catalog = entries,
+        Intent::HerdrSkins { skins } => {
+            s.herdr_skins = Some(skins);
+            if s.palette.open {
+                s.palette_refresh();
+            }
+        }
         Intent::HostedPanes { window, panes } => {
             if panes.is_empty() {
                 s.hosted.remove(&window);

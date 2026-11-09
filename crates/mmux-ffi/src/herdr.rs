@@ -1,7 +1,7 @@
 #![allow(clippy::missing_safety_doc)] // the safety contract is the C ABI section below
 //! herdr in the app (h13): the [`mmux_herdr::EngineHandle`] per core, the mmux → herdr data bridge
-//! ([`Bridge`], a [`HerdrData`]), the `herdr layout|theme|reload` commands, and the C ABI the Swift canvas
-//! (h14) draws from.
+//! ([`Bridge`], a [`HerdrData`]), the `herdr layout|theme|reload` commands, skins on/off (`herdr
+//! enable|disable|toggle <skin>`, `herdr skins`: [`on_skins`]), and the C ABI the Swift canvas (h14) draws from.
 //!
 //! Data mapping (CONTRACTS "The herdr module"):
 //! - space = mmux session (`SessionInfo`): `{id: session id, index (1-based, sessions order), name, named,
@@ -215,9 +215,15 @@ fn read_obj(path: &Path) -> Map<String, Value> {
 
 /// Records an explicit choice in `<home>/picks.json` (keeps the file's other keys and their order).
 pub fn write_pick(home: &Path, key: &str, v: Value) {
+    edit_picks(home, |m| {
+        m.insert(key.into(), v);
+    });
+}
+
+fn edit_picks(home: &Path, f: impl FnOnce(&mut Map<String, Value>)) {
     let path = home.join(PICKS_FILE);
     let mut m = read_obj(&path);
-    m.insert(key.into(), v);
+    f(&mut m);
     let mut text = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default();
     text.push('\n');
     let _ = mmux_herdr::api::shared::atomic_write(&path, text.as_bytes());
@@ -296,8 +302,91 @@ pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> 
         }
     }
     watch(i, &run);
+    // skins: the palette's rows for them (and which one shows)
+    let (wi, home) = (Arc::downgrade(i), root.clone());
+    run.handle.post(move |e| {
+        if let Some(i) = wi.upgrade() {
+            publish_skins(&i, &home, e.layout_name());
+        }
+    });
     *i.herdr.lock().unwrap() = Some(run);
     Ok(())
+}
+
+/// Sends the installed skins (with a layout) to the model: the palette offers `herdr layout <l>` /
+/// `herdr disable <s>` for one that is on, `herdr enable <s>` for one that is off.
+pub fn publish_skins(i: &Arc<Inner>, home: &Path, showing: Option<&str>) {
+    let st = mmux_herdr::audit::state::load(home).ok().flatten().unwrap_or_default();
+    let off = mmux_herdr::skins::disabled(home).unwrap_or_default();
+    let seeded = mmux_herdr::skins::seeded_layouts(defaults::FILES);
+    let skins = mmux_herdr::skins::skins(home, &st, &off, &seeded)
+        .into_iter()
+        .filter(|s| !s.layouts.is_empty())
+        .map(|s| mmux_model::store::HerdrSkin {
+            showing: showing.is_some_and(|l| s.layouts.iter().any(|x| x == l)),
+            name: s.name,
+            enabled: s.enabled,
+            layouts: s.layouts,
+        })
+        .collect();
+    i.apply(Intent::HerdrSkins { skins });
+}
+
+/// `herdr enable|disable|toggle <skin>` and `herdr skins` (the palette, keys, or `mmux herdr enable|disable|rm|
+/// restore` over the ctl socket): writes `.state/skins.json` (merge-on-write, so a CLI write already there is a
+/// no-op), then on the engine thread: the showing layout, when a skin that is off (or gone) hid it, gives way to
+/// mmux's own UI (`picks.json` layout off, like `herdr layout off`), a picked theme it hid is dropped, and the
+/// palette rows are sent again. The engine itself re-reads the store at its next layout / mod open.
+pub fn on_skins(i: &Arc<Inner>, run: &Arc<Running>, op: &str, arg: Option<&str>) {
+    let home = run.home.clone();
+    let mut note: Option<String> = None;
+    if let Some(arg) = arg {
+        let st = mmux_herdr::audit::state::load(&home).ok().flatten().unwrap_or_default();
+        let off = match mmux_herdr::skins::disabled(&home) {
+            Ok(o) => o,
+            Err(e) => return i.toast_pub(format!("herdr {op}: {e}"), "error"),
+        };
+        let seeded = mmux_herdr::skins::seeded_layouts(defaults::FILES);
+        let all = mmux_herdr::skins::skins(&home, &st, &off, &seeded);
+        let s = match mmux_herdr::skins::resolve(&all, arg) {
+            Ok(s) => s.clone(),
+            Err(e) => return i.toast_pub(format!("herdr {op}: {e}"), "error"),
+        };
+        let on = match op {
+            "enable" => true,
+            "disable" => false,
+            _ => !s.enabled,
+        };
+        if let Err(e) = mmux_herdr::skins::set_enabled(&home, &s.name, on) {
+            return i.toast_pub(format!("herdr {op}: {e}"), "error");
+        }
+        note = Some(format!("skin {} {}", s.name, if on { "on" } else { "off" }));
+    }
+    let wi = Arc::downgrade(i);
+    let what = op.to_string();
+    run.handle.post(move |e| {
+        let Some(i) = wi.upgrade() else { return };
+        let hidden = mmux_herdr::skins::hidden_in(&home);
+        let gone = e
+            .layout_name()
+            .map(str::to_string)
+            .filter(|l| hidden.layout(l).is_some() || !home.join("layouts").join(format!("{l}.json")).is_file());
+        if let Some(l) = &gone {
+            let _ = e.set_layout(None);
+            write_pick(&home, "layout", Value::from("off"));
+            note = Some(format!("{}; {l} was showing: back to mmux's own UI", note.as_deref().unwrap_or("herdr")));
+        }
+        if e.drop_hidden_theme() {
+            edit_picks(&home, |m| {
+                m.remove("theme");
+            });
+        }
+        publish_skins(&i, &home, e.layout_name());
+        i.emit_event(json!({"type": "herdr", "what": what, "layout": e.layout_name(), "theme": e.theme_name()}));
+        if let Some(n) = note {
+            i.toast_pub(n, "info");
+        }
+    });
 }
 
 /// Stops the engine (joins its thread). Never call from the herdr thread.
@@ -415,6 +504,11 @@ pub fn on_command(i: &Arc<Inner>, args: Vec<String>) {
     };
     let wi = Arc::downgrade(i);
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        [op @ ("enable" | "disable" | "toggle"), n] => return on_skins(i, &run, op, Some(n)),
+        ["skins"] => return on_skins(i, &run, "skins", None),
+        _ => {}
+    }
     let (what, arg) = match a.as_slice() {
         ["layout", n] => ("layout", Some(n.to_string())),
         ["theme", n] => ("theme", Some(n.to_string())),
@@ -437,6 +531,9 @@ pub fn on_command(i: &Arc<Inner>, args: Vec<String>) {
             Ok(()) => {
                 if what != "reload" {
                     write_pick(&home, what, Value::from(arg.clone()));
+                }
+                if what == "layout" {
+                    publish_skins(&i, &home, e.layout_name());
                 }
                 i.emit_event(json!({"type": "herdr", "what": what, "name": arg, "layout": e.layout_name(), "theme": e.theme_name()}));
             }

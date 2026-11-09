@@ -31,7 +31,7 @@ use super::{
 /// Exit code when capability uses were found / a bundle needs review.
 pub const EXIT_FOUND: i32 = 3;
 
-fn embedded() -> BTreeMap<String, String> {
+pub fn embedded() -> BTreeMap<String, String> {
     state::embedded_hashes(defaults::FILES)
 }
 
@@ -504,7 +504,7 @@ fn audit_remote(t: &str, path: Option<&str>) -> Result<Vec<Report>> {
 // ---------------------------------------------------------------------------------------------- approve
 
 /// Asks on the terminal; `false` (refuse) when stdin is not a terminal.
-fn confirm(question: &str) -> bool {
+pub fn confirm(question: &str) -> bool {
     if !std::io::stdin().is_terminal() {
         return false;
     }

@@ -443,6 +443,12 @@ steps_for() {
     herdr-office) echo "$CANCEL_SHEET"; herdr_layout pixel-hq ;;
     # ctl find/click on panes in a herdr layout: the frames are the slots herdr drew (not mmux's hidden layout)
     herdr-pane-frames) echo "$CANCEL_SHEET"; herdr_layout pixel-hq; j find '{"query":"id:pane:*"}' ;;
+    # skins: Pixel HQ showing, turned off from the palette → mmux's own UI; the palette then offers
+    # `herdr enable pixel-hq` (no `herdr layout pixel-hq` row) next to the mmux skin's rows
+    herdr-skins)
+      echo "$CANCEL_SHEET"; herdr_layout pixel-hq
+      echo '@intent {"intent":"command","text":"herdr disable pixel-hq"}'; echo "SLEEP 2"
+      j keys '{"keys":"<D-k>"}'; j type '{"text":"herdr "}' ;;
     # gallery layouts (ex_home / HERDR_EX_HOME): herdr-ex-<layout>
     herdr-ex-*) echo "$CANCEL_SHEET"; herdr_layout "${1#herdr-ex-}"; echo "SLEEP 2" ;;
     # h16: a terminal has the keyboard; ctrl-shift-m (keys.json, written by the MusicBox mod) opens the MusicBox,
@@ -508,6 +514,10 @@ herdr_assert() {
         }
         $n >= 2 or die "want >= 2 hosted panes, got $n\n";
       ' "$2" || { echo "FAIL $1"; return 1; } ;;
+    herdr-skins)
+      # the palette's disable wrote the store the CLI reads, and the pick fell back to mmux's own UI
+      grep -q '"pixel-hq"' "$hh/.state/skins.json" 2>/dev/null || { echo "FAIL $1: pixel-hq is not off in .state/skins.json"; return 1; }
+      grep -q '"layout": "off"' "$hh/picks.json" 2>/dev/null || { echo "FAIL $1: picks.json layout is not off"; return 1; } ;;
     herdr-type-input)
       grep -q '"cursor"' "$2" || { echo "FAIL $1: no read-pane reply"; return 1; }
       ! grep '"cursor"' "$2" | grep -q 'zq-herdr-input' || { echo "FAIL $1: keys for the herdr input reached the terminal"; grep 'herdr' "$2" | grep -v '^{' | head -30; return 1; } ;;
@@ -580,7 +590,7 @@ TOML
 ALL="default palette picker resize prefix whichkey focus connect agent theme-graphite theme-dracula theme-nightfall theme-paper"
 WAVE7="diff-split diff-cursor plugin-tree plugin-table plugin-form plugin-md plugin-invalid page terminal selection"
 A6="pane-stale pane-dead pane-exited reconnecting"
-HERDR="herdr-pixel-hq herdr-review-notice herdr-main herdr-click-space herdr-type herdr-type-input herdr-office herdr-keys herdr-select herdr-scroll herdr-pane-frames"
+HERDR="herdr-pixel-hq herdr-review-notice herdr-main herdr-click-space herdr-type herdr-type-input herdr-office herdr-keys herdr-select herdr-scroll herdr-pane-frames herdr-skins"
 HERDR_EX="herdr-ex-board herdr-ex-call herdr-ex-chat herdr-ex-code herdr-ex-mission herdr-ex-pasture herdr-ex-threads herdr-ex-pixel-hq"
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
