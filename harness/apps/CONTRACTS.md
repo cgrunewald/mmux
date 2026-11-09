@@ -719,7 +719,7 @@ Preflight tests (orchestrator-owned, keep passing):
 native roots load), `cargo test -p mmux-fleet --test preflight_crypto` (Ed25519, ephemeral X25519 +
 HKDF + ChaCha seal/open, SHA-256), `cargo test -p mmux-appstate --test preflight_redb` (durable
 commit, reopen, reader during writer, second owner refused; ~5 ms per durable commit on this Mac).
-Budget: the musl `mmux` (CLI + mmuxd) must stay ≤ 30 MB raw per target (`scripts/dist.sh`; raised from 15 MB by the user on 2026-12-08 to keep herdr + panic=unwind — see docs/proof/size.txt); f42 measures it.
+Budget: the musl `mmux` (CLI + mmuxd) must stay ≤ 35 MB raw per target (`scripts/dist.sh`; raised 15 → 30 MB by the user on 2026-12-08 to keep herdr + panic=unwind, then 30 → 35 MB the same day when x86_64 reached 30.21 MB (30.55 MB with f64 JS) — see docs/proof/size.txt); f42 measures it.
 
 ## 12. Client UI (f01c stubs, f33 model, f34 ffi, f35–f37 Swift)
 
@@ -959,4 +959,4 @@ and from JS. Intents stay as the transport; an Intent that *is* a user action ca
      No fs, no process, no network beyond the SDK; 2 s CPU budget per run (configurable
      `[js] budget_ms`), cancel on Esc; errors → toast + log (no snippet text above trace).
      `mmux js "<snippet>"` / `mmux js -f file` runs the same runtime headless (Linux too).
-     Size: Boa is already linked via herdr; the x86_64 musl binary must stay ≤ 30 MB.
+     Size: Boa is already linked via herdr; the x86_64 musl binary must stay ≤ 35 MB (dist.sh --print-budget).

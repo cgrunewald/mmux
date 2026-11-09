@@ -91,3 +91,10 @@ base of apps and main) in a throwaway git worktree with its own target dir (both
   Cleanup: fleet-e2e down -> no mmux-f42-*/mmux-fleet-e2e containers, networks, volumes; state dir gone;
                 mmux-e2e-* container IDs identical before/after (7); no mmux-f56-* containers were created;
                 worktrees and target dirs removed.
+
+== 2026-12-08 evening: budget raised 30 → 35 MB (user decision, via orchestrator)
+x86_64-unknown-linux-musl grew past 30 MB after f56: 30,211,392 bytes at 3ab6257 (+~869 KB from f58–f65)
+and 30,546,688 with f64 (mmux js: +335,296; Boa itself was already linked via herdr).
+aarch64-unknown-linux-musl with f64: 24,930,296. The user chose 35,000,000 bytes per Linux target
+(no trim work now). Next cuts if it's hit again: split mmux-herdr (Linux drops the JS layout engine),
+opt-level="z" for boa_*/mmux-js in [profile.ship], or bisect growth since f56.
