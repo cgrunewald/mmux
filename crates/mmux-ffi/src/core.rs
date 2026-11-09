@@ -1507,6 +1507,15 @@ impl Inner {
             }
             return KeyOutcome::Consumed; // f37
         } // f37
+        // f43: the Apps tab with the keyboard: `[mode.apps.binding]` (↑/↓ select, enter, r, l, esc); other keys go on
+        let apps_cmds = {
+            let s = self.st.lock().unwrap(); // f43
+            s.app.apps_tab_keys().then(|| mmux_model::registry::field_key_commands(&s.app, "apps", &k.model_event())).flatten() // f43
+        }; // f43
+        if let Some(commands) = apps_cmds { // f43
+            self.apply(Intent::Commands { commands }); // f43
+            return KeyOutcome::Consumed; // f43
+        } // f43
         let ev = k.model_event();
         let now = self.now_ms();
         let (r, fx) = {

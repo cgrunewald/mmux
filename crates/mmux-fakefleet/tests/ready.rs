@@ -9,8 +9,8 @@
 //!
 //! f65: the transitions are read from what the daemon recorded, not sampled: the `app.instance`
 //! events (state, pid, `since_ms`) and the supervisor's own log lines (`started pid N`,
-//! `ready: serving`, `ready: no bus.serve within 5 s`, each with its `t_ms`). A window in which
-//! the service did not serve within `ready_wait` (5 s from spawn: a loaded machine) is named as
+//! `ready: serving`, `ready: no bus.serve within 5 s` (of the hello, f43), each with its `t_ms`). A window in which
+//! the service did not serve within `ready_wait` (5 s from its hello: a loaded machine) is named as
 //! such, and the gate is then checked on the next `app.restart` window instead.
 //!
 //! cargo test -p mmux-fakefleet --test ready
@@ -176,7 +176,7 @@ async fn starting_until_the_service_serves_and_apply_waits_for_ready() {
         let r = f.request_as("forge", "slowready", "worker", "role:slowready/server", "echo.now", json!(2)).await.expect("answered right after apply");
         assert_eq!(r["node"], "atlas");
     } else {
-        println!("install window: the server did not serve within ready_wait (5 s from the spawn; load): {first:?}; the gate is checked on restarts");
+        println!("install window: the server did not serve within ready_wait (5 s from its hello; load): {first:?}; the gate is checked on restarts");
     }
 
     // the worker declares no serve: running from the spawn on
@@ -212,6 +212,74 @@ async fn starting_until_the_service_serves_and_apply_waits_for_ready() {
     assert!(denied, "no window showed a request refused while starting ({restarts} restarts): events {:?}", events_of(&ev, "server"));
 
     // no process left
+    f.shutdown().await;
+    drop(f);
+    assert!(wait_for(T, || procs_under(&root).is_empty()).await, "left running: {}", procs_under(&root));
+}
+
+const HELLO_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/slow-hello-app");
+/// The `late` role's `FAKE_HELLO_DELAY_MS` (fixture): it says app.hello 1.5 s after its spawn.
+const HELLO_DELAY_MS: u64 = 1_500;
+/// The supervisor's default ready_wait_ms.
+const READY_WAIT_MS: u64 = 5_000;
+
+/// f43 (f65 note): a role that declares serve but never serves goes `running` ready_wait (5 s) after
+/// its app.hello, not after the spawn: a service slow to start is not shown `running` before it could
+/// have served. f43 (f40 note): the service's SDK `app.log` line is in `app.logs` (err stream for warn).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ready_wait_counts_from_hello_and_sdk_log_lines_reach_app_logs() {
+    let warm = std::process::Command::new(SERVICE).env_remove("MMUX_APP_SOCKET").env("FAKE_SERVICE", "warm").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().expect("fake-service");
+    assert_eq!(warm.code(), Some(2), "fake-service without an app socket exits 2");
+    let f = FakeFleet::start(FleetSpec { machines: vec![MachineSpec::new("atlas")], network: None, mac: true }).await.expect("start");
+    let root = f.root_dir();
+    let dir = stage(Path::new(HELLO_FIXTURE), &[("bin/fake-service", Path::new(SERVICE))]).unwrap();
+    let report = f.install(dir.path()).await.expect("install");
+    assert!(report.nodes.values().all(|o| o.ok), "{report:?}");
+    // one process window per try: a hello that came within ready_wait of the spawn shows the rule; a hello
+    // later than that (load) is the no-hello path (running ready_wait after the spawn), checked, then restart
+    let mut restarts = 0;
+    loop {
+        let st = f.status("atlas", Some("slowhello")).await.unwrap();
+        assert_eq!(st.iter().map(|i| (i.role.as_str(), i.state)).collect::<Vec<_>>(), [("late", InstanceState::Running)]);
+        let pid = st[0].pid.expect("running has a pid");
+        let lines = f.logs("atlas", "slowhello", "late").await.unwrap().lines;
+        let from = lines.iter().position(|l| l.stream == LogStream::Sup && l.text.starts_with(&format!("started pid {pid} "))).unwrap_or_else(|| panic!("no `started pid {pid}`: {lines:?}"));
+        let mine = &lines[from..];
+        let sup: Vec<&LogLine> = mine.iter().filter(|l| l.stream == LogStream::Sup).collect();
+        let at = |p: &str| sup.iter().find(|l| l.text.starts_with(p)).map(|l| l.t_ms);
+        let (started, late) = (at("started pid ").unwrap(), at("ready: no bus.serve within 5 s").unwrap_or_else(|| panic!("no fallback line: {sup:?}")));
+        match at("hello").filter(|h| *h < started + READY_WAIT_MS) {
+            Some(hello) => {
+                println!("late (restart {restarts}): hello at +{} ms, running at +{} ms after the spawn", hello - started, late - started);
+                assert!(hello >= started + HELLO_DELAY_MS, "hello at +{} ms, the service waits {HELLO_DELAY_MS} ms: {sup:?}", hello - started);
+                assert!(late + 50 >= hello + READY_WAIT_MS, "running {} ms after hello (ready_wait {READY_WAIT_MS} ms counts from hello): {sup:?}", late.saturating_sub(hello));
+                assert!(st[0].since_ms + 50 >= hello + READY_WAIT_MS, "running since {} < hello {hello} + {READY_WAIT_MS}", st[0].since_ms);
+                // the SDK log line: in the same ring as stdout/stderr, warn on the err stream, after the hello
+                let logged = mine.iter().find(|l| l.text == "warn: late says hi").unwrap_or_else(|| panic!("SDK app.log line not in app.logs: {mine:?}"));
+                assert_eq!(logged.stream, LogStream::Err, "{logged:?}");
+                assert!(logged.t_ms >= hello, "{mine:?}");
+                break;
+            }
+            None => {
+                // no hello within ready_wait of the spawn: running ready_wait after the spawn (a process that never says hello)
+                println!("late (restart {restarts}): no hello within {READY_WAIT_MS} ms of the spawn (load); running at +{} ms", late - started);
+                assert!(late + 50 >= started + READY_WAIT_MS, "{sup:?}");
+            }
+        }
+        restarts += 1;
+        assert!(restarts <= 3, "no window with a hello within {READY_WAIT_MS} ms of the spawn in 3 restarts");
+        f.client("atlas").await.unwrap().call::<mmux_proto::fleet::m::AppRestart>(&mmux_proto::fleet::AppTargetParams { app: "slowhello".into(), role: Some("late".into()) }).await.unwrap().unwrap();
+        let ok = {
+            let end = tokio::time::Instant::now() + T + Duration::from_secs(10);
+            loop {
+                let s = f.status("atlas", Some("slowhello")).await.unwrap();
+                if s.iter().any(|i| i.restarts == restarts && i.state == InstanceState::Running) { break true }
+                if tokio::time::Instant::now() >= end { break false }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        assert!(ok, "late not running again after restart {restarts}");
+    }
     f.shutdown().await;
     drop(f);
     assert!(wait_for(T, || procs_under(&root).is_empty()).await, "left running: {}", procs_under(&root));

@@ -324,6 +324,43 @@ fn consent_diff_prompts_only_on_additions() {
     assert_eq!(g.added, ["pixel: pane.spawn", "pixel: agents.read"]);
 }
 
+/// f43: an update that adds agents grants lists each one as added (the sheet highlights and counts them), and an
+/// update that only adds an agent tool still asks; a deselected agents.tools does not record its tools.
+#[test]
+fn agents_update_lists_new_grants_and_tools() { // f43
+    use mmux_fleet::AgentToolDecl;
+    let tool = |n: &str| AgentToolDecl { name: n.into(), description: format!("{n} it") };
+    let agents = [Grant::AgentsSpawn, Grant::AgentsControl, Grant::AgentsApprove, Grant::AgentsTag, Grant::AgentsTools];
+    let v1 = consent::approve(&consent::plan(&beads(), &bp(), &roster(), None), &[]);
+    let mut v2m = beads();
+    v2m.version = "2.0.0".into();
+    let w = v2m.roles.get_mut("worker").unwrap();
+    w.grants.extend(agents.iter().cloned());
+    w.agent_tools = vec![tool("bead_done"), tool("bead_note")];
+    let up = consent::plan(&v2m, &bp(), &roster(), Some(&v1));
+    assert!(up.needs_prompt);
+    for node in ["forge", "omarchy"] {
+        for g in &agents {
+            assert!(up.added.contains(&format!("{node}: {g}")), "{node}: {g} not in {:?}", up.added);
+        }
+        assert!(up.added.contains(&format!("{node}: tool bead_done")) && up.added.contains(&format!("{node}: tool bead_note")), "{:?}", up.added);
+        assert!(!up.added.contains(&format!("{node}: agents.read")), "agents.read was granted in v1");
+    }
+    let v2 = consent::approve(&up, &[]);
+    assert_eq!(v2.tools["forge"], ["bead_done".to_owned(), "bead_note".to_owned()].into());
+    // same manifest again: nothing new
+    assert!(!consent::plan(&v2m, &bp(), &roster(), Some(&v2)).needs_prompt);
+    // v3 adds only a tool: it still asks, and lists just that tool
+    let mut v3m = v2m.clone();
+    v3m.roles.get_mut("worker").unwrap().agent_tools.push(tool("bead_split"));
+    let v3 = consent::plan(&v3m, &bp(), &roster(), Some(&v2));
+    assert!(v3.needs_prompt, "a new agent tool must ask");
+    assert_eq!(v3.added, ["forge: tool bead_split", "omarchy: tool bead_split"]);
+    // forge withholds agents.tools: its tools are not recorded as approved
+    let partial = consent::approve(&up, &[("forge".into(), Grant::AgentsTools)]);
+    assert!(!partial.tools.contains_key("forge") && partial.tools.contains_key("omarchy"));
+}
+
 #[test]
 fn talk_diff_between_versions() {
     let mut v2 = beads();

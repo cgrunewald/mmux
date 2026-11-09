@@ -58,7 +58,11 @@ fn setup(opts: SupervisorOpts) -> T {
     let sup = Supervisor::with_opts(dir.path().join("mmuxd.sock"), Arc::new(|| "n1".to_owned()), opts);
     let events = Arc::new(Mutex::new(Vec::new()));
     let ev = events.clone();
-    sup.set_emit(Arc::new(move |s: &InstanceStatus| ev.lock().unwrap().push((Instant::now(), s.clone()))));
+    // f43: stamp before taking the lock (the stamp is the emit time, not the lock wait)
+    sup.set_emit(Arc::new(move |s: &InstanceStatus| {
+        let at = Instant::now();
+        ev.lock().unwrap().push((at, s.clone()))
+    }));
     T { dir, sup, events }
 }
 
@@ -251,9 +255,18 @@ async fn crash_loop_fails_then_restart_revives() {
         let ev = t.events.lock().unwrap();
         let transitions = 10 * 3; // starting, running, backoff per run
         assert!(ev.len() < transitions / 2, "coalesced: {} events for ~{transitions} transitions", ev.len());
-        for w in ev.windows(2) {
-            let terminal = matches!(w[1].1.state, InstanceState::Stopped | InstanceState::Failed);
-            assert!(terminal || w[1].0.duration_since(w[0].0) >= Duration::from_millis(245), "events too close: {:?} → {:?}", w[0].1, w[1].1);
+        // f43: InstanceStatus has no emit timestamp (since_ms is when the state was entered), so the
+        // stamp is taken in the emit callback, a scheduling delay after the supervisor's own decision.
+        // That delay hits one event, never accumulates: assert the ≥ 250 ms spacing between every pair
+        // of non-terminal events as span ≥ 250·k − JITTER (k = events apart), not adjacent ≥ 245 ms.
+        const JITTER: Duration = Duration::from_millis(100);
+        let nt: Vec<_> = ev.iter().filter(|e| !matches!(e.1.state, InstanceState::Stopped | InstanceState::Failed)).collect();
+        for i in 0..nt.len() {
+            for j in i + 1..nt.len() {
+                let want = Duration::from_millis(250 * (j - i) as u64).saturating_sub(JITTER);
+                let span = nt[j].0.duration_since(nt[i].0);
+                assert!(span >= want, "events too close: {span:?} for {} gaps (want ≥ {want:?}): {:?} → {:?}", j - i, nt[i].1, nt[j].1);
+            }
         }
         let last = &ev.last().unwrap().1;
         assert_eq!((last.state, last.reason.as_deref(), last.node.as_str()), (InstanceState::Failed, Some(reason::CRASH_LOOP), "n1"));
@@ -511,7 +524,8 @@ async fn env_has_every_instance_var_and_no_daemon_secret() {
     spec.service.env = BTreeMap::from([("FOO".into(), "bar".into())]);
     spec.env = BTreeMap::from([("MMUX_CONFIG_GREETING".into(), "hi".into()), ("MMUX_APP".into(), "evil".into()), ("PATH".into(), "/evil".into())]);
     t.sup.ensure(spec.clone()).await.unwrap();
-    until("env written", || out.join("env.txt").exists() && out.join("cwd.txt").exists()).await;
+    // f43: cwd.txt exists from the redirect's open(2), before pwd writes it: wait for the full line
+    until("env written", || out.join("env.txt").exists() && std::fs::read_to_string(out.join("cwd.txt")).is_ok_and(|c| c.ends_with('\n'))).await;
     let env: BTreeMap<String, String> = std::fs::read_to_string(out.join("env.txt")).unwrap().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
     let socket = spec.socket.to_string_lossy().into_owned();
     let state = spec.state_dir.to_string_lossy().into_owned();

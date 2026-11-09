@@ -54,7 +54,7 @@
 //! `too_large`), a frame ≤ [`MAX_BODY`] (larger: the connection is closed).
 
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap}, // f43: no VecDeque (the log buffer moved to the instance ring)
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -102,9 +102,7 @@ pub const MAX_CONNS: usize = 4;
 pub const RATE: u32 = 200;
 /// Inbound requests waiting on the service per instance.
 pub const MAX_INFLIGHT: usize = 256;
-/// `log` lines kept per instance (the supervisor drains them).
-pub const MAX_LOG_LINES: usize = 512;
-/// Longest `log` message (longer is cut).
+/// Longest `log` message: the instance log ring cuts lines at 4 KiB with `…` (f43: `log` goes to that ring).
 pub const MAX_LOG_LEN: usize = 4096;
 /// Longest `agents.wait`.
 pub const MAX_WAIT_MS: u64 = 3_600_000;
@@ -311,17 +309,9 @@ fn frame_of(v: &Json) -> Vec<u8> { serde_json::to_vec(v).unwrap_or_default() }
 
 type Out = mpsc::UnboundedSender<Vec<u8>>;
 
-/// One `log` call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServiceLog {
-    pub t_ms: u64,
-    pub level: String,
-    pub msg: String,
-}
-
 /// The instance on the daemon bus and its per-instance state: connections,
 /// `bus.serve` / `bus.on` registrations, inbound requests in flight, the rate
-/// bucket, `health.ok` and `log`.
+/// bucket and `health.ok` (f43: `log` lines go to the supervisor's instance ring).
 pub struct AppSink {
     ident: AppIdent,
     /// Live connections' writers.
@@ -335,7 +325,6 @@ pub struct AppSink {
     bucket: Mutex<TokenBucket>,
     /// Last `health.ok` (epoch ms, 0 = never).
     health_ms: AtomicU64,
-    logs: Mutex<VecDeque<ServiceLog>>,
     /// Caller context for pane / agent calls into the daemon (internal: no channel attach).
     internal: OnceLock<Arc<ConnCtx>>,
 }
@@ -350,7 +339,6 @@ impl AppSink {
             pending: Mutex::default(),
             bucket: Mutex::new(TokenBucket::new(RATE, RATE)),
             health_ms: AtomicU64::new(0),
-            logs: Mutex::default(),
             internal: OnceLock::new(),
         })
     }
@@ -365,9 +353,6 @@ impl AppSink {
 
     /// Last `health.ok` (epoch ms; 0 = never), for `health = "push"`.
     pub fn health_ms(&self) -> u64 { self.health_ms.load(Ordering::SeqCst) }
-
-    /// Take the buffered `log` lines (the supervisor moves them to the instance ring).
-    pub fn take_logs(&self) -> Vec<ServiceLog> { self.logs.lock().unwrap().drain(..).collect() }
 
     /// Send a notification to the service: on the `bus.serve` connection,
     /// else the `bus.on` one, else any open one (f19 `kv.changed`, f24
@@ -402,21 +387,6 @@ impl AppSink {
 
     /// f55: a sink for a remote caller `{app, role, node: from}` (no socket; its own rate bucket and internal conn).
     pub(crate) fn for_caller(ident: AppIdent) -> Arc<AppSink> { AppSink::new(ident) } // f55
-
-    fn push_log(&self, level: String, mut msg: String) {
-        if msg.len() > MAX_LOG_LEN {
-            let mut cut = MAX_LOG_LEN;
-            while !msg.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            msg.truncate(cut);
-        }
-        let mut l = self.logs.lock().unwrap();
-        if l.len() >= MAX_LOG_LINES {
-            l.pop_front();
-        }
-        l.push_back(ServiceLog { t_ms: now_ms(), level, msg });
-    }
 
     fn conn_open(&self, conn: u64, out: Out) { self.conns.lock().unwrap().insert(conn, out); }
 
@@ -730,6 +700,7 @@ pub(crate) async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64
     }
     match method {
         "app.hello" => {
+            d.apps.supervisor.hello(&ident.app, &ident.role); // f43: the ready_wait fallback counts from here
             let grants: Vec<String> = current_grants(&d, ident).iter().map(|g| g.to_string()).collect();
             Ok(json!({"app": ident.app, "role": ident.role, "node": node_of(&d, ident), "version": ident.version, "config": ident.config, "grants": grants}))
         }
@@ -786,7 +757,7 @@ pub(crate) async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64
             let level = opt_str(&p, "level").unwrap_or_else(|| "info".into());
             let msg = str_param(&p, "msg")?;
             tracing::trace!(app = %ident.app, role = %ident.role, %level, "service log: {msg}");
-            sink.push_log(level, msg);
+            d.apps.supervisor.service_log(&ident.app, &ident.role, &level, &msg); // f43 (f40 note): into the ring app.logs reads
             Ok(json!({}))
         }
         m if m.starts_with("kv.") || m.starts_with("queue.") => d.apps.state.call(ident, m, p).await,

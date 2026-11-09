@@ -94,6 +94,7 @@ fn policy() -> FleetPolicy {
                 grants: [("forge".to_owned(), [Grant::PaneSpawn, Grant::Secrets("DB_TOKEN".into())].into())].into(),
                 revoked: [("forge".to_owned(), Grant::PaneWrite)].into(),
                 drivers: set(&["ab12"]),
+                ..Default::default() // f43: + Consent.tools
             },
         )]
         .into(),

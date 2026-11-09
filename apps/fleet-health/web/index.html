@@ -58,7 +58,26 @@
   .bar i.full { background: var(--bad); }
   #empty, #error { margin: 24px 0; color: var(--muted); }
   #error { color: var(--bad); }
-  @media (max-width: 480px) { .wide { display: none; } }
+  /* f43: the inspector is ~400 px wide: drop uptime, the bars and the "of 64 GB" totals so every
+     column, the stale age included, fits with no sideways scroll; the number itself turns warn/bad */
+  @media (max-width: 640px) {
+    .wide, .bar, td .sub { display: none; }
+    th, td { padding-left: 6px; padding-right: 6px; }
+    td.hi { color: var(--warn); font-weight: 600; }
+    td.full { color: var(--bad); font-weight: 600; }
+  }
+  /* f43 (Diptych P1): a very narrow panel (< 380 px) shows one card per machine, every value labelled; nothing scrolls sideways */
+  @media (max-width: 380px) {
+    thead { display: none; }
+    table, tbody, tr, td { display: block; width: 100%; }
+    tr { padding: 8px 0; border-bottom: 1px solid var(--rule); }
+    td { border: 0; padding: 1px 0; display: flex; justify-content: space-between; text-align: right; }
+    td::before { content: attr(data-label); color: var(--muted); font-weight: 400; }
+    td.node { font-size: 14px; }
+    td.node::before { content: none; }
+    tr.stale td { background: transparent; }
+    tr.stale { background: var(--row); }
+  }
   @media (prefers-reduced-motion: reduce) { #refresh:active { transform: none; } }
 </style>
 </head>
@@ -74,8 +93,8 @@
       <tr>
         <th scope="col">Machine</th>
         <th scope="col">Status</th>
-        <th scope="col" class="n">Load (1 min)</th>
-        <th scope="col" class="n">Memory used</th>
+        <th scope="col" class="n" title="1-minute load average">Load</th>
+        <th scope="col" class="n">Memory</th>
         <th scope="col" class="n">Disk free</th>
         <th scope="col" class="n wide">Uptime</th>
         <th scope="col" class="n">Last report</th>

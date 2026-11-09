@@ -239,7 +239,7 @@ async fn install_consent_status_logs_rollback_secrets_new_rm() {
     }
     let relay = Relay::start(Arc::new(set.clone()) as Arc<dyn Nodes>, mmux_relay::RelayConfig::default(), "mac");
     for (n, node) in names.iter().zip(&nodes) {
-        let end = tokio::time::Instant::now() + Duration::from_secs(15);
+        let end = tokio::time::Instant::now() + LOAD; // f43: the 45 s load ceiling, was a fixed 15 s
         while node.daemon.bus.node() != *n {
             assert!(tokio::time::Instant::now() < end, "{n} never attached to the relay");
             tokio::time::sleep(Duration::from_millis(20)).await;

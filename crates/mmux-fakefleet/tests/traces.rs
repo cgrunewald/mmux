@@ -1117,7 +1117,15 @@ async fn stream_through_hub() {
         shared(),
         Box::new(|f, _| {
             Box::pin(async move {
-                let o = f.app_call("devbox-7", "streams", "src", "stream.open", json!({"to": "role:streams/sink", "name": "data"})).await.expect("stream.open");
+                // f43 (f65 note): `running` can come before the sink's service is connected (it says
+                // hello late under load): retry the open while the sink has no connected service, ≤ T
+                let end = tokio::time::Instant::now() + T;
+                let o = loop {
+                    match f.app_call("devbox-7", "streams", "src", "stream.open", json!({"to": "role:streams/sink", "name": "data"})).await {
+                        Err(e) if reason_of(&e) == Some("no_instance") && tokio::time::Instant::now() < end => tokio::time::sleep(Duration::from_millis(100)).await,
+                        r => break r.expect("stream.open"),
+                    }
+                };
                 let id = o["stream"].as_str().unwrap().to_owned();
                 let a = f.app_call("devbox-8", "streams", "sink", "stream.accept", json!({"stream": id})).await.expect("stream.accept");
                 let mut sa = tokio::net::UnixStream::connect(o["path"].as_str().unwrap()).await.unwrap();

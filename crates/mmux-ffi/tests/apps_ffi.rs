@@ -612,6 +612,12 @@ fn live_app_commands_register_bind_run_and_go() {
     assert_eq!(sheet.commands.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["uc.ping — Ping"]);
     assert!(sheet.grants.iter().any(|g| g.grant == "ui.commands" && g.powerful && g.node == local), "{:?}", sheet.grants);
     assert!(names(&mut c).is_empty(), "registered before consent");
+    // f43 (Diptych P0): a new powerful grant starts unticked; tick it on the sheet, then approve
+    let g = sheet.grants.iter().find(|g| g.grant == "ui.commands").unwrap(); // f43
+    assert!(!g.checked, "a new powerful grant starts unticked: {g:?}"); // f43
+    let key = format!("{}:{}", g.node, g.grant); // f43
+    h.core.dispatch_json(&json!({"intent": "commands", "commands": [{"cmd": "apps", "args": {"consent": {"toggle": key}}}]}).to_string()).unwrap(); // f43
+    until("ui.commands ticked", Duration::from_secs(5), || h.core.with_state(|s| s.apps.consent_view().is_some_and(|v| v.grants.iter().any(|g| g.grant == "ui.commands" && g.checked)))); // f43
     let rep = ctl(&mut c, words(&["consent", "approve"])).unwrap();
     assert_eq!(rep["nodes"][&local]["ok"], true, "{rep}");
     wait_serving(&mut c, "uc/m", Duration::from_secs(60));

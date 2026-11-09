@@ -494,8 +494,14 @@ fn consent_sheet_marks_added_grants() {
     assert!(forge.talk[0].added);
     assert!(forge.secrets[0].added);
     assert!(!c.machines[0].grants[0].added, "atlas's grants are not new");
-    assert!(c.grants.iter().all(|g| g.checked));
+    // f43 (Diptych P0): the new powerful grant (pane.write) starts unticked; everything else ticked
+    let off: Vec<&str> = c.grants.iter().filter(|g| !g.checked).map(|g| g.id.as_str()).collect(); // f43
+    assert_eq!(off, ["sheet.consent.grant:forge:pane.write"]); // f43
+    assert!(c.grants.iter().find(|g| g.grant == "secrets:token").is_none_or(|g| g.powerful)); // f43
     assert_eq!(c.warnings, ["prod-box: old_daemon (no fleet cap); probe not placed there"]);
+    // f43: the pinned summary names the powerful grant and repeats the warning
+    let sum: Vec<(&str, bool)> = c.summary.iter().map(|l| (l.text.as_str(), l.added)).collect(); // f43
+    assert_eq!(sum, [("Powerful: pane.write on forge. New ones start unticked.", false), ("prod-box: old_daemon (no fleet cap); probe not placed there", true)]); // f43
     // ids for every row
     let ids = h.ids();
     for id in ["sheet.consent", "sheet.consent.grant:forge:pane.write", "sheet.consent.grant:atlas:agents.read", "sheet.consent.approve", "sheet.consent.cancel"] {
@@ -503,14 +509,44 @@ fn consent_sheet_marks_added_grants() {
     }
 }
 
+/// f43: an agents update (worker had agents.read; 2.0.0 adds spawn/control/approve/tag/tools and two tools), as
+/// `consent::plan` lists it: each new grant and each new tool line is marked added (the sheet highlights and counts
+/// them: 7 new items), agents.read is not, and agents.approve is flagged powerful with its full meaning.
+#[test]
+fn consent_sheet_marks_new_agents_grants_and_tools() { // f43
+    let mut h = H::fixture();
+    let new = ["agents.spawn", "agents.control", "agents.approve", "agents.tag", "agents.tools"];
+    let mut added: Vec<String> = new.iter().map(|g| format!("forge: {g}")).collect();
+    added.push("forge: tool bead_done".into());
+    added.push("forge: tool bead_note".into());
+    let mut grants = vec!["agents.read"];
+    grants.extend(new);
+    let plan = json!({"app": BF, "version": "2.0.0", "machines": {"forge": {"roles": ["worker"], "grants": grants,
+        "tools": [{"name": "bead_done", "description": "Mark the bead done"}, {"name": "bead_note", "description": "Add a note"}],
+        "talk": ["worker -> server topic:beads.*"]}}, "added": added, "removed": [], "needs_prompt": true});
+    h.run(Intent::AppConsent { plan });
+    let c = h.s.view().consent.expect("sheet");
+    let forge = &c.machines[0];
+    let g: Vec<(&str, bool)> = forge.grants.iter().map(|g| (g.grant.as_str(), g.added)).collect();
+    assert_eq!(g[0], ("agents.read", false));
+    assert!(g[1..].iter().all(|(_, a)| *a), "{g:?}");
+    let tools: Vec<(&str, bool)> = forge.grants.iter().flat_map(|g| g.tools.iter()).map(|t| (t.text.as_str(), t.added)).collect();
+    assert_eq!(tools, [("bead_done — Mark the bead done", true), ("bead_note — Add a note", true)]);
+    let count = c.grants.iter().filter(|g| g.added).count() + c.grants.iter().flat_map(|g| g.tools.iter()).filter(|t| t.added).count();
+    assert_eq!(count, 7, "5 new grants + 2 new tools");
+    let approve = forge.grants.iter().find(|g| g.grant == "agents.approve").unwrap();
+    assert!(approve.powerful && !approve.meaning.ends_with('…') && approve.meaning.len() > 40, "{approve:?}");
+}
+
 #[test]
 fn consent_answer_sends_the_choice() {
     let mut h = H::fixture();
     h.run(Intent::AppConsent { plan: plan() });
-    // untick a grant on the sheet, then approve by click
-    assert!(h.s.apps.click("sheet.consent.grant:forge:pane.write").is_empty());
+    // untick a grant on the sheet, then approve by click (f43: the new powerful pane.write starts unticked)
+    assert!(h.s.apps.click("sheet.consent.grant:forge:agents.read").is_empty());
     let c = h.s.view().consent.unwrap();
-    assert!(!c.grants.iter().find(|g| g.id == "sheet.consent.grant:forge:pane.write").unwrap().checked);
+    assert!(!c.grants.iter().find(|g| g.id == "sheet.consent.grant:forge:agents.read").unwrap().checked);
+    assert!(!c.grants.iter().find(|g| g.id == "sheet.consent.grant:forge:pane.write").unwrap().checked); // f43
     // an unknown grant does not toggle
     assert!(!h.s.apps.toggle_consent_grant("forge:fs.read"));
     let fx = h.s.apps.click("sheet.consent.approve");
@@ -518,7 +554,7 @@ fn consent_answer_sends_the_choice() {
     assert_eq!(a.len(), 1);
     assert_eq!((a[0].0.as_str(), a[0].1.as_str()), (FH, "consent"));
     let t: Value = serde_json::from_str(a[0].2.as_deref().unwrap()).unwrap();
-    assert_eq!(t, json!({"approved": true, "version": "1.0.2", "deselected": ["forge:pane.write"]}));
+    assert_eq!(t, json!({"approved": true, "version": "1.0.2", "deselected": ["forge:agents.read", "forge:pane.write"]})); // f43: + the unticked powerful grant
     assert!(h.s.view().consent.is_none(), "sheet closed");
     // through the reducer: cancel
     h.run(Intent::AppConsent { plan: plan() });
@@ -681,6 +717,7 @@ fn fixture_view_json_snapshot() {
                         }
                     ],
                     "app": "beads-fleet",
+                    "collapsed": false, // f43
                     "detail": "0.3.0 · 5f2c9a1e · 3/3 running · 3 ready · 2 claimed",
                     "id": "insp.apps.row:beads-fleet",
                     "instances": [
@@ -788,6 +825,7 @@ fn fixture_view_json_snapshot() {
                         }
                     ],
                     "app": "fleet-health",
+                    "collapsed": false, // f43
                     "detail": "1.0.2 · a81d07c4 · 2/3 running · 4 machines · 1 failing",
                     "id": "insp.apps.row:fleet-health",
                     "instances": [
@@ -895,4 +933,19 @@ fn fixture_view_json_snapshot() {
         }
     );
     assert_eq!(got, want, "\n{}", serde_json::to_string_pretty(&got).unwrap());
+}
+
+/// f43: an instance whose `since_ms` is a little ahead of this Mac's clock (daemon clock skew; the fixture
+/// script's change lands a few ms "early") reads as just started (`0s`), not with no age at all; one far in
+/// the future (a broken clock) still shows none.
+#[test]
+fn instance_age_tolerates_small_clock_skew() { // f43
+    let mut h = H::fixture();
+    h.instance("forge", BF, "worker", InstanceState::Running, WALL0 + 2_000, 2);
+    assert_eq!(h.inst("beads-fleet/worker@forge").age, "0s");
+    assert!(h.inst("beads-fleet/worker@forge").label.contains("0s"), "{}", h.inst("beads-fleet/worker@forge").label);
+    h.instance("forge", BF, "worker", InstanceState::Running, WALL0 + 3_600_000, 2);
+    assert_eq!(h.inst("beads-fleet/worker@forge").age, "");
+    h.at(T0 + 3_600_000 + 61_000);
+    assert_eq!(h.inst("beads-fleet/worker@forge").age, "1m");
 }

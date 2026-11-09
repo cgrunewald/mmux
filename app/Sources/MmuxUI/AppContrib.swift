@@ -77,7 +77,7 @@ public enum AppContrib {
         for (i, it) in v.enumerated().reversed() {
             let end = r
             r = Draw.textRight(it.label ?? "", right: r, midY: midY, font: font, color: t["muted"])
-            if names { r = Draw.textRight(it.app ?? "", right: r - 6, midY: midY, font: nameFont, color: t["faint"]) }
+            if names { r = Draw.textRight(it.app ?? "", right: r - 6, midY: midY, font: nameFont, color: t["muted"]) }
             Draw.dot(t[token(state: it.state)], center: CGPoint(x: r - 6 - 3, y: midY), d: 6)
             r -= 13
             els.append((it.id, CGRect(x: r - 4, y: 0, width: end - r + 8, height: height)))

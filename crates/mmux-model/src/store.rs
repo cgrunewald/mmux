@@ -1803,6 +1803,14 @@ impl AppState {
         self.set_focus_pane(pane, fx);
     }
 
+    /// f43: the Apps tab has the keyboard (inspector shown and focused, Apps the active tab): its keys are
+    /// `[mode.apps.binding]` (mmux-ffi core.rs runs them before the keymap).
+    pub fn apps_tab_keys(&self) -> bool { // f43
+        self.inspector_visible // f43
+            && matches!(self.focus, FocusArea::Inspector(_)) // f43
+            && self.workspace().and_then(|ws| ws.inspector.tabs.get(ws.inspector.active)).is_some_and(|t| t.resource.kind == crate::apps::APPS_KIND) // f43
+    } // f43
+
     /// The active inspector tab when it is a loaded diff: (resource, cursor, diff, staged).
     pub fn active_diff(&self) -> Option<(Resource, Option<String>, mmux_proto::methods::GitDiffResult, bool)> {
         let ws = self.workspace()?;
@@ -2632,6 +2640,7 @@ impl AppState {
                     fx.push(Effect::AppAction { app, action: "logs".into(), target });
                 }
                 AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_) => {} // f62: run_f62
+                AppsCmd::Select(_) | AppsCmd::Toggle(_) | AppsCmd::Enter | AppsCmd::Ask(..) | AppsCmd::Cancel | AppsCmd::Back => {} // f43: run_f62
             },
             Command::Paste(PasteCmd::Image) => fx.push(Effect::PasteImage { pane: self.focused_pane() }),
             Command::Paste(PasteCmd::ClipboardBridge(on)) => {
@@ -4785,13 +4794,55 @@ impl AppState {
                 Some(f) => self.agents.filter = f,
                 None => self.toast(format!("agents filter: no filter `{f}`"), "error"),
             },
+            // f43: the Apps tab's selection, expand / collapse and the inline confirm (keys: [mode.apps.binding])
+            Command::Apps(AppsCmd::Select(t)) => { // f43
+                if !self.apps.select(&t) { self.toast(format!("apps: no row `{t}`"), "error") } // f43
+            } // f43
+            Command::Apps(AppsCmd::Toggle(a)) => { // f43
+                if !self.apps.toggle(&a) { self.toast(format!("apps: {a} is not installed"), "error") } // f43
+            } // f43
+            Command::Apps(AppsCmd::Enter) => match self.apps.selected_target() { // f43
+                Some(t) if t.contains('/') => fx.extend(self.apps.click(&format!("insp.apps.action:logs:{t}"))), // f43
+                Some(a) => _ = self.apps.toggle(&a), // f43
+                None => _ = self.apps.select("+1"), // f43
+            }, // f43
+            Command::Apps(AppsCmd::Ask(k, a)) => { // f43
+                let a = if a.is_empty() { self.apps.selected_target().map(|t| t.split('/').next().unwrap_or_default().to_owned()).unwrap_or_default() } else { a }; // f43: empty = the selected row's app
+                if !self.apps.ask(&k, &a) { self.toast(if a.is_empty() { "apps: select an app first".to_owned() } else { format!("apps: {a} is not installed") }, "error") } // f43
+            } // f43
+            Command::Apps(AppsCmd::Cancel) => _ = self.apps.cancel_confirm(), // f43
+            Command::Apps(AppsCmd::Back) => { // f43
+                if !self.apps.cancel_confirm() { fx.extend(self.run_inner(Command::Focus(FocusTarget::Panel("pane".into())))) } // f43
+            } // f43
+            Command::Apps(AppsCmd::Restart(t)) if t.is_empty() => match self.apps.selected_target() { // f43: the selected row
+                Some(t) if t.contains('/') => fx.extend(self.apps.click(&format!("insp.apps.action:restart:{t}"))), // f43
+                Some(a) => fx.push(Effect::AppAction { app: a, action: "restart".into(), target: None }), // f43
+                None => self.toast("apps restart: select an app or an instance", "error"), // f43
+            }, // f43
+            Command::Apps(AppsCmd::Logs(t)) if t.is_empty() => { // f43: the selected instance (an app: its first live one)
+                let key = self.apps.selected_target().and_then(|t| if t.contains('/') { Some(t) } else { self.apps.app(&t)?.instances.iter().find(|i| !i.old_daemon).map(|i| i.key.clone()) }); // f43
+                match key { // f43
+                    Some(k) => fx.extend(self.apps.click(&format!("insp.apps.action:logs:{k}"))), // f43
+                    None => self.toast("apps logs: select an instance", "error"), // f43
+                } // f43
+            } // f43
+            Command::Apps(AppsCmd::Rollback(a)) => { // f43: the confirm (or a typed command) runs it and closes the confirm
+                self.apps.confirming = None; // f43
+                fx.push(Effect::AppAction { app: a, action: "rollback".into(), target: None }); // f43: as before (main match)
+            } // f43
             // apps: the Apps tab's buttons (validated against the rows, like a click)
             Command::Apps(AppsCmd::Restart(t)) if t.contains('/') => fx.extend(self.apps.click(&format!("insp.apps.action:restart:{t}"))),
             Command::Apps(AppsCmd::Logs(t)) if t.contains('/') && self.apps.app(t.split('/').next().unwrap_or_default()).is_some() => {
                 fx.extend(self.apps.click(&format!("insp.apps.action:logs:{t}")))
             }
-            Command::Apps(AppsCmd::Rm(a)) => fx.extend(self.apps.click(&format!("insp.apps.action:rm:{a}"))),
-            Command::Apps(AppsCmd::Panel(t)) => fx.extend(self.apps.click(&format!("insp.apps.action:panel:{t}"))),
+            Command::Apps(AppsCmd::Rm(a)) => { // f43: + closes the inline confirm
+                self.apps.confirming = None; // f43
+                fx.extend(self.apps.click(&format!("insp.apps.action:rm:{a}"))) // f43
+            } // f43
+            Command::Apps(AppsCmd::Panel(t)) => { // f43: empty = the selected row's app (its first panel)
+                let t = if t.is_empty() { self.apps.selected_target().map(|t| t.split('/').next().unwrap_or_default().to_owned()).unwrap_or_default() } else { t }; // f43
+                fx.extend(self.apps.click(&format!("insp.apps.action:panel:{t}"))) // f43
+            } // f43
             Command::Apps(AppsCmd::Consent(ConsentCmd::Approve)) => fx.extend(self.apps.consent_answer("", true, Vec::new())),
             Command::Apps(AppsCmd::Consent(ConsentCmd::Cancel)) => fx.extend(self.apps.consent_answer("", false, Vec::new())),
             Command::Apps(AppsCmd::Consent(ConsentCmd::Toggle(ng))) => _ = self.apps.toggle_consent_grant(&ng),

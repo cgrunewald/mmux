@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { adapt, agentArgv, bdItems, beadJob, beadPrompt, beadRow, columns, importBd, JOB_DEFAULTS, legacyCmd, makeServer, NUDGE, sessionRows, summaryText, TIMER_DEFAULTS, workerNode } from "../lib.mjs";
+import { adapt, agentArgv, bdItems, beadJob, beadPrompt, beadRow, columns, importBd, JOB_DEFAULTS, legacyCmd, makeServer, NUDGE, sessionRows, summaryText, sweepOrphans, TIMER_DEFAULTS, workerNode } from "../lib.mjs"; // f43: sweepOrphans
 
 /** The queue store's semantics (crates/mmux-appstate/src/queue.rs) in memory, clock = `q.now`. */
 function fakeQueue() {
@@ -80,7 +80,7 @@ test("summary text, rows and columns", () => {
     { bead: "b2", harness: "codex", state: "done", mode: "human" },
     { bead: "b0", harness: "claude", state: "done", mode: "auto", exited: true },
   ];
-  assert.equal(summaryText({ ready: 1, leased: 2, done: 0 }, live), "1 ready · 2 claimed · 0 done · b1 claude working · b2 codex human");
+  assert.equal(summaryText({ ready: 1, leased: 2, done: 0 }, live), "1 ready · 2 claimed · 0 done · agents 1 working, 1 taken over"); // f43: counts
   const rec = (id, bead, ms, extra = {}) => ({ id, node: "n", harness: "claude", state: "working", mode: "auto", created_ms: ms, tags: bead ? { "beads-fleet/bead": bead } : {}, ...extra });
   assert.deepEqual(sessionRows([rec("as-2", "b1", 2, { exited: { code: 0 } }), rec("as-1", "b1", 1), rec("as-x", null, 0)]), [
     { id: "as-1", bead: "b1", node: "n", harness: "claude", state: "working", mode: "auto" },
@@ -276,7 +276,7 @@ test("the lease check: renew / done / release / note need the claim's own lease,
   await assert.rejects(h["beads.note"](msg("atlas", { id, lease: first.lease, text: "x" })), (e) => e.reason === "lease_lost");
   assert.deepEqual(await h["beads.note"](msg("atlas", { id, lease: again.lease, text: "half way" })), { id, notes: 1 });
   recs.push({ id: "as-1", node: "atlas", harness: "codex", state: "working", mode: "human", created_ms: 1, tags: { "beads-fleet/bead": id } });
-  assert.equal(await h["beads.summary"](msg("mac", {})), `0 ready · 1 claimed · 0 done · ${id} codex human`);
+  assert.equal(await h["beads.summary"](msg("mac", {})), "0 ready · 1 claimed · 0 done · agents 1 taken over"); // f43: counts
   let row = (await h["beads.list"](msg("mac", {}))).beads[0];
   assert.deepEqual([row.notes, row.sessions.map((s) => s.id)], [["half way"], ["as-1"]]);
   assert.deepEqual(await h["beads.done"](msg("atlas", { id, lease: again.lease, session: "as-1", summary: "ok" })), { id });
@@ -560,3 +560,59 @@ test("adapt: agents.start runs the bead's harness, or a scripted agent_cmd as a 
   const badges = calls.filter((c) => c[0] === "signal").map((c) => [c[2], c[3].pane, c[3].text]);
   assert.deepEqual(badges, [["beads.badge", "P1", "bd-1"], ["beads.badge", "P1", ""], ["beads.badge", "P1", "bd-2"], ["beads.badge", "P1", ""], ["beads.badge", "P1", "bd-3"]]);
 });
+
+// f43: orphan sessions that never call a tool are stopped when the worker no longer holds their bead
+test("sweepOrphans: stops this worker's bead sessions it no longer holds; keeps the current, starting, human-held and others'", async () => { // f43
+  const me = { app: "beads-fleet", role: "worker", node: "atlas" }; // f43
+  const row = (id, extra = {}) => ({ id, controller: me, mode: "auto", tags: { "beads-fleet/bead": `bd-${id}` }, ...extra }); // f43
+  const rows = [ // f43
+    row("orphan"), // a restarted worker's session: never called a tool // f43
+    row("current"), // f43
+    row("gone", { exited: { code: 0 } }), // f43
+    row("human", { mode: "human" }), // f43
+    row("paused", { mode: "paused" }), // f43
+    row("kept"), // f43
+    row("refuses"), // a human took it between the list and the stop // f43
+    row("other-node", { controller: { ...me, node: "devbox-7" } }), // f43
+    row("other-role", { controller: { ...me, role: "server" } }), // f43
+    row("detached", { controller: null }), // f43
+  ]; // f43
+  const stopped = []; // f43
+  let filter = null; // f43
+  const app = { // f43
+    ...me, // f43
+    agents: { // f43
+      sessions: { list: async (f) => ((filter = f), rows) }, // f43
+      session: (id) => ({ stop: async () => { if (id === "refuses") throw Object.assign(new Error("human"), { reason: "human_has_control" }); stopped.push(id); } }), // f43
+    }, // f43
+  }; // f43
+  const kept = new Set(["kept"]); // f43
+  const lines = []; // f43
+  const out = await sweepOrphans(app, { current: () => "current", kept, log: (s) => lines.push(s) }); // f43
+  assert.deepEqual(out, ["orphan"]); // f43
+  assert.deepEqual(stopped, ["orphan"]); // f43
+  assert.deepEqual(filter, { tags: { bead: "*" }, node: "atlas", controller_app: "beads-fleet" }); // f43
+  assert.ok(kept.has("refuses"), "a session a human holds is kept from then on"); // f43
+  assert.match(lines[0], /orphan.*bd-orphan/); // f43
+  assert.deepEqual(await sweepOrphans(app, { starting: () => true }), [], "no sweep while a start is in flight"); // f43
+}); // f43
+
+test("adapt: a restarted worker's orphan session is stopped at start, before any tool call (f43)", async () => { // f43
+  const me = { app: "beads-fleet", role: "worker", node: "atlas" }; // f43
+  const stopped = []; // f43
+  const app = { // f43
+    ...me, // f43
+    config: { renew: "50ms" }, // f43
+    async ready() {}, // f43
+    async request() { return null; }, // f43
+    async signal() {}, // f43
+    agents: { // f43
+      sessions: { list: async () => [{ id: "as-old", controller: me, mode: "auto", tags: { "beads-fleet/bead": "bd-1" } }].filter((r) => !stopped.includes(r.id)) }, // f43
+      session: (id) => ({ stop: async () => stopped.push(id) }), // f43
+      async start() { return { id: "as-new", pane: "P", record: { harness: "claude" } }; }, // f43
+    }, // f43
+  }; // f43
+  adapt(app, { log: () => {} }); // f43
+  for (let i = 0; i < 100 && !stopped.length; i++) await tick(10); // f43
+  assert.deepEqual(stopped, ["as-old"]); // f43
+}); // f43

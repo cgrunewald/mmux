@@ -423,6 +423,7 @@ pub const FIELD_MODES: &[(&str, &str)] = &[
     ("picker", "the resource picker"),
     ("sheet", "the connect sheet"),
     ("consent", "the apps consent sheet"),
+    ("apps", "the Apps inspector tab while it has the keyboard"), // f43
 ];
 
 /// A field mode is not a keymap mode one can enter (`mode palette` would trap the keyboard).
@@ -508,12 +509,18 @@ fn apps_action(rest: &str) -> Option<Vec<Command>> {
     Some(vec![Command::Apps(match kind {
         "restart" => AppsCmd::Restart(t),
         "logs" => AppsCmd::Logs(t),
-        "rollback" => AppsCmd::Rollback(t),
-        "rm" => AppsCmd::Rm(t),
+        "rollback" | "rm" => AppsCmd::Ask(kind.to_owned(), t), // f43: the first click arms the inline confirm
         "panel" => AppsCmd::Panel(t),
         _ => return None,
     })])
 }
+
+/// f43: `insp.apps.confirm:<rm|rollback>:<app>` → the real `apps rm|rollback <app>`.
+fn apps_confirm(rest: &str) -> Option<Vec<Command>> { // f43
+    use command::AppsCmd; // f43
+    let (kind, app) = rest.split_once(':')?; // f43
+    Some(vec![Command::Apps(match kind { "rm" => AppsCmd::Rm(app.to_owned()), "rollback" => AppsCmd::Rollback(app.to_owned()), _ => return None })]) // f43
+} // f43
 
 fn agents_click(s: &AppState, id: &str) -> Option<Vec<Command>> {
     use crate::agent_sessions::Click;
@@ -700,6 +707,11 @@ pub static ROUTES: &[Route] = &[
     },
     // apps (harness/apps/CONTRACTS.md §12.3)
     Route { prefix: "insp.apps.action:", exact: false, commands: &["apps"], sample: "insp.apps.action:restart:beads-fleet", history: true, resolve: |_, r, _| apps_action(r) },
+    // f43: the Apps tab's rows and inline confirm are core state (were Swift-local): click = a command
+    Route { prefix: "insp.apps.confirm:", exact: false, commands: &["apps"], sample: "insp.apps.confirm:rm:beads-fleet", history: true, resolve: |_, r, _| apps_confirm(r) }, // f43
+    Route { prefix: "insp.apps.cancel:", exact: false, commands: &["apps"], sample: "insp.apps.cancel:rm:beads-fleet", history: false, resolve: |_, _, _| Some(vec![Command::Apps(command::AppsCmd::Cancel)]) }, // f43
+    Route { prefix: "insp.apps.row:", exact: false, commands: &["apps"], sample: "insp.apps.row:beads-fleet", history: false, resolve: |_, a, _| Some(vec![Command::Apps(command::AppsCmd::Toggle(a.to_owned()))]) }, // f43
+    Route { prefix: "insp.apps.instance:", exact: false, commands: &["apps"], sample: "insp.apps.instance:beads-fleet/server@atlas", history: false, resolve: |_, k, _| Some(vec![Command::Apps(command::AppsCmd::Select(k.to_owned()))]) }, // f43
     Route { prefix: "sheet.consent.grant:", exact: false, commands: &["apps"], sample: "sheet.consent.grant:forge:pane.spawn", history: true, resolve: |_, ng, _| Some(vec![Command::Apps(command::AppsCmd::Consent(command::ConsentCmd::Toggle(ng.to_string())))]) },
     Route { prefix: "sheet.consent.approve", exact: true, commands: &["apps"], sample: "sheet.consent.approve", history: true, resolve: |_, _, _| p("apps consent approve") },
     Route { prefix: "sheet.consent.cancel", exact: true, commands: &["apps"], sample: "sheet.consent.cancel", history: true, resolve: |_, _, _| p("apps consent cancel") },
@@ -774,10 +786,6 @@ pub static ALLOWED: &[Allowed] = &[
     Allowed { what: "picker", reason: "the popover's frame", equivalent: None },
     Allowed { what: "picker.input", reason: "text field: typing is text editing", equivalent: None },
     Allowed { what: "whichkey", reason: "the popover's frame", equivalent: None },
-    Allowed { what: "insp.apps.confirm:", reason: "Swift-local inline confirmation of rm / rollback (the confirm button then sends insp.apps.action:*)", equivalent: Some("apps rm") },
-    Allowed { what: "insp.apps.cancel:", reason: "Swift-local: closes the inline confirmation", equivalent: None },
-    Allowed { what: "insp.apps.row:", reason: "Swift-local selection / expand of the row", equivalent: None },
-    Allowed { what: "insp.apps.instance:", reason: "Swift-local selection of the instance", equivalent: None },
     Allowed { what: "plugin.form.submit", reason: "the form's values are Swift's: Swift dispatches `plugin action <n> --values …`", equivalent: Some("plugin action") },
     Allowed { what: "plugin.field", reason: "plugin form controls: text editing / Swift-local values until submit", equivalent: None },
     Allowed { what: "split:", reason: "pointer-position drag of a split handle (DragSplit with x, y)", equivalent: Some("resize") },

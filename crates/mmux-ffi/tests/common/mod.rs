@@ -202,6 +202,7 @@ fn bins_dir() -> PathBuf {
 /// `$MMUXD_BIN` / `$MMUX_BIN`, else `name` (`mmuxd` or `mmux`) from [`bins_dir`], built at most once
 /// per nextest run (once per process under `cargo test`).
 pub fn bin(name: &str) -> PathBuf {
+    exit_with_this_process(); // f43
     let var = match name {
         "mmuxd" => "MMUXD_BIN",
         "mmux" => "MMUX_BIN",
@@ -286,10 +287,19 @@ fn cargo_build(root: &Path, target: &Path) {
     assert!(st.success(), "cargo build -p mmuxd -p mmux-cli failed");
 }
 
+/// f43: every `mmuxd serve` this test process starts, directly or through `mmux` / a bridge
+/// autostart / `--daemonize` (they inherit the environment), shuts down once this process is gone
+/// (`TEST_EXIT_WITH_PID`, mmuxd cli.rs): the watchdog misses a SIGKILLed test's autostarted daemons.
+/// The name has no `MMUX` prefix, so the helpers that scrub `MMUX*` keep it.
+pub fn exit_with_this_process() {
+    static SET: OnceLock<()> = OnceLock::new();
+    SET.get_or_init(|| std::env::set_var("TEST_EXIT_WITH_PID", std::process::id().to_string()));
+}
+
 /// Spawn a daemon (`cmd` fully set up: env, args, stdio), watch it (killed with the test process,
 /// whatever kills it), and wait ≤ 60 s for `sock` (panics with ps state + `log` on failure).
 pub fn spawn_daemon(mut cmd: std::process::Command, home: &Path, sock: &Path, log: &Path) -> (std::process::Child, reap::Watchdog) {
-    let mut child = cmd.spawn().unwrap();
+    let mut child = cmd.env("TEST_EXIT_WITH_PID", std::process::id().to_string()).spawn().unwrap(); // f43
     let watch = reap::Watchdog::start(child.id(), home);
     reap::wait_socket(sock, &mut child, &home.display().to_string(), log);
     (child, watch)

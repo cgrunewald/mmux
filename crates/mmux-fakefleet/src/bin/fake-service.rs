@@ -9,6 +9,10 @@
 //!  queue-server  echo + serve q.put {data, key?} ─► this role's queue $FAKE_QUEUE (default jobs) ─► {id}
 //!  queue-worker  loop: claim 1 from role:$FAKE_QUEUE_ROLE (default server) queue $FAKE_QUEUE
 //!                ─► every non-empty claim reply appended to $MMUX_APP_STATE/seen.jsonl ─► ack
+//!  idle          nothing (f43): hello, then wait
+//!
+//!  FAKE_HELLO_DELAY_MS=<ms>  sleep before connecting (app.hello late; f43 ready_wait counts from hello)
+//!  FAKE_LOG=<text>           one SDK `app.log("warn", text)` after hello (f43: lands in app.logs)
 //! ```
 //!
 //! Every mode serves until SIGTERM (the supervisor's stop) or the daemon goes away.
@@ -120,6 +124,7 @@ fn queue_worker(app: &App) -> Result<(), AppError> {
 
 fn main() -> ExitCode {
     let mode = std::env::var("FAKE_SERVICE").unwrap_or_default();
+    if let Some(ms) = std::env::var("FAKE_HELLO_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) { println!("delaying hello {ms} ms"); std::thread::sleep(Duration::from_millis(ms)); } // f43
     let app = match App::from_env() {
         Ok(a) => a,
         Err(e) => {
@@ -128,6 +133,7 @@ fn main() -> ExitCode {
         }
     };
     println!("hello {}/{} on {} mode {mode}", app.app(), app.role(), app.node());
+    if let Ok(text) = std::env::var("FAKE_LOG") { let _ = app.log("warn", &text); } // f43
     if let Some(ms) = std::env::var("FAKE_SERVE_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) { println!("delaying serve {ms} ms"); std::thread::sleep(Duration::from_millis(ms)); } // f41: a service slow to serve (supervisor ready gate)
     let arg = |p: &str| mode.strip_prefix(p).and_then(|v| v.parse::<u64>().ok());
     let r = match mode.as_str() {
@@ -145,9 +151,10 @@ fn main() -> ExitCode {
             Ok(())
         }
         "queue-server" => queue_server(&app),
+        "idle" => Ok(()), // f43
         "queue-worker" => return queue_worker(&app).map_or(ExitCode::from(1), |_| ExitCode::SUCCESS),
         other => {
-            eprintln!("fake-service: unknown FAKE_SERVICE {other:?} (echo | slow:<ms> | crash:<n> | worker | queue-server | queue-worker)");
+            eprintln!("fake-service: unknown FAKE_SERVICE {other:?} (echo | slow:<ms> | crash:<n> | worker | queue-server | queue-worker | idle)");
             return ExitCode::from(2);
         }
     };

@@ -7,6 +7,7 @@
 //!    ┌──────────► starting ──spawn──► running ◄──ok── unhealthy ◄── 3 failed checks
 //!    │                 └─ ready_gate: stays starting after the spawn until the
 //!    │                    service's first bus.serve ([`Supervisor::ready`], f41), at most ready_wait_ms
+//!    │                    after its app.hello when that comes within ready_wait_ms of the spawn ([`Supervisor::hello`], f43), else of the spawn
 //!    │                                  │                  │ (policy ≠ never: SIGTERM → SIGKILL 5 s)
 //!    │                    exit / RSS > memory_mb / unhealthy kill
 //!    │                                  ▼
@@ -117,7 +118,7 @@ pub struct SupervisorOpts {
     pub stop_grace_ms: u64,
     /// Min gap between two non-terminal `app.instance` events of one instance (250 = 4/s).
     pub emit_gap_ms: u64,
-    /// f41: a gated process that never calls `bus.serve` goes `running` after this long (with a log line).
+    /// f41: a gated process that never calls `bus.serve` goes `running` this long after its `app.hello` if that came within this long of the spawn, else after the spawn (f43; with a log line).
     pub ready_wait_ms: u64,
 }
 
@@ -313,6 +314,8 @@ struct Instance {
     runner: Mutex<Option<Runner>>,
     /// f41: the current process said it serves its declared topics (reset before every spawn).
     ready: Mutex<bool>,
+    /// f43: the current process said `app.hello` (reset before every spawn); the ready_wait fallback counts from it.
+    hello: watch::Sender<bool>, // f43
 }
 
 impl Instance {
@@ -329,6 +332,7 @@ impl Instance {
             push_ok: Mutex::new(Instant::now()),
             runner: Mutex::new(None),
             ready: Mutex::new(false),
+            hello: watch::channel(false).0, // f43
         })
     }
 
@@ -432,6 +436,7 @@ impl Instance {
         });
         let started = (Instant::now(), crate::now_ms());
         *self.ready.lock().unwrap() = false; // f41
+        self.hello.send_replace(false); // f43
         let child = spawn_instance(self, &spec);
         if let Ok(c) = &child {
             let pid = c.id();
@@ -548,6 +553,7 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
                 });
                 let started = (Instant::now(), crate::now_ms());
                 *inst.ready.lock().unwrap() = false; // f41
+                inst.hello.send_replace(false); // f43
                 (spawn_instance(&inst, &spec), started)
             }
         };
@@ -709,9 +715,17 @@ async fn supervise(inst: &Arc<Instance>, spec: &InstanceSpec, mut child: Child, 
         s.health_ms = None;
     });
     if state == InstanceState::Starting { // f41: a service that never serves is not held in `starting` forever
-        let (i, wait) = (inst.clone(), inst.hub.opts.ready_wait_ms);
+        let (i, wait, mut hello) = (inst.clone(), inst.hub.opts.ready_wait_ms, inst.hello.subscribe()); // f43
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(wait)).await;
+            // f43: a process that says app.hello within ready_wait of its spawn gets ready_wait from that hello
+            // (a slow start is not `running` before it could serve); one that never says hello (any process,
+            // §0) still goes `running` ready_wait after the spawn, as before.
+            let spawn_end = tokio::time::Instant::now() + Duration::from_millis(wait); // f43
+            let helloed = loop { // f43
+                if *hello.borrow_and_update() { break true } // f43
+                tokio::select! { r = hello.changed() => if r.is_err() { return }, _ = tokio::time::sleep_until(spawn_end) => break false } // f43
+            }; // f43
+            if helloed { tokio::time::sleep(Duration::from_millis(wait)).await; } // f43
             let mut late = false;
             i.set(|s| if s.state == InstanceState::Starting && pid.is_some() && s.pid == pid { s.state = InstanceState::Running; late = true; });
             if late {
@@ -954,6 +968,23 @@ impl Supervisor {
         *i.push_ok.lock().unwrap() = Instant::now();
         true
     }
+
+    /// f43: the instance's current process said `app.hello` (the app socket calls this): starts its ready_wait
+    /// fallback clock. Logs `hello` once per process. `false` = no such instance.
+    pub fn hello(&self, app: &str, role: &str) -> bool { // f43
+        let Some(i) = self.get(app, role) else { return false }; // f43
+        if !i.hello.send_replace(true) { i.log(LogStream::Sup, "hello"); } // f43
+        true // f43
+    } // f43
+
+    /// f43 (f40 note): one `log` call of the service (SDK `app.log`) into the instance log ring that `app.logs`
+    /// reads: `error`/`warn` on the err stream, others on out, as `<level>: <msg>`. `false` = no such instance.
+    pub fn service_log(&self, app: &str, role: &str, level: &str, msg: &str) -> bool { // f43
+        let Some(i) = self.get(app, role) else { return false }; // f43
+        let stream = if matches!(level, "error" | "warn") { LogStream::Err } else { LogStream::Out }; // f43
+        i.log(stream, &format!("{level}: {msg}")); // f43
+        true // f43
+    } // f43
 
     /// f41: the instance's current process registered its serve handlers (the app socket calls this): `starting` → `running`.
     /// Idempotent; `false` = no such instance.

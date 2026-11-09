@@ -46,6 +46,7 @@
       var bar = el("span", "bar");
       var f = Math.max(0, Math.min(1, frac));
       var i = el("i", f >= 0.95 ? "full" : f >= 0.8 ? "hi" : "");
+      if (f >= 0.8) td.className = "n " + (f >= 0.95 ? "full" : "hi"); // f43: the number carries the warning when the bar is hidden (narrow panel)
       i.style.width = Math.round(f * 100) + "%";
       bar.appendChild(i);
       td.appendChild(bar);
@@ -80,6 +81,9 @@
       tr.appendChild(barCell(bytes(r.disk_free), full, ""));
       tr.appendChild(el("td", "n wide", duration(r.uptime_s)));
       tr.appendChild(el("td", "n age", ago(r.age_ms || 0)));
+      // f43: each cell names its column, for the narrow (card) layout where the header row is hidden
+      var heads = table.querySelectorAll("thead th");
+      Array.prototype.forEach.call(tr.children, function (td, i) { if (heads[i]) td.setAttribute("data-label", heads[i].textContent); });
       rows.appendChild(tr);
     });
   }

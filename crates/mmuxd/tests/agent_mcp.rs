@@ -253,7 +253,8 @@ impl Fleet {
         ctl.push(&socks, &[DocKind::Policy, DocKind::Placement], &relay).await;
         for (d, app, role) in [(&omarchy.daemon, "demo", "host"), (&atlas.daemon, "demo", "caller"), (&omarchy.daemon, "other", "host")] {
             let p = d.apps.socket_path(app, role);
-            assert!(wait_for(|| p.exists()).await, "{app}/{role} socket never bound");
+            // f43: wait until the socket accepts (bind→listen gap, as apps_state.rs accepting())
+            assert!(wait_for(|| std::os::unix::net::UnixStream::connect(&p).is_ok()).await, "{app}/{role} socket never accepted");
         }
         let home = tmpdir();
         Fleet { omarchy, atlas, relay, _ctl: ctl, home }

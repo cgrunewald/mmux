@@ -206,11 +206,25 @@ impl FleetPolicy {
 
     /// The line that would allow `ctx`: a `[talk]` line for app messages whose
     /// ends are this app's roles (or the Mac), else today's `mmux relay allow`.
+    ///
+    /// The wire carries the sender's node, not its role. A message from the
+    /// control node is named `mac` (the Mac UI's panels and `[ui]` requests
+    /// come from there, and a `mac ->` line covers them); when the Mac also
+    /// hosts roles of the app, the role line is offered as the alternative
+    /// for a service there, instead of silently assuming the sender was one. // f43
     fn hint(&self, ctx: &MsgCtx, placement: &Placement, roster: &Roster) -> String {
         let name = |node: &str| roles_on(placement, &ctx.app, node).next().map(str::to_owned).or_else(|| is_mac(node, roster).then(|| "mac".to_owned()));
         if !ctx.app.is_empty() && !is_reserved(&ctx.topic) {
-            if let (Some(f), Some(t)) = (name(&ctx.from), name(&ctx.to)) {
-                return format!("[talk] \"{f} -> {t}\" = [\"topic:{}\"] in {}'s app.toml", ctx.topic, ctx.app);
+            let from_mac = !ctx.from.is_empty() && is_mac(&ctx.from, roster); // f43
+            let from = if from_mac { Some("mac".to_owned()) } else { name(&ctx.from) }; // f43
+            if let (Some(f), Some(t)) = (from, name(&ctx.to)) { // f43
+                let line = |f: &str| format!("[talk] \"{f} -> {t}\" = [\"topic:{}\"] in {}'s app.toml", ctx.topic, ctx.app); // f43
+                let mut roles: Vec<&str> = if from_mac { roles_on(placement, &ctx.app, &ctx.from).collect() } else { Vec::new() }; // f43
+                roles.sort_unstable(); // f43
+                return match roles.as_slice() { // f43
+                    [] => line(&f), // f43
+                    rs => format!("{} (from the Mac UI; if a {} service on {} sent it: \"{} -> {t}\")", line(&f), rs.join("/"), ctx.from, rs[0]), // f43
+                }; // f43
             }
         }
         format!("mmux relay allow '{} -> {} topic:{}'", ctx.from, ctx.to, ctx.topic)

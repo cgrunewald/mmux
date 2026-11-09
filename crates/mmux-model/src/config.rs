@@ -1142,6 +1142,20 @@ esc = "connect cancel"
 [mode.consent.binding]
 esc = "apps consent cancel"
 
+# f43: the Apps tab (inspector focus on it): move, expand / logs, restart, logs, Esc = close the confirm or back
+[mode.apps.binding]
+up = "apps select -1"
+down = "apps select +1"
+enter = "apps enter"
+r = "apps restart"
+l = "apps logs"
+esc = "apps back"
+o = "apps panel"
+u = "apps ask rollback"
+x = "apps ask rm"
+tab = "apps select +1"
+"shift+tab" = "apps select -1"
+
 [mode.service.binding]
 esc = ["reload-config", "mode main"]
 r   = ["flatten-tab", "mode main"]

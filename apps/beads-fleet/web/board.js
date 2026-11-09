@@ -20,8 +20,10 @@
   }
 
   function card(b) {
-    var c = el("div", "card");
-    c.appendChild(el("div", "id", b.id + (b.attempt > 1 ? " · attempt " + b.attempt : "")));
+    var c = el("div", "card" + (b.state === "dead" ? " dead" : "")); // f43: a failed bead is marked, not mixed into Done
+    var idl = el("div", "id", b.id + (b.attempt > 1 ? " · attempt " + b.attempt : ""));
+    if (b.state === "dead") idl.appendChild(el("span", "badge", "failed")); // f43
+    c.appendChild(idl);
     c.appendChild(el("div", "title", b.title || b.prompt || ""));
     if (b.node) c.appendChild(el("div", "by", b.node));
     if (b.summary) c.appendChild(el("div", "sum", b.summary));
@@ -51,13 +53,20 @@
       sec.appendChild(h);
       if (!items.length) sec.appendChild(el("div", "empty", "none"));
       items.slice(0, 200).forEach(function (b) { sec.appendChild(card(b)); });
+      if (items.length > 200) sec.appendChild(el("div", "empty", "+" + (items.length - 200) + " more")); // f43
       board.appendChild(sec);
     });
   }
 
   function fail(e) {
     error.hidden = false;
-    error.textContent = (e && e.code ? e.code + ": " : "") + (e && e.message ? e.message : String(e));
+    // f43: plain words first; the code stays for a bug report
+    var code = e && e.code ? e.code : "";
+    var why = code === "not_found" ? "The beads server isn't running on any machine yet." :
+      code === "timeout" ? "The beads server didn't answer in 5 s." :
+      code === "unreachable" ? "The beads server's machine can't be reached right now." : "Couldn't load the board.";
+    error.textContent = why + " It retries every 15 s." + (code ? " (" + code + ")" : "");
+    if (summary.textContent === "Loading…") summary.textContent = "";
   }
 
   function load() {

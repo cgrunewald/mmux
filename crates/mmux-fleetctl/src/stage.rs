@@ -302,6 +302,79 @@ pub(crate) fn read_full(f: &mut impl Read, buf: &mut [u8]) -> std::io::Result<us
     Ok(n)
 }
 
+// ------------------------------------------------------------------ config overrides (f43)
+
+/// Parse `k=v` (`mmux apps install --set`). The key is checked against the
+/// manifest later, by [`apply_config_sets`].
+pub fn parse_set(s: &str) -> std::result::Result<(String, String), String> {
+    match s.split_once('=') {
+        Some((k, v)) if !k.trim().is_empty() => Ok((k.trim().to_owned(), v.to_owned())),
+        _ => Err(format!("--set {s:?}: want key=value")),
+    }
+}
+
+/// `--set` value text → the TOML value for a field of type `ty`.
+fn config_value(name: &str, ty: mmux_fleet::ConfigType, v: &str) -> std::result::Result<toml::Value, String> {
+    use mmux_fleet::ConfigType as T;
+    let bad = |want: &str| format!("--set {name}={v}: `{name}` is {want}");
+    match ty {
+        T::String => Ok(toml::Value::String(v.to_owned())),
+        T::Int => v.trim().parse::<i64>().map(toml::Value::Integer).map_err(|_| bad("an int")),
+        T::Float => v.trim().parse::<f64>().ok().filter(|f| f.is_finite()).map(toml::Value::Float).ok_or_else(|| bad("a float")),
+        T::Bool => match v.trim() {
+            "true" => Ok(toml::Value::Boolean(true)),
+            "false" => Ok(toml::Value::Boolean(false)),
+            _ => Err(bad("a bool (true or false)")),
+        },
+    }
+}
+
+/// Write `sets` into `<dir>/app.toml` as `[config.<k>] default = v`, then
+/// re-validate the manifest (types, min/max, enum). `dir` is a staging copy,
+/// never the user's source. No-op without sets.
+pub fn apply_config_sets(dir: &Path, sets: &[(String, String)]) -> Result<()> {
+    if sets.is_empty() {
+        return Ok(());
+    }
+    let path = dir.join(manifest::APP_TOML);
+    if !path.is_file() {
+        return Err(invalid(format!("--set: {} has no {} (plugin.toml apps have no [config])", dir.display(), manifest::APP_TOML)));
+    }
+    let m = manifest::load_any(dir).map_err(CtlError::Invalid)?;
+    let text = std::fs::read_to_string(&path)?;
+    let mut doc: toml::Table = toml::from_str(&text).map_err(|e| invalid(format!("app.toml: {e}")))?;
+    let mut errs = Vec::new();
+    for (k, v) in sets {
+        let Some(field) = m.config.get(k) else {
+            let known = m.config.keys().cloned().collect::<Vec<_>>().join(", ");
+            errs.push(Diag::whole(format!("--set {k}: app {} has no config `{k}` ({})", m.name, if known.is_empty() { "it has no [config]".to_owned() } else { format!("config: {known}") })));
+            continue;
+        };
+        match config_value(k, field.ty, v) {
+            Ok(val) => {
+                let entry = doc.get_mut("config").and_then(toml::Value::as_table_mut).and_then(|c| c.get_mut(k)).and_then(toml::Value::as_table_mut);
+                match entry {
+                    Some(t) => {
+                        t.insert("default".into(), val);
+                    }
+                    None => errs.push(Diag::whole(format!("--set {k}: app.toml [config] `{k}` is not a table"))),
+                }
+            }
+            Err(e) => errs.push(Diag::whole(e)),
+        }
+    }
+    if !errs.is_empty() {
+        return Err(CtlError::Invalid(errs));
+    }
+    let out = toml::to_string(&doc).map_err(|e| CtlError::Other(format!("--set: app.toml: {e}")))?;
+    // validate before writing: min/max/enum on the new defaults
+    mmux_fleet::AppManifest::parse(&out).map_err(|d| CtlError::Invalid(d.into_iter().map(|d| Diag::whole(format!("--set: {}", d.msg))).collect()))?;
+    let mode = std::fs::metadata(&path)?.mode() & 0o777;
+    std::fs::write(&path, out)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
+
 // ------------------------------------------------------------------ install records
 
 /// `<state>/install/<app>.json`.
@@ -387,7 +460,16 @@ impl Controller {
     /// `git+file://` for local repos): copied into the controller cache,
     /// manifest loaded (`app.toml`, else `plugin.toml`), chunks + tree computed.
     /// Records the tree as the app's newest staged one (for `rollout`).
-    pub async fn stage(&self, source: &str) -> Result<Staged> {
+    pub async fn stage(&self, source: &str) -> Result<Staged> { self.stage_with(source, &[]).await }
+
+    /// [`Controller::stage`] with install-time config overrides (`mmux apps
+    /// install --set k=v`, f43): each value becomes that `[config]` field's
+    /// `default` in the staged copy's app.toml, so it is part of the bundle
+    /// (tree sha, consent plan) and reaches the services as
+    /// `MMUX_CONFIG_<NAME>` and `app.hello` `config` (§7.1). Unknown keys,
+    /// values of the wrong type and values outside min/max/enum are
+    /// [`CtlError::Invalid`] (exit 2) and nothing is staged.
+    pub async fn stage_with(&self, source: &str, sets: &[(String, String)]) -> Result<Staged> {
         let src = parse_source(source)?;
         let root = self.state_dir.join(STAGE_DIR);
         mkdir_private(&root)?;
@@ -421,8 +503,13 @@ impl Controller {
                     r?;
                 }
             }
-            let (t, s) = (tmp.clone(), source.to_owned());
-            let staged = tokio::task::spawn_blocking(move || scan(&t, &s)).await.map_err(|e| CtlError::Other(format!("stage: {e}")))??;
+            let (t, s, sets) = (tmp.clone(), source.to_owned(), sets.to_vec());
+            let staged = tokio::task::spawn_blocking(move || {
+                apply_config_sets(&t, &sets)?;
+                scan(&t, &s)
+            })
+            .await
+            .map_err(|e| CtlError::Other(format!("stage: {e}")))??;
             let app = staged.manifest.name.clone();
             let fin = stage_dir(&self.state_dir, &app, &staged.tree);
             if fin.is_dir() {
