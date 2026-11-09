@@ -301,6 +301,20 @@ extension InspectorContentView {
         AgentsView(model: c.agents ?? AgentsViewModel()).layout(y: y, width: bounds.width, theme: theme, draw: draw, els: &els)
     }
 
+    // MARK: apps (harness/apps/CONTRACTS.md §12; AppsView.swift / WebPanel.swift draw them)
+
+    func layoutApps(_ c: InspectorContent, y: CGFloat, draw: Bool, els: inout [(String, CGRect)]) -> CGFloat {
+        AppsView(model: c.apps ?? AppsViewModel()).layout(y: y, width: bounds.width, theme: theme, draw: draw, els: &els)
+    }
+
+    func layoutAppPanel(_ c: InspectorContent, y: CGFloat, draw: Bool, els: inout [(String, CGRect)]) -> CGFloat {
+        // f36: the panel fills the content area edge to edge under the sub-header (like a page); WebPanelView draws it
+        let r = CGRect(x: 0, y: y, width: bounds.width, height: max(200, (superview?.bounds.height ?? 600) - y))
+        WebPanelView.place(in: self, rect: r)
+        if draw, let p = c.app_panel { els.append((p.id, r)) }
+        return r.maxY
+    }
+
     // MARK: X4 plugin view model
 
     static let pRowH: CGFloat = 24

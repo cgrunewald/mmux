@@ -1,0 +1,10 @@
+# f28 install fixture: a plugin.toml-only app (loads as one role `main`, every machine).
+name = "plug"
+version = "0.1.0"
+description = "plugin.toml-only install fixture"
+exec = ["/bin/sh", "main.sh"]
+activation = ["signal:plug.**"]
+permissions = []
+
+[bus]
+serve = ["plug.**"]

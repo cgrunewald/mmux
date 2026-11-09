@@ -1,0 +1,18 @@
+# The f02 skeleton app: one echo server on atlas, a worker on forge that asks
+# role:echo/server. `bin/fake-service` is added by `mmux_fakefleet::stage`
+# (the crate's fake-service binary); FAKE_SERVICE picks its behaviour.
+name = "echo"
+version = "0.1.0"
+description = "Skeleton: a worker's request to role:server is answered"
+
+[roles.server]
+place = { count = 1, where = ["node:atlas"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "echo" } }
+serve = ["echo.*"]
+
+[roles.worker]
+place = { every = true, where = ["node:forge"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "worker" } }
+
+[talk]
+"worker -> server" = ["topic:echo.*"]

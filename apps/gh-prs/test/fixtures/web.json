@@ -1,0 +1,40 @@
+[
+  {
+    "number": 412,
+    "title": "Cache the PR list per repo",
+    "author": { "id": "U_1", "is_bot": false, "login": "octocat", "name": "Mona" },
+    "isDraft": false,
+    "reviewDecision": "APPROVED",
+    "statusCheckRollup": [
+      { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+      { "__typename": "StatusContext", "context": "ci/lint", "state": "SUCCESS" }
+    ],
+    "updatedAt": "2026-12-08T15:00:00Z",
+    "url": "https://github.com/acme/web/pull/412"
+  },
+  {
+    "number": 409,
+    "title": "Fix the flaky login test",
+    "author": { "login": "hubot" },
+    "isDraft": false,
+    "reviewDecision": "CHANGES_REQUESTED",
+    "statusCheckRollup": [
+      { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS" },
+      { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE" }
+    ],
+    "updatedAt": "2026-12-07T09:30:00Z",
+    "url": "https://github.com/acme/web/pull/409"
+  },
+  {
+    "number": 415,
+    "title": "WIP: dark mode",
+    "author": { "login": "octocat" },
+    "isDraft": true,
+    "reviewDecision": "",
+    "statusCheckRollup": [
+      { "__typename": "CheckRun", "name": "build", "status": "IN_PROGRESS", "conclusion": "" }
+    ],
+    "updatedAt": "2026-12-08T16:10:00Z",
+    "url": "https://github.com/acme/web/pull/415"
+  }
+]

@@ -7,7 +7,7 @@
 //!   config.toml:  [hosts.alpha|beta] command connector = `mmux daemon bridge --socket …`
 //!   $MMUX_CTL / $MMUX_SOCKET point at nothing: no app aggregate, no local daemon
 //!   mmux agents ls --json            ─▶ fake `claude` on both, with machine names
-//!   mmux agents watch --json         ─▶ agent.report blocked on beta ─▶ line within 1 s
+//!   mmux agents watch --json         ─▶ agent.report blocked on beta ─▶ line pushed (< 5 s)
 //!   mmux agents report --from …      ─▶ ($MMUX_PANE, $MMUXD_SOCKET) agent.list shows it
 //! ```
 
@@ -29,8 +29,10 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const MMUX: &str = env!("CARGO_BIN_EXE_mmux");
-/// Condition waits; never fixed sleeps.
-const WAIT: Duration = Duration::from_secs(10);
+/// Condition waits; never fixed sleeps. f52: a ceiling, not a budget: every wait returns the moment
+/// its condition holds, so it is generous for a loaded machine (fresh-binary first exec, fake
+/// agents' python start; 4 tests once failed at a 10 s WAIT under load 20-39).
+const WAIT: Duration = Duration::from_secs(45);
 
 fn tmp(prefix: &str) -> tempfile::TempDir { tempfile::Builder::new().prefix(prefix).tempdir_in("/tmp").unwrap() }
 
@@ -108,12 +110,15 @@ impl Home {
             c.env(k, v);
         }
         c.env("MMUX_BOOTSTRAP", "never");
+        // f52: never look for / write to a real terminal (the OSC fallback's `ps -A` walk took the
+        // hung-daemon report to ~500 ms at load 30; the fallback is hooks' tty_target unit tests' job)
+        c.env("MMUX_AGENTS_TTY", "0");
         c
     }
 
     /// (exit code, stdout, stderr)
     async fn run(&self, args: &[&str]) -> (i32, String, String) {
-        let o = tokio::time::timeout(Duration::from_secs(60), self.cmd(args).output()).await.expect("mmux hung").unwrap();
+        let o = tokio::time::timeout(WAIT * 2, self.cmd(args).output()).await.expect("mmux hung").unwrap();
         (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     }
 
@@ -129,7 +134,7 @@ impl Home {
         let mut i = child.stdin.take().unwrap();
         let _ = i.write_all(stdin.as_bytes()).await;
         drop(i);
-        let o = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output()).await.expect("report hung").unwrap();
+        let o = tokio::time::timeout(WAIT, child.wait_with_output()).await.expect("report hung").unwrap();
         (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), t.elapsed())
     }
 }
@@ -230,7 +235,7 @@ async fn ls_lists_claude_on_both_machines_blocked_first() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn watch_json_prints_the_blocked_transition_within_1s() {
+async fn watch_json_prints_the_blocked_transition_promptly() {
     let (alpha, beta) = (D::start(), D::start());
     let home = Home::new(&[("alpha", &alpha), ("beta", &beta)]);
     let mut cb = beta.client().await;
@@ -242,7 +247,7 @@ async fn watch_json_prints_the_blocked_transition_within_1s() {
     let mut child = home.cmd(&["agents", "watch", "--json"]).spawn().unwrap();
     let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
     let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
-    let ready = tokio::time::timeout(WAIT * 2, async {
+    let ready = tokio::time::timeout(WAIT, async {
         while let Some(l) = err.next_line().await.unwrap() {
             if l.contains("watching") {
                 return l;
@@ -256,7 +261,9 @@ async fn watch_json_prints_the_blocked_transition_within_1s() {
 
     let t0 = Instant::now();
     let _ = cb.call::<am::AgentReport>(&report(pane, AgentState::Blocked, Some("permission: Bash"))).await.unwrap().unwrap();
-    let line = tokio::time::timeout(Duration::from_secs(1), async {
+    // f52: wait on the line itself (ceiling WAIT); the push path is then bounded below, loosely
+    // enough that a loaded scheduler cannot fail it, tightly enough that a poll or reconnect would
+    let line = tokio::time::timeout(WAIT, async {
         loop {
             let l = out.next_line().await.unwrap().expect("watch stdout closed");
             let v: Value = serde_json::from_str(&l).unwrap_or_else(|e| panic!("not JSON ({e}): {l}"));
@@ -266,8 +273,10 @@ async fn watch_json_prints_the_blocked_transition_within_1s() {
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("no blocked line within 1 s"));
-    eprintln!("blocked line after {:?}: {line}", t0.elapsed());
+    .unwrap_or_else(|_| panic!("no blocked line within {WAIT:?}"));
+    let took = t0.elapsed();
+    eprintln!("blocked line after {took:?}: {line}");
+    assert!(took < Duration::from_secs(5), "blocked line took {took:?}: watch must push, not poll");
     assert_eq!(line["machine"], "beta");
     assert_eq!(line["session"], "api");
     assert_eq!(line["app"], "claude");
@@ -329,17 +338,35 @@ async fn report_with_no_daemon_exits_0_within_300ms() {
     let pane = Some(PaneId::new());
     // warm-up: macOS scans a freshly linked binary on its first exec (seconds); time the report, not that
     assert_eq!(home.run(&["agents", "--help"]).await.0, 0);
+    // f52: the budget is the report's own 300 ms on top of what any exec of this binary costs on this
+    // machine right now (fork/exec + dyld + runtime start, ~10 ms idle, 100+ ms at load 30-40). The
+    // floor is the fastest of three no-op runs (`report --help` returns before any work), so a slow
+    // report cannot hide in it; it is re-measured per check because load moves.
+    let floor = async || {
+        let mut best = Duration::MAX;
+        for _ in 0..3 {
+            let t = Instant::now();
+            let o = home.cmd(&["agents", "report", "--help"]).output().await.unwrap();
+            assert_eq!(o.status.code(), Some(0));
+            best = best.min(t.elapsed());
+        }
+        best
+    };
+    let budget = async || Duration::from_millis(300) + floor().await;
     // no socket at all
+    let limit = budget().await;
     let (code, out, took) = home.report(&home.p().join("nothing.sock"), pane, &["--from", "claude"], stop).await;
     assert_eq!((code, out.as_str()), (0, ""), "no daemon must not fail the hook");
-    assert!(took < Duration::from_millis(300), "took {took:?}");
+    assert!(took < limit, "took {took:?} (limit {limit:?})");
     // a socket that accepts and never answers (hung daemon)
     let sock = home.p().join("hung.sock");
     let _l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let limit = budget().await;
     let (code, out, took) = home.report(&sock, pane, &["--from", "claude"], stop).await;
     assert_eq!((code, out.as_str()), (0, ""));
-    assert!(took < Duration::from_millis(300), "hung daemon: took {took:?}");
+    assert!(took < limit, "hung daemon: took {took:?} (limit {limit:?})");
     // stdin that never closes (no payload) still returns in time
+    let limit = budget().await;
     let mut c = home.cmd(&["agents", "report", "--from", "claude"]);
     c.env("MMUXD_SOCKET", &sock).env("MMUX_PANE", PaneId::new().to_string()).stdin(Stdio::piped());
     let t = Instant::now();
@@ -347,7 +374,7 @@ async fn report_with_no_daemon_exits_0_within_300ms() {
     let _keep_open = child.stdin.take();
     let st = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("report waited on stdin").unwrap();
     assert_eq!(st.code(), Some(0));
-    assert!(t.elapsed() < Duration::from_millis(300), "open stdin: took {:?}", t.elapsed());
+    assert!(t.elapsed() < limit, "open stdin: took {:?} (limit {limit:?})", t.elapsed());
 }
 
 #[tokio::test(flavor = "multi_thread")]

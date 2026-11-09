@@ -25,6 +25,7 @@ public final class RootView: NSView {
     public let picker = PickerOverlay()
     public let whichKey = WhichKeyOverlay()
     public let connect = ConnectOverlay()
+    public let consent = ConsentOverlay()   // f37: the apps consent sheet (ConsentSheet.swift)
     public let toasts = ToastOverlay()
     public let ghost = GhostOverlay()
     /// h14: the herdr layout canvas (HerdrCanvasView.install); covers the chrome while a herdr layout is active.
@@ -46,6 +47,7 @@ public final class RootView: NSView {
         wantsLayer = true
         layer?.backgroundColor = theme["term"].cgColor
         for v: NSView in [paneArea, sidebar, inspector, tabbar, status, whichKey, toasts, picker, palette, connect, ghost] { addSubview(v) }
+        addSubview(consent, positioned: .below, relativeTo: ghost)   // f37
         updateTrackingAreas()
         // a scrolled inspector moves its rows: core's element frames (ctl find / click --el) must follow
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: inspector.scroll.contentView,
@@ -85,6 +87,7 @@ public final class RootView: NSView {
         picker.model = vm.picker
         whichKey.model = vm.which_key
         connect.model = vm.connect
+        if consent.model == nil && vm.consent != nil { popoverJustOpened = true }; consent.model = vm.consent   // f37
         toasts.model = vm.toasts
         ghost.model = vm.driving
         syncPanes()
@@ -131,7 +134,7 @@ public final class RootView: NSView {
         v.bgOpacity = CGFloat(min(1, max(0, ts?.background_opacity ?? 1)))
     }
 
-    var allChrome: [ChromeView] { [sidebar, inspector, status, tabbar, paneArea, palette, picker, whichKey, connect, toasts, ghost] }
+    var allChrome: [ChromeView] { [sidebar, inspector, status, tabbar, paneArea, palette, picker, whichKey, connect, consent, toasts, ghost] }   // f37: + consent
 
     var win: WindowModel? { model?.windows.first { $0.id == windowId } ?? model?.windows.first }
 
@@ -184,6 +187,7 @@ public final class RootView: NSView {
         picker.isHidden = picker.model == nil
         whichKey.isHidden = whichKey.model == nil
         connect.isHidden = connect.model == nil
+        consent.frame = bounds; consent.isHidden = consent.model == nil   // f37
         toasts.isHidden = toasts.model.isEmpty
         ghost.isHidden = ghost.model == nil
         if popoverJustOpened {
@@ -264,7 +268,7 @@ public final class RootView: NSView {
     public func element(at p: CGPoint) -> String? {
         // QA-r2 N1: an open popover owns every point inside it. Smallest-rect-wins across layers let a pane header
         // element under the palette beat the palette row, so a row click ran on the pane and left the palette open.
-        for v in [connect, palette, picker, whichKey] as [ChromeView] where !v.isHidden {
+        for v in [consent, connect, palette, picker, whichKey] as [ChromeView] where !v.isHidden {   // f37: + consent
             if v.needsDisplay || v.elements.isEmpty { v.display() }   // element rects come from draw: never hit-test a stale layout
             let q = convert(p, to: v)
             guard let panel = v.elements.first, panel.1.contains(q) else { continue }
@@ -523,12 +527,14 @@ public final class RootView: NSView {
     }
 
     public override func keyDown(with e: NSEvent) {
+        if ConsentSheet.key(e, overlay: consent, sink: sink) { return }   // f37: the consent sheet is modal (Esc = Cancel)
         if editText(e) { return }
         if activeField == nil, herdrCanvas?.key(e) == true { return }   // a focused herdr input
         // ⌘-edits also arrive here (ctl-synthesized keys go through NSWindow.sendEvent, not performKeyEquivalent)
         if activeField == nil, editFormCommand(e) { return }
         if activeField == nil, editForm(e) { return }
         if activeField == nil, AgentsView.key(e, model: model, sink: sink) { return }   // a11: ↑/↓/Enter in the Agents tab
+        if activeField == nil, AppsView.key(e, model: model, sink: sink) { return }   // f35: ↑/↓/⏎/r/l in the Apps tab
         if pasteIntoField(e) { return }
         if pasteFiles(e) { return }
         sendKey(e, release: false)
@@ -551,7 +557,7 @@ public final class RootView: NSView {
         sink.paste(t)
         return true
     }
-    public override func keyUp(with e: NSEvent) { sendKey(e, release: true) }
+    public override func keyUp(with e: NSEvent) { if !consent.isHidden { return }; sendKey(e, release: true) }   // f37: modal sheet
     /// A real wheel / trackpad scroll. Every child view is hit-transparent, so without this the event fell off the
     /// responder chain: the inspector (a long Agents list) and the panes' scrollback never scrolled.
     public override func scrollWheel(with e: NSEvent) { scrollWheelSynth(e, at: point(e), synthetic: RootView.synthesizing) }
@@ -563,11 +569,13 @@ public final class RootView: NSView {
     /// Every key goes to core first — including ⌘-keys (§13 "nothing is hardcoded in Swift").
     public override func performKeyEquivalent(with e: NSEvent) -> Bool {
         guard window?.firstResponder === self, e.type == .keyDown else { return false }
+        if ConsentSheet.key(e, overlay: consent, sink: sink) { return true }   // f37
         if activeField == nil, herdrCanvas?.key(e) == true { return true }
         if activeField == nil, editFormCommand(e) { return true }
         // arrows carry the function-key flag, so AppKit offers them here before keyDown: the Agents tab's ↑/↓
         // must be taken here or core gets them and the selection never moves (real keyboard, os-e2e part 5)
         if activeField == nil, AgentsView.key(e, model: model, sink: sink) { return true }
+        if activeField == nil, AppsView.key(e, model: model, sink: sink) { return true }   // f35
         if pasteIntoField(e) { return true }
         if pasteFiles(e) { return true }
         sendKey(e, release: false)
@@ -622,6 +630,7 @@ public final class RootView: NSView {
     public override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
         let p = point(e)
+        if !consent.isHidden, !consent.allows(element(at: p)) { return }   // f37: modal; a disabled Approve does nothing
         // connect-sheet buttons are Swift controls
         if ProcessInfo.processInfo.environment["MMUX_DEBUG_INPUT"] != nil { fputs("mouseDown \(p) el=\(element(at: p) ?? "-")\n", stderr) }
         if model?.connect != nil, let id = element(at: p) {
@@ -640,10 +649,11 @@ public final class RootView: NSView {
         pluginClick(hit)
         if RelayView.click(hit, model: model?.inspector.content?.relay) { inspector.content.needsDisplay = true }   // bead 16: copy a denial's allow command
         AgentsView.click(hit, model: model?.inspector.content?.agents, sink: sink)   // a11: an Agents row focuses its pane
+        let appsHit = AppsView.click(hit, model: model?.inspector.content?.apps, sink: sink)   // f35: harness/apps §12 (inline confirm swaps the id core sees)
         // the form submit is Swift's (it carries the values): tell core the hit so it doesn't run it again bare
         let isSubmit = hit != nil && hit == model?.inspector.content?.pmodel?.body.submit
             && model?.inspector.content?.pmodel?.body.kind == "form"
-        sendMouse(e, .down, button: 1, element: isSubmit ? InspectorContentView.formSubmitId : nil)
+        sendMouse(e, .down, button: 1, element: isSubmit ? InspectorContentView.formSubmitId : appsHit)   // f35: appsHit
     }
     // Selection is core-owned (PaneFrame.selection): raw drags (with shift for mouse-reporting apps) go to core.
     public override func mouseUp(with e: NSEvent) { sendMouse(e, .up, button: 1) }
@@ -660,7 +670,7 @@ public final class RootView: NSView {
         hoverTracking = a
     }
     public override func mouseMoved(with e: NSEvent) {
-        guard let w = win, model?.palette == nil, model?.picker == nil, model?.connect == nil else { return }
+        guard let w = win, model?.palette == nil, model?.picker == nil, model?.connect == nil, consent.isHidden else { return }   // f37: + consent
         let p = point(e)
         let over = w.panes.first { $0.rect.cg.contains(p) }
         guard over?.id != hoverPane else { return }

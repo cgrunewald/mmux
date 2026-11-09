@@ -34,9 +34,11 @@ use mmuxd::{
 use tokio::io::AsyncWriteExt;
 
 const MMUX: &str = env!("CARGO_BIN_EXE_mmux");
-const WAIT: Duration = Duration::from_secs(15);
-/// A shim run; an exec loop (forwarding to itself) hits this.
-const RUN: Duration = Duration::from_secs(10);
+/// f65: ceilings of condition waits (each returns as soon as its condition holds). A loaded
+/// machine (load 15–40) only slows these down; 10 / 15 s failed at 10.2 s under load.
+const WAIT: Duration = Duration::from_secs(45);
+/// A shim run; an exec loop (forwarding to itself) never ends and hits this.
+const RUN: Duration = Duration::from_secs(45);
 
 fn tmp(prefix: &str) -> tempfile::TempDir { tempfile::Builder::new().prefix(prefix).tempdir_in("/tmp").unwrap() }
 
@@ -94,8 +96,20 @@ struct InPane {
     err: PathBuf,
 }
 
+/// f65: one exec of the `mmux` binary per test process before anything is timed: the first exec
+/// of a fresh build waits on macOS's assessment of the file (3 s+ for this ~140 MB debug binary
+/// at load 40), which otherwise lands inside a shim run.
+fn warm_mmux() {
+    static WARM: OnceLock<()> = OnceLock::new();
+    WARM.get_or_init(|| {
+        let st = std::process::Command::new(MMUX).arg("--version").env("MMUX_AGENTS_TTY", "0").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().expect("mmux --version");
+        assert!(st.success(), "mmux --version");
+    });
+}
+
 async fn rig() -> Rig {
     temp_home();
+    warm_mmux(); // f65
     let dir = tmp("mcs");
     let mut cfg = Config::new(dir.path().join("d.sock"));
     cfg.state_dir = dir.path().join("state");

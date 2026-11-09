@@ -1,0 +1,506 @@
+<title>mmux Fleet Apps</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical design doc for one builder, scanned not read
+   IDEA a transit authority network map: the Mac is the interchange, machines are stations, each app is a coloured line
+   PICTURE the fleet map with the beads app drawn as a line: server station, worker stations, every hop through the Mac
+   COLOUR deep green first band, white below; lime-white ink on green; coral = new work; green-teal = ships today
+   TYPE Inter Tight 700/800 display + Inter text + JetBrains Mono for manifests
+   LAYOUT laptop: title + ask across the top, map full width beneath, legend row; phone: title, map, legend, then sections */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1714);--ink:light-dark(#0b1f1a,#e4efe9);--mute:light-dark(#4b605a,#9bb0a8);--line:light-dark(#d6e2dd,#24352f);--panel:light-dark(#f3f8f5,#14221e);--green:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--ship:light-dark(#0a7d62,#4fd1a5);--new:light-dark(#d9452c,#ff8a76)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;letter-spacing:-.02em;line-height:1.08;margin:0}
+h2{font-size:clamp(24px,3vw,32px);font-weight:700;margin-bottom:.4em}
+h3{font-size:18px;font-weight:700}
+p{margin:.4em 0 .8em;max-width:70ch}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13.5px}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--green);color:var(--lime);margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + 2.5rem)}
+.hero h1{font-size:clamp(34px,5vw,52px);font-weight:800;color:#fff}
+.ask{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px 48px;align-items:end;margin-bottom:20px}
+.ask p{font-size:17px;color:var(--lime);margin:12px 0 0}
+.tally{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.tally div{border-top:2px solid rgba(230,245,200,.5);padding-top:8px}
+.tally b{display:block;font:800 34px/1 "Inter Tight",sans-serif;color:#fff}
+.tally span{font-size:13px;color:var(--lime)}
+.fig{position:relative;height:clamp(360px,44vw,470px)}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:14px;color:var(--lime);margin-top:10px}
+.legend i{display:inline-block;width:22px;height:6px;border-radius:3px;vertical-align:middle;margin-right:7px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px 48px}
+.stack-rows{border-top:1px solid var(--line)}
+.layer{display:grid;grid-template-columns:120px minmax(0,1fr) auto;gap:14px;padding:11px 0;border-bottom:1px solid var(--line);align-items:baseline}
+.layer b{font-family:"Inter Tight";font-size:15px}
+.layer small{color:var(--mute);font-size:14px}
+.tag{font-size:13px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}
+.tag.ship{color:var(--ship);background:color-mix(in srgb,var(--ship) 14%,transparent)}
+.tag.new{color:var(--new);background:color-mix(in srgb,var(--new) 14%,transparent)}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:0;overflow-x:auto;line-height:1.5}
+pre .k{color:var(--ship)}pre .c{color:var(--mute)}pre .s{color:var(--new)}
+ol.flow{margin:0;padding:0;list-style:none;counter-reset:f}
+ol.flow li{counter-increment:f;display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+ol.flow li::before{content:counter(f);font:700 15px/26px "Inter Tight";width:26px;height:26px;border-radius:50%;background:var(--green);color:var(--lime);text-align:center}
+ol.flow small{display:block;color:var(--mute);font-size:14px}
+.ideas{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:14px}
+.idea{border:1px solid var(--line);border-radius:10px;padding:16px;background:var(--panel)}
+.idea h3{display:flex;gap:10px;align-items:center}
+.idea h3 i{width:12px;height:12px;border-radius:50%;flex:none}
+.idea p{font-size:15px;margin:.5em 0}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chips span{font-size:13px;border:1px solid var(--line);border-radius:5px;padding:1px 7px;color:var(--mute)}
+.board-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 16px}
+.board-bar button{font:500 14px Inter;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:99px;padding:7px 14px;cursor:pointer;min-height:36px}
+.board-bar button[aria-pressed=true]{background:var(--green);color:var(--lime);border-color:var(--green)}
+.board-bar .count{margin-left:auto;font-size:14px;color:var(--mute)}
+.phases{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.phase h3{font-size:15px;padding-bottom:8px;border-bottom:3px solid var(--green);margin-bottom:8px}
+.phase h3 small{display:block;font:400 13px Inter;color:var(--mute);margin-top:2px}
+.task{width:100%;text-align:left;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:10px 11px;margin-bottom:8px;cursor:pointer;font:14px/1.4 Inter}
+.task:hover{border-color:var(--mute)}
+.task:focus-visible,.board-bar button:focus-visible{outline:2px solid var(--coral);outline-offset:2px}
+.task b{display:block;font-family:"Inter Tight";font-size:15px;margin-bottom:3px}
+.task .id{font:500 12.5px "JetBrains Mono";color:var(--mute)}
+.task .st{float:right;font-size:12.5px;font-weight:600}
+.task[data-s=todo] .st{color:var(--mute)}.task[data-s=doing] .st{color:var(--new)}.task[data-s=done] .st{color:var(--ship)}
+.task[data-s=done]{opacity:.62}
+.task p{margin:4px 0 0;font-size:13.5px;color:var(--mute)}
+.decide{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:4px 28px;padding:14px 0;border-bottom:1px solid var(--line)}
+.decide b{font-family:"Inter Tight";font-size:16px}
+.decide .rec{border-left:3px solid var(--coral);padding-left:12px;font-size:15px}
+.note{border-left:3px solid var(--coral);background:var(--panel);padding:12px 16px;border-radius:0 8px 8px 0;font-size:15px}
+.foot{color:var(--mute);font-size:14px;border-top:1px solid var(--line)}
+@media(max-width:1000px){.phases{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}}
+@media(max-width:720px){.ask,.grid2,.decide{grid-template-columns:minmax(0,1fr)}.layer{grid-template-columns:minmax(0,1fr) auto}.layer small{grid-column:1/-1}.fig{height:380px}}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 18px}
+.tabs button{font:500 14px Inter;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:8px 13px;cursor:pointer;min-height:38px;text-align:left}
+.tabs button[aria-selected=true]{background:var(--green);color:var(--lime);border-color:var(--green)}
+.tabs button:focus-visible{outline:2px solid var(--coral);outline-offset:2px}
+.ex-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 24px;align-items:baseline;margin-bottom:12px}
+.ex-head p{margin:0}
+.path{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font:500 13.5px "JetBrains Mono";margin:4px 0 14px}
+.path span{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 8px}
+.path b{color:var(--new);font-weight:600}
+.scroll{overflow-x:auto}
+table.trace{border-collapse:collapse;width:100%;font-size:14.5px}
+table.trace th{text-align:left;font:600 13px Inter;color:var(--mute);border-bottom:2px solid var(--line);padding:6px 10px 6px 0}
+table.trace td{border-bottom:1px solid var(--line);padding:9px 10px 9px 0;vertical-align:top}
+table.trace td:first-child{font:600 13px "JetBrains Mono";color:var(--mute);white-space:nowrap;width:34px}
+table.trace td:nth-child(2){white-space:nowrap;font-weight:600;width:150px}
+table.trace code{font-size:12.5px;overflow-wrap:anywhere}
+.ex-code{margin-top:16px}
+@media(max-width:720px){table.trace td:nth-child(2){white-space:normal;width:auto}}
+</style>
+
+<header class="band hero">
+  <div class="wrap">
+    <div class="ask">
+      <div>
+        <h1>mmux Fleet Apps</h1>
+        <p>Small apps that run across your machines: a service on each machine, UI inside the mmux client, and no network code in the app. Apps address roles; a network layer below them carries the messages, through the Mac at home or over a WebSocket hub on devboxes that can only dial out. The relay already connects machines that can't reach each other; this design adds the app layer on top and makes the network pluggable.</p>
+      </div>
+      <div class="tally">
+        <div><b>6</b><span>parts that already ship and get reused</span></div>
+        <div><b>11</b><span>new parts</span></div>
+        <div><b>21</b><span>tasks in 5 phases</span></div>
+      </div>
+    </div>
+    <div class="fig" id="map" role="img" aria-label="Fleet map: the Mac relay in the middle; atlas runs the beads server; forge, omarchy and mac-studio run beads workers; all traffic goes through the Mac"></div>
+    <div class="legend">
+      <span><i style="background:var(--coral)"></i>beads-fleet app: a claim goes from worker → Mac → server role</span>
+      <span><i style="background:#8fd3ff"></i>fleet-health app: every machine reports → Mac</span>
+      <span><i style="background:rgba(230,245,200,.35)"></i>ssh / QUIC link the Mac dials out</span>
+    </div>
+  </div>
+</header>
+
+<section class="band">
+  <div class="wrap grid2">
+    <div>
+      <h2>Most of the plumbing exists already</h2>
+      <p>The relay bus, hooks, plugins and bridges already let machines that can't reach each other exchange signals, requests and TCP, all through the Mac and denied unless a rule allows it. What's missing is the <b>app</b>: one bundle that says which part runs where, keeps running, finds its other parts by role, and shows UI on the Mac.</p>
+      <div class="stack-rows" id="layers"></div>
+    </div>
+    <div>
+      <h2>One manifest describes the whole app</h2>
+      <p><code>app.toml</code> extends today's <code>plugin.toml</code>. A plugin is just an app with one role that runs everywhere, so existing plugins keep working.</p>
+<pre><span class="c"># apps/beads-fleet/app.toml</span>
+name = <span class="s">"beads-fleet"</span>   version = <span class="s">"0.1.0"</span>
+
+[roles.server]                <span class="c"># exactly one machine</span>
+place  = { count = 1, prefer = [<span class="s">"label:always-on"</span>] }
+service = { exec = [<span class="s">"bd"</span>, <span class="s">"serve"</span>], restart = <span class="s">"always"</span>,
+            health = <span class="s">"req:beads.ping"</span> }
+serve  = [<span class="s">"beads.claim"</span>, <span class="s">"beads.done"</span>, <span class="s">"beads.list"</span>]
+queue  = <span class="s">"work"</span>                 <span class="c"># hosted here, leases + heartbeats</span>
+
+[roles.worker]                <span class="c"># every matching machine</span>
+place  = { every = true, where = [<span class="s">"label:agents"</span>, <span class="s">"!role:server"</span>] }
+service = { exec = [<span class="s">"node"</span>, <span class="s">"worker.mjs"</span>], restart = <span class="s">"on-failure"</span> }
+grants = [<span class="s">"pane.spawn"</span>, <span class="s">"agents.read"</span>]
+
+[talk]                        <span class="c"># becomes scoped relay rules after you consent</span>
+<span class="s">"worker -> server"</span> = [<span class="s">"topic:beads.*"</span>]
+<span class="s">"server -> mac"</span>    = [<span class="s">"topic:app.beads-fleet.**"</span>]
+
+[network]                     <span class="c"># what the app needs, never how</span>
+needs = [<span class="s">"request"</span>, <span class="s">"durable"</span>, <span class="s">"stream"</span>]
+<span class="c"># no hosts, ports or protocols: network.toml decides (below)</span>
+
+[ui]
+panel   = { id = <span class="s">"board"</span>, kind = <span class="s">"web"</span>, entry = <span class="s">"ui/index.html"</span>, where = <span class="s">"inspector"</span> }
+status  = { command = <span class="s">"beads.summary"</span> }       <span class="c"># "12 ready · 3 running"</span>
+
+[config]                      <span class="c"># per-machine values, schema-checked</span>
+max_agents = { type = <span class="s">"int"</span>, default = 2, per_machine = true }</pre>
+    </div>
+  </div>
+</section>
+
+<section class="band" style="background:var(--panel)">
+  <div class="wrap grid2">
+    <div>
+      <h2>Worked example: one beads server, many workers</h2>
+      <p>atlas keeps the beads database. forge, omarchy and mac-studio pull work from it and run agents. None of them can ssh to atlas. They only ever talk to the Mac.</p>
+      <ol class="flow">
+        <li><div><b>Install.</b> <code>mmux app install ./beads-fleet</code>. The Mac places roles from machine labels and facts, shows a consent sheet listing the grants and talk rules, then pushes the bundle.<small>Uses: placement, bundle store v2, manifest → policy</small></div></li>
+        <li><div><b>Start.</b> Each daemon's supervisor starts its role's service, checks its health, and restarts it with backoff.<small>Uses: supervisor</small></div></li>
+        <li><div><b>Claim.</b> The worker on forge sends <code>beads.claim</code> to <code>role:server</code>. The relay resolves that to atlas, and the queue gives forge a lease good for 5 min.<small>Uses: role addressing, queue with leases</small></div></li>
+        <li><div><b>Run.</b> The worker starts <code>claude</code> in a new pane. mmux already tracks its state (working, blocked, done) and sends it to the Mac.<small>Uses: pane.spawn, agent tracking (ships today)</small></div></li>
+        <li><div><b>Heartbeat or fail over.</b> The worker renews its lease. If forge drops off, the lease expires and the bead goes back to ready.<small>Uses: durable signals, lease expiry</small></div></li>
+        <li><div><b>Watch.</b> The board panel on the Mac lists every bead with its machine and agent state; click one to jump to its pane.<small>Uses: web panels, app RPC, pane focus</small></div></li>
+      </ol>
+    </div>
+    <div>
+      <h2>When a hub goes down</h2>
+      <div class="note">
+        <p style="margin-top:0">“Mac down” is just one case of a hub being down. The Mac is one possible hub, not a requirement.</p>
+        <ol style="margin:0;padding-left:20px">
+          <li>Services keep running and app state stays on the role's machine, so no hub holds anything that can be lost.</li>
+          <li>Machines on a fabric whose hub is up (a devbox WebSocket hub, say) don't notice the Mac closing at all.</li>
+          <li>Machines whose only hub is down queue durable messages and send them when a hub returns; ids make each one run once.</li>
+          <li>Roles stay where they are while the control plane is unreachable, so there is never a second server. An app can opt in to its own failover with <code>failover = "app"</code>.</li>
+          <li>Rules and the machine roster are signed, so daemons and hubs keep enforcing them without the Mac.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="network">
+  <div class="wrap">
+    <h2>The network is a layer below the app</h2>
+    <p>The same beads worker has to run on a devbox that can only dial out over a WebSocket, and on a home machine that only the Mac can reach. So the app never picks a protocol. It sends to <code>role:server</code>; mmuxd decides how the bytes travel, from a fabric config you write once for the fleet.</p>
+    <div class="stack-rows" id="netlayers"></div>
+  </div>
+  <div class="wrap grid2" style="margin-top:28px">
+    <div>
+      <h3 style="margin-bottom:8px">Devboxes: dial out over WebSocket</h3>
+<pre><span class="c"># ~/.config/mmux/network.toml (signed, pushed to every machine)</span>
+[[fabric]]
+name      = <span class="s">"devboxes"</span>
+machines  = [<span class="s">"label:devbox"</span>]
+link      = <span class="s">"ws"</span>                 <span class="c"># dial out only, through the egress proxy</span>
+hub       = <span class="s">"wss://mmux-hub.dev.internal/bus"</span>
+auth      = { kind = <span class="s">"token"</span>, env = <span class="s">"DEVBOX_IDENTITY_TOKEN"</span> }
+heartbeat = <span class="s">"15s"</span>
+resume    = true               <span class="c"># replay unacked frames after a reconnect</span>
+
+[[hub]]                        <span class="c"># the relay, accepting instead of dialing</span>
+fabric = <span class="s">"devboxes"</span>
+on     = <span class="s">"beads-hub"</span>          <span class="c"># any box the devboxes can reach</span>
+listen = <span class="s">"wss://0.0.0.0:8443/bus"</span></pre>
+    </div>
+    <div>
+      <h3 style="margin-bottom:8px">Home: through the Mac</h3>
+<pre>[[fabric]]
+name     = <span class="s">"home"</span>
+machines = [<span class="s">"omarchy"</span>, <span class="s">"mac-studio"</span>, <span class="s">"mbp1"</span>]
+link     = <span class="s">"relay-mac"</span>          <span class="c"># the Mac dials each over ssh / QUIC</span>
+hub      = <span class="s">"mac"</span>
+
+[[gateway]]                    <span class="c"># joins fabrics; forwards between them</span>
+on      = <span class="s">"mac"</span>                <span class="c"># the Mac also dials the devbox hub</span>
+fabrics = [<span class="s">"home"</span>, <span class="s">"devboxes"</span>]
+
+<span class="c"># per-machine override, wins over the fabric:</span>
+[machines.omarchy]
+links = [<span class="s">"tailscale"</span>, <span class="s">"relay-mac"</span>]   <span class="c"># try in order</span></pre>
+    </div>
+  </div>
+  <div class="wrap grid2" style="margin-top:28px">
+    <div>
+      <h3 style="margin-bottom:8px">The worker's code is the same in both</h3>
+<pre><span class="k">import</span> { App } <span class="k">from</span> <span class="s">"@mmux/app-sdk"</span>;
+<span class="k">const</span> app = <span class="k">new</span> App();
+<span class="k">const</span> server = { role: <span class="s">"server"</span> };
+
+app.loop(<span class="k">async</span> () =&gt; {
+  <span class="k">const</span> bead = <span class="k">await</span> app.request(server, <span class="s">"beads.claim"</span>,
+    { worker: app.node, max: app.config.max_agents },
+    { timeout: <span class="s">"30s"</span>, key: app.newKey() });   <span class="c">// idempotent</span>
+  <span class="k">if</span> (!bead) <span class="k">return</span> app.sleep(<span class="s">"10s"</span>);
+
+  <span class="k">const</span> lease = app.keepAlive(server, <span class="s">"beads.renew"</span>, { id: bead.id }, <span class="s">"60s"</span>);
+  <span class="k">const</span> pane = <span class="k">await</span> app.panes.spawn([<span class="s">"claude"</span>, bead.prompt], { cwd: bead.repo });
+  <span class="k">const</span> out = <span class="k">await</span> app.agents.waitDone(pane);
+  lease.stop();
+  <span class="k">await</span> app.request(server, <span class="s">"beads.done"</span>,
+    { id: bead.id, summary: out.summary }, { durable: <span class="k">true</span> });
+});</pre>
+      <p>Nothing names a host, port or protocol. On a devbox the claim goes daemon → WebSocket → hub → server. At home it goes daemon → Mac → server. If the WebSocket drops mid-claim, the bus replays the frame after reconnecting and the server drops the duplicate by its key, so the bead is claimed once.</p>
+    </div>
+    <div>
+      <h3 style="margin-bottom:8px">Why this lives below the app</h3>
+      <ol style="margin:0 0 16px;padding-left:20px">
+        <li><b>One review per protocol.</b> The WebSocket link, its auth and proxy handling are written and security-reviewed once, not once per app.</li>
+        <li><b>Rules can't be bypassed.</b> Signature and rule checks sit in the bus, so a new link type can't skip them.</li>
+        <li><b>Reconnect, resume and dedupe are hard.</b> Every app would get them slightly wrong.</li>
+        <li><b>Mixed fleets.</b> A devbox talking to a home machine crosses two fabrics through a gateway. The app can't know that path, and shouldn't.</li>
+        <li><b>The Mac stops being special.</b> It is one hub and the place you look from. With a devbox hub, devboxes keep working with the Mac closed.</li>
+      </ol>
+      <h3 style="margin-bottom:8px">When an app does need network code</h3>
+      <p>It ships a <b>link driver</b>, not app logic: <code>[[driver]] name = "corp-proxy" exec = [...]</code>, a program speaking a small stdio framing (open, frame, close, resume). It registers at the link layer, so every app can use it, and installing it needs your consent like any grant. App code still only addresses roles.</p>
+      <p>Placement knows about reachability: the server role can require <code>where = ["fabric:devboxes"]</code> so it lands somewhere the workers' hub can reach.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="examples">
+  <div class="wrap">
+    <h2>Worked examples: one message through every layer</h2>
+    <p>Each tab follows real messages from the app call down to the wire and back, with the envelope, routing and checks at each step. Machine and host names are examples.</p>
+    <div class="tabs" role="tablist" id="extabs"></div>
+    <div id="expanel" role="tabpanel"></div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>Apps worth building on this</h2>
+    <p>Each one is small. What it needs from the platform is listed under it, which also shows which parts carry the most weight.</p>
+    <div class="ideas" id="ideas"></div>
+  </div>
+</section>
+
+<section class="band" style="background:var(--panel)">
+  <div class="wrap">
+    <h2>Build plan</h2>
+    <p>Click a task to cycle its status (to do → in progress → done). Status is saved in this browser only.</p>
+    <div class="board-bar" id="bar"></div>
+    <div class="phases" id="board"></div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>Decisions to make before P1</h2>
+    <div id="decisions" style="border-top:1px solid var(--line)"></div>
+  </div>
+</section>
+
+<footer class="band foot"><div class="wrap">Draft from the mmux tree at <code>d585874</code> (main, Dec 6 2026). Parts marked “ships today” are in <code>docs/relay.md</code>, <code>crates/mmux-plugin-host</code> and <code>crates/mmux-plugin-wit</code>. Machine names in the example are your own Tailscale hosts plus the relay docs' <code>atlas</code> and <code>forge</code>.</div></footer>
+
+<script>
+{
+const LAYERS=[
+ ["Transport","the Mac dials out to every machine over ssh or QUIC; nothing listens","ship"],
+ ["Relay bus","signals, requests, durable delivery, hop limit, deny-by-default relay.toml","ship"],
+ ["Bridges","TCP from a port on one machine to a port on another, through the Mac","ship"],
+ ["Hooks + plugins","process and WASM runtimes, JSON-RPC, permissions, lazy activation, bus serve","ship"],
+ ["Declared UI","tree, table, form and markdown views and commands in the client","ship"],
+ ["Pane + agent APIs","spawn and drive panes; agent state from every machine","ship"],
+ ["App + roles","app.toml: roles, where they run, per-machine config","new"],
+ ["Supervisor","long-running services: restart, health, logs, limits, state dir","new"],
+ ["Role addressing","to = role:server; the relay resolves it and fails over","new"],
+ ["Streams","duplex streams between app instances, with no fixed ports","new"],
+ ["App state","per-machine KV, a queue with leases, secrets from the Mac keychain","new"],
+ ["Web panels","sandboxed web UI in the client that can only call its own app","new"],
+ ["Fleet control","install, roll out, roll back, logs, consent and grants","new"],
+ ["Link drivers","WebSocket out/in, ssh/QUIC, Tailscale, custom drivers over stdio","new"],
+ ["Hubs anywhere","the relay runs on the Mac, a reachable box or a hosted service, and accepts connections","new"],
+ ["Fabrics","network.toml: which machines use which links and hub; gateways join fabrics","new"],
+ ["Signed control plane","rules, roster and placement signed once, enforced without the Mac","new"]];
+const NET=[
+ ["App","roles, topics, handlers. Knows role:server, never a host or a protocol"],
+ ["SDK","request, signal, stream, keepAlive; retries with idempotency keys"],
+ ["Bus (mmuxd)","envelopes, ids, dedupe, durable queue, acks, signature and rule checks, routing table"],
+ ["Links","drivers that move frames: ssh/QUIC from the Mac, WebSocket out, WebSocket in, Tailscale, custom"],
+ ["Hubs","the relay, run anywhere; forwards between links; gateways join fabrics"],
+ ["Fabric config","network.toml, owned by you, never by the app; per-machine overrides"]];
+document.getElementById('netlayers').innerHTML=NET.map(([n,d],i)=>`<div class="layer"><b>${n}</b><small>${d}</small><span class="tag ${i<1?'ship':'new'}">${i<1?'app code':'mmux'}</span></div>`).join('');
+document.getElementById('layers').innerHTML=LAYERS.map(([n,d,s])=>`<div class="layer"><b>${n}</b><small>${d}</small><span class="tag ${s}">${s=='ship'?'ships today':'new'}</span></div>`).join('');
+
+const IDEAS=[
+ ["Beads fleet","#ff6f59","One machine keeps the beads database; the others claim ready work, run an agent per bead and report back. A board on the Mac shows who is running what.",["roles","queue + leases","pane.spawn","agent state","web panel"]],
+ ["Agent dispatcher","#f2b134","“Run this prompt where it fits best.” Picks the machine that has the repo, a free agent slot and an idle CPU, then opens the pane there. Available from the palette.",["facts","role addressing","pane.spawn","palette command"]],
+ ["Fleet health + janitor","#8fd3ff","Disk, swap, CPU and load for every machine, with an alert before a disk fills (as one did today) and a one-click cleanup of stale build folders, under rules you set.",["facts","supervisor","notifications","status item"]],
+ ["Dev-server portal","#b59cff","Lists every web server listening on localhost on any machine and opens it in the Mac's browser through a bridge. No port forwarding to set up.",["port scan","bridges to mac","web panel"]],
+ ["Test shard farm","#4fd1a5","Splits a cargo test or CI run across idle machines of the right architecture, shares a compile cache through a stream, and merges the results into one view.",["placement by arch","queue","streams","table view"]],
+ ["Model router","#ff9ecb","One local LLM endpoint on every machine that forwards each request to whichever machine has a free GPU and the model loaded.",["facts: gpu","streams","exposes"]],
+ ["Fleet drop","#c9e86b","Send a file, folder or the clipboard from any machine to any other through the Mac, resumable, with progress in the client.",["streams","notifications"]],
+ ["Cron anywhere","#e0e0e0","Scheduled jobs that run on “whichever machine is awake and on power”, keep history, and retry somewhere else if a machine is gone.",["placement rules","supervisor","durable signals"]]];
+document.getElementById('ideas').innerHTML=IDEAS.map(([t,c,d,u])=>`<div class="idea"><h3><i style="background:${c}"></i>${t}</h3><p>${d}</p><div class="chips">${u.map(x=>`<span>${x}</span>`).join('')}</div></div>`).join('');
+
+const PH=[["P0","Foundations","manifest, machines, services"],["P1","Fleet wiring","roles, policy, streams"],["P2","State","KV, queue, secrets"],["P3","Client UI","panels, contributions"],["P4","Tooling + apps","CLI, fake fleet, first apps"]];
+const T=[
+ ["A1","P0","app.toml manifest","Roles, placement, service, serve, talk, ui and config schema. plugin.toml loads as a one-role app."],
+ ["A2","P0","Machine labels + facts","Labels in config.toml; each daemon reports facts (os, arch, cpu, gpu, memory, disk, power, Tailscale) that placement can match."],
+ ["A3","P0","Supervisor in mmuxd","Long-running services: restart policy with backoff, health checks, a log buffer, a state dir per app, limits, start on daemon boot."],
+ ["A4","P0","Bundle store v2","Content-addressed chunks with no 768 KiB cap; versions, rollback, sha check; installs that resume after a disconnect."],
+ ["B1","P1","Role addressing","role:&lt;name&gt; targets resolved by the relay from current placement; fail over when a machine drops off."],
+ ["B2","P1","Manifest → relay policy","[talk] compiles into rules scoped to app.&lt;name&gt;.**; a consent sheet at install; grants can be revoked per machine."],
+ ["B3","P1","Streams","Duplex byte or message streams between app instances over the bus, with flow control (reuses the bridge splice)."],
+ ["N1","P1","Link drivers + WebSocket link","Driver interface (dial or accept, frames, resume by sequence, heartbeat). WebSocket client and server drivers with token or mTLS auth and HTTP-proxy support; custom drivers over stdio."],
+ ["N2","P1","Hubs anywhere","The relay in accept mode (wss listener), runnable headless on any box or as a role; the Mac joins a hub as a client; forwarding between hubs through gateways."],
+ ["N3","P1","Fabrics + routing","network.toml: fabrics, hubs, gateways, per-machine link order. Routing table per daemon, path choice across fabrics, link health and failover; `mmux net path a b` shows the route."],
+ ["N4","P1","Signed control plane","Machine keys at enrollment; rules, roster and placement signed by the fleet key; hubs and daemons verify and keep enforcing while the Mac is offline."],
+ ["B4","P1","Exposes","An app names a service port; it can be opened from other roles or from the Mac's browser by name, not port."],
+ ["C1","P2","App KV","Per-machine KV in the app's state dir, plus a fleet KV on the role's machine; watch for changes."],
+ ["C2","P2","Queue with leases","Hosted by a role: put, claim, heartbeat, ack, nack, expiry; durable on disk; shown in the inspector."],
+ ["C3","P2","Secrets","Stored in the Mac keychain and delivered to one instance on request; never written to disk on machines unless allowed."],
+ ["D1","P3","Web panels","Sandboxed WKWebView; the mmux.app JS bridge can call only its own app's RPC and subscriptions; no network."],
+ ["D2","P3","UI contributions","Inspector tab, status-bar item, palette commands, pane badges and notifications declared in [ui]."],
+ ["D3","P3","Apps view","Each app's instances on every machine: state, version, logs, restart, roll back."],
+ ["E1","P4","mmux app CLI","new, dev (hot reload to chosen machines), install, status, logs, rollout, rm."],
+ ["E2","P4","Fake fleet","N in-process daemons plus a relay for tests and app dev, extending the existing harness."],
+ ["E3","P4","First two apps","beads-fleet and fleet-health, end to end, as the proof and the SDK examples."]];
+const KEY='mmux-fleet-apps-status';let st={};try{st=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){}
+const NEXT={todo:'doing',doing:'done',done:'todo'},LBL={todo:'To do',doing:'In progress',done:'Done'};
+let filter='all';
+const bar=document.getElementById('bar'),board=document.getElementById('board');
+function render(){
+  const F=[['all','All'],['todo','To do'],['doing','In progress'],['done','Done']];
+  const n=s=>T.filter(t=>(st[t[0]]||'todo')==s).length;
+  bar.innerHTML=F.map(([k,l])=>`<button data-f="${k}" aria-pressed="${filter==k}">${l}</button>`).join('')+`<span class="count">${n('done')} of ${T.length} done · ${n('doing')} in progress</span>`;
+  board.innerHTML=PH.map(([p,name,sub])=>`<div class="phase"><h3>${p} · ${name}<small>${sub}</small></h3>${T.filter(t=>t[1]==p).filter(t=>filter=='all'||(st[t[0]]||'todo')==filter).map(([id,,title,d])=>{const s=st[id]||'todo';return `<button class="task" data-id="${id}" data-s="${s}"><span class="st">${LBL[s]}</span><span class="id">${id}</span><b>${title}</b><p>${d}</p></button>`}).join('')}</div>`).join('');
+}
+bar.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;filter=b.dataset.f;render()});
+board.addEventListener('click',e=>{const b=e.target.closest('.task');if(!b)return;const id=b.dataset.id;st[id]=NEXT[st[id]||'todo'];try{localStorage.setItem(KEY,JSON.stringify(st))}catch(_){}render()});
+render();
+
+const D=[
+ ["Where does network logic live?","In mmuxd's link layer plus a fleet-owned network.toml. Apps state only what they need (request, durable, stream). An app that needs special networking ships a link driver that registers at the link layer, with consent."],
+ ["Where can the hub run?","Anywhere that its machines can reach: the Mac at home, a reachable box or a hosted service for devboxes. The Mac becomes one hub and a viewer, joined to other fabrics as a gateway."],
+ ["Where does shared state live?","On the role's machine (the queue on the server role), never on the Mac. The Mac stays a router with no state, so it can sleep or restart without losing work."],
+ ["Can a role move while the Mac is down?","No by default: placement freezes so there is never a second server. Apps that need it opt in with failover = \"app\" and elect a holder themselves."],
+ ["Custom UI: declared views only, or web panels?","Both. Declared views for simple lists and forms, web panels for boards and charts. Panels get no network and can call only their own app."],
+ ["Service runtime: any process, or WASM only?","Any process by default (Rust, TS, shell), with permissions enforced at the host API. WASM for apps you didn't write, using the sandbox that already exists."],
+ ["Who can install apps?","Local folders and git URLs pinned by sha, approved on a consent sheet that lists grants per machine. No marketplace in v1."]];
+document.getElementById('decisions').innerHTML=D.map(([q,r])=>`<div class="decide"><b>${q}</b><div class="rec"><b style="font-size:14px;color:var(--new)">Recommendation</b><br>${r}</div></div>`).join('');
+
+const EX=[
+ {t:"Devbox claims a bead",setup:"devbox-7 runs a worker; the server role runs on beads-hub. Fabric: devboxes (WebSocket out, hub on beads-hub).",
+  path:["devbox-7 app","mmuxd","ws link","hub @ beads-hub","mmuxd","server app"],
+  rows:[
+   ["App","Worker calls <code>app.request({role:\"server\"}, \"beads.claim\", {worker:\"devbox-7\", max:2}, {key:\"k-7f3a\"})</code>"],
+   ["SDK → bus","JSON-RPC to the local daemon: <code>bus.request {to:{role:\"beads-fleet/server\"}, topic:\"beads.claim\", key:\"k-7f3a\", timeout_ms:30000}</code>"],
+   ["Bus (devbox-7)","Wraps it: <code>{id:\"m_01JQ8…\", app:\"beads-fleet\", from:\"devbox-7\", to:\"role:beads-fleet/server\", kind:\"request\", seq:412, hops:0, sig:\"ed25519:9c1…\"}</code>. Routing table: role server → beads-hub, fabric devboxes, link ws."],
+   ["Link: ws","Sends the frame on the open <code>wss://mmux-hub.dev.internal/bus</code> socket (opened at boot with the devbox token, heartbeat every 15 s)."],
+   ["Hub (beads-hub)","Checks the signature against roster v9, checks rule <code>worker -> server topic:beads.*</code> from signed policy v14, resolves the role to its own machine, hands it to the local daemon. hops 0 → 1."],
+   ["Bus (beads-hub)","Key k-7f3a is new, so it delivers to the service beads-fleet/server and remembers the key for 10 min."],
+   ["Server app","<code>queue.claim</code> leases bead bd-142 to devbox-7 for 5 min, replies <code>{id:\"bd-142\", prompt:\"Fix flaky watcher test\", repo:\"~/src/mmux\"}</code>."],
+   ["Back","The reply rides the same path; devbox-7 acks seq 412. Round trip about 40 ms on the devbox network."]]},
+ {t:"Same code at home",setup:"omarchy runs the same worker; the server role runs on atlas. Fabric: home (the Mac dials each machine over ssh).",
+  path:["omarchy app","mmuxd","relay-mac link","hub @ Mac","relay-mac link","mmuxd @ atlas","server app"],
+  rows:[
+   ["App","Identical call. No code or config in the app changes."],
+   ["Bus (omarchy)","Routing table: role server → atlas, fabric home, link relay-mac (the ssh session the Mac opened to omarchy)."],
+   ["Hub (Mac)","Same checks as the devbox hub: signature, roster, signed rules. Forwards on the Mac's ssh link to atlas."],
+   ["Server app","Leases bd-143 to omarchy. Reply returns via the Mac."],
+   ["Difference","Only the link and the hub changed, and both came from network.toml. The trace above and this one show the same envelope."]]},
+ {t:"Home worker, devbox server",setup:"omarchy (home) works for a server on beads-hub (devboxes). The Mac belongs to both fabrics and acts as the gateway.",
+  path:["omarchy","Mac hub","Mac gateway","ws link","hub @ beads-hub","server app"],
+  rows:[
+   ["Bus (omarchy)","Role server → beads-hub, which is in another fabric. Next hop: its own hub, the Mac."],
+   ["Hub (Mac)","Not local to home, so it looks up gateways: the Mac itself joins home and devboxes."],
+   ["Gateway (Mac)","Forwards over its own WebSocket client link to the devbox hub. hops 1 → 2. Both fabrics' rules must allow the edge."],
+   ["Hub (beads-hub)","Verifies omarchy's signature (the roster covers the whole fleet), delivers locally."],
+   ["Check it","<code>mmux net path omarchy beads-hub</code> → <code>omarchy ─relay-mac→ mac ─gateway→ mac ─ws→ beads-hub   2 hops · 61 ms</code>"]]},
+ {t:"WebSocket drops mid-claim",setup:"devbox-7's socket dies after it sent the claim and before the reply arrived.",
+  path:["send seq 412","socket closes","reconnect + resume","replay 412","duplicate key","same reply"],
+  rows:[
+   ["t+0.00 s","devbox-7 sends seq 412 (key k-7f3a). The server leases bd-142 and replies, but the socket closes before the reply arrives."],
+   ["t+0.01 s","The ws link reports down. The bus keeps 412 unacked; the request has 29.9 s left on its timeout. The app sees nothing."],
+   ["t+2.00 s","The link reconnects with <code>{op:\"resume\", node:\"devbox-7\", last_acked_in:977, last_sent:412}</code>."],
+   ["t+2.04 s","The hub has no ack for 412 from devbox-7's side, so devbox-7 replays it."],
+   ["t+2.05 s","The server's bus sees key k-7f3a again and returns the stored reply. No second lease."],
+   ["Result","The worker gets bd-142 once. The app had no retry code: the replay was the bus's job and the dedupe the server's."]]},
+ {t:"Mac closed",setup:"The laptop lid closes for an hour. devbox fabric has its own hub; home fabric's hub is the Mac.",
+  path:["devboxes: unaffected","home: queue durable","Mac back: flush","dedupe"],
+  rows:[
+   ["Devboxes","Their hub is beads-hub, so claims and dones keep flowing. Signed rules mean nothing needs the Mac."],
+   ["omarchy","Its next <code>beads.done</code> is durable, so it waits on disk: <code>mmux net status</code> → <code>home: hub mac unreachable 14m · 1 durable queued · links: tailscale down, relay-mac down</code>"],
+   ["omarchy (opt-in)","If omarchy lists <code>links = [\"tailscale\", \"relay-mac\"]</code> and beads-hub is on the tailnet, the bus routes the done directly instead of waiting."],
+   ["Lease","bd-143's lease runs on beads-hub's clock. omarchy keeps renewing over whatever link works; if none does, the bead returns to ready after 5 min."],
+   ["Mac back","Links come up, the durable done is sent, the id is deduped if it already arrived over Tailscale."]]},
+ {t:"Custom link driver",setup:"A fabric where only an HTTP CONNECT proxy is allowed out. The fleet owner installs a driver once; every app can use it.",
+  path:["bus","driver (stdio)","corp proxy","hub"],
+  rows:[
+   ["Config","<code>[[driver]] name=\"corp-proxy\" exec=[\"node\",\"corp-proxy.mjs\"]</code> and the fabric sets <code>link = \"corp-proxy\"</code>. Installing it asks for consent."],
+   ["Bus → driver","<code>{\"op\":\"dial\",\"peer\":\"hub\",\"url\":\"wss://mmux-hub.dev.internal/bus\"}</code>"],
+   ["Driver → bus","<code>{\"op\":\"open\",\"conn\":1}</code>, then frames both ways: <code>{\"op\":\"frame\",\"conn\":1,\"b64\":\"…\"}</code>"],
+   ["Failure","<code>{\"op\":\"closed\",\"conn\":1,\"reason\":\"proxy reset\"}</code>; the bus redials and resumes exactly as with the built-in ws link."],
+   ["Boundary","The driver only moves opaque frames. Signatures, rules and dedupe stay in the bus, so a buggy driver can drop messages but can't forge them."]],
+  code:`<span class="c">// corp-proxy.mjs: a whole link driver</span>
+<span class="k">import</span> { driver } <span class="k">from</span> <span class="s">"@mmux/link-sdk"</span>;
+<span class="k">import</span> WebSocket <span class="k">from</span> <span class="s">"ws"</span>;
+<span class="k">import</span> { HttpsProxyAgent } <span class="k">from</span> <span class="s">"https-proxy-agent"</span>;
+
+driver({
+  dial({ url }, conn) {
+    <span class="k">const</span> ws = <span class="k">new</span> WebSocket(url, { agent: <span class="k">new</span> HttpsProxyAgent(process.env.HTTPS_PROXY) });
+    ws.on(<span class="s">"open"</span>, () =&gt; conn.open());
+    ws.on(<span class="s">"message"</span>, (b) =&gt; conn.frame(b));
+    ws.on(<span class="s">"close"</span>, (code) =&gt; conn.closed(<span class="s">\`ws \${code}\`</span>));
+    <span class="k">return</span> { send: (b) =&gt; ws.send(b), close: () =&gt; ws.close() };
+  },
+});`}];
+const tabs=document.getElementById('extabs'),panel=document.getElementById('expanel');
+let ex=0;
+function showEx(i){ex=i;
+  tabs.innerHTML=EX.map((e,j)=>`<button role="tab" aria-selected="${j==i}" data-i="${j}">${e.t}</button>`).join('');
+  const e=EX[i];
+  panel.innerHTML=`<div class="ex-head"><p>${e.setup}</p></div><div class="path">${e.path.map(x=>`<span>${x}</span>`).join('<b>→</b>')}</div><div class="scroll"><table class="trace"><thead><tr><th>#</th><th>Layer / time</th><th>What happens</th></tr></thead><tbody>${e.rows.map((r,k)=>`<tr><td>${k+1}</td><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</tbody></table></div>${e.code?`<pre class="ex-code">${e.code}</pre>`:''}`;
+}
+tabs.addEventListener('click',ev=>{const b=ev.target.closest('button');if(b)showEx(+b.dataset.i)});
+showEx(0);
+
+const fig=document.getElementById('map');
+function draw(){
+  const W=fig.clientWidth,H=fig.clientHeight,narrow=W<560;
+  const cx=W/2,cy=H*0.52,rx=Math.min(W*0.38,420),ry=H*0.36;
+  const nodes=[
+    {n:'atlas',r:'beads server',a:-150,srv:1},
+    {n:'forge',r:'worker',a:-30},
+    {n:'omarchy',r:'worker · linux',a:40},
+    {n:'mac-studio',r:'worker',a:140}];
+  nodes.forEach(o=>{const t=o.a*Math.PI/180;o.x=cx+rx*Math.cos(t);o.y=cy+ry*Math.sin(t)});
+  const lime='#e6f5c8',coral='#ff6f59',blue='#8fd3ff',fs=narrow?13:14;
+  let s='';
+  nodes.forEach(o=>{s+=`<line x1="${cx}" y1="${cy}" x2="${o.x}" y2="${o.y}" stroke="${lime}" stroke-opacity=".28" stroke-width="16" stroke-linecap="round"/>`});
+  nodes.forEach(o=>{const dx=o.x-cx,dy=o.y-cy,L=Math.hypot(dx,dy),nx=-dy/L*9,ny=dx/L*9;s+=`<line x1="${cx+nx}" y1="${cy+ny}" x2="${o.x+nx}" y2="${o.y+ny}" stroke="${blue}" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round"/>`});
+  const srv=nodes[0];
+  nodes.slice(1).forEach(o=>{s+=`<path d="M${o.x} ${o.y} L${cx} ${cy} L${srv.x} ${srv.y}" fill="none" stroke="${coral}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" opacity=".95"/>`});
+  s+=`<circle r="7" fill="#fff"><animateMotion dur="3.2s" repeatCount="indefinite" path="M${nodes[1].x} ${nodes[1].y} L${cx} ${cy} L${srv.x} ${srv.y}"/></circle>`;
+  const hw=narrow?96:124,hh=narrow?58:66;
+  s+=`<rect x="${cx-hw/2}" y="${cy-hh/2}" width="${hw}" height="${hh}" rx="14" fill="#00463c" stroke="${lime}" stroke-width="3"/>`;
+  s+=`<text x="${cx}" y="${cy-4}" text-anchor="middle" fill="#fff" font-family="Inter Tight" font-weight="800" font-size="${fs+4}">Mac</text>`;
+  s+=`<text x="${cx}" y="${cy+16}" text-anchor="middle" fill="${lime}" font-size="${fs-1}">relay · no state</text>`;
+  nodes.forEach(o=>{
+    const left=o.x<cx,ax=left?'end':'start',off=left?-22:22;
+    s+=`<circle cx="${o.x}" cy="${o.y}" r="${o.srv?15:12}" fill="${o.srv?coral:'#00463c'}" stroke="#fff" stroke-width="4"/>`;
+    s+=`<text x="${o.x+off}" y="${o.y-3}" text-anchor="${ax}" fill="#fff" font-family="Inter Tight" font-weight="700" font-size="${fs+3}" style="paint-order:stroke;stroke:#00463c;stroke-width:5px">${o.n}</text>`;
+    s+=`<text x="${o.x+off}" y="${o.y+16}" text-anchor="${ax}" fill="${lime}" font-size="${fs}" style="paint-order:stroke;stroke:#00463c;stroke-width:5px">${o.r}</text>`;
+  });
+  const tx=narrow?12:W-12,ta=narrow?'start':'end';
+  s+=`<text x="${tx}" y="${H-12}" text-anchor="${ta}" fill="${lime}" font-size="${fs}" opacity=".85">no machine-to-machine links · the Mac dials out to each</text>`;
+  fig.innerHTML=`<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">${s}</svg>`;
+}
+const ro=new ResizeObserver(draw);ro.observe(fig);
+}
+</script>

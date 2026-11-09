@@ -1,0 +1,12 @@
+# expect: 9:8 `home` is already a fabric name
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+
+[[link]]
+name = "home"
+driver = "ws"
+url = "wss://hub.example/bus"
+fabric = "home"

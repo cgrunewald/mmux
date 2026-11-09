@@ -11,14 +11,14 @@
 //! 3.5 s later → refused; two images 1 s apart → second refused; bridge off → refused,
 //! TARGETS (list) gated the same way; a caller outside the pane naming it is refused by mmuxd even
 //! right after Ctrl+V (§12.6). The real Mac pasteboard is never read.
-//! Tests share process env (HOME, MMUX_*) and the global provider: each takes [`ENV`] first.
+//! Tests share process env (HOME, MMUX_*) and the global provider: each takes [`env_lock`] first.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -33,16 +33,13 @@ use mmux_proto::ids::ClientId;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-static ENV: Mutex<()> = Mutex::new(());
-static ORIG_HOME: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
-
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    let g = ENV.lock().unwrap_or_else(|e| e.into_inner());
-    ORIG_HOME.get_or_init(|| std::env::var_os("HOME"));
-    g
-}
-
 const T: Duration = Duration::from_secs(20);
+
+/// f48: `[paste] ctrl_v_window_ms` / `image_every_ms` for these tests (production: 3000 / 2000). Both
+/// below the defaults, so each edge below passing proves the config reached the gate.
+const WINDOW_MS: u64 = 1500;
+const IMAGE_EVERY_MS: u64 = 1500;
+fn ms(n: u64) -> Duration { Duration::from_millis(n) }
 
 fn sha_hex(b: &[u8]) -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
 
@@ -80,27 +77,11 @@ impl PasteboardSource for FakeBoard {
 
 // ================================================================ real mmuxd
 
-fn mmuxd_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut c = Command::new(cargo);
-        if let Some(Some(h)) = ORIG_HOME.get() {
-            c.env("HOME", h);
-        }
-        let st = c.args(["build", "-q", "-p", "mmuxd", "--bin", "mmuxd"]).current_dir(&root).status().expect("cargo build mmuxd");
-        assert!(st.success(), "cargo build -p mmuxd failed");
-        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
-        target.join("debug/mmuxd").canonicalize().unwrap()
-    })
-    .clone()
-}
-
 struct Daemon {
     home: PathBuf,
     sock: PathBuf,
     child: Child,
+    watch: reap::Watchdog, // f48: dies with the test process
 }
 
 impl Daemon {
@@ -108,14 +89,14 @@ impl Daemon {
         let home = root.join("d");
         std::fs::create_dir_all(&home).unwrap();
         let sock = home.join("d.sock");
-        let mut c = Command::new(mmuxd_bin());
+        let mut c = Command::new(bin("mmuxd"));
         for (k, _) in std::env::vars() {
             if k.starts_with("HERDR") || k.starts_with("TMUX") || k.starts_with("ZELLIJ") || k.starts_with("MMUX") || k.starts_with("XDG_") || k == "TERM_PROGRAM" {
                 c.env_remove(k);
             }
         }
-        let child = c
-            .env("HOME", &home)
+        let log = home.join("mmuxd.log");
+        c.env("HOME", &home)
             .env("XDG_CACHE_HOME", home.join(".cache"))
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("SHELL", "/bin/sh")
@@ -123,15 +104,9 @@ impl Daemon {
             .arg(&sock)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(home.join("mmuxd.log")).unwrap())
-            .spawn()
-            .unwrap();
-        let t = Instant::now();
-        while std::os::unix::net::UnixStream::connect(&sock).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(10), "mmuxd did not start");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Daemon { home, sock, child }
+            .stderr(std::fs::File::create(&log).unwrap());
+        let (child, watch) = spawn_daemon(c, &home, &sock, &log);
+        Daemon { home, sock, child, watch }
     }
 
     fn paste_dir(&self) -> PathBuf {
@@ -144,10 +119,7 @@ impl Daemon {
 }
 
 impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    fn drop(&mut self) { kill_daemon(&mut self.child, &mut self.watch) }
 }
 
 // ================================================================ rig
@@ -162,14 +134,20 @@ struct Rig {
     /// The "shim": a second client of mmuxd that calls clip.get, made from inside the pane.
     shim: Client,
     rt: tokio::runtime::Runtime,
+    root: PathBuf,
+    laps: Laps,
     _dir: tempfile::TempDir,
 }
 
 /// mmuxd + a live core with `[paste] clipboard_bridge = bridge`, one pane, a fake pasteboard.
-fn rig(bridge: bool) -> Rig {
+fn rig(test: &'static str, bridge: bool) -> Rig {
+    let laps = Laps::new(test);
     let dir = tempfile::Builder::new().prefix("mmp07").tempdir_in("/tmp").unwrap();
     let root = dir.path().to_path_buf();
+    bin("mmuxd");
+    laps.lap("mmuxd built");
     let d = Daemon::start(&root);
+    laps.lap("mmuxd up");
     let home = root.join("app");
     std::fs::create_dir_all(&home).unwrap();
     std::env::set_var("HOME", &home);
@@ -184,7 +162,7 @@ fn rig(bridge: bool) -> Rig {
     std::env::set_var("MMUX_BOOTSTRAP", "never");
     std::env::set_var("MMUX_RELAY_CONFIG", root.join("relay.toml"));
     let cfg = root.join("config.toml");
-    std::fs::write(&cfg, format!("[paste]\nclipboard_bridge = {bridge}\n")).unwrap();
+    std::fs::write(&cfg, format!("[paste]\nclipboard_bridge = {bridge}\nctrl_v_window_ms = {WINDOW_MS}\nimage_every_ms = {IMAGE_EVERY_MS}\n")).unwrap();
     std::env::set_var("MMUX_CONFIG", &cfg);
     let board = Arc::new(FakeBoard { png: png_bytes(700_000, 7), reads: AtomicUsize::new(0) });
     mmux_ffi::clip::set_provider(Some(board.clone()));
@@ -193,12 +171,13 @@ fn rig(bridge: bool) -> Rig {
     h.core.viewport(1, 1400.0, 900.0, 7.5, 18.0, 2.0);
     let local = mmux_ffi::hosts::local_name();
     until("local host connected", T, || h.core.with_state(|s| s.hosts.values().any(|x| x.name == local && x.state == mmux_model::store::ConnState::Connected)));
+    laps.lap("core connected");
     let before: Vec<PaneRef> = h.core.with_state(|s| s.panes.keys().copied().collect());
     // runs each script path typed into it as a child of the pane's shell (in its session)
     let sh = root.join("pane.sh");
     std::fs::write(&sh, "#!/bin/sh\ntrap '' INT\necho READY\nwhile IFS= read -r f; do sh \"$f\" & done\n").unwrap();
     std::fs::set_permissions(&sh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    h.core.command(&format!("split right --host {local} --cmd {}", sh.display()));
+    h.core.command(&format!("split right --host {local} --cmd 'sh {}'", sh.display())); // f48: run by sh, not exec'd (a just-written executable waits for macOS's assessment)
     let mut pane = None;
     until("pane on the local host", T, || {
         pane = h.core.with_state(|s| s.panes.keys().copied().find(|p| !before.contains(p) && s.host_name(p.host_id) == local));
@@ -207,10 +186,12 @@ fn rig(bridge: bool) -> Rig {
     let pane = pane.unwrap();
     let key = mmux_ffi::core::pane_key(&pane);
     until("READY", T, || h.core.pane_text(&key, 50).unwrap_or_default().contains("READY"));
+    laps.lap("pane ready");
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     let shim = in_pane_client(&h, &key, &root, &rt);
-    Rig { h, d, pane, key, board, shim, rt, _dir: dir }
+    laps.lap("in-pane bridge connected");
+    Rig { h, d, pane, key, board, shim, rt, root, laps, _dir: dir }
 }
 
 /// A client of mmuxd made by a process of the pane: `mmuxd bridge` on two FIFOs, started by typing
@@ -225,7 +206,7 @@ fn in_pane_client(h: &H, key: &str, root: &Path, rt: &tokio::runtime::Runtime) -
     }
     let script = root.join("bridge.sh");
     // `from` first: once `to` has a reader, `from` has a writer
-    std::fs::write(&script, format!("exec '{}' bridge --socket \"$MMUXD_SOCKET\" 1<>'{}' 0<>'{}' 2>>'{}'\n", mmuxd_bin().display(), from.display(), to.display(), root.join("bridge.err").display())).unwrap();
+    std::fs::write(&script, format!("exec '{}' bridge --socket \"$MMUXD_SOCKET\" 1<>'{}' 0<>'{}' 2>>'{}'\n", bin("mmuxd").display(), from.display(), to.display(), root.join("bridge.err").display())).unwrap();
     h.core.paste(Some(key), &script.display().to_string()).unwrap();
     let r = h.core.ctl(json!({"cmd": "send-keys", "args": {"pane": key, "keys": "<CR>"}}));
     assert!(r["error"].is_null(), "send-keys: {r}");
@@ -265,10 +246,15 @@ impl Rig {
     fn toasts(&self) -> Vec<Value> { view(&self.h)["toasts"].as_array().cloned().unwrap_or_default() }
 }
 
+/// f48: the core down, mmuxd gone, then nothing naming the rig root may run.
 impl Drop for Rig {
     fn drop(&mut self) {
+        self.laps.lap("test body done");
         mmux_ffi::clip::set_provider(None);
         self.h.core.shutdown();
+        kill_daemon(&mut self.d.child, &mut self.d.watch);
+        reap::assert_none_under(&self.root);
+        self.laps.lap("torn down");
     }
 }
 
@@ -278,7 +264,7 @@ impl Drop for Rig {
 #[test]
 fn no_ctrl_v_is_refused() {
     let _env = env_lock();
-    let r = rig(true);
+    let r = rig("no_ctrl_v_is_refused", true);
     assert_eq!(r.get(false).unwrap_err(), "no Ctrl+V in this pane");
     assert_eq!(r.get(true).unwrap_err(), "no Ctrl+V in this pane");
     // other input (not Ctrl+V) does not open the gate either
@@ -290,12 +276,12 @@ fn no_ctrl_v_is_refused() {
 }
 
 /// Ctrl+V → TARGETS lists the pasteboard's types, the image lands on the pane's machine
-/// (file.put purpose Clip) with the same sha, one info toast; 3.5 s after the Ctrl+V both
-/// are refused again.
+/// (file.put purpose Clip) with the same sha, one info toast; window + 0.5 s after the Ctrl+V
+/// both are refused again (production: 3.5 s after a 3 s window).
 #[test]
 fn ctrl_v_opens_a_three_second_window() {
     let _env = env_lock();
-    let r = rig(true);
+    let r = rig("ctrl_v_opens_a_three_second_window", true);
     r.ctrl_v();
     let l = r.get(true).expect("TARGETS after Ctrl+V");
     assert_eq!(l.types, vec!["image/png".to_string(), "text/plain".into()]);
@@ -310,30 +296,31 @@ fn ctrl_v_opens_a_three_second_window() {
     let want = format!("Sent clipboard image to {host} (Ctrl+V)");
     until("info toast", T, || r.toasts().iter().any(|t| t["level"] == "info" && t["text"] == want.as_str()));
 
-    // a fresh Ctrl+V, then 3.5 s: the window has closed (the 2 s image limit has not hit)
+    // a fresh Ctrl+V, then window + 0.5 s: the window has closed (the image limit is past too)
     r.ctrl_v();
-    std::thread::sleep(Duration::from_millis(3500));
-    assert_eq!(r.get(true).unwrap_err(), "no Ctrl+V in this pane", "TARGETS at 3.5 s");
-    assert_eq!(r.get(false).unwrap_err(), "no Ctrl+V in this pane", "image at 3.5 s");
+    std::thread::sleep(ms(WINDOW_MS + 500));
+    assert_eq!(r.get(true).unwrap_err(), "no Ctrl+V in this pane", "TARGETS at window + 0.5 s");
+    assert_eq!(r.get(false).unwrap_err(), "no Ctrl+V in this pane", "image at window + 0.5 s");
 }
 
-/// Two images 1 s apart (each after its own Ctrl+V): the second is refused; 2 s after the
-/// first a new one goes through again.
+/// Two images half the rate limit apart (each after its own Ctrl+V): the second is refused; the
+/// limit after the first, a new one goes through again (production: 1 s / 2 s).
 #[test]
 fn one_image_per_pane_per_two_seconds() {
     let _env = env_lock();
-    let r = rig(true);
+    let r = rig("one_image_per_pane_per_two_seconds", true);
     r.ctrl_v();
     let t0 = Instant::now();
     assert!(r.get(false).unwrap().path.is_some());
-    std::thread::sleep(Duration::from_millis(1000).saturating_sub(t0.elapsed()));
+    std::thread::sleep(ms(IMAGE_EVERY_MS / 2).saturating_sub(t0.elapsed()));
     r.ctrl_v();
-    assert_eq!(r.get(false).unwrap_err(), "rate limited (1 image per 2 s)");
+    assert_eq!(r.get(false).unwrap_err(), mmux_ffi::clip::rate_limited(IMAGE_EVERY_MS));
+    assert!(t0.elapsed() < ms(IMAGE_EVERY_MS), "the refused read came inside the limit: {:?}", t0.elapsed());
     // TARGETS is not an image: still answered inside the window
     assert!(r.get(true).is_ok());
-    std::thread::sleep(Duration::from_millis(2100).saturating_sub(t0.elapsed()));
+    std::thread::sleep(ms(IMAGE_EVERY_MS + 100).saturating_sub(t0.elapsed()));
     r.ctrl_v();
-    assert!(r.get(false).unwrap().path.is_some(), "allowed again after 2 s");
+    assert!(r.get(false).unwrap().path.is_some(), "allowed again after the limit");
 }
 
 /// §12.6: a process outside the pane (cron, a script, another pane) that names it, as a forged
@@ -342,7 +329,7 @@ fn one_image_per_pane_per_two_seconds() {
 #[test]
 fn forged_pane_outside_is_refused_right_after_ctrl_v() {
     let _env = env_lock();
-    let r = rig(true);
+    let r = rig("forged_pane_outside_is_refused_right_after_ctrl_v", true);
     let outside = r.rt.block_on(async {
         let io = tokio::net::UnixStream::connect(&r.d.sock).await.unwrap();
         Client::connect(io, Hello::new("forger", ClientId::new(), &[]), ClientOpts::default()).await.unwrap().0
@@ -367,7 +354,7 @@ fn forged_pane_outside_is_refused_right_after_ctrl_v() {
 #[test]
 fn bridge_off_always_refuses() {
     let _env = env_lock();
-    let r = rig(false);
+    let r = rig("bridge_off_always_refuses", false);
     let off = "clipboard bridge is off ([paste] clipboard_bridge)";
     r.ctrl_v();
     assert_eq!(r.get(true).unwrap_err(), off);
@@ -379,7 +366,7 @@ fn bridge_off_always_refuses() {
     assert!(r.get(false).unwrap().path.is_some(), "on via the palette command");
 
     r.h.core.command("paste clipboard-bridge off");
-    std::thread::sleep(Duration::from_millis(2100));
+    std::thread::sleep(ms(IMAGE_EVERY_MS + 100));
     r.ctrl_v();
     assert_eq!(r.get(true).unwrap_err(), off);
     assert_eq!(r.get(false).unwrap_err(), off);

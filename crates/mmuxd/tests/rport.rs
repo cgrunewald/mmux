@@ -27,7 +27,7 @@ use tokio::{
 /// Connect a client and make it the daemon's relay (`relay.attach`).
 async fn relay_client(env: &Env) -> TestClient {
     let mut c = env.client().await;
-    c.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "atlas".into() }).await;
+    c.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "atlas".into(), ..Default::default() }).await;
     c
 }
 

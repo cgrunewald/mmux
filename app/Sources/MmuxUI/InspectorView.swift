@@ -40,6 +40,7 @@ public final class InspectorView: ChromeView {
         didSet {
             content.theme = theme; (scroll.verticalScroller as? ThemedScroller)?.knobColor = theme["faint"]
             web?.appearance = NSAppearance(named: theme.isLight ? .aqua : .darkAqua)
+            WebPanelView.find(in: content)?.theme = theme // f36
             needsDisplay = true
         }
     }
@@ -80,6 +81,7 @@ public final class InspectorView: ChromeView {
         } else {
             web?.isHidden = true
         }
+        WebPanelView.sync(in: content, inspector: model, theme: theme) // f36: app web panels (WebPanel.swift)
         needsDisplay = true
         needsLayout = true
     }
@@ -113,6 +115,7 @@ public final class InspectorView: ChromeView {
 
     /// Takes a WKWebView snapshot so offscreen shots include the page.
     public func prepareSnapshot(_ done: @escaping () -> Void) {
+        if let p = WebPanelView.find(in: content), !p.isHidden { p.prepareSnapshot(done); return } // f36
         guard let w = web, !w.isHidden, w.bounds.width > 0 else { done(); return }
         w.takeSnapshot(with: nil) { [weak self] img, _ in
             self?.webSnapshot = img
@@ -326,6 +329,8 @@ final class InspectorContentView: ChromeView {
             var none: [(String, CGRect)] = []
             y = layoutRelay(c, y: y, draw: false, els: &none)
         case "agents": var none: [(String, CGRect)] = []; y = layoutAgents(c, y: y, draw: false, els: &none)
+        case "apps": var none: [(String, CGRect)] = []; y = layoutApps(c, y: y, draw: false, els: &none)   // f35
+        case "app_panel": var none: [(String, CGRect)] = []; y = layoutAppPanel(c, y: y, draw: false, els: &none) // f36
         default: break
         }
         return y
@@ -395,6 +400,8 @@ final class InspectorContentView: ChromeView {
             else if let p = c.plugin { _ = drawPlugin(p, x: 16, y: y, depth: 0, els: &els) }
         case "relay": _ = layoutRelay(c, y: y, draw: true, els: &els)
         case "agents": AgentsView.attach(self); _ = layoutAgents(c, y: y, draw: true, els: &els)
+        case "apps": AppsView.attach(self); _ = layoutApps(c, y: y, draw: true, els: &els)   // f35
+        case "app_panel": _ = layoutAppPanel(c, y: y, draw: true, els: &els) // f36
         default: break
         }
     }

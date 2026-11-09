@@ -32,6 +32,15 @@ pub mod caps {
     pub const FILES: &str = "files";
     /// Clipboard bridge (`clip.get`, `clip.reply`, topic `clip.request`; CONTRACTS §12).
     pub const CLIP: &str = "clip";
+    /// Fleet enrollment + signed docs (`fleet.*`; harness/apps/CONTRACTS.md §9, §14).
+    /// Not advertised until f01b adds it to `Daemon::caps`.
+    pub const FLEET: &str = "fleet";
+    /// Fleet apps: supervisor + app socket (`app.*`; CONTRACTS §7).
+    pub const APPS: &str = "apps";
+    /// Chunked bundle store (`bundle.*`; CONTRACTS §9.7).
+    pub const BUNDLES2: &str = "bundles2";
+    /// Link layer status (`net.*`, `bus.forward`; CONTRACTS §5, §6.6).
+    pub const NET: &str = "net";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

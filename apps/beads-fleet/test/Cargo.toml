@@ -1,0 +1,25 @@
+# beads-fleet's fleet test: outside the workspace (the empty [workspace] table),
+# built by test/run.sh with CARGO_TARGET_DIR=<repo>/target and the workspace's
+# Cargo.lock copied in, so it reuses the workspace build of mmux-fakefleet.
+[package]
+name = "beads-fleet-test"
+version = "0.1.0"
+edition = "2021"
+publish = false
+autobins = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[workspace]
+
+[[test]]
+name = "beads_fleet"
+path = "beads_fleet.rs"
+
+[dev-dependencies]
+mmux-fakefleet = { path = "../../../crates/mmux-fakefleet" }
+mmux-proto = { path = "../../../crates/mmux-proto" }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tempfile = "3"

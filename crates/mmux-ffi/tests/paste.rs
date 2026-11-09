@@ -11,13 +11,12 @@
 //!           source changed mid-upload → commit refused, nothing typed · progress toast `toast.paste:<n>`
 //! ```
 //!
-//! Tests share process env (HOME, MMUX_*): each takes [`ENV`] first.
+//! Tests share process env (HOME, MMUX_*): each takes [`env_lock`] first.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -26,20 +25,8 @@ use mmux_model::layout::PaneRef;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-static ENV: Mutex<()> = Mutex::new(());
-
-/// The HOME the test process started with (only for the nested `cargo build`, which needs the toolchain config).
-static ORIG_HOME: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
-
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    let g = ENV.lock().unwrap_or_else(|e| e.into_inner());
-    ORIG_HOME.get_or_init(|| std::env::var_os("HOME"));
-    g
-}
-
 const T: Duration = Duration::from_secs(20);
 
-fn manifest() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")) }
 
 fn sha_hex(b: &[u8]) -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
 
@@ -219,51 +206,25 @@ fn failed_commit_types_nothing() {
 
 // ================================================================ live (real mmuxd)
 
-/// `target/debug/mmuxd` (built once).
-fn mmuxd_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let root = manifest().join("../..");
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut c = Command::new(cargo);
-        if let Some(Some(h)) = ORIG_HOME.get() {
-            c.env("HOME", h);
-        }
-        let st = c.args(["build", "-q", "-p", "mmuxd", "--bin", "mmuxd"]).current_dir(&root).status().expect("cargo build mmuxd");
-        assert!(st.success(), "cargo build -p mmuxd failed");
-        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
-        target.join("debug/mmuxd").canonicalize().unwrap()
-    })
-    .clone()
-}
-
 /// A real `mmuxd serve` on a temp socket with its own HOME (its paste dir lives there).
 struct Daemon {
     home: PathBuf,
     sock: PathBuf,
     child: Child,
+    watch: reap::Watchdog, // f48: dies with the test process
 }
 
 impl Daemon {
     fn start(root: &Path, name: &str) -> Daemon {
         let home = root.join(name);
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
-        std::os::unix::fs::symlink(mmuxd_bin(), home.join(".local/bin/mmuxd")).unwrap();
+        std::os::unix::fs::symlink(bin("mmuxd"), home.join(".local/bin/mmuxd")).unwrap();
         let sock = home.join("d.sock");
-        let child = clean(Command::new(mmuxd_bin()), &home)
-            .args(["serve", "--socket"])
-            .arg(&sock)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(home.join("mmuxd.log")).unwrap())
-            .spawn()
-            .unwrap();
-        let t = Instant::now();
-        while std::os::unix::net::UnixStream::connect(&sock).is_err() {
-            assert!(t.elapsed() < Duration::from_secs(10), "mmuxd {name} did not start");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Daemon { home, sock, child }
+        let log = home.join("mmuxd.log");
+        let mut c = clean(Command::new(bin("mmuxd")), &home);
+        c.args(["serve", "--socket"]).arg(&sock).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&log).unwrap());
+        let (child, watch) = spawn_daemon(c, &home, &sock, &log);
+        Daemon { home, sock, child, watch }
     }
 
     /// This daemon's paste dir (CONTRACTS §10.1 under its HOME).
@@ -277,10 +238,7 @@ impl Daemon {
 }
 
 impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    fn drop(&mut self) { kill_daemon(&mut self.child, &mut self.watch) }
 }
 
 fn clean(mut c: Command, home: &Path) -> Command {
@@ -309,7 +267,7 @@ fn new_pane(h: &H, host: &str, sh: &Path) -> String {
         std::thread::sleep(Duration::from_millis(50));
     }
     let before: Vec<String> = h.core.with_state(|s| s.panes.keys().map(mmux_ffi::core::pane_key).collect());
-    h.core.command(&format!("split right --host {host} --cmd {}", sh.display()));
+    h.core.command(&format!("split right --host {host} --cmd 'sh {}'", sh.display())); // f48: run by sh, not exec'd (a just-written executable waits for macOS's assessment)
     let mut key = String::new();
     until(&format!("pane on {host}"), T, || {
         let now: Vec<String> = h.core.with_state(|s| s.panes.keys().filter(|p| s.host_name(p.host_id) == host).map(mmux_ffi::core::pane_key).collect());
@@ -349,10 +307,14 @@ fn enter(h: &H, key: &str) {
 #[test]
 fn live_paste_to_remote_and_local_panes() {
     let _env = env_lock();
+    let laps = Laps::new("live_paste_to_remote_and_local_panes");
     let dir = tempfile::Builder::new().prefix("mmp04").tempdir_in("/tmp").unwrap();
     let root = dir.path().to_path_buf();
-    let a = Daemon::start(&root, "a");
-    let b = Daemon::start(&root, "b");
+    bin("mmuxd");
+    laps.lap("mmuxd built");
+    let mut a = Daemon::start(&root, "a");
+    let mut b = Daemon::start(&root, "b");
+    laps.lap("daemons up");
     let local = mmux_ffi::hosts::local_name();
     let app_home = root.join("app home");
     isolate(&app_home);
@@ -371,7 +333,7 @@ fn live_paste_to_remote_and_local_panes() {
         &cfg,
         format!(
             "[hosts.beta]\nconnect = \"wrap\"\n\n[connectors.wrap]\nkind = \"command\"\nstream = \"exec '{bin}' bridge --socket '{sock}'\"\nexec = \"HOME='{home}' sh -c {{cmd}}\"\n",
-            bin = mmuxd_bin().display(),
+            bin = bin("mmuxd").display(),
             sock = b.sock.display(),
             home = b.home.display()
         ),
@@ -426,5 +388,11 @@ fn live_paste_to_remote_and_local_panes() {
     assert!(!a.paste_dir().exists(), "local paste never reached mmuxd A");
     enter(&h, &lp);
     until_text(&h, &lp, &format!("^[[200~'{lpath}' ^[[201~"));
+    laps.lap("test body done");
     h.core.shutdown();
+    // f48: both daemons gone, then nothing naming the root may run
+    kill_daemon(&mut a.child, &mut a.watch);
+    kill_daemon(&mut b.child, &mut b.watch);
+    reap::assert_none_under(&root);
+    laps.lap("torn down");
 }

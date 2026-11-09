@@ -1,0 +1,17 @@
+# ffi apps: the app's fleet controller (Keychain keys and secrets), live feeds into the model, ctl verbs, the web panel bridge handler, fixtures
+Owns: `crates/mmux-ffi/src/apps.rs`, `crates/mmux-ffi/src/webpanel.rs`, `crates/mmux-ffi/fixtures/apps.json`, `crates/mmux-ffi/fixtures/apps/`, `crates/mmux-ffi/tests/apps_ffi.rs`
+Deps: f02-skeleton, f28-ctl-install, f29-ctl-status, f33-model-apps
+
+Contract: CONTRACTS §9.9 (Controller in the app), §8.3 (secret store), §12.1–§12.2 (all), §7.2 `app.ui.request`, §0 planner 7; pattern = `crates/mmux-ffi/src/agents.rs` + `relay.rs` (feeds, fixture mode, ctl).
+
+Goal: the Mac app is the control plane and shows it.
+1. `apps.rs`: one `Controller` in the app (`DirectLink` over `Inner.hosts` + `BusLink` via the local daemon); `KeychainKeys: KeyProvider` and `KeychainSecrets: SecretStore` calling Swift through two new C callbacks (`secret_get`, `secret_set`; Swift side = 20 lines in f37's `AppContrib.swift`, Keychain `kSecClassGenericPassword`, service `mmux.fleet`); env `MMUX_KEYS=file:<dir>` switches to the file providers (tests, fixtures, VM).
+2. Feeds: on host connect with the `apps` cap → `app.status` → `Intent::AppsStatus`; `app.instance` events → `Intent::AppInstance`; controller `watch()` → intents; `[ui] status` polling per app (`app.ui.request` to the declared role/topic every `every_ms`) → `AppStatusText`; `[ui] notifications`/`badges` signals (bus listen on the Mac's daemon for `app.<name>.**` per talk `-> mac`) → intents. The Mac relay gets `set_fleet` from the controller.
+3. Effects: `AppAction{restart|logs|rollback|rm|command|consent|open_panel}` → controller / `app.ui.request`; `AppConsentPrompt` → `Out::AppConsent` (Swift sheet); answers via ctl or the sheet → `apply`.
+4. `webpanel.rs`: `PanelBridge::call(panel_id, json)` enforcing §12.2 (the panel's app only; roles/topics the app declares in `serve` or `[ui]`; rate 100/s; 64 subs; ≤ 256 KiB) → `app.ui.request` on the Mac's daemon (`from = mac`, `app` = panel's app) → `Out::AppPanelReply`; subscriptions → `Out::AppPanelReply{event}`; `focusPane` → existing focus intent, only nodes running the app; `openExpose` → `Relay::expose_port` → open URL; panel files served to Swift via `mmux_app_panel_file(app, path) -> bytes` from the controller's staged bundle copy (path rules: relative, no `..`).
+5. ctl: `apps [--json]`, `apps install <src> [--yes]`, `apps consent approve|cancel`, `apps restart|logs|rollback|rm <app>`, `apps panel <app>/<panel> call <json>` (test hook = what the JS bridge sends).
+6. Fixture mode: `fixtures/apps.json` (extend f01c's) + `fixtures/apps/board/` (a static `index.html` + `board.js` using `mmux.app.request` against fixture replies declared in the JSON) feeding the same intents; scripted `after_ms` instance changes.
+
+Prove: `cargo test -p mmux-ffi --test apps_ffi` (core in-process against a `mmux-fakefleet` fleet with `MMUX_KEYS=file:`): install through ctl with consent approve → instances in `ctl apps --json`; cancel → nothing installed; panel call to its own app's role works; the same call claiming another app in the JSON → still routed as the panel's app (denied by policy, `denied`); undeclared topic → `denied` without a bus message; 150 calls/s → `busy`; `../` panel path → refused; fixture mode loads and scripted changes arrive; `cargo test -p mmux-ffi` no new failures. Break: take the app name from the panel's JSON; the "claiming another app" case must fail. Restore.
+
+Done: green, clippy clean; `scripts/build-app.sh` builds.

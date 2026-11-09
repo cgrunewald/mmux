@@ -1,0 +1,7 @@
+# expect: 7:10 `resume`: expected a boolean
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+resume = "yes"

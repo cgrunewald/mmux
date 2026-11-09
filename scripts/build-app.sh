@@ -19,8 +19,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/mmux"
 cp app/Resources/Info.plist "$APP/Contents/Info.plist"
 [[ -f app/Resources/mmux.icns ]] && cp app/Resources/mmux.icns "$APP/Contents/Resources/mmux.icns"
+cp app/Resources/mmux-app-bridge.js "$APP/Contents/Resources/mmux-app-bridge.js"   # f36: app web panel bridge (WebPanel.swift)
 # Rust ctl client next to the app binary (used by --drive for non-JSON lines), if built.
-for c in target/release/mmux-ctl target/debug/mmux-ctl; do
+# f43: build it first (a fresh per-worker CARGO_TARGET_DIR has none, and a stale release copy would win).
+cargo build -q -p mmux-ffi --bin mmux-ctl   # f43
+for c in "${CARGO_TARGET_DIR:-target}/debug/mmux-ctl" "${CARGO_TARGET_DIR:-target}/release/mmux-ctl"; do   # f43: the fresh debug build first
   if [[ -x "$c" ]]; then cp "$c" "$APP/Contents/MacOS/mmux-ctl"; break; fi
 done
 # R-SINGLE: the single `mmux` CLI/daemon binary for "Install Command-Line Tool…" (this Mac's copy,

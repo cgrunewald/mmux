@@ -94,6 +94,32 @@ enum Cmd {
         #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// MCP over stdio for one agent session (CONTRACTS §17.7): splices stdin/stdout to the
+    /// session's MCP socket; the daemon serves the tools. Harness MCP configs run this. // f54
+    McpBridge { // f54
+        /// The agent session id (`as-<ULID>`). // f54
+        #[arg(long)] // f54
+        session: String, // f54
+        /// The daemon socket (the session socket is `<its dir>/agents/<id>/mcp.sock`). // f54
+        #[arg(long)] // f54
+        socket: Option<PathBuf>, // f54
+    }, // f54
+    /// Internal: a harness hook of one agent session (CONTRACTS §17.4). Claude's hooks pass the // f50
+    /// event JSON on stdin; Codex's notify appends it as the last argument. Prints nothing, exits 0. // f50
+    #[command(hide = true)] // f50
+    AgentHook { // f50
+        #[arg(long, default_value = "claude")] // f50
+        harness: String, // f50
+        #[arg(long)] // f50
+        session: String, // f50
+        #[arg(long)] // f50
+        event: String, // f50
+        /// The daemon socket (default: $MMUXD_SOCKET, then the default socket). // f50
+        #[arg(long)] // f50
+        socket: Option<PathBuf>, // f50
+        #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true)] // f50
+        payload: Vec<String>, // f50
+    }, // f50
     /// Delete everything saved for a session (journal records, screen files,
     /// nvim session). Kills the session if the daemon is running.
     Forget {
@@ -175,6 +201,8 @@ pub fn run(args: Vec<String>) -> i32 {
             Some(Cmd::Open { target }) => crate::open::cli(&target),
             Some(Cmd::Signal { args }) => crate::buscli::signal(&args),
             Some(Cmd::Listen { args }) => crate::buscli::listen(&args),
+            Some(Cmd::McpBridge { session, socket }) => crate::agents::mcp::bridge(&session, &socket.unwrap_or_else(paths::default_socket)), // f54
+            Some(Cmd::AgentHook { harness, session, event, socket, payload }) => crate::agents::hookcmd::cli(&harness, &session, &event, socket.unwrap_or_else(crate::open::cli_socket), &payload), // f50
             Some(Cmd::Forget { session, socket }) => crate::lifecycle::forget(&socket.unwrap_or_else(paths::default_socket), &session),
             None => {
                 eprintln!("usage: mmuxd serve [--daemonize] [--socket P] [--quic ADDR] | quic-pair | bridge | upgrade | forget <session> | --version | --selftest");
@@ -326,6 +354,7 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
         let mut usr2 = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2()).expect("sigusr2");
         let accept = server::serve(Arc::clone(&daemon), listener);
         tokio::pin!(accept);
+        let exit_with = exit_with_pid(); // f43: test-only, `TEST_EXIT_WITH_PID`
         loop {
             tokio::select! {
                 r = &mut accept => {
@@ -341,6 +370,7 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
                     tracing::error!("handoff aborted: {e}");
                 }
                 _ = empty_watch(&daemon, exit_empty) => { tracing::info!("exit_empty: no sessions and no clients"); break }
+                _ = pid_gone(exit_with) => { tracing::info!("TEST_EXIT_WITH_PID: the test process is gone"); break } // f43
             }
         }
         if let Some(l) = &quic_listener {
@@ -365,6 +395,24 @@ fn adopt_listener(fd: i32) -> std::io::Result<tokio::net::UnixListener> {
     let l = unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) };
     l.set_nonblocking(true)?;
     tokio::net::UnixListener::from_std(l)
+}
+
+/// f43, test-only: `TEST_EXIT_WITH_PID=<pid>` (set by the test helpers that spawn daemons, inherited
+/// through `--daemonize` and autostarts) makes `serve` shut down as on SIGTERM once that process is
+/// gone, so a test SIGKILLed by its runner (no `Drop`, no watchdog run) leaves no daemon behind.
+/// Not prefixed `MMUX`: the test helpers scrub `MMUX*` from daemon environments. Unset in production.
+fn exit_with_pid() -> Option<i32> { std::env::var("TEST_EXIT_WITH_PID").ok().and_then(|v| v.trim().parse().ok()).filter(|p: &i32| *p > 1) } // f43
+
+/// f43: resolves once `pid` no longer exists (polled every 250 ms); never without a pid.
+async fn pid_gone(pid: Option<i32>) {
+    let Some(pid) = pid else { return std::future::pending().await };
+    loop {
+        // SAFETY: signal 0 delivers nothing; it only asks whether `pid` exists (ESRCH: it doesn't).
+        if unsafe { libc::kill(pid, 0) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
 }
 
 /// Resolves once the daemon has been empty for 10 s (only with `exit_empty`).

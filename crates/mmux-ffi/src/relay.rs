@@ -200,6 +200,12 @@ fn read_config(path: &Path) -> Result<String, String> {
 }
 
 fn start_live(i: &Arc<Inner>) {
+    use mmux_relay::lock::{LockError, RelayLock, APP, FILE}; // f58
+    match RelayLock::acquire(&crate::apps::fleet_state_dir().join(FILE), APP) { // f58: one relay per user
+        Ok(l) => i.spawn(async move { let _held = l; std::future::pending::<()>().await }), // f58: held while this core runs
+        Err(LockError::Held(h)) => return i.toast_pub(format!("relay: {h}; the app's relay is off (stop that relay, then reopen the app)"), "error"), // f58
+        Err(e) => tracing::warn!("relay lock: {e} (starting the app's relay anyway)"), // f58
+    } // f58
     let path = policy::default_path();
     let first = read_config(&path);
     let (cfg, err) = match first.as_deref().map_err(|e| e.clone()).and_then(|t| policy::parse(t).map_err(|e| e.to_string())) {

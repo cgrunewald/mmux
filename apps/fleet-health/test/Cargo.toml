@@ -1,0 +1,22 @@
+# fleet-health on the fake fleet (bead f39). Outside the workspace on purpose (the empty
+# [workspace] below): run.sh builds it with CARGO_TARGET_DIR=<repo>/target to reuse the
+# workspace's build of mmux-fakefleet, and copies the workspace Cargo.lock so versions match.
+[package]
+name = "fleet-health-test"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "fleet-health-test"
+path = "src/main.rs"
+
+[dependencies]
+mmux-fakefleet = { path = "../../../crates/mmux-fakefleet" }
+mmuxd = { path = "../../../crates/mmuxd" }
+mmux-proto = { path = "../../../crates/mmux-proto" }
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }

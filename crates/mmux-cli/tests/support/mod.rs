@@ -12,7 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn mmux_bin() -> PathBuf { PathBuf::from(env!("CARGO_BIN_EXE_mmux")) }
+/// The built `mmux`. f43: also marks this process as the one every daemon it starts (directly, via
+/// `--daemonize` or a bridge autostart: they inherit the env) must exit with (`TEST_EXIT_WITH_PID`,
+/// mmuxd cli.rs), so a test SIGKILLed by its runner leaves no `mmux daemon serve` behind.
+pub fn mmux_bin() -> PathBuf {
+    static SET: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    SET.get_or_init(|| std::env::set_var("TEST_EXIT_WITH_PID", std::process::id().to_string())); // f43
+    PathBuf::from(env!("CARGO_BIN_EXE_mmux"))
+}
 
 /// A child process on a pseudo-terminal (it is the controlling tty).
 pub struct Pty {

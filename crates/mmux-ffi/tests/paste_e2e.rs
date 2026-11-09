@@ -18,29 +18,20 @@
 //!
 //! Negative control: `MMUX_PASTE_NEGATIVE=corrupt` (read by src/paste.rs) flips one byte of the last
 //! chunk: step 1 fails with `sha256 mismatch` and nothing typed.
-//! Tests share process env (HOME, MMUX_*): each takes [`ENV`] first. Nothing real is read or written:
+//! Tests share process env (HOME, MMUX_*): each takes [`env_lock`] first. Nothing real is read or written:
 //! every HOME / cache / config is a temp dir; the Mac pasteboard is a fake (`clip::set_provider`).
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::*;
 use mmux_ffi::CoreMode;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-
-static ENV: Mutex<()> = Mutex::new(());
-static ORIG_HOME: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
-
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    let g = ENV.lock().unwrap_or_else(|e| e.into_inner());
-    ORIG_HOME.get_or_init(|| std::env::var_os("HOME"));
-    g
-}
 
 const T: Duration = Duration::from_secs(30);
 
@@ -194,70 +185,38 @@ fn imageio_reads(p: &Path, w: u32, h: u32) {
 
 // ================================================================ real mmuxd
 
-/// `$MMUXD_BIN`, or a `mmuxd` built into its own target dir (`target/paste-e2e`). Not `target/debug`:
-/// `-p mmuxd` alone unifies features differently from a workspace build, so building there relinked
-/// the `target/debug/mmuxd` other crates' tests exec (CARGO_BIN_EXE_mmuxd) mid-run, and waited on
-/// every other build's cargo lock. Only this test builds here, so nothing relinks it under a running daemon.
-fn mmuxd_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        if let Some(b) = std::env::var_os("MMUXD_BIN") {
-            return PathBuf::from(b);
-        }
-        let root = manifest().join("../..");
-        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target")).join("paste-e2e");
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut c = Command::new(cargo);
-        if let Some(Some(h)) = ORIG_HOME.get() {
-            c.env("HOME", h);
-        }
-        let st = c.args(["build", "-q", "-p", "mmuxd", "--bin", "mmuxd", "--target-dir"]).arg(&target).current_dir(&root).status().expect("cargo build mmuxd");
-        assert!(st.success(), "cargo build -p mmuxd failed");
-        target.join("debug/mmuxd").canonicalize().unwrap()
-    })
-    .clone()
-}
-
 /// A real `mmuxd serve` on a temp socket with its own HOME (its paste dir lives there).
+/// `bin("mmuxd")` (common): `$MMUXD_BIN`, else built once per run into `<target>/ffi-bins`.
 struct Daemon {
     home: PathBuf,
     sock: PathBuf,
     child: Child,
+    watch: reap::Watchdog, // f48: dies with the test process
 }
 
 impl Daemon {
     fn start(home: PathBuf) -> Daemon {
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
-        std::os::unix::fs::symlink(mmuxd_bin(), home.join(".local/bin/mmuxd")).unwrap();
+        std::os::unix::fs::symlink(bin("mmuxd"), home.join(".local/bin/mmuxd")).unwrap();
         let sock = home.join("d.sock");
-        let mut c = Command::new(mmuxd_bin());
+        let mut c = Command::new(bin("mmuxd"));
         for (k, _) in std::env::vars() {
             if k.starts_with("HERDR") || k.starts_with("TMUX") || k.starts_with("ZELLIJ") || k.starts_with("MMUX") || k.starts_with("XDG_") || k == "TERM_PROGRAM" {
                 c.env_remove(k);
             }
         }
-        let child = c
-            .env("HOME", &home)
+        let log = home.join("mmuxd.log");
+        c.env("HOME", &home)
             .env("SHELL", "/bin/sh")
             .args(["serve", "--socket"])
             .arg(&sock)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(home.join("mmuxd.log")).unwrap())
-            .spawn()
-            .unwrap();
-        // up = its socket accepts; down = it exited (fail now, with its log). A freshly linked
-        // binary can sit in dyld for seconds while macOS scans it, so no tight deadline: T bounds a hang.
-        let mut d = Daemon { home, sock, child };
-        let t = Instant::now();
-        while std::os::unix::net::UnixStream::connect(&d.sock).is_err() {
-            if let Ok(Some(st)) = d.child.try_wait() {
-                panic!("mmuxd in {} exited before its socket came up ({st}): {}", d.home.display(), std::fs::read_to_string(d.home.join("mmuxd.log")).unwrap_or_default());
-            }
-            assert!(t.elapsed() < T, "mmuxd in {} still not listening after {T:?}", d.home.display());
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        d
+            .stderr(std::fs::File::create(&log).unwrap());
+        // up = its socket accepts (≤ 60 s: a freshly linked binary can sit in dyld while macOS scans it);
+        // an early exit fails now, with its log
+        let (child, watch) = spawn_daemon(c, &home, &sock, &log);
+        Daemon { home, sock, child, watch }
     }
 
     /// This daemon's paste dir (CONTRACTS §10.1 under its HOME).
@@ -271,10 +230,7 @@ impl Daemon {
 }
 
 impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    fn drop(&mut self) { kill_daemon(&mut self.child, &mut self.watch) }
 }
 
 /// Process env every live test starts from: temp HOME / caches / config, nothing real.
@@ -297,15 +253,32 @@ struct Rig {
     atlas: Daemon,
     root: PathBuf,
     app_home: PathBuf,
+    laps: Laps,
     _dir: tempfile::TempDir,
 }
 
+/// f48: the core down, both daemons gone, then nothing naming the rig root may run.
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.laps.lap("test body done");
+        self.h.core.shutdown();
+        kill_daemon(&mut self.mac.child, &mut self.mac.watch);
+        kill_daemon(&mut self.atlas.child, &mut self.atlas.watch);
+        reap::assert_none_under(&self.root);
+        self.laps.lap("torn down");
+    }
+}
+
 /// `extra_hosts`: more config.toml text (step 3's Linux host).
-fn rig(prefix: &str, paste_cfg: &str, extra_hosts: &str) -> Rig {
+fn rig(prefix: &'static str, paste_cfg: &str, extra_hosts: &str) -> Rig {
+    let laps = Laps::new(prefix);
     let dir = tempfile::Builder::new().prefix(prefix).tempdir_in("/tmp").unwrap();
     let root = dir.path().to_path_buf();
+    bin("mmuxd");
+    laps.lap("mmuxd built");
     let mac = Daemon::start(root.join("mac"));
     let atlas = Daemon::start(root.join("atlas home"));
+    laps.lap("daemons up");
     let app_home = root.join("app");
     isolate(&app_home);
     std::env::set_var("MMUX_SOCKET", &mac.sock);
@@ -318,7 +291,7 @@ fn rig(prefix: &str, paste_cfg: &str, extra_hosts: &str) -> Rig {
         &cfg,
         format!(
             "{paste_cfg}\n[hosts.atlas]\nconnect = \"atlas\"\n\n[connectors.atlas]\nkind = \"command\"\nstream = \"exec '{bin}' bridge --socket '{sock}'\"\nexec = \"HOME='{home}' sh -c {{cmd}}\"\n{extra_hosts}",
-            bin = mmuxd_bin().display(),
+            bin = bin("mmuxd").display(),
             sock = atlas.sock.display(),
             home = atlas.home.display()
         ),
@@ -327,7 +300,7 @@ fn rig(prefix: &str, paste_cfg: &str, extra_hosts: &str) -> Rig {
     std::env::set_var("MMUX_CONFIG", &cfg);
     let h = start(CoreMode::Live { ctl_socket: None, ctl: false, connect: true }, tempfile::tempdir().unwrap());
     h.core.viewport(1, 1600.0, 900.0, 7.5, 18.0, 2.0);
-    Rig { h, mac, atlas, root, app_home, _dir: dir }
+    Rig { h, mac, atlas, root, app_home, laps, _dir: dir }
 }
 
 /// Pane text with soft wraps joined.

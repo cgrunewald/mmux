@@ -1,0 +1,12 @@
+# hub reconnect: a machine that redials the hub can stay detached at the hub (~65 s seen) while its own `net status` says "up" — newest authenticated connection wins, liveness is real on both ends
+Owns: `crates/mmux-relay/src/accept.rs`, `crates/mmux-relay/tests/hub_reconnect.rs`, `crates/mmux-fakefleet/tests/hub_reconnect.rs`
+Deps: f42-real-e2e
+
+Why: f42 (real wss hub in Docker): after another process held devbox-8's hub connection, devbox-8's daemon redialed but stayed detached at the hub for ~65 s until the hub restarted; devbox-8's `net status` reported `up` throughout. Four later attempts recovered in 3–18 s. Both halves are bugs: reconnect can stall, and status lies.
+
+Goal:
+1. Root-cause with a deterministic repro (no Docker needed: two links for the same node identity into an in-process accept-mode hub; a half-open TCP peer that stops reading; a link whose writer is paused). Write the timeline in the close reason.
+2. Hub: on an authenticated redial from the same node, the newest connection replaces the old one immediately (old one closed, its queued frames handled per §7 resume rules); a stale/half-open connection is detected by ping/pong timeout and dropped.
+3. Daemon: link liveness from application-level ping/pong with a timeout, not just "socket open"; `net status` shows `up` only while pongs arrive within the window, otherwise `reconnecting`/`stale`; redial with jittered backoff capped low enough that recovery after the hub is reachable is ≤ 5 s.
+4. Timers configurable through existing config (f47 pattern, defaults unchanged + unit tests) and short in tests.
+Prove: `cargo nextest run -p mmux-relay --test hub_reconnect` and `-p mmux-fakefleet --test hub_reconnect`: duplicate-identity redial → newest attached within 1 s; half-open peer → detected and reattached within the configured window; `net status` never says `up` while detached (sample every 100 ms through each scenario); 10 consecutive runs, 0 FLAKY. Re-run `scripts/fleet-e2e.sh up && test` 3× (forged check must recover within 10 s, not 45; the `hub restart` check must pass every time — the orchestrator's rerun of f42 saw it FAIL once: in-flight slow-hub-1/2 on devbox-7/8 were re-run by home-1 after `docker restart hub`, consistent with the devboxes staying detached past their 30 s lease. Confirm the cause from logs and prove it gone). Break: disable the newest-wins replacement → the duplicate-identity case fails. Restore. Shared lines `// f57`. CARGO_TARGET_DIR=/Users/calvin/projects/mmux-targets/f57.

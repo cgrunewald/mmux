@@ -1,0 +1,12 @@
+[
+  {
+    "number": 77,
+    "title": "Bump the API to v2",
+    "author": { "login": "dependabot" },
+    "isDraft": false,
+    "reviewDecision": "REVIEW_REQUIRED",
+    "statusCheckRollup": [],
+    "updatedAt": "2026-12-01T12:00:00Z",
+    "url": "https://github.com/acme/api/pull/77"
+  }
+]

@@ -1,0 +1,591 @@
+//! Plan (placement + consent), apply, remove, rollback, rollout (CONTRACTS
+//! §9.4, §9.5, §9.7; bead f28).
+//!
+//! ```text
+//!  plan(staged)   fleet.facts on every reachable node (old daemons → warning) ─► solve (sticky, current
+//!                 placement; other apps untouched) ─► consent::plan vs the installed consent + talk_diff
+//!                 ─► warnings (old_daemon, unreachable, driver, secret_missing). Mutates nothing.
+//!  apply(plan, approval)
+//!     declined ─► ConsentRequired (nothing pushed)
+//!     1. every node (≤ 4 at once): have ─► put missing (≤ 4 in flight) ─► commit
+//!        any node fails ─► report, STOP: no docs, nothing activated anywhere
+//!     2. update_docs{apps, consent, placement} (f27: sign policy + placement, push)
+//!     3. bundle.activate on every node the docs reached
+//!     4. wait ≤ 60 s: every placed (role, node) `running` at the new tree8 (app.status)
+//!     ─► InstallReport{per node ok | error, instances, chunks_sent}
+//!  rollback(app, tree)   one of the last 3 installed trees (cache) ─► plan ─► apply (no new grants)
+//!  rollout(app, nodes)   the newest staged tree on `nodes` only (AppPlacement.bundle_by_node)
+//!  remove(app)           docs without the app ─► instances stop ─► bundle.remove{app} everywhere
+//! ```
+//!
+//! A retry of an interrupted apply resumes: `have` skips the chunks already
+//! on a node and `commit` of a committed tree is a no-op.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use mmux_fleet::{consent, placement, seal::SecretDocs, AppManifest, AppPlacement, Consent, ConsentPlan, Diag, Facts, Grant, PlanWarning, Runtime};
+use mmux_proto::{
+    fleet::{reason, AppStatusParams, AppStatusResult, BundleActivateParams, BundleInfo, BundleRemoveParams, InstanceState, InstanceStatus},
+    handshake::caps,
+    ErrorCode, RpcError,
+};
+use tokio::task::JoinSet;
+
+use crate::{
+    api::{Approval, Controller, CtlError, FleetLink, InstallPlan, InstallReport, NodeOutcome, Result, Staged},
+    docs::DocUpdate,
+    push::{call, push_bundle, NODES_IN_FLIGHT},
+    stage::{self, KEEP},
+};
+
+/// How long `apply` waits for every instance to run.
+pub const WAIT_RUNNING: Duration = Duration::from_secs(60);
+/// `fleet.facts` per node during `plan`.
+pub const FACTS_TIMEOUT: Duration = Duration::from_secs(5);
+/// `app.status` poll interval while waiting.
+pub const POLL: Duration = Duration::from_millis(200);
+
+/// [`PlanWarning::reason`]s besides §13 `old_daemon` / `not_in_roster`.
+pub mod warn {
+    pub const OLD_DAEMON: &str = mmux_proto::fleet::reason::OLD_DAEMON;
+    /// A roster node did not answer (not considered for new placement).
+    pub const UNREACHABLE: &str = "unreachable";
+    /// The app ships a link driver (exec pinned by sha256).
+    pub const DRIVER: &str = "driver";
+    /// A `[[secrets]]` entry has no value in the control node's store.
+    pub const SECRET_MISSING: &str = "secret_missing";
+}
+
+/// f28's controller state: installs are serialized; the running wait is tunable.
+#[derive(Debug)]
+pub struct InstallState {
+    op: tokio::sync::Mutex<()>,
+    wait_ms: AtomicU64,
+}
+
+impl Default for InstallState {
+    fn default() -> Self { Self { op: tokio::sync::Mutex::new(()), wait_ms: AtomicU64::new(WAIT_RUNNING.as_millis() as u64) } }
+}
+
+fn invalid(msg: impl Into<String>) -> CtlError { CtlError::Invalid(vec![Diag::whole(msg)]) }
+
+fn wall_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+fn tree8(t: &str) -> &str { &t[..t.len().min(8)] }
+
+/// A process role the supervisor runs (plugin / wasm roles go to the plugin host).
+fn supervised(m: &AppManifest, role: &str) -> bool { m.roles.get(role).is_some_and(|r| r.service.runtime == Runtime::Process) }
+
+/// One plugin.toml role (plugin / wasm runtime): installable via `hook.install` on old daemons.
+fn plugin_only(m: &AppManifest) -> bool { m.roles.len() == 1 && m.roles.values().all(|r| r.service.runtime != Runtime::Process) }
+
+fn active(s: InstanceState) -> bool { matches!(s, InstanceState::Starting | InstanceState::Running | InstanceState::Unhealthy | InstanceState::Backoff) }
+
+/// `talk_diff` merged into a consent plan (f07 note: Consent has no talk).
+fn merge_talk(cp: &mut ConsentPlan, old: Option<&AppManifest>, new: &AppManifest, previous: Option<&Consent>) {
+    if let (Some(old), Some(_)) = (old, previous) {
+        let (added, removed) = consent::talk_diff(old, new);
+        cp.needs_prompt |= !added.is_empty();
+        cp.added.extend(added);
+        cp.removed.extend(removed);
+    }
+}
+
+/// The approved consent; earlier revokes stay revoked (an upgrade never undoes one).
+fn approved(cp: &ConsentPlan, deselected: &[(String, Grant)], previous: Option<&Consent>) -> Consent {
+    let mut c = consent::approve(cp, deselected);
+    if let Some(p) = previous {
+        c.revoked = p.revoked.clone();
+    }
+    c
+}
+
+/// What one deploy does: push `staged` to `nodes`, sign `ap` + `consent`, activate on `nodes`.
+struct Deploy {
+    staged: Arc<Staged>,
+    ap: AppPlacement,
+    consent: Consent,
+    nodes: Vec<String>,
+}
+
+impl Controller {
+    /// How long `apply` / `rollback` / `rollout` wait for instances to run (default 60 s).
+    pub fn set_wait_running(&self, d: Duration) { self.install.wait_ms.store(d.as_millis() as u64, Ordering::SeqCst); }
+
+    fn wait_running_for(&self) -> Duration { Duration::from_millis(self.install.wait_ms.load(Ordering::SeqCst)) }
+
+    /// Facts of every reachable node (roster or not) plus cached facts of the
+    /// unreachable roster nodes → (facts of apps-capable nodes, old daemons, unreachable).
+    async fn gather_facts(&self, roster_nodes: &BTreeSet<String>) -> (BTreeMap<String, Facts>, BTreeSet<String>, BTreeSet<String>) {
+        let reach = self.link.reachable();
+        let mut set = JoinSet::new();
+        for n in &reach {
+            let (link, n) = (self.link.clone(), n.clone());
+            set.spawn(async move {
+                let r = tokio::time::timeout(FACTS_TIMEOUT, link.call(&n, "fleet.facts", serde_json::json!({}))).await;
+                (n, r)
+            });
+        }
+        let cached = self.facts();
+        let (mut facts, mut old, mut down) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+        while let Some(j) = set.join_next().await {
+            let Ok((n, r)) = j else { continue };
+            match r {
+                Ok(Ok(v)) => match serde_json::from_value::<Facts>(v) {
+                    Ok(f) if f.caps.iter().any(|c| c == caps::APPS) && f.caps.iter().any(|c| c == caps::BUNDLES2) => {
+                        facts.insert(n, f);
+                    }
+                    _ => {
+                        old.insert(n);
+                    }
+                },
+                Ok(Err(CtlError::Rpc { error, .. })) if error.code == ErrorCode::UnknownMethod || mmux_proto::fleet::reason_of(&error) == Some(reason::OLD_DAEMON) => {
+                    old.insert(n);
+                }
+                Ok(Err(e)) => {
+                    tracing::debug!(node = %n, "fleetctl: plan: fleet.facts: {e}");
+                    down.insert(n);
+                }
+                Err(_) => {
+                    down.insert(n);
+                }
+            }
+        }
+        for n in roster_nodes {
+            if !reach.contains(n) {
+                down.insert(n.clone());
+            }
+        }
+        for n in &down {
+            if roster_nodes.contains(n) {
+                if let Some(f) = cached.get(n) {
+                    facts.insert(n.clone(), f.clone());
+                }
+            }
+        }
+        down.retain(|n| roster_nodes.contains(n));
+        (facts, old, down)
+    }
+
+    /// Facts, placement and consent plan; never mutates anything.
+    pub async fn plan(&self, staged: &Staged) -> Result<InstallPlan> {
+        let m = &staged.manifest;
+        let app = m.name.clone();
+        let roster = self.roster().map(|r| r.1).unwrap_or_default();
+        let current = self.placement().map(|p| p.1).unwrap_or_default();
+        let policy = self.policy().map(|p| p.1).unwrap_or_default();
+        let registered = self.apps();
+        let roster_nodes: BTreeSet<String> = roster.machines.keys().cloned().collect();
+        let (facts, old, down) = self.gather_facts(&roster_nodes).await;
+
+        let mut warnings = Vec::new();
+        for n in &old {
+            let text = if plugin_only(m) {
+                format!("{n} runs an mmuxd without app bundles (old daemon): {app} is not installed there (plugin-only apps need `hook.install`)")
+            } else {
+                format!("{n} runs an mmuxd without app bundles (old daemon): multi-role app {app} is refused there")
+            };
+            warnings.push(PlanWarning { node: Some(n.clone()), reason: warn::OLD_DAEMON.into(), text });
+        }
+        for n in &down {
+            warnings.push(PlanWarning { node: Some(n.clone()), reason: warn::UNREACHABLE.into(), text: format!("{n} is unreachable: no new roles are placed there") });
+        }
+
+        // solve every app for the load numbers; only this app's result is used
+        let mut manifests: BTreeMap<String, (AppManifest, String)> =
+            registered.iter().filter(|(a, _)| **a != app).filter_map(|(a, mm)| current.apps.get(a).map(|ap| (a.clone(), (mm.clone(), ap.bundle.clone())))).collect();
+        manifests.insert(app.clone(), (m.clone(), staged.tree.clone()));
+        let topo = self.topology();
+        let reach = self.link.reachable();
+        let down_since = self.down_since();
+        let now_ms = wall_ms();
+        let solve = |manifests: &BTreeMap<String, (AppManifest, String)>| {
+            placement::solve(&placement::SolveInput { manifests, roster: &roster, facts: &facts, topology: &topo, current: Some(&current), reachable: &reach, down_since: &down_since, now_ms })
+        };
+        let place_err = |errs: Vec<placement::PlaceError>| CtlError::Invalid(errs.into_iter().filter(|e| e.app == app).map(|e| Diag::whole(format!("role {}: {} ({})", e.role, e.reason, e.detail))).collect());
+        let solved = match solve(&manifests) {
+            Ok(p) => p,
+            Err(errs) if errs.iter().any(|e| e.app == app) => return Err(place_err(errs)),
+            // another app no longer fits: place this one alone
+            Err(_) => solve(&[(app.clone(), (m.clone(), staged.tree.clone()))].into()).map_err(place_err)?,
+        };
+        let mut ap = solved.apps.get(&app).cloned().ok_or_else(|| invalid(format!("{app}: nothing placed")))?;
+        ap.bundle = staged.tree.clone();
+        ap.bundle_by_node.clear();
+        let mut proposed = current.clone();
+        proposed.apps.insert(app.clone(), ap.clone());
+
+        let previous = policy.consent.get(&app);
+        let mut cp = consent::plan(m, &ap, &roster, previous);
+        merge_talk(&mut cp, registered.get(&app), m, previous);
+        for d in &m.driver {
+            warnings.push(PlanWarning { node: None, reason: warn::DRIVER.into(), text: format!("ships link driver {} (sha256 {}…), started by mmuxd on its machines", d.name, tree8(&d.sha256)) });
+        }
+        for s in &m.secrets {
+            if self.secrets.get(&app, &s.name).is_none() {
+                warnings.push(PlanWarning { node: None, reason: warn::SECRET_MISSING.into(), text: format!("secret {} has no value yet: `mmux apps secret set {app} {}`", s.name, s.name) });
+            }
+        }
+        cp.warnings.extend(warnings);
+        let nodes: Vec<String> = ap.roles.values().flat_map(|rp| rp.nodes.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
+        Ok(InstallPlan { staged: staged.clone(), placement: proposed, warnings: cp.warnings.clone(), consent: cp, nodes })
+    }
+
+    /// Declined → `ConsentRequired`, nothing pushed; else push bundles, sign
+    /// policy + placement, push docs, activate, wait for `running`.
+    pub async fn apply(&self, plan: &InstallPlan, approval: Approval) -> Result<InstallReport> {
+        let app = plan.staged.manifest.name.clone();
+        if !approval.approved {
+            tracing::info!(%app, "fleetctl: install declined");
+            return Err(CtlError::ConsentRequired);
+        }
+        let _op = self.install.op.lock().await;
+        let mut ap = plan.placement.apps.get(&app).cloned().ok_or_else(|| invalid(format!("the plan has no placement for {app}")))?;
+        ap.bundle = plan.staged.tree.clone();
+        ap.bundle_by_node.clear();
+        let previous = self.policy().and_then(|p| p.1.consent.get(&app).cloned());
+        let consent = approved(&plan.consent, &approval.deselected, previous.as_ref());
+        self.deploy(Deploy { staged: Arc::new(plan.staged.clone()), ap, consent, nodes: plan.nodes.clone() }).await
+    }
+
+    /// Push to every node (≤ [`NODES_IN_FLIGHT`] at once).
+    async fn push_all(&self, staged: &Arc<Staged>, nodes: &[String]) -> BTreeMap<String, Result<(BundleInfo, u64)>> {
+        let sem = Arc::new(tokio::sync::Semaphore::new(NODES_IN_FLIGHT));
+        let mut set = JoinSet::new();
+        for n in nodes {
+            let (link, staged, n, sem): (Arc<dyn FleetLink>, _, _, _) = (self.link.clone(), staged.clone(), n.clone(), sem.clone());
+            set.spawn(async move {
+                let _permit = sem.acquire_owned().await;
+                let r = push_bundle(&*link, &n, &staged).await;
+                (n, r)
+            });
+        }
+        let mut out = BTreeMap::new();
+        while let Some(j) = set.join_next().await {
+            if let Ok((n, r)) = j {
+                if let Err(e) = &r {
+                    tracing::warn!(node = %n, "fleetctl: bundle push: {e}");
+                }
+                out.insert(n, r);
+            }
+        }
+        out
+    }
+
+    async fn deploy(&self, d: Deploy) -> Result<InstallReport> {
+        let m = d.staged.manifest.clone();
+        let app = m.name.clone();
+        let tree = d.staged.tree.clone();
+        let mut report = InstallReport { app: app.clone(), version: m.version.clone(), tree: tree.clone(), ..Default::default() };
+
+        // 1. bundles everywhere first; one failure stops everything before any doc or activation
+        let pushed = self.push_all(&d.staged, &d.nodes).await;
+        report.chunks_sent = pushed.values().filter_map(|r| r.as_ref().ok()).map(|(_, n)| n).sum();
+        let failed: Vec<String> = pushed.iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n.clone()).collect();
+        if !failed.is_empty() {
+            for (n, r) in pushed {
+                let o = match r {
+                    Ok(_) => NodeOutcome { ok: false, error: Some(format!("not activated: the bundle push failed on {}", failed.join(", "))), reason: None },
+                    Err(e) => NodeOutcome { ok: false, reason: e.reason(), error: Some(e.to_string()) },
+                };
+                report.nodes.insert(n, o);
+            }
+            tracing::warn!(%app, failed = ?failed, "fleetctl: install stopped before the doc push; nothing activated");
+            return Ok(report);
+        }
+
+        // 2. sign + push policy (rules + consent) and placement
+        let mut placement = self.placement().map(|p| p.1).unwrap_or_default();
+        placement.apps.insert(app.clone(), d.ap.clone());
+        let mut apps = self.apps();
+        apps.insert(app.clone(), m.clone());
+        let mut consents = self.policy().map(|p| p.1.consent).unwrap_or_default();
+        consents.insert(app.clone(), d.consent.clone());
+        let push = self.update_docs(DocUpdate { apps: Some(apps), consent: Some(consents), placement: Some(placement) }).await?;
+        let mut rec = stage::load_record(&self.state_dir, &app);
+        rec.history.retain(|t| *t != tree);
+        rec.history.push(tree.clone());
+        let extra = rec.history.len().saturating_sub(KEEP);
+        rec.history.drain(..extra);
+        stage::save_record(&self.state_dir, &app, &rec, &self.placed_trees(&app))?;
+
+        // 3. activate where the docs arrived
+        let mut activate = Vec::new();
+        for n in &d.nodes {
+            match push.nodes.get(n).and_then(|np| np.error.clone().map(|e| (e, np.reason.clone()))) {
+                Some((e, reason)) => {
+                    report.nodes.insert(n.clone(), NodeOutcome { ok: false, error: Some(format!("docs not delivered: {e}")), reason });
+                }
+                None => activate.push(n.clone()),
+            }
+        }
+        let mut set = JoinSet::new();
+        for n in activate {
+            let (link, p): (Arc<dyn FleetLink>, _) = (self.link.clone(), BundleActivateParams { app: app.clone(), tree: tree.clone() });
+            set.spawn(async move {
+                let r: Result<BundleInfo> = call(&*link, &n, "bundle.activate", &p).await;
+                (n, r)
+            });
+        }
+        while let Some(j) = set.join_next().await {
+            if let Ok((n, Err(e))) = j {
+                report.nodes.insert(n, NodeOutcome { ok: false, reason: e.reason(), error: Some(format!("activate: {e}")) });
+            }
+        }
+
+        // 4. wait for every placed instance
+        let (waited, instances) = self.wait_running(&m, &d.ap).await;
+        let all: BTreeSet<String> = d.ap.roles.values().flat_map(|rp| rp.nodes.iter().cloned()).chain(d.nodes.iter().cloned()).collect();
+        for n in all {
+            if report.nodes.contains_key(&n) {
+                continue;
+            }
+            let o = match waited.get(&n) {
+                Some(e) => NodeOutcome { ok: false, error: Some(e.clone()), reason: None },
+                None => NodeOutcome { ok: true, ..Default::default() },
+            };
+            report.nodes.insert(n, o);
+        }
+        report.instances = instances;
+        tracing::info!(%app, tree = %tree8(&tree), sent = report.chunks_sent, ok = report.nodes.values().all(|o| o.ok), "fleetctl: deployed");
+        Ok(report)
+    }
+
+    /// `app.status{app}` on `node` (instance `node` = the node asked).
+    async fn instances_on(&self, app: &str, node: &str) -> Result<Vec<InstanceStatus>> {
+        let r: AppStatusResult = call(&*self.link, node, "app.status", &AppStatusParams { app: Some(app.to_owned()) }).await?;
+        Ok(r.instances.into_iter().filter(|i| i.app == app).map(|mut i| {
+            i.node = node.to_owned();
+            i
+        }).collect())
+    }
+
+    /// Until every supervised placed `(role, node)` runs its `bundle_for(node)`
+    /// tree8, or the wait runs out → node → error text (only failing nodes), instances.
+    async fn wait_running(&self, m: &AppManifest, ap: &AppPlacement) -> (BTreeMap<String, String>, Vec<InstanceStatus>) {
+        let mut want: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for (role, rp) in &ap.roles {
+            if !rp.committed || !supervised(m, role) {
+                continue;
+            }
+            for n in &rp.nodes {
+                want.entry(n.clone()).or_default().push((role.clone(), tree8(ap.bundle_for(n)).to_owned()));
+            }
+        }
+        let nodes: BTreeSet<String> = ap.roles.values().flat_map(|rp| rp.nodes.iter().cloned()).collect();
+        let deadline = tokio::time::Instant::now() + self.wait_running_for();
+        let mut last: BTreeMap<String, Result<Vec<InstanceStatus>, String>> = BTreeMap::new();
+        loop {
+            for n in &nodes {
+                if last.get(n).is_some_and(|r| r.as_ref().is_ok_and(|is| satisfied(want.get(n), is))) {
+                    continue;
+                }
+                last.insert(n.clone(), self.instances_on(&m.name, n).await.map_err(|e| e.to_string()));
+            }
+            let done = nodes.iter().all(|n| last.get(n).is_some_and(|r| r.as_ref().is_ok_and(|is| satisfied(want.get(n), is))));
+            if done || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        let mut errors = BTreeMap::new();
+        let mut instances = Vec::new();
+        for n in &nodes {
+            match last.remove(n) {
+                Some(Ok(is)) => {
+                    if !satisfied(want.get(n), &is) {
+                        let missing: Vec<String> = want.get(n).into_iter().flatten().filter(|(r, v)| !is.iter().any(|i| i.role == *r && i.version == *v && i.state == InstanceState::Running)).map(|(r, v)| {
+                            match is.iter().find(|i| i.role == *r) {
+                                Some(i) => format!("{r}: {} at {}{}", i.state.as_str(), i.version, i.reason.as_deref().map(|x| format!(" ({x})")).unwrap_or_default()),
+                                None => format!("{r}: not running (wanted {v})"),
+                            }
+                        }).collect();
+                        errors.insert(n.clone(), missing.join("; "));
+                    }
+                    instances.extend(is);
+                }
+                Some(Err(e)) => {
+                    errors.insert(n.clone(), e);
+                }
+                None => {}
+            }
+        }
+        (errors, instances)
+    }
+
+    /// Placement without the app, bundles removed, rules dropped.
+    pub async fn remove(&self, app: &str) -> Result<()> {
+        let _op = self.install.op.lock().await;
+        let current = self.placement().map(|p| p.1).unwrap_or_default();
+        let mut apps = self.apps();
+        let mut consents = self.policy().map(|p| p.1.consent).unwrap_or_default();
+        let had = current.apps.get(app).cloned();
+        if had.is_none() && !apps.contains_key(app) && !consents.contains_key(app) {
+            return Err(invalid(format!("{app} is not installed")));
+        }
+        let mut placement = current.clone();
+        placement.apps.remove(app);
+        apps.remove(app);
+        consents.remove(app);
+        self.update_docs(DocUpdate { apps: Some(apps), consent: Some(consents), placement: Some(placement) }).await?;
+
+        // instances stop on the doc push; wait before deleting their files
+        let placed: BTreeSet<String> = had.iter().flat_map(|ap| ap.roles.values().flat_map(|rp| rp.nodes.iter().cloned()).chain(ap.bundle_by_node.keys().cloned())).collect();
+        let deadline = tokio::time::Instant::now() + self.wait_running_for();
+        let mut stuck: BTreeSet<String> = placed.clone();
+        loop {
+            let mut still = BTreeSet::new();
+            for n in &stuck {
+                match self.instances_on(app, n).await {
+                    Ok(is) if is.iter().any(|i| active(i.state)) => {
+                        still.insert(n.clone());
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(node = %n, %app, "fleetctl: rm: {e}; it stops the app when the docs reach it");
+                    }
+                }
+            }
+            stuck = still;
+            if stuck.is_empty() || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        let roster = self.roster().map(|r| r.1).unwrap_or_default();
+        let reach = self.link.reachable();
+        let targets: BTreeSet<String> = placed.iter().cloned().chain(roster.machines.keys().filter(|n| reach.contains(*n)).cloned()).collect();
+        let mut errors: Vec<String> = stuck.iter().map(|n| format!("{n}: {app} did not stop; its bundles stay")).collect();
+        for n in targets.iter().filter(|n| !stuck.contains(*n)) {
+            let r: Result<serde_json::Value> = call(&*self.link, n, "bundle.remove", &BundleRemoveParams { app: app.to_owned(), tree: None }).await;
+            match r {
+                Ok(_) => {}
+                Err(e) if !placed.contains(n) || e.reason().as_deref() == Some(reason::OLD_DAEMON) || matches!(e, CtlError::Unreachable(_)) => {
+                    tracing::debug!(node = %n, %app, "fleetctl: rm: bundle.remove: {e}");
+                }
+                Err(e) => errors.push(format!("{n}: {e}")),
+            }
+        }
+        stage::forget(&self.state_dir, app);
+        tracing::info!(%app, "fleetctl: removed");
+        if errors.is_empty() { Ok(()) } else { Err(CtlError::Other(errors.join("; "))) }
+    }
+
+    /// Activate one of the last 3 trees (full sha or a unique prefix ≥ 8).
+    /// A version needing grants not approved now → `ConsentRequired`.
+    pub async fn rollback(&self, app: &str, tree: &str) -> Result<InstallReport> {
+        let rec = stage::load_record(&self.state_dir, app);
+        let recent: Vec<&String> = rec.history.iter().rev().take(KEEP).collect();
+        let hits: Vec<&&String> = recent.iter().filter(|t| t.as_str() == tree || (tree.len() >= 8 && t.starts_with(tree))).collect();
+        let [full] = hits.as_slice() else {
+            return Err(invalid(format!("{tree} is not one of the last {KEEP} installed versions of {app}: {}", recent.iter().map(|t| tree8(t)).collect::<Vec<_>>().join(", "))));
+        };
+        let full: &str = full.as_str();
+        let dir = stage::stage_dir(&self.state_dir, app, full);
+        if !dir.is_dir() {
+            return Err(invalid(format!("{app} {} is not in the controller cache", tree8(full))));
+        }
+        let source = format!("rollback {app} {}", tree8(full));
+        let staged = tokio::task::spawn_blocking(move || stage::scan(&dir, &source)).await.map_err(|e| CtlError::Other(format!("rollback: {e}")))??;
+        if staged.tree != full {
+            return Err(CtlError::Other(format!("{app} {}: the cached copy changed (tree {})", tree8(full), tree8(&staged.tree))));
+        }
+        let plan = self.plan(&staged).await?;
+        if plan.consent.needs_prompt {
+            tracing::info!(%app, added = ?plan.consent.added, "fleetctl: rollback needs consent");
+            return Err(CtlError::ConsentRequired);
+        }
+        self.apply(&plan, Approval { approved: true, deselected: Vec::new() }).await
+    }
+
+    /// Canary: the staged tree on `nodes` only (`AppPlacement.bundle_by_node`).
+    /// New grants on those nodes → `ConsentRequired` (see [`Controller::rollout_with`]).
+    pub async fn rollout(&self, app: &str, nodes: &[String]) -> Result<InstallReport> { self.rollout_with(app, nodes, Approval::default()).await }
+
+    /// `rollout` with an answer to the consent sheet; consulted only when the
+    /// canary nodes need new grants / talk / drivers.
+    pub async fn rollout_with(&self, app: &str, nodes: &[String], approval: Approval) -> Result<InstallReport> {
+        let _op = self.install.op.lock().await;
+        let rec = stage::load_record(&self.state_dir, app);
+        if rec.staged.is_empty() {
+            return Err(invalid(format!("nothing staged for {app}: stage a new version first")));
+        }
+        let current = self.placement().map(|p| p.1).unwrap_or_default();
+        let Some(cur) = current.apps.get(app).cloned() else {
+            return Err(invalid(format!("{app} is not installed: install it before a rollout")));
+        };
+        let dir = stage::stage_dir(&self.state_dir, app, &rec.staged);
+        let source = format!("rollout {app} {}", tree8(&rec.staged));
+        let staged = tokio::task::spawn_blocking(move || stage::scan(&dir, &source)).await.map_err(|e| CtlError::Other(format!("rollout: {e}")))??;
+        let m = staged.manifest.clone();
+        let placed: BTreeSet<&String> = cur.roles.values().flat_map(|rp| &rp.nodes).collect();
+        let canary: BTreeSet<String> = nodes.iter().cloned().collect();
+        if canary.is_empty() {
+            return Err(invalid("name at least one node for the rollout"));
+        }
+        if let Some(n) = canary.iter().find(|n| !placed.contains(n)) {
+            return Err(invalid(format!("{n} runs no role of {app}")));
+        }
+        // the canary nodes' roles as the new manifest sees them
+        let mut sub = cur.clone();
+        for (role, rp) in sub.roles.iter_mut() {
+            rp.nodes.retain(|n| canary.contains(n));
+            if !rp.nodes.is_empty() && !m.roles.contains_key(role) {
+                return Err(invalid(format!("the staged {app} {} has no role {role}", m.version)));
+            }
+        }
+        sub.roles.retain(|_, rp| !rp.nodes.is_empty());
+        let roster = self.roster().map(|r| r.1).unwrap_or_default();
+        let previous = self.policy().and_then(|p| p.1.consent.get(app).cloned());
+        let mut cp = consent::plan(&m, &sub, &roster, previous.as_ref());
+        merge_talk(&mut cp, self.apps().get(app), &m, previous.as_ref());
+        if cp.needs_prompt && !approval.approved {
+            tracing::info!(%app, added = ?cp.added, "fleetctl: rollout needs consent");
+            return Err(CtlError::ConsentRequired);
+        }
+        let fresh = approved(&cp, &approval.deselected, previous.as_ref());
+        let mut consent = previous.unwrap_or_default();
+        consent.app = app.to_owned();
+        consent.version = m.version.clone();
+        for n in &canary {
+            consent.grants.insert(n.clone(), fresh.grants.get(n).cloned().unwrap_or_default());
+            consent.tools.insert(n.clone(), fresh.tools.get(n).cloned().unwrap_or_default()); // f43
+        }
+        consent.tools.retain(|_, t| !t.is_empty()); // f43
+        consent.drivers.extend(fresh.drivers);
+        let mut ap = cur;
+        for n in &canary {
+            if ap.bundle == staged.tree {
+                ap.bundle_by_node.remove(n);
+            } else {
+                ap.bundle_by_node.insert(n.clone(), staged.tree.clone());
+            }
+        }
+        self.deploy(Deploy { staged: Arc::new(staged), ap, consent, nodes: canary.into_iter().collect() }).await
+    }
+
+    /// The control node's `mmux.secret.get` handler (f26): the signed docs
+    /// held here + the registered app's `[[secrets]]`. The Mac host (f34, f38)
+    /// serves it as a bus sink on the control node's daemon; `requester` is the
+    /// hub-verified `msg.from`.
+    pub fn serve_secret_get(&self, requester: &str, data: &serde_json::Value) -> Result<serde_json::Value, RpcError> {
+        let roster = self.roster().map(|r| r.1).unwrap_or_default();
+        let placement = self.placement().map(|p| p.1).unwrap_or_default();
+        let policy = self.policy().map(|p| p.1).unwrap_or_default();
+        let app = data.get("app").and_then(|a| a.as_str()).unwrap_or_default();
+        let decls = self.apps().get(app).map(|m| m.secrets.clone()).unwrap_or_default();
+        crate::secrets::serve_secret_get(&*self.secrets, &SecretDocs { roster: &roster, placement: &placement, policy: &policy }, &decls, requester, data)
+    }
+}
+
+/// Every wanted `(role, tree8)` runs.
+fn satisfied(want: Option<&Vec<(String, String)>>, is: &[InstanceStatus]) -> bool {
+    want.is_none_or(|w| w.iter().all(|(r, v)| is.iter().any(|i| i.role == *r && i.version == *v && i.state == InstanceState::Running)))
+}

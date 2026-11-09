@@ -23,7 +23,7 @@ if [[ "$PROFILE" == release ]]; then
 else
   cargo build -p mmux-ffi --lib --target "$TARGET"
 fi
-LIB="$ROOT/target/$TARGET/$PROFILE/libmmux_ffi.a"
+LIB="${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/$PROFILE/libmmux_ffi.a"
 [[ -f "$LIB" ]] || { echo "missing $LIB" >&2; exit 1; }
 
 STAGE="$(mktemp -d)"

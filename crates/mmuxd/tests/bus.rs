@@ -84,7 +84,7 @@ fn request(topic: &str, to: &str, timeout_ms: u64) -> BusPublishParams {
 /// A raw client that attaches as the relay; this daemon becomes node `alpha`.
 async fn relay(env: &Env) -> TestClient {
     let mut r = env.client().await;
-    let res = r.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "alpha".into() }).await;
+    let res = r.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "alpha".into(), ..Default::default() }).await;
     assert_eq!(res.queued, 0);
     r
 }
@@ -304,7 +304,7 @@ async fn durable_is_queued_until_acked_and_emitted_on_attach() {
     assert_eq!(env.daemon.bus.queued(), 1);
 
     let mut r = env.client().await;
-    let att = r.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "alpha".into() }).await;
+    let att = r.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "alpha".into(), ..Default::default() }).await;
     assert_eq!(att.queued, 1);
     let out = next_outbound(&mut r).await;
     assert_eq!((out.id.as_str(), out.durable), (res.id.as_str(), true));
@@ -335,7 +335,7 @@ async fn a_new_relay_replaces_the_old_one() {
     let mut r1 = relay(&env).await;
     let r1_id = env.daemon.bus.relay_conn().unwrap();
     let mut r2 = env.client().await;
-    let _ = r2.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac2".into(), node: "alpha".into() }).await;
+    let _ = r2.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac2".into(), node: "alpha".into(), ..Default::default() }).await;
     assert!(r1.wait_until(T, |c| c.events.iter().any(|e| e.decode::<t::RelayDetached>().is_ok_and(|d| d.by == "mac2"))).await);
     let r2_id = env.daemon.bus.relay_conn().unwrap();
     assert_ne!(r1_id, r2_id);
@@ -458,7 +458,7 @@ async fn cli_exit_codes() {
     assert_eq!(env.daemon.bus.queued(), 1);
 
     let mut r = env.client().await;
-    let _ = r.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "alpha".into() }).await;
+    let _ = r.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "alpha".into(), ..Default::default() }).await;
     r.events.clear();
 
     // 3: the fake relay denies the request.

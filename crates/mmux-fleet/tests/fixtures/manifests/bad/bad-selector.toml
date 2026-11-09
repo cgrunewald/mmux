@@ -1,0 +1,6 @@
+name = "demo"
+version = "1.0.0"
+
+[roles.server]
+place = { count = 1, where = ["label:db", "zone:eu"] }
+service = { exec = ["./server"] }

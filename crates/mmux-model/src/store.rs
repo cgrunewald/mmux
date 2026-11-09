@@ -12,7 +12,8 @@ use mmux_proto::ids::{HostId, PaneId, SessionId};
 use mmux_proto::model::PaneKind;
 use serde::{Deserialize, Serialize};
 
-use crate::command::{self, AgentsCmd, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, PasteCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
+use crate::command::{self, AgentsCmd, AppsCmd, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, PasteCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
+use crate::command::{ConnectCmd, ConsentCmd, PaletteCmd, PickerCmd, PluginViewCmd}; // f62
 use crate::config::{self, Config, Diagnostic, ToastDelivery};
 use crate::expr::{self, Context, Value};
 use crate::keymap::{self, Engine, KeyResult, Keymap, TickResult};
@@ -559,6 +560,15 @@ pub enum Effect {
     RelayKillBridge { id: String },
     /// `relay config`: open relay.toml in the inspector.
     RelayOpenConfig,
+    /// An Apps-tab / palette action for the control plane (harness/apps/CONTRACTS.md §12.1):
+    /// `action` = restart | logs | rollback | rm | open_panel; `target` = `<role>@<node>` or a panel.
+    AppAction { app: String, action: String, target: Option<String> },
+    /// Show the consent sheet for this `ConsentPlan` (JSON, §9.4).
+    AppConsentPrompt { plan: serde_json::Value },
+    /// A notification from an app (`mmux.app.notify`, `[ui]`).
+    AppNotify { app: String, title: String, body: String },
+    /// Reply to a web panel bridge call (`window.__mmuxAppReply(id, ok, value)`; §12.2).
+    AppPanelReply { panel: String, id: u64, json: serde_json::Value },
     /// Post a macOS notification for an agent (`MMUX_ALERTS=log`: one JSON line instead).
     /// `key` = the row key (`<host>/<pane>`, the notification thread); click → `Intent::AgentAlertClicked`.
     AgentAlert { id: u64, key: String, pane: PaneRef, title: String, body: String, state: mmux_proto::agents::AgentState, sound: bool },
@@ -566,8 +576,31 @@ pub enum Effect {
     DockBadge { text: Option<String> },
     /// Push the `[agents]` table to `host_id` (`agent.configure`), e.g. after a config reload.
     AgentConfigure { host_id: HostId },
+    /// f52: an agent session control-socket call on `host_id` (`agents.release`, `agents.tag`); // f52
+    /// the ffi feeds the returned record back as `Intent::AgentSessionChange`. // f52
+    AgentSessionCall { host_id: HostId, method: String, params: serde_json::Value }, // f52
     /// `paste image`: collect the pasteboard's images/files and paste them into `pane` (Swift → `mmux_paste`).
     PasteImage { pane: Option<PaneRef> },
+    /// f62: `host reconnect <name>`: retry the offline machine now.
+    HostReconnect { name: String },
+    /// f62: `copy <text>`: the Mac clipboard.
+    Copy { text: String },
+    /// f62: `open <target>`: `pane.open{source: click}` on the pane's machine (R-OPEN).
+    PaneOpen { pane: PaneRef, target: String },
+    /// f63: `open-url`: an https link for the Mac's browser (checked by the parser).
+    OpenUrl { url: String },
+    /// f62: `send-keys --pane`: keys encoded for the pane's terminal modes (as `ctl send-keys`).
+    SendKeys { pane: PaneRef, keys: String },
+    /// f62: `say --ttl`: clear the status line after `ttl_ms` unless a newer say replaced it.
+    SayExpire { ttl_ms: u64, seq: u64 },
+    /// f62: `talk <text>`: deliver a message to the waiting assistant.
+    Message { pane: Option<PaneRef>, text: String },
+    /// f62: `about` / `quit`: the Mac app (`mmux-event:app`).
+    AppUi { action: String },
+    /// f62: a runtime-registered command (`crate::registry`): the I/O layer runs its handler.
+    RunRegistered { name: String, source: String, handler: crate::registry::Handler, args: Vec<String>, context: serde_json::Value },
+    /// f64: `js` / `js-file` / `js-cancel` / `js-answer` for the UI process's JS engine (`context` = [`AppState::plugin_context`]).
+    Js { cmd: crate::command::JsCmd, context: serde_json::Value }, // f64
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -677,16 +710,41 @@ pub enum Intent {
     Relay { snapshot: crate::relay::RelaySnapshot },
     /// One `mmux_relay::RelayEvent` as JSON; the model decides toasts.
     RelayEvent { event: serde_json::Value },
+    /// Fleet apps as the control plane sees them (harness/apps/CONTRACTS.md §12.1).
+    AppsStatus { status: crate::apps::AppsSnapshot },
+    /// Topic `app.instance` from `node`.
+    AppInstance { node: String, ev: mmux_proto::fleet::InstanceStatus },
+    /// `[ui] status` reply text for the app's status item (None hides it).
+    AppStatusText { app: String, text: Option<String> },
+    /// A consent plan to show (`ConsentPlan` JSON, §9.4).
+    AppConsent { plan: serde_json::Value },
+    /// The sheet's answer; `deselected` = `<node>:<grant>` the user unticked.
+    AppConsentAnswer { app: String, approved: bool, deselected: Vec<String> },
+    /// A signal of `app` from `node` delivered to the Mac (`[ui] badges` / `notifications` topics).
+    AppSignal { node: String, app: String, topic: String, data: serde_json::Value },
+    /// `app.logs` result for instance `key` (`<app>/<role>@<node>`): opens its log view.
+    AppLogs { key: String, result: mmux_proto::fleet::AppLogsResult },
+    /// A web panel bridge call `{id, op, args}` from panel `panel` of `app` (§12.2).
+    AppPanelEvent { app: String, panel: String, json: serde_json::Value },
     /// `agent.list` from a host (on connect / reconnect).
     AgentsList { host_id: HostId, list: mmux_proto::agents::AgentListResult },
     /// One `agent.state` event from a host.
     AgentEvent { host_id: HostId, ev: mmux_proto::agents::AgentStateEvent },
     /// What the host's daemon supports (`agents` cap, legacy h10, nothing).
     AgentsSupport { host_id: HostId, support: crate::agents::Support },
+    /// f52: `agents.sessions.list` from a host (on connect / reconnect). // f52
+    AgentSessions { host_id: HostId, sessions: Vec<mmux_proto::agent_session::AgentSession> }, // f52
+    /// f52: one `agent.session` record change from a host. // f52
+    AgentSessionChange { host_id: HostId, change: mmux_proto::agent_session::SessionChange }, // f52
     /// The user clicked an agent notification (`key` = row key).
     AgentAlertClicked { key: String },
     /// The app became (`true`) or stopped being the active app.
     AppActive { active: bool },
+    /// f63: replace every runtime command of `source` (a plugin's `[[contributes.commands]]`, …);
+    /// app commands follow `AppsStatus` by themselves.
+    RegisterCommands { source: crate::registry::Source, specs: Vec<crate::registry::CommandSpec> }, // f63
+    /// f64: a JS snippet started (true) / the engine went idle (false): `js.running` in `when`.
+    JsRunning { running: bool }, // f64
     /// Swift: the notification permission (`not-determined` / `denied` / `authorized` / `provisional` / `off`)
     /// and the Dock badge it set (read back from `NSApp.dockTile`). `alert_dropped`: an agent alert was not
     /// shown because notifications are off: the first one per launch toasts how to turn them on.
@@ -804,6 +862,15 @@ pub struct AppState {
     /// R2 N4: the next `NvimOpened` comes from a single hunk click — the inspector keeps the keyboard.
     #[serde(default)]
     pub nvim_keep_focus: bool,
+    /// f62: commands registered at run time (apps, plugins, user; harness/apps/CONTRACTS.md §19.1).
+    #[serde(skip)]
+    pub commands: crate::registry::Registry,
+    /// f64: a JS snippet is running (`Intent::JsRunning`); the default `esc` → `js-cancel` binding's `when`.
+    #[serde(default)]
+    pub js_running: bool, // f64
+    /// f62: bumped by every `say`; a `say --ttl` clears only its own line (`Effect::SayExpire`).
+    #[serde(default)]
+    pub say_seq: u64,
     pub next_id: u64,
     pub now_ms: u64,
     pub history: History,
@@ -835,6 +902,9 @@ pub struct AppState {
     /// Agents on every machine (harness/agents/CONTRACTS.md §6).
     #[serde(default, skip_serializing_if = "crate::agents::AgentsModel::is_empty")]
     pub agents: crate::agents::AgentsModel,
+    /// Fleet apps: the Apps tab, panels, status items, consent (harness/apps/CONTRACTS.md §12).
+    #[serde(default, skip_serializing_if = "crate::apps::AppsModel::is_empty")]
+    pub apps: crate::apps::AppsModel,
     /// Paste progress toasts and the clipboard-bridge toggle (CONTRACTS §11).
     #[serde(default)]
     pub paste: crate::paste::PasteState,
@@ -906,6 +976,9 @@ impl AppState {
             pending_spawns: BTreeMap::new(),
             deferred: Default::default(),
             nvim_keep_focus: false,
+            commands: Default::default(), // f62
+            js_running: false, // f64
+            say_seq: 0, // f62
             next_id: 1,
             now_ms: 0,
             history: History::default(),
@@ -920,6 +993,7 @@ impl AppState {
             synced_tabs: BTreeMap::new(),
             relay: Default::default(),
             agents: Default::default(),
+            apps: Default::default(),
             paste: Default::default(),
             native: Default::default(),
             active: ActiveConfig::default(),
@@ -1323,6 +1397,13 @@ impl AppState {
     }
 
     fn inspector_content(&self, t: &InspectorTab, color: Color) -> InspectorContentView {
+        if t.resource.kind == crate::apps::APPS_KIND {
+            return InspectorContentView::Apps(self.apps.view(self.now_ms));
+        }
+        if t.resource.kind == crate::apps::APP_PANEL_KIND {
+            let (app, panel) = crate::apps::parse_panel_uri(&t.resource.uri).unwrap_or_default();
+            return InspectorContentView::AppPanel { entry: self.apps.app(&app).and_then(|a| a.panels.iter().find(|p| p.name == panel)).map(|p| p.entry.clone()).unwrap_or_default(), app, panel }; // f36
+        }
         if t.resource.kind == crate::agents::AGENTS_KIND {
             return InspectorContentView::Agents(self.agents.view(self, self.agents.filter));
         }
@@ -1721,6 +1802,14 @@ impl AppState {
         }
         self.set_focus_pane(pane, fx);
     }
+
+    /// f43: the Apps tab has the keyboard (inspector shown and focused, Apps the active tab): its keys are
+    /// `[mode.apps.binding]` (mmux-ffi core.rs runs them before the keymap).
+    pub fn apps_tab_keys(&self) -> bool { // f43
+        self.inspector_visible // f43
+            && matches!(self.focus, FocusArea::Inspector(_)) // f43
+            && self.workspace().and_then(|ws| ws.inspector.tabs.get(ws.inspector.active)).is_some_and(|t| t.resource.kind == crate::apps::APPS_KIND) // f43
+    } // f43
 
     /// The active inspector tab when it is a loaded diff: (resource, cursor, diff, staged).
     pub fn active_diff(&self) -> Option<(Resource, Option<String>, mmux_proto::methods::GitDiffResult, bool)> {
@@ -2170,7 +2259,7 @@ impl AppState {
 
     fn resolve_pane_ref(&self, r: &str) -> Option<PaneRef> {
         let (h, p) = r.split_once(['/', ':'])?;
-        let host = self.host_by_name(h)?;
+        let host = self.host_by_name(h).or_else(|| h.parse::<HostId>().ok())?; // f62: + `<HOST_ULID>/…` (element ids)
         let p = p.to_ascii_uppercase();
         let hits: Vec<PaneRef> = self.all_panes().into_iter().filter(|x| x.host_id == host && x.pane_id.to_string().starts_with(&p)).collect();
         (hits.len() == 1).then(|| hits[0])
@@ -2186,6 +2275,9 @@ impl AppState {
     fn run_inner(&mut self, c: Command) -> Vec<Effect> {
         let mut fx = Vec::new();
         let area = self.grid();
+        if self.run_f62(&c, &mut fx) {
+            return fx; // f62: the commands of CONTRACTS §19 (registry.rs routes and field modes)
+        }
         match c {
             Command::Focus(t) => match t {
                 FocusTarget::Dir(d) => {
@@ -2394,6 +2486,7 @@ impl AppState {
                         fx.push(Effect::SessionRename { host_id: p.host_id, session: sid, name });
                     }
                 }
+                SessionCmd::Open(_) => {} // f62: run_f62
             },
             Command::SendKeys(k) => {
                 if let (Some(p), Ok(chords)) = (self.focused_pane(), keys::parse_ctl_keys(&k)) {
@@ -2456,6 +2549,7 @@ impl AppState {
                 }
                 o => self.toast(format!("no panel `{o}`"), "error"),
             },
+            Command::Mode(m) if crate::registry::is_field_mode(&m) => self.toast(format!("mode {m} holds the keys of an open popover or sheet; bind keys in [mode.{m}.binding]"), "error"), // f62
             Command::Mode(m) => {
                 if m == "resize" && self.focused_pane().is_none() {
                     // m9: nothing to resize
@@ -2477,7 +2571,10 @@ impl AppState {
                 ToastDelivery::System => fx.push(Effect::Notify { text: t }),
                 ToastDelivery::Off => {}
             },
-            Command::Say(t) => self.say = Some(t),
+            Command::Say(t) => {
+                self.say_seq += 1; // f62: a newer say wins over a pending --ttl
+                self.say = (!t.is_empty()).then_some(t); // f62: `say --clear`
+            }
             Command::Plugin { id, cmd, args } => {
                 let context = self.plugin_context();
                 let host_id = self.focused_pane().map(|p| p.host_id);
@@ -2508,6 +2605,42 @@ impl AppState {
                     let on = self.agents.set_alerts(on);
                     self.toast(if on { "agent alerts on" } else { "agent alerts off" }, "info");
                 }
+                AgentsCmd::Release(sid) => match self.agents.sessions.call(&sid, "agents.release", serde_json::json!({"session": sid})) { // f52
+                    Ok(e) => fx.push(e), // f52
+                    Err(e) => self.toast(e, "error"), // f52
+                }, // f52
+                AgentsCmd::Tag(sid, kv) if kv.is_empty() => { // f52: ask for the tags
+                    let what = self.agents.sessions.find(&sid).map(|(_, s)| s.harness.clone()).unwrap_or_else(|| "agent".into()); // f52
+                    self.open_prompt(&format!("Tag this {what} session"), &format!("agents tag {sid}"), "key=value (several: space between)"); // f52
+                } // f52
+                AgentsCmd::Tag(sid, kv) => match crate::agent_sessions::AgentSessions::parse_tags(&kv).and_then(|set| self.agents.sessions.call(&sid, "agents.tag", serde_json::json!({"session": sid, "set": set}))) { // f52
+                    Ok(e) => fx.push(e), // f52
+                    Err(e) => self.toast(e, "error"), // f52
+                }, // f52
+                AgentsCmd::Untag(sid, ks) => match self.agents.sessions.call(&sid, "agents.tag", serde_json::json!({"session": sid, "remove": ks})) { // f52
+                    Ok(e) => fx.push(e), // f52
+                    Err(e) => self.toast(e, "error"), // f52
+                }, // f52
+                AgentsCmd::TagFilter(t) => self.agents.sessions.tag_filter = t.map(|t| { let (k, v) = t.split_once('=').unwrap_or((&t, "*")); (k.to_owned(), v.to_owned()) }), // f52
+                AgentsCmd::Focus(_) | AgentsCmd::Filter(_) => {} // f62: run_f62
+            },
+            Command::Apps(a) => match a {
+                AppsCmd::Open => match self.hosts.values().find(|h| h.local).or_else(|| self.hosts.values().next()).map(|h| h.id) {
+                    Some(h) => self.inspector_open(h, crate::apps::APPS_KIND.into(), crate::apps::APPS_URI.into(), Some("Apps".into()), &mut fx),
+                    None => self.toast("apps: no machine yet", "error"),
+                },
+                // stub: f33 (target validation, row state)
+                AppsCmd::Restart(app) => fx.push(Effect::AppAction { app, action: "restart".into(), target: None }),
+                AppsCmd::Rollback(app) => fx.push(Effect::AppAction { app, action: "rollback".into(), target: None }),
+                AppsCmd::Logs(t) => {
+                    let (app, target) = match t.split_once('/') {
+                        Some((a, r)) => (a.to_owned(), Some(r.to_owned())),
+                        None => (t, None),
+                    };
+                    fx.push(Effect::AppAction { app, action: "logs".into(), target });
+                }
+                AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_) => {} // f62: run_f62
+                AppsCmd::Select(_) | AppsCmd::Toggle(_) | AppsCmd::Enter | AppsCmd::Ask(..) | AppsCmd::Cancel | AppsCmd::Back => {} // f43: run_f62
             },
             Command::Paste(PasteCmd::Image) => fx.push(Effect::PasteImage { pane: self.focused_pane() }),
             Command::Paste(PasteCmd::ClipboardBridge(on)) => {
@@ -2534,6 +2667,10 @@ impl AppState {
                     self.focus = FocusArea::Pane;
                 }
             }
+            // f62: handled by run_f62 before this match
+            Command::PaletteOp(_) | Command::Picker(_) | Command::Connect(_) | Command::ToastDismiss(_) | Command::HostReconnect(_) | Command::PluginView(_) | Command::Press(_) | Command::Copy(_) | Command::Open { .. } | Command::OpenUrl(_)
+            | Command::SendKeysTo { .. } | Command::NvimOpenKeepFocus(_) | Command::SayTtl { .. } | Command::NotifySystem(_) | Command::TalkText(_) | Command::About | Command::Quit | Command::Run { .. } => {}
+            Command::Js(_) => {} // f64: run_f62
         }
         fx
     }
@@ -2669,6 +2806,7 @@ impl AppState {
 
     fn inspector_cmd(&mut self, i: InspectorCmd, fx: &mut Vec<Effect>) {
         match i {
+            InspectorCmd::Tab(_) => {} // f62: run_f62
             // nothing to show: "show the inspector" means choose something to put in it
             InspectorCmd::Toggle if self.workspace().is_none_or(|w| w.inspector.tabs.is_empty()) => self.inspector_cmd(InspectorCmd::Picker, fx),
             InspectorCmd::Toggle => self.inspector_visible = !self.inspector_visible,
@@ -2754,7 +2892,7 @@ impl AppState {
         ws.inspector.tabs.push(InspectorTab { resource: res, title, pinned: false, follow: false, cursor: None });
         ws.inspector.active = ws.inspector.tabs.len() - 1;
         // the relay / agents tabs are built from the model, nothing to load
-        if kind != crate::relay::RELAY_KIND && kind != crate::agents::AGENTS_KIND {
+        if kind != crate::relay::RELAY_KIND && kind != crate::agents::AGENTS_KIND && !crate::apps::is_model_kind(&kind) {
             fx.push(Effect::OpenResource { host_id: host, kind, uri });
         }
     }
@@ -2772,7 +2910,7 @@ impl AppState {
         } else if ws.inspector.active > idx {
             ws.inspector.active -= 1;
         }
-        if t.resource.kind != crate::relay::RELAY_KIND && t.resource.kind != crate::agents::AGENTS_KIND {
+        if t.resource.kind != crate::relay::RELAY_KIND && t.resource.kind != crate::agents::AGENTS_KIND && !crate::apps::is_model_kind(&t.resource.kind) {
             fx.push(Effect::CloseResource { host_id: t.resource.host_id, kind: t.resource.kind, uri: t.resource.uri });
         }
         self.picker_recent.retain(|e| !(e.host_id == back.host_id && e.uri == back.uri));
@@ -2909,7 +3047,7 @@ impl AppState {
         }
         // registry examples without flag variants (`split right --cmd htop` would repeat
         // "Split right"; machine choice is `Split right on…`)
-        for s in command::registry() {
+        for s in command::registry().iter().filter(|s| s.palette) { // f62: popover / sheet commands are not rows
             for e in s.examples {
                 if e.contains(" --") {
                     continue;
@@ -2928,13 +3066,25 @@ impl AppState {
         let focused_host = self.focused_pane().map(|p| self.host_name(p.host_id));
         let mut titles = BTreeSet::new();
         let mut choose = Vec::new();
+        // f62: runtime commands (apps, plugins, user) the registry lists for the palette
+        let rctx = StateCtx { s: self, ext: None };
+        let runtime: Vec<(Command, String)> = self
+            .commands
+            .runtime_all()
+            .iter()
+            .filter(|c| c.palette && c.when.as_deref().is_none_or(|w| expr::parse(w).is_ok_and(|e| expr::eval_bool(&e, &rctx))))
+            .map(|c| (Command::Run { name: c.name.clone(), args: vec![] }, c.display_title()))
+            .collect();
+        cmds.extend(runtime.iter().map(|(c, _)| c.clone()));
         for c in cmds {
             let s = c.to_string();
-            if matches!(c, Command::Palette | Command::Cancel) || !seen.insert(s.clone()) {
+            if matches!(c, Command::Palette | Command::Cancel) || !c.in_palette() && !matches!(c, Command::Run { .. }) || !seen.insert(s.clone()) {
                 continue;
             }
+            // f62: a runtime command's row shows its registered title
+            let title = runtime.iter().find(|(r, _)| *r == c).map(|(_, t)| t.clone()).unwrap_or_else(|| c.title());
             // one row per title (bindings first, so the bound variant keeps its chip)
-            if !titles.insert(c.title()) {
+            if !titles.insert(title.clone()) {
                 continue;
             }
             // human subtitle: where a new pane would go
@@ -2942,7 +3092,7 @@ impl AppState {
             let spawns = s == "split right";
             out.push(Candidate {
                 kind: ItemKind::Command,
-                title: c.title(),
+                title,
                 subtitle: if spawns { focused_host.as_ref().map(|h| format!("on {h}")).unwrap_or_default() } else { String::new() },
                 binding: km.display_binding(&c),
                 host: None,
@@ -3395,7 +3545,9 @@ impl AppState {
                             }
                             let diagnostics = info.nvim.as_ref().map(|n| n.diagnostics).filter(|d| *d != Default::default());
                             let agent = self.agents.pane_badge(p);
-                            PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics, agent }
+                            let app_badges = self.apps.pane_badge(&hn, p, self.now_ms);
+                            let agent_human = self.agents.sessions.pane_human(p); // f52
+                            PaneHeader { machine: hn, machine_color: color(p.host_id), cwd: tilde(&info.cwd), branch: info.branch.clone(), title: info.title.clone(), path, right, diagnostics, agent, app_badges, agent_human }
                         },
                         exited: info.exited,
                         conn: ps.conn,
@@ -3631,6 +3783,7 @@ impl AppState {
             zoomed,
             relay: self.relay.status(self.now_ms),
             agents: self.agents.status(),
+            apps: self.apps.status_items(),
             mode: (self.engine.mode != "main").then(|| self.engine.mode.clone()),
             mode_label: self.engine.mode.clone(),
             pending: pending.clone(),
@@ -3774,6 +3927,7 @@ impl AppState {
                 remember: c.remember,
                 on_color: Some(full(c.host_id).text_on(&[self.active.theme.token("term").unwrap_or(Color::rgb(0, 0, 0)), self.active.theme.token("fg").unwrap_or(Color::rgb(255, 255, 255))])),
             }),
+            consent: self.apps.consent_view(),
             theme: self.active.theme.clone(),
             host_colors: self.hosts.values().map(|h| (h.name.clone(), full(h.id))).collect(),
             focus: self.focus.name(),
@@ -3970,8 +4124,9 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
         Intent::Command { text } => match command::parse_chain(&text) {
             Ok(v) => {
                 for c in v {
-                    if let Some(k) = Some(c.to_string()) {
-                        s.history.record(&k);
+                    if c.recordable() {
+                        // f62: popover navigation / answers are not history
+                        s.history.record(&c.to_string());
                     }
                     fx.extend(s.run(c));
                 }
@@ -3994,11 +4149,12 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 }
                 TickResult::ShowWhichKey | TickResult::Nothing => {}
             }
-            if let Some(at) = [s.engine.next_deadline(&km), s.paste.next_deadline()].into_iter().flatten().min() {
+            if let Some(at) = [s.engine.next_deadline(&km), s.paste.next_deadline(), s.apps.next_deadline()].into_iter().flatten().min() {
                 fx.push(Effect::ScheduleTick { at_ms: at });
             }
             let now = s.now_ms;
             fx.extend(s.agents.tick(now));
+            fx.extend(s.apps.tick(now));
             crate::paste::tick(s, now);
         }
         Intent::Viewport { window, w, h, cell_w, cell_h } => {
@@ -4047,6 +4203,9 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             }
         }
         Intent::HostUpdate { host_id, name, state, latency_ms, local } => {
+            if matches!(state, ConnState::Disconnected | ConnState::Failed) {
+                s.apps.host_gone(&name);
+            }
             if state == ConnState::Connected {
                 s.host_retry.remove(&host_id);
                 // connected is the end of that machine's sheet, whichever path got there (a
@@ -4115,7 +4274,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 s.focus = f;
             }
         }
-        Intent::PluginAction { action, values } => s.plugin_action(action, values.as_ref(), &mut fx),
+        Intent::PluginAction { action, values } => s.plugin_action(action, values.as_ref(), &mut fx), // transport for `plugin action` (f62)
         Intent::Selection { pane, text } => s.selection = text.filter(|t| !t.is_empty()).map(|t| (pane, t)),
         Intent::GhosttyConfig { path, text } => s.ghostty = path.zip(text),
         Intent::SessionLayoutLoaded { host_id, session, layout } => s.session_layout_loaded(host_id, session, &layout, &mut fx),
@@ -4129,12 +4288,32 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             fx.extend(s.agents.apply_event(host_id, ev, now));
         }
         Intent::AgentsSupport { host_id, support } => s.agents.set_support(host_id, support),
-        Intent::AgentAlertClicked { key } => {
-            if let Some(p) = s.agents.alert_clicked(&key) {
-                s.set_focus_pane(p, &mut fx);
+        Intent::AgentSessions { host_id, sessions } => s.agents.sessions.apply_list(host_id, sessions), // f52
+        Intent::AgentSessionChange { host_id, change } => s.agents.sessions.apply_change(host_id, change), // f52
+        Intent::AgentAlertClicked { key } => fx.extend(s.run_inner(Command::Agents(AgentsCmd::Focus(key)))), // f62
+        Intent::AppActive { active } => s.agents.app_active = active,
+        Intent::AppsStatus { status } => {
+            s.apps.apply_status(status, s.now_ms);
+            s.sync_app_commands(); // f63: [[commands]] come and go with install / rm / upgrade / consent
+        }
+        Intent::JsRunning { running } => s.js_running = running, // f64
+        Intent::RegisterCommands { source, specs } => {
+            if let Err(e) = s.commands.replace_source(&source, specs) {
+                s.toast(format!("{source}: {e}"), "error"); // f63
             }
         }
-        Intent::AppActive { active } => s.agents.app_active = active,
+        Intent::AppInstance { node, ev } => _ = s.apps.apply_instance(&node, ev, s.now_ms),
+        Intent::AppStatusText { app, text } => s.apps.apply_status_text(&app, text),
+        Intent::AppSignal { node, app, topic, data } => {
+            fx.extend(s.apps.apply_signal(&node, &app, &topic, &data, s.now_ms));
+            fx.extend(s.apps.next_deadline().map(|at_ms| Effect::ScheduleTick { at_ms }));
+        }
+        Intent::AppLogs { key, result } => s.apps.apply_logs(&key, &result),
+        Intent::AppConsent { plan } => fx.extend(s.apps.consent_prompt(plan)),
+        Intent::AppConsentAnswer { app, approved, deselected } => fx.extend(s.apps.consent_answer(&app, approved, deselected)), // transport (f62: `apps consent approve|cancel`)
+        Intent::AppPanelEvent { app, panel, json } => {
+            let _ = (app, panel, json); // stub: f34 (bridge calls → Effect::AppPanelReply)
+        }
         Intent::NativeStatus { notifications, dock_badge, dock_badge_drawn, alert_dropped } => {
             if let Some(n) = notifications {
                 s.native.notifications = n;
@@ -4187,20 +4366,10 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             s.palette.selected = 0;
             s.palette_refresh();
         }
-        Intent::PaletteMove { delta } => {
-            let n = s.palette.items.len() as i64;
-            if n > 0 {
-                s.palette.selected = ((s.palette.selected as i64 + delta as i64).rem_euclid(n)) as usize;
-            }
-        }
-        Intent::PaletteAccept => s.palette_accept(&mut fx),
-        Intent::PaletteClose => {
-            s.palette.open = false;
-            s.palette.confirm = None;
-            s.palette.prompt = None;
-            s.palette.choose_host = None;
-            s.focus = FocusArea::Pane;
-        }
+        // f62: popover / sheet intents are their commands (CONTRACTS §19)
+        Intent::PaletteMove { delta } => fx.extend(s.run_inner(Command::PaletteOp(PaletteCmd::Move(delta)))),
+        Intent::PaletteAccept => fx.extend(s.run_inner(Command::PaletteOp(PaletteCmd::Accept(None)))),
+        Intent::PaletteClose => fx.extend(s.run_inner(Command::PaletteOp(PaletteCmd::Close))),
         Intent::PickerCatalog { entries } => s.picker_catalog = entries,
         Intent::HostedPanes { window, panes } => {
             if panes.is_empty() {
@@ -4231,42 +4400,13 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 fx.push(Effect::ResourcePicker);
             }
         }
-        Intent::PickerMove { delta } => {
-            let n = s.picker_items().len();
-            if let Some(p) = s.picker.as_mut() {
-                if n > 0 {
-                    p.selected = (p.selected as i64 + delta as i64).rem_euclid(n as i64) as usize;
-                }
-            }
-        }
-        Intent::PickerHost { host } => {
-            let id = host.as_deref().and_then(|h| s.host_by_name(h));
-            if let Some(p) = s.picker.as_mut() {
-                p.host = id;
-                p.selected = 0;
-            }
-        }
-        Intent::PickerAccept => {
-            let item = s.picker.as_ref().and_then(|p| s.picker_items().get(p.selected).map(|e| (*e).clone()));
-            s.picker = None;
-            s.focus = FocusArea::Pane;
-            if let Some(e) = item {
-                s.inspector_open(e.host_id, e.kind, e.uri, Some(e.title), &mut fx);
-            }
-        }
-        Intent::PickerClose => {
-            s.picker = None;
-            s.focus = FocusArea::Pane;
-        }
-        Intent::ToastDismiss { id } => s.toasts.retain(|t| t.id != id),
+        Intent::PickerMove { delta } => fx.extend(s.run_inner(Command::Picker(PickerCmd::Move(delta)))),
+        Intent::PickerHost { host } => fx.extend(s.run_inner(Command::Picker(PickerCmd::Host(host)))),
+        Intent::PickerAccept => fx.extend(s.run_inner(Command::Picker(PickerCmd::Accept(None)))),
+        Intent::PickerClose => fx.extend(s.run_inner(Command::Picker(PickerCmd::Close))),
+        Intent::ToastDismiss { id } => fx.extend(s.run_inner(Command::ToastDismiss(id))),
         Intent::InspectorOpen { host_id, kind, uri, title } => s.inspector_open(host_id, kind, uri, title, &mut fx),
-        Intent::InspectorSelect { index } => {
-            if let Some(ws) = s.workspace_mut() {
-                if index < ws.inspector.tabs.len() {
-                    ws.inspector.active = index;
-                }
-            }
-        }
+        Intent::InspectorSelect { index } => fx.extend(s.run_inner(Command::Inspector(InspectorCmd::Tab(index + 1)))),
         Intent::InspectorClose { index } => s.inspector_close(index, &mut fx),
         // a step that lands after its machine is already up ("omarchy: reconnected") doesn't
         // reopen the sheet: connected is its end
@@ -4288,41 +4428,14 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             let remember = s.connect.as_ref().filter(|c| c.host_id == host_id && c.prompt == prompt && prompt.is_some()).and_then(|c| c.remember);
             s.connect = Some(ConnectSheet { host_id, steps, prompt, secret, digits, error: None, remember });
         }
-        Intent::ConnectSubmit { text } => {
-            // nothing asked: nothing to answer (Enter on a sheet that only shows steps)
-            if let Some(c) = s.connect.as_mut().filter(|c| c.prompt.is_some()) {
-                // R-SSHPASS: a password is sent exactly as typed (spaces are part of it)
-                let t = if c.secret && c.digits.is_none() { text.as_str() } else { text.trim() };
-                match c.digits {
-                    // m3: a code is exactly N digits; anything else stays in the sheet
-                    Some(n) if t.chars().count() != n as usize || !t.chars().all(|ch| ch.is_ascii_digit()) => {
-                        c.error = Some(format!("Enter the {n}-digit code (digits only)"));
-                    }
-                    _ => {
-                        fx.push(Effect::ConnectAnswer { host_id: c.host_id, text: t.to_string(), remember: c.remember == Some(true) });
-                        c.prompt = None;
-                        c.error = None;
-                        s.focus = FocusArea::Pane;
-                    }
-                }
-            }
-        }
+        Intent::ConnectSubmit { text } => fx.extend(s.run_inner(Command::Connect(ConnectCmd::Submit(text)))), // f62
         Intent::ConnectOffer { host_id } => {
             if let Some(c) = s.connect.as_mut().filter(|c| c.host_id == host_id && c.prompt.is_some()) {
                 c.remember.get_or_insert(false);
             }
         }
-        Intent::ConnectRemember { on } => {
-            if let Some(r) = s.connect.as_mut().and_then(|c| c.remember.as_mut()) {
-                *r = on;
-            }
-        }
-        Intent::ConnectCancel => {
-            if let Some(c) = s.connect.take() {
-                fx.push(Effect::ConnectCancel { host_id: c.host_id });
-                s.focus = FocusArea::Pane;
-            }
-        }
+        Intent::ConnectRemember { on } => fx.extend(s.run_inner(Command::Connect(ConnectCmd::Remember(on)))), // f62
+        Intent::ConnectCancel => fx.extend(s.run_inner(Command::Connect(ConnectCmd::Cancel))), // f62
         Intent::ConnectDone { host_id } => {
             if s.connect.as_ref().is_some_and(|c| c.host_id == host_id) {
                 s.connect = None;
@@ -4371,7 +4484,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 for w in s.workspaces.values() {
                     for t in &w.inspector.tabs {
                         let r = &t.resource;
-                        if r.kind != crate::relay::RELAY_KIND && seen.insert(resource_key(r.host_id, &r.kind, &r.uri)) {
+                        if r.kind != crate::relay::RELAY_KIND && !crate::apps::is_model_kind(&r.kind) && seen.insert(resource_key(r.host_id, &r.kind, &r.uri)) {
                             fx.push(Effect::OpenResource { host_id: r.host_id, kind: r.kind.clone(), uri: r.uri.clone() });
                         }
                     }
@@ -4432,6 +4545,7 @@ impl Context for StateCtx<'_> {
         let f0 = fields.first().map(|x| x.as_str());
         let v = match (root, args, f0) {
             ("focus", None, None) => Value::Str(s.focus.name()),
+            ("js", None, Some("running")) => Value::Bool(s.js_running), // f64
             ("focus", None, Some("panel")) => Value::Str(s.focus.name()),
             ("focus", None, Some("pane")) => match fields.get(1) {
                 Some(f) => self.pane_field(s.focused_pane(), f),
@@ -4500,5 +4614,345 @@ impl AppState {
     pub fn element_tree(&self, window: u64) -> crate::element::Element {
         let empty = BTreeMap::new();
         crate::element::build(&self.view(), window, self.frames.get(&window).unwrap_or(&empty))
+    }
+}
+
+// ==================================================================== f62
+
+/// f62 (harness/apps/CONTRACTS.md §19): the commands that used to be bespoke intents / ffi code —
+/// popovers, sheets, toasts, the sidebar, the Apps / Agents tabs, runtime commands.
+impl AppState {
+    /// Run `c` if it is one of these; false = the caller's `match` runs it.
+    fn run_f62(&mut self, c: &Command, fx: &mut Vec<Effect>) -> bool {
+        match c.clone() {
+            Command::PaletteOp(PaletteCmd::Close) => {
+                if let Some(op) = self.palette.prompt.as_ref().and_then(|p| p.command.strip_prefix("js-answer ")).and_then(|o| o.parse().ok()) {
+                    fx.push(Effect::Js { cmd: crate::command::JsCmd::Answer { op, text: String::new() }, context: serde_json::Value::Null }); // f64: Esc on mmux.prompt → null
+                }
+                self.palette.open = false;
+                self.palette.confirm = None;
+                self.palette.prompt = None;
+                self.palette.choose_host = None;
+                self.focus = FocusArea::Pane;
+            }
+            Command::PaletteOp(PaletteCmd::Move(delta)) => {
+                let n = self.palette.items.len() as i64;
+                if n > 0 {
+                    self.palette.selected = ((self.palette.selected as i64 + delta as i64).rem_euclid(n)) as usize;
+                }
+            }
+            Command::PaletteOp(PaletteCmd::Accept(at)) => {
+                let n = self.palette.items.len();
+                if let (Some(i), true) = (at, n > 0) {
+                    self.palette.selected = i % n;
+                }
+                self.palette_accept(fx);
+            }
+            Command::Picker(PickerCmd::Move(delta)) => {
+                let n = self.picker_items().len();
+                if let Some(p) = self.picker.as_mut() {
+                    if n > 0 {
+                        p.selected = (p.selected as i64 + delta as i64).rem_euclid(n as i64) as usize;
+                    }
+                }
+            }
+            Command::Picker(PickerCmd::Host(host)) => {
+                let id = host.as_deref().and_then(|h| self.host_by_name(h));
+                if let Some(p) = self.picker.as_mut() {
+                    p.host = id;
+                    p.selected = 0;
+                }
+            }
+            Command::Picker(PickerCmd::Accept(at)) => {
+                let n = self.picker_items().len();
+                if let (Some(i), Some(p), true) = (at, self.picker.as_mut(), n > 0) {
+                    p.selected = i % n;
+                }
+                let item = self.picker.as_ref().and_then(|p| self.picker_items().get(p.selected).map(|e| (*e).clone()));
+                self.picker = None;
+                self.focus = FocusArea::Pane;
+                if let Some(e) = item {
+                    self.inspector_open(e.host_id, e.kind, e.uri, Some(e.title), fx);
+                }
+            }
+            Command::Picker(PickerCmd::Close) => {
+                self.picker = None;
+                self.focus = FocusArea::Pane;
+            }
+            Command::Connect(ConnectCmd::Submit(text)) => {
+                // nothing asked: nothing to answer (Enter on a sheet that only shows steps)
+                if let Some(c) = self.connect.as_mut().filter(|c| c.prompt.is_some()) {
+                    // R-SSHPASS: a password is sent exactly as typed (spaces are part of it)
+                    let t = if c.secret && c.digits.is_none() { text.as_str() } else { text.trim() };
+                    match c.digits {
+                        // m3: a code is exactly N digits; anything else stays in the sheet
+                        Some(n) if t.chars().count() != n as usize || !t.chars().all(|ch| ch.is_ascii_digit()) => {
+                            c.error = Some(format!("Enter the {n}-digit code (digits only)"));
+                        }
+                        _ => {
+                            fx.push(Effect::ConnectAnswer { host_id: c.host_id, text: t.to_string(), remember: c.remember == Some(true) });
+                            c.prompt = None;
+                            c.error = None;
+                            self.focus = FocusArea::Pane;
+                        }
+                    }
+                }
+            }
+            Command::Connect(ConnectCmd::Remember(on)) => {
+                if let Some(r) = self.connect.as_mut().and_then(|c| c.remember.as_mut()) {
+                    *r = on;
+                }
+            }
+            Command::Connect(ConnectCmd::Cancel) => {
+                if let Some(c) = self.connect.take() {
+                    fx.push(Effect::ConnectCancel { host_id: c.host_id });
+                    self.focus = FocusArea::Pane;
+                }
+            }
+            Command::ToastDismiss(id) => self.toasts.retain(|t| t.id != id),
+            Command::Inspector(InspectorCmd::Tab(n)) => {
+                if let Some(ws) = self.workspace_mut() {
+                    if n >= 1 && n <= ws.inspector.tabs.len() {
+                        ws.inspector.active = n - 1;
+                    }
+                }
+            }
+            Command::HostReconnect(name) => match self.host_by_name(&name) {
+                // only an offline machine retries (a click on a connected one does nothing)
+                Some(h) => {
+                    if self.hosts.get(&h).is_some_and(|h| matches!(h.state, ConnState::Disconnected | ConnState::Failed)) {
+                        fx.push(Effect::HostReconnect { name });
+                    }
+                }
+                None => self.toast(format!("no host `{name}`"), "error"),
+            },
+            Command::PluginView(PluginViewCmd::Action { index, values }) => {
+                let v = match values.as_deref().map(serde_json::from_str::<serde_json::Value>) {
+                    Some(Ok(v)) => Some(v),
+                    Some(Err(e)) => {
+                        self.toast(format!("plugin action: bad --values: {e}"), "error");
+                        return true;
+                    }
+                    None => None,
+                };
+                self.plugin_action(index, v.as_ref(), fx);
+            }
+            Command::PluginView(PluginViewCmd::Reload) => {
+                if let Some(r) = self.workspace().and_then(|w| w.inspector.tabs.get(w.inspector.active)).map(|t| t.resource.clone()) {
+                    fx.push(Effect::OpenResource { host_id: r.host_id, kind: r.kind, uri: r.uri });
+                }
+            }
+            Command::Press(k) => {
+                let Ok(chords) = keys::parse_ctl_keys(&k) else { return true };
+                // like ctl keys: pressing keys for someone never takes control back from a driving agent
+                let stash = self.driving.take();
+                for ch in chords {
+                    let now = self.now_ms;
+                    let (r, f) = self.key_event(&KeyEvent::from_chord(ch), now);
+                    fx.extend(f);
+                    if matches!(r, KeyResult::Passthrough) {
+                        if let Some(p) = self.focused_pane() {
+                            fx.push(Effect::SendInput { pane: p, bytes: ch.legacy_bytes() });
+                        }
+                    }
+                }
+                if self.driving.is_none() {
+                    self.driving = stash;
+                }
+            }
+            Command::Copy(text) => fx.push(Effect::Copy { text }),
+            Command::OpenUrl(url) => fx.push(Effect::OpenUrl { url }), // f63
+            Command::Js(cmd) => fx.push(Effect::Js { cmd, context: self.plugin_context() }), // f64
+            Command::Open { target, pane } => match pane.map(|r| self.resolve_pane_any(&r).ok_or(r)).unwrap_or_else(|| self.focused_pane().ok_or_else(|| "focused".into())) {
+                Ok(p) => fx.push(Effect::PaneOpen { pane: p, target }),
+                Err(r) => self.toast(format!("open: no pane `{r}`"), "error"),
+            },
+            Command::SendKeysTo { pane, keys } => match self.resolve_pane_any(&pane) {
+                Some(p) => fx.push(Effect::SendKeys { pane: p, keys }),
+                None => self.toast(format!("send-keys: no pane `{pane}`"), "error"),
+            },
+            Command::NvimOpenKeepFocus(u) => {
+                self.nvim_keep_focus = true;
+                fx.extend(self.run_inner(Command::NvimOpen(u)));
+            }
+            Command::SayTtl { text, ttl_ms } => {
+                self.say_seq += 1;
+                self.say = Some(text);
+                fx.push(Effect::SayExpire { ttl_ms, seq: self.say_seq });
+            }
+            Command::NotifySystem(text) => fx.push(Effect::Notify { text }),
+            Command::TalkText(text) => fx.push(Effect::Message { pane: self.focused_pane(), text }),
+            Command::About => fx.push(Effect::AppUi { action: "about".into() }),
+            Command::Quit => fx.push(Effect::AppUi { action: "quit".into() }),
+            Command::Session(SessionCmd::Open(name)) => self.session_open(&name, fx),
+            Command::Agents(AgentsCmd::Focus(key)) => {
+                if let Some(p) = self.agents.alert_clicked(&key) {
+                    self.set_focus_pane(p, fx);
+                }
+            }
+            Command::Agents(AgentsCmd::Filter(f)) => match crate::agents::AgentFilter::parse(&f) {
+                Some(f) => self.agents.filter = f,
+                None => self.toast(format!("agents filter: no filter `{f}`"), "error"),
+            },
+            // f43: the Apps tab's selection, expand / collapse and the inline confirm (keys: [mode.apps.binding])
+            Command::Apps(AppsCmd::Select(t)) => { // f43
+                if !self.apps.select(&t) { self.toast(format!("apps: no row `{t}`"), "error") } // f43
+            } // f43
+            Command::Apps(AppsCmd::Toggle(a)) => { // f43
+                if !self.apps.toggle(&a) { self.toast(format!("apps: {a} is not installed"), "error") } // f43
+            } // f43
+            Command::Apps(AppsCmd::Enter) => match self.apps.selected_target() { // f43
+                Some(t) if t.contains('/') => fx.extend(self.apps.click(&format!("insp.apps.action:logs:{t}"))), // f43
+                Some(a) => _ = self.apps.toggle(&a), // f43
+                None => _ = self.apps.select("+1"), // f43
+            }, // f43
+            Command::Apps(AppsCmd::Ask(k, a)) => { // f43
+                let a = if a.is_empty() { self.apps.selected_target().map(|t| t.split('/').next().unwrap_or_default().to_owned()).unwrap_or_default() } else { a }; // f43: empty = the selected row's app
+                if !self.apps.ask(&k, &a) { self.toast(if a.is_empty() { "apps: select an app first".to_owned() } else { format!("apps: {a} is not installed") }, "error") } // f43
+            } // f43
+            Command::Apps(AppsCmd::Cancel) => _ = self.apps.cancel_confirm(), // f43
+            Command::Apps(AppsCmd::Back) => { // f43
+                if !self.apps.cancel_confirm() { fx.extend(self.run_inner(Command::Focus(FocusTarget::Panel("pane".into())))) } // f43
+            } // f43
+            Command::Apps(AppsCmd::Restart(t)) if t.is_empty() => match self.apps.selected_target() { // f43: the selected row
+                Some(t) if t.contains('/') => fx.extend(self.apps.click(&format!("insp.apps.action:restart:{t}"))), // f43
+                Some(a) => fx.push(Effect::AppAction { app: a, action: "restart".into(), target: None }), // f43
+                None => self.toast("apps restart: select an app or an instance", "error"), // f43
+            }, // f43
+            Command::Apps(AppsCmd::Logs(t)) if t.is_empty() => { // f43: the selected instance (an app: its first live one)
+                let key = self.apps.selected_target().and_then(|t| if t.contains('/') { Some(t) } else { self.apps.app(&t)?.instances.iter().find(|i| !i.old_daemon).map(|i| i.key.clone()) }); // f43
+                match key { // f43
+                    Some(k) => fx.extend(self.apps.click(&format!("insp.apps.action:logs:{k}"))), // f43
+                    None => self.toast("apps logs: select an instance", "error"), // f43
+                } // f43
+            } // f43
+            Command::Apps(AppsCmd::Rollback(a)) => { // f43: the confirm (or a typed command) runs it and closes the confirm
+                self.apps.confirming = None; // f43
+                fx.push(Effect::AppAction { app: a, action: "rollback".into(), target: None }); // f43: as before (main match)
+            } // f43
+            // apps: the Apps tab's buttons (validated against the rows, like a click)
+            Command::Apps(AppsCmd::Restart(t)) if t.contains('/') => fx.extend(self.apps.click(&format!("insp.apps.action:restart:{t}"))),
+            Command::Apps(AppsCmd::Logs(t)) if t.contains('/') && self.apps.app(t.split('/').next().unwrap_or_default()).is_some() => {
+                fx.extend(self.apps.click(&format!("insp.apps.action:logs:{t}")))
+            }
+            Command::Apps(AppsCmd::Rm(a)) => { // f43: + closes the inline confirm
+                self.apps.confirming = None; // f43
+                fx.extend(self.apps.click(&format!("insp.apps.action:rm:{a}"))) // f43
+            } // f43
+            Command::Apps(AppsCmd::Panel(t)) => { // f43: empty = the selected row's app (its first panel)
+                let t = if t.is_empty() { self.apps.selected_target().map(|t| t.split('/').next().unwrap_or_default().to_owned()).unwrap_or_default() } else { t }; // f43
+                fx.extend(self.apps.click(&format!("insp.apps.action:panel:{t}"))) // f43
+            } // f43
+            Command::Apps(AppsCmd::Consent(ConsentCmd::Approve)) => fx.extend(self.apps.consent_answer("", true, Vec::new())),
+            Command::Apps(AppsCmd::Consent(ConsentCmd::Cancel)) => fx.extend(self.apps.consent_answer("", false, Vec::new())),
+            Command::Apps(AppsCmd::Consent(ConsentCmd::Toggle(ng))) => _ = self.apps.toggle_consent_grant(&ng),
+            Command::Run { name, args } => self.run_registered(&name, args, fx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// A pane by ref (`host/<id prefix>`, `<HOST_ULID>/<PANE_ULID>`), in a layout or not.
+    fn resolve_pane_any(&self, r: &str) -> Option<PaneRef> {
+        if let Some(p) = self.resolve_pane_ref(r) {
+            return Some(p);
+        }
+        let (h, p) = r.strip_prefix("pane:").unwrap_or(r).split_once(['/', ':'])?;
+        let host = self.host_by_name(h).or_else(|| h.parse::<HostId>().ok())?;
+        let p = p.to_ascii_uppercase();
+        let hits: Vec<PaneRef> = self.panes.keys().copied().filter(|x| x.host_id == host && x.pane_id.to_string().starts_with(&p)).collect();
+        (hits.len() == 1).then(|| hits[0])
+    }
+
+    /// `session open <name>` (the sidebar row): focus its pane — already on this row: step to its next
+    /// view (a row can hold several), so every view stays reachable without a tab bar — else (M11)
+    /// switch to its workspace and attach (its layout, or a fresh shell in the session).
+    fn session_open(&mut self, name: &str, fx: &mut Vec<Effect>) {
+        let mine: Vec<PaneRef> = self.all_panes().into_iter().filter(|p| self.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name)).collect();
+        let here = self.focused_pane().filter(|f| mine.contains(f));
+        let pick = match (here, self.tab()) {
+            (Some(f), Some(t)) => {
+                let at = mine.iter().position(|x| *x == f).unwrap_or(0);
+                (1..mine.len()).map(|k| mine[(at + k) % mine.len()]).find(|c| !t.layout.contains(*c)).or(Some(f))
+            }
+            _ => mine.first().copied(),
+        };
+        if let Some(p) = pick {
+            self.set_focus_pane(p, fx);
+            return;
+        }
+        let cur = self.ws_index();
+        let mut c: Vec<SessionInfo> = self.sessions.iter().filter(|x| x.name == name).cloned().collect();
+        c.sort_by_key(|x| self.session_workspace(x).as_deref() != Some(cur.as_str()));
+        let Some(x) = c.into_iter().next() else { return };
+        if self.host_off(x.host_id) {
+            self.toast(format!("{name}: its machine isn't connected"), "warn");
+            return;
+        }
+        if let Some(ws) = self.session_workspace(&x) {
+            fx.extend(self.run_inner(Command::Workspace(ws)));
+        }
+        fx.push(Effect::SessionAttach { host_id: x.host_id, name: name.to_string() });
+    }
+
+    /// `Command::Run`: a runtime command (`crate::registry`), checked and handed to the I/O layer.
+    /// f63: the registry's app commands = the apps' declared commands (consented apps only).
+    fn sync_app_commands(&mut self) {
+        let mut by: BTreeMap<String, Vec<crate::registry::CommandSpec>> = self.apps.apps.iter().map(|a| (a.name.clone(), Vec::new())).collect();
+        for c in self.apps.commands() {
+            let Some(role) = c.role.clone().filter(|r| !r.is_empty()) else { continue };
+            let name = if c.name.is_empty() { format!("{}.{}", c.app, c.topic.strip_prefix(&format!("{}.", c.app)).unwrap_or(&c.topic).replace('.', "-")) } else { c.name.clone() };
+            let mut spec = crate::registry::CommandSpec::new(&name, crate::registry::Source::App(c.app.clone())).title(&format!("{}: {}", c.app, c.title)).description(&c.description).handler(crate::registry::Handler::Bus { app: c.app.clone(), role, topic: c.topic.clone() });
+            spec.args = c.args.clone();
+            spec.usage = std::iter::once(name.clone()).chain(c.args.iter().map(|a| if a.required { format!("<{}>", a.name) } else { format!("[{}]", a.name) })).collect::<Vec<_>>().join(" ");
+            spec.when = c.when.clone();
+            by.entry(c.app.clone()).or_default().push(spec);
+        }
+        let gone: BTreeSet<String> = self.commands.runtime_all().iter().filter_map(|c| if let crate::registry::Source::App(a) = &c.source { Some(a.clone()) } else { None }).filter(|a| !by.contains_key(a)).collect();
+        for a in gone {
+            self.commands.unregister_source(&crate::registry::Source::App(a));
+        }
+        for (app, specs) in by {
+            if let Err(e) = self.commands.replace_source(&crate::registry::Source::App(app.clone()), specs) {
+                self.toast(format!("{app}: {e}"), "error");
+            }
+        }
+    }
+
+    fn run_registered(&mut self, name: &str, args: Vec<String>, fx: &mut Vec<Effect>) {
+        let Some(spec) = self.commands.runtime(name).cloned() else {
+            let ns = name.split('.').next().unwrap_or_default(); // f63: a binding to an app / plugin command that is not installed
+            self.toast(if name.contains('.') { format!("{name}: not installed ({ns} has no such command; see `mmux commands`)") } else { format!("unknown command `{name}` (see `mmux commands`)") }, "error"); // f63
+            return;
+        };
+        if let Some(w) = &spec.when {
+            let ok = expr::parse(w).map(|e| expr::eval_bool(&e, &StateCtx { s: self, ext: None })).unwrap_or(false);
+            if !ok {
+                self.toast(format!("{name}: not available here ({w})"), "error");
+                return;
+            }
+        }
+        if let Err(e) = spec.check_args(&args) {
+            self.toast(e, "error");
+            return;
+        }
+        let context = self.plugin_context();
+        match spec.handler {
+            crate::registry::Handler::Plugin { plugin, command } => {
+                let host_id = self.focused_pane().map(|p| p.host_id);
+                fx.push(Effect::PluginCall { host_id, plugin, command, args: serde_json::json!(args), context });
+            }
+            crate::registry::Handler::Commands { commands } => {
+                for c in commands {
+                    match command::parse_chain(&c) {
+                        // a macro runs builtins only (no runtime command: no loops)
+                        Ok(v) if v.iter().any(|c| matches!(c, Command::Run { .. })) => self.toast(format!("{name}: a command chain can only run builtin commands"), "error"),
+                        Ok(v) => v.into_iter().for_each(|c| fx.extend(self.run_inner(c))),
+                        Err(e) => self.toast(format!("{name}: {c}: {}", e.message), "error"),
+                    }
+                }
+            }
+            handler => fx.push(Effect::RunRegistered { name: name.to_string(), source: spec.source.to_string(), handler, args, context }),
+        }
     }
 }

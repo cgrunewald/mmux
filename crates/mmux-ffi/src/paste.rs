@@ -452,7 +452,7 @@ pub async fn paste_files(i: &Arc<Inner>, req: PasteReq) -> Result<PasteResult, S
                     progress(i, id, text.clone(), Some(pct), false, None);
                 }
             };
-            upload(i, &h, &pane, f, &mut on_ack).await
+            upload(i, &h, &pane, f, &mut on_ack, Duration::from_millis(target.config.stall_timeout_ms)).await // f48
         };
         match r {
             Ok(p) => out.push(p),
@@ -511,12 +511,19 @@ async fn front_done(q: &mut VecDeque<Flight>) -> (u64, Result<(), ConnError>) {
     .await
 }
 
+/// `call` unanswered within `stall` (`[paste] stall_timeout_ms`) → `ConnError::Timeout`, as the // f48
+/// connection's own call timeout (the same 30 s by default) would say it. // f48
+async fn within<T>(stall: Duration, method: &str, call: impl Future<Output = Result<T, ConnError>>) -> Result<T, ConnError> {
+    tokio::time::timeout(stall, call).await.unwrap_or_else(|_| Err(ConnError::Timeout(method.to_owned()))) // f48
+}
+
 /// `file.put.begin` ─ (have → skip) ─ chunks (≤ [`MAX_IN_FLIGHT`]) ─ commit.
 /// `on_ack(n)` after each acknowledged chunk. Pane/host gone → `file.put.abort`.
-async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepared, on_ack: &mut impl FnMut(u64)) -> Result<String, Stop> {
+/// Each call unanswered within `stall` fails the upload ("<host> isn't responding").
+async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepared, on_ack: &mut impl FnMut(u64), stall: Duration) -> Result<String, Stop> {
     let conn = h.conn.clone();
     let begin = FilePutBeginParams { name: f.name.clone(), size: f.size, sha256: f.sha.clone(), mime: f.mime.clone(), purpose: Purpose::Paste };
-    let b = conn.call::<m::FilePutBegin>(&begin).await.map_err(|e| Stop::Failed(call_failed(&h.name, "file.put.begin", &e)))?;
+    let b = within(stall, "file.put.begin", conn.call::<m::FilePutBegin>(&begin)).await.map_err(|e| Stop::Failed(call_failed(&h.name, "file.put.begin", &e)))?; // f48
     let upload = b.upload.clone();
     // The abort is sent in the background: the error toast must not wait for it (a stalled host
     // would hold it a second call timeout). The daemon drops the upload with its connection or
@@ -576,7 +583,7 @@ async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepare
             tracing::trace!(offset, len = want, "paste: chunk");
             let p = FilePutChunkParams { upload: upload.clone(), offset, data };
             let c = conn.clone();
-            let fut: ChunkFut = Box::pin(async move { c.call::<m::FilePutChunk>(&p).await.map(|_| ()) });
+            let fut: ChunkFut = Box::pin(async move { within(stall, "file.put.chunk", c.call::<m::FilePutChunk>(&p)).await.map(|_| ()) }); // f48
             let mut fl = Flight { n: want as u64, fut, done: None };
             std::future::poll_fn(|cx| {
                 if let Poll::Ready(r) = fl.fut.as_mut().poll(cx) {
@@ -594,7 +601,7 @@ async fn upload(i: &Arc<Inner>, h: &Arc<HostHandle>, pane: &PaneRef, f: &Prepare
     if let Err(e) = alive(i, pane) {
         return Err(abort(Stop::Gone(e)).await);
     }
-    let r = conn.call::<m::FilePutCommit>(&FilePutCommitParams { upload: upload.clone() }).await;
+    let r = within(stall, "file.put.commit", conn.call::<m::FilePutCommit>(&FilePutCommitParams { upload: upload.clone() })).await; // f48
     match r {
         Ok(r) if r.sha256 == f.sha => Ok(r.path),
         Ok(_) => Err(Stop::Failed(format!("{}: sha256 mismatch after upload", h.name))),
@@ -619,6 +626,21 @@ mod tests {
         let stalled = "paste failed · atlas isn't responding";
         assert_eq!(call_failed("atlas", "file.put.chunk", &ConnError::Timeout("file.put.chunk".into())), stalled);
         assert_eq!(call_failed("atlas", "file.put.begin", &ConnError::Timeout("file.put.begin".into())), stalled);
+    }
+
+    /// f48: the stall bound defaults to the connection's call timeout (30 s) and, shortened, turns an
+    /// unanswered call into the same "isn't responding" failure; an answer within it passes through.
+    #[test]
+    fn stall_timeout_default_and_short() {
+        assert_eq!(mp::STALL_TIMEOUT_MS, 30_000);
+        assert_eq!(Duration::from_millis(mp::PasteConfig::default().stall_timeout_ms), mmux_core::conn::ClientOpts::default().call_timeout);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let t0 = std::time::Instant::now();
+        let r: Result<(), ConnError> = rt.block_on(within(Duration::from_millis(100), "file.put.chunk", std::future::pending()));
+        let e = r.unwrap_err();
+        assert!(t0.elapsed() >= Duration::from_millis(100) && t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        assert_eq!(call_failed("atlas", "file.put.chunk", &e), "paste failed · atlas isn't responding");
+        assert_eq!(rt.block_on(within(Duration::from_millis(100), "file.put.begin", async { Ok::<_, ConnError>(7) })).unwrap(), 7);
     }
 
     /// Two pastes of the same file into local panes at once (same sha, same process): both succeed

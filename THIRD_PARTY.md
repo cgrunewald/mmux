@@ -21,5 +21,9 @@ and public specs, then implemented without reading the copyleft source.
 | herdr-app program icons `defaults/icons/*.svg` (`crates/mmux-herdr/defaults/icons/`, h15) | CC0-1.0 (Simple Icons), ISC + MIT (Lucide, Feather-derived), MIT (LobeHub icons), MIT (oh-my-pi `omp.svg`) | vendored unmodified with `LICENSES.md` + `LICENSE-{Lucide,LobeHub,oh-my-pi}.txt`, embedded in `mmux` and seeded into the herdr home's `icons/`. Brands are their owners' trademarks |
 | herdr-app shipped JSON + all shipped mods, herdr-layout-examples (`crates/mmux-herdr/tests/fixtures/ref/{app/defaults,ex}`) | Apache-2.0 | test fixtures only (not in binaries), with LICENSE |
 | Pixel HQ (github.com/bnhan2710/pixel-hq; `crates/mmux-herdr/tests/fixtures/ref/px`, `px-home`) | MIT | test fixtures only (not in binaries), with LICENSE |
+| tokio-tungstenite / tungstenite 0.30 (`mmux-link`, fleet apps) | MIT | WebSocket framing only (`handshake` feature); TCP, HTTP CONNECT and TLS are mmux-link's. Pulls http, httparse, sha1, data-encoding, utf-8 (MIT / MIT OR Apache-2.0) |
+| tokio-rustls 0.26, rustls-native-certs 0.8 (`mmux-link`) | MIT OR Apache-2.0 (native-certs: Apache-2.0 OR ISC OR MIT) | wss with the `ring` provider (no aws-lc); system roots via security-framework (macOS) / openssl-probe (Linux: file paths only, no OpenSSL linked) |
+| redb 5 (`mmux-appstate`) | MIT OR Apache-2.0 | app KV + queue store on the role's machine; pure Rust, fsync at commit |
+| ring 0.17 (`mmux-fleet`; already via quinn) | Apache-2.0 AND ISC | Ed25519 fleet/machine signatures, X25519 + HKDF + ChaCha20-Poly1305 sealed secrets. `cargo deny check licenses` ok after adding all of the above (2026-12-06) |
 
 Rust crate licenses are checked with `cargo deny check licenses` (deny.toml).

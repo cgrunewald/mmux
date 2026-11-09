@@ -1,0 +1,11 @@
+# expect: 11:10 expected 64 lowercase hex
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+
+[[driver]]
+name = "pipe"
+exec = ["./pipe"]
+sha256 = "abc"

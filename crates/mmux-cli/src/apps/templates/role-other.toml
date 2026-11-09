@@ -1,0 +1,4 @@
+
+[roles.{{role}}]
+place = { every = true }       # every machine; narrow it with where = ["label:…"]
+service = { exec = {{exec}} }

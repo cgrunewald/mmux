@@ -198,7 +198,7 @@ async fn no_port_rule_means_denied_and_nothing_listens_until_set_config_allows_i
     // a topic rule for the same edge does not grant ports
     let mut s = start(&["alpha -> beta topic:**"]).await;
     let (what, hint) = next_event(&mut s.ev, |e| match e {
-        RelayEvent::Denied { id, from, to, what, allow_hint } if id == "pg" => {
+        RelayEvent::Denied { id, from, to, what, allow_hint, .. } if id == "pg" => {
             assert_eq!((from.as_str(), to.as_str()), ("alpha", "beta"));
             Some((what.clone(), allow_hint.clone()))
         }

@@ -1,0 +1,12 @@
+# expect: 7:37 unknown key `token`
+[[fabric]]
+name = "dev"
+machines = ["label:devbox"]
+link = "ws"
+hub = "wss://hub.example/bus"
+auth = { kind = "token", env = "T", token = "x" }
+
+[[hub]]
+fabric = "dev"
+on = "hubbox"
+listen = "wss://0.0.0.0:8443/bus"

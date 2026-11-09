@@ -1,0 +1,74 @@
+name = "demo"
+version = "1.0.0"
+
+[roles.server]
+place = { count = 1 }
+service = { exec = ["./server"] }
+serve = ["demo.get"]
+
+[config]
+f0 = { type = "bool" }
+f1 = { type = "bool" }
+f2 = { type = "bool" }
+f3 = { type = "bool" }
+f4 = { type = "bool" }
+f5 = { type = "bool" }
+f6 = { type = "bool" }
+f7 = { type = "bool" }
+f8 = { type = "bool" }
+f9 = { type = "bool" }
+f10 = { type = "bool" }
+f11 = { type = "bool" }
+f12 = { type = "bool" }
+f13 = { type = "bool" }
+f14 = { type = "bool" }
+f15 = { type = "bool" }
+f16 = { type = "bool" }
+f17 = { type = "bool" }
+f18 = { type = "bool" }
+f19 = { type = "bool" }
+f20 = { type = "bool" }
+f21 = { type = "bool" }
+f22 = { type = "bool" }
+f23 = { type = "bool" }
+f24 = { type = "bool" }
+f25 = { type = "bool" }
+f26 = { type = "bool" }
+f27 = { type = "bool" }
+f28 = { type = "bool" }
+f29 = { type = "bool" }
+f30 = { type = "bool" }
+f31 = { type = "bool" }
+f32 = { type = "bool" }
+f33 = { type = "bool" }
+f34 = { type = "bool" }
+f35 = { type = "bool" }
+f36 = { type = "bool" }
+f37 = { type = "bool" }
+f38 = { type = "bool" }
+f39 = { type = "bool" }
+f40 = { type = "bool" }
+f41 = { type = "bool" }
+f42 = { type = "bool" }
+f43 = { type = "bool" }
+f44 = { type = "bool" }
+f45 = { type = "bool" }
+f46 = { type = "bool" }
+f47 = { type = "bool" }
+f48 = { type = "bool" }
+f49 = { type = "bool" }
+f50 = { type = "bool" }
+f51 = { type = "bool" }
+f52 = { type = "bool" }
+f53 = { type = "bool" }
+f54 = { type = "bool" }
+f55 = { type = "bool" }
+f56 = { type = "bool" }
+f57 = { type = "bool" }
+f58 = { type = "bool" }
+f59 = { type = "bool" }
+f60 = { type = "bool" }
+f61 = { type = "bool" }
+f62 = { type = "bool" }
+f63 = { type = "bool" }
+f64 = { type = "bool" }

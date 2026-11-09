@@ -164,6 +164,10 @@ impl Compiler {
             return Some(cmds);
         }
         for s in &rb.commands {
+            if rb.kind == BindingKind::Js { // f64: the command text is the snippet ({} = the range key)
+                cmds.push(Command::Js(crate::command::JsCmd::Run(match arg { Some(a) => s.value.replace("{}", a), None => s.value.clone() }))); // f64
+                continue; // f64
+            } // f64
             if rb.kind == BindingKind::Shell {
                 let txt = match arg {
                     Some(a) => s.value.replace("{}", a),
@@ -558,6 +562,7 @@ impl Keymap {
             out.push(KeyListEntry {
                 name: spec.name.to_string(),
                 args: spec.usage.to_string(),
+                arg_specs: spec.args.iter().map(crate::registry::ArgSpec::from).collect(), // f62: typed args
                 group: spec.group,
                 description: spec.description.to_string(),
                 herdr_aliases: aliases,
@@ -572,6 +577,9 @@ impl Keymap {
 pub struct KeyListEntry {
     pub name: String,
     pub args: String,
+    /// f62: typed arguments (CONTRACTS §19.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arg_specs: Vec<crate::registry::ArgSpec>,
     pub group: Group,
     pub description: String,
     pub herdr_aliases: Vec<String>,
@@ -723,7 +731,7 @@ impl Engine {
         if commands.iter().all(|c| *c == Command::Repeat) {
             return self.last.clone().unwrap_or_default();
         }
-        let rec: Vec<Command> = commands.iter().filter(|c| !matches!(c, Command::Repeat | Command::Mode(_) | Command::Palette | Command::Cancel)).cloned().collect();
+        let rec: Vec<Command> = commands.iter().filter(|c| c.recordable()).cloned().collect(); // f62: Command::recordable
         if !rec.is_empty() {
             self.last = Some(rec);
         }

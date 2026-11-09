@@ -36,7 +36,7 @@ fn parse(cmd: &str, rest: &[String]) -> Result<Value, String> {
     let mut pos: Vec<String> = Vec::new();
     let mut a = Map::new();
     let mut it = rest.iter().peekable();
-    let flags_bool = ["visible", "follow", "right", "double", "marks", "os"];
+    let flags_bool = ["visible", "follow", "right", "double", "marks", "os", "json", "yes"]; // f34: + json, yes (`apps [--json]`, `apps install <src> --yes`)
     while let Some(x) = it.next() {
         if let Some(k) = x.strip_prefix("--") {
             let k = k.replace('-', "_");
@@ -59,6 +59,7 @@ fn parse(cmd: &str, rest: &[String]) -> Result<Value, String> {
         "find" => {
             a.insert("query".into(), json!(pos.join(" ")));
         }
+        "apps" => _ = a.insert("words".into(), json!(pos)), // f34: `apps install <src>`, `apps consent approve`, `apps panel <a>/<p> call <json>`
         "read-pane" => {
             a.insert("pane".into(), json!(pos.first().ok_or("read-pane <ref>")?));
             if let Some(v) = a.get("scrollback").cloned() {

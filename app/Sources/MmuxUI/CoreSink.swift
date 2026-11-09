@@ -67,19 +67,37 @@ public enum Intents {
         String(decoding: (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])) ?? Data(), as: UTF8.self)
     }
     public static func paletteQuery(_ q: String) -> String { enc(["intent": "palette_query", "query": q]) }
-    public static func connectSubmit(_ t: String) -> String { enc(["intent": "connect_submit", "text": t]) }
-    public static let connectCancel = enc(["intent": "connect_cancel"])
-    public static func connectRemember(_ on: Bool) -> String { enc(["intent": "connect_remember", "on": on]) }
+    /// f62 (CONTRACTS §19): user actions are typed commands (`{"cmd": name, "args": …}`, mmux-model
+    /// `Command` serde); `commands` runs them in order without recording history.
+    public static func commands(_ cmds: [[String: Any]]) -> String { enc(["intent": "commands", "commands": cmds]) }
+    /// One command-language line (`"focus panel pane"`), recorded like a typed command.
+    public static func command(_ text: String) -> String { enc(["intent": "command", "text": text]) }
+    static func cmd(_ name: String, _ args: Any? = nil) -> [String: Any] {
+        var o: [String: Any] = ["cmd": name]
+        if let args { o["args"] = args }
+        return o
+    }
+    public static func connectSubmit(_ t: String) -> String { commands([cmd("connect", ["submit": t])]) } // f62: `connect submit`
+    public static let connectCancel = commands([cmd("connect", "cancel")]) // f62: `connect cancel`
+    public static func connectRemember(_ on: Bool) -> String { commands([cmd("connect", ["remember": on])]) } // f62: `connect remember on|off`
     public static func appearance(dark: Bool) -> String { enc(["intent": "appearance", "appearance": dark ? "dark" : "light"]) }
     public static let userInput = enc(["intent": "user_input"])
-    public static let paletteClose = enc(["intent": "palette_close"])
-    public static let pickerClose = enc(["intent": "picker_close"])
+    public static let paletteClose = commands([cmd("palette_op", "close")]) // f62: `palette close`
+    public static let pickerClose = commands([cmd("picker", "close")]) // f62: `picker close`
+    /// f62: `agents focus <key>` (an Agents row / an agent notification).
+    public static func agentsFocus(_ key: String) -> String { commands([cmd("agents", ["focus": key])]) }
+    /// f62: `apps consent approve|cancel`.
+    public static func appsConsent(approved: Bool) -> String { commands([cmd("apps", ["consent": approved ? "approve" : "cancel"])]) }
+    /// f62: `about` / `quit` (app menu).
+    public static let about = commands([cmd("about")])
+    public static let quit = commands([cmd("quit")])
     public static func pickerQuery(_ q: String) -> String { enc(["intent": "picker_query", "query": q]) }
     /// X4: form submit / plugin action n (`plugin.act:<n>`).
+    /// f62: the `plugin action <n> [--values <json>]` command.
     public static func pluginAction(_ n: Int, values: [String: Any]?) -> String {
-        var o: [String: Any] = ["intent": "plugin_action", "action": n]
-        if let values { o["values"] = values }
-        return enc(o)
+        var a: [String: Any] = ["index": n]
+        if let values { a["values"] = enc(values) }
+        return commands([cmd("plugin_view", ["action": a])])
     }
     /// A native text field gained (id) / lost (nil) keyboard focus; core then routes plain keys to Swift.
     public static func textFieldFocus(_ id: String?) -> String {

@@ -18,6 +18,8 @@
 //! ```
 
 pub mod hooks;
+#[path = "../agents_sessions.rs"]
+pub mod sessions; // f52: agent-session verbs (§17)
 
 use std::{
     io::{IsTerminal, Read, Write},
@@ -48,6 +50,7 @@ usage: mmux agents <verb>
                                        (the app's view when it runs; --direct asks each host)
   json [--host H]…                     = ls --json
   watch [--json] [--host H]…           one line per state change, across machines; reconnects
+                                       (--node N = --host N; --all-nodes: every machine, the default)
   report --from claude|codex [--state S] [--ended] [--event E] [--detail D] [JSON]
                                        (agent hooks, inside a pane) tell this pane's mmuxd;
                                        JSON = last argument, else stdin; never fails
@@ -69,15 +72,22 @@ pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("hooks") => hooks::run(rest),
         Some("report") => report(rest),
+        Some("ls") if sessions::wants(rest) => with_rt(|| sessions::ls(rest, false)), // f52
+        Some("json") if sessions::wants(rest) => with_rt(|| sessions::ls(rest, true)), // f52
+        Some("sessions") => with_rt(|| sessions::ls(rest, false)), // f52
+        Some("watch") if sessions::wants(rest) => with_rt(|| sessions::watch(rest)), // f52
+        Some("tag") => with_rt(|| sessions::tag(rest)), // f52
+        Some("release") => with_rt(|| sessions::release(rest)), // f52
+        Some("events") => with_rt(|| sessions::events(rest)), // f52
         Some("ls") => with_rt(|| ls(rest, false)),
         Some("json") => with_rt(|| ls(rest, true)),
         Some("watch") => with_rt(|| watch(rest)),
         Some("-h" | "--help" | "help") => {
-            println!("{USAGE}");
+            println!("{USAGE}\n{}", sessions::USAGE); // f52
             0
         }
         Some(v) => {
-            eprintln!("mmux agents: unknown verb `{v}`\n{USAGE}");
+            eprintln!("mmux agents: unknown verb `{v}`\n{USAGE}\n{}", sessions::USAGE); // f52
             2
         }
         None => {
@@ -133,6 +143,14 @@ fn report(args: &[String]) -> i32 {
     params.pane = pane;
     let sock = mmuxd::open::cli_socket();
     let left = REPORT_BUDGET.saturating_sub(t0.elapsed());
+    // f41: finding the fallback terminal may run `ps -A` (~110 ms on a busy Mac). Started after half
+    // the budget, so a live daemon never pays for it and a hung one is not waited for twice.
+    // The thread waits for the outcome: answered → nothing; failed (or half the budget gone) → look.
+    let (outcome, rx) = std::sync::mpsc::channel::<bool>();
+    let fallback = std::thread::spawn(move || match rx.recv_timeout(left / 2) {
+        Ok(true) => None,
+        _ => Some(tty_target()),
+    });
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return 0 };
     let sent = rt.block_on(async {
         tokio::time::timeout(left, async {
@@ -144,11 +162,13 @@ fn report(args: &[String]) -> i32 {
         .map_err(|_| "timed out".to_string())
         .and_then(|r| r)
     });
+    let _ = outcome.send(sent.is_ok()); // f41
     match sent {
         Ok(a) => say(&format!("{} {} ({})", a.app, a.state.as_str(), a.source.as_str())),
         Err(e) => {
             say(&format!("{e}: OSC 7501 to the terminal"));
-            tty_report(&params, &say);
+            let target = fallback.join().ok().flatten().unwrap_or_else(tty_target); // f41
+            tty_write(&params, target, &say);
         }
     }
     0
@@ -158,19 +178,18 @@ fn report(args: &[String]) -> i32 {
 /// the nearest ancestor that has one (Claude Code runs hooks without a
 /// controlling terminal; the agent itself has one). Wrapped for tmux (`$TMUX`)
 /// or GNU screen (`$STY`). Best effort, silent.
-fn tty_report(p: &AgentReportParams, say: &dyn Fn(&str)) {
+fn tty_report(p: &AgentReportParams, say: &dyn Fn(&str)) { tty_write(p, tty_target(), say) }
+
+/// f41: where [`tty_report`] writes: `/dev/tty` if it opens, else the nearest ancestor's terminal
+/// (with the pid it came from); `None`: disabled (`MMUX_AGENTS_TTY=0`) or no terminal.
+type TtyTarget = Option<(String, Option<u32>)>;
+
+fn tty_target() -> TtyTarget {
     if std::env::var("MMUX_AGENTS_TTY").is_ok_and(|v| v == "0") {
-        return;
+        return None;
     }
-    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    let state = p.state.unwrap_or(AgentState::Idle);
-    let app = p.app.as_deref().filter(|a| a.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))).unwrap_or("agent");
-    let tmux = set("TMUX");
-    let seq = hooks::osc_bytes(state, app, p.ended, tmux, !tmux && set("STY"));
-    let write = |path: &str| std::fs::OpenOptions::new().write(true).open(path).and_then(|mut f| f.write_all(&seq)).is_ok();
-    if write("/dev/tty") {
-        say("wrote /dev/tty");
-        return;
+    if std::fs::OpenOptions::new().write(true).open("/dev/tty").is_ok() {
+        return Some(("/dev/tty".into(), None));
     }
     let mut pid = std::os::unix::process::parent_id();
     let mut ps_table = None;
@@ -180,18 +199,33 @@ fn tty_report(p: &AgentReportParams, say: &dyn Fn(&str)) {
         }
         let (tty, ppid) = proc_tty(pid, &mut ps_table);
         if let Some(t) = tty.filter(|t| !matches!(t.as_str(), "?" | "??")) {
-            let path = if t.starts_with("/dev/") { t } else { format!("/dev/{t}") };
-            if write(&path) {
-                say(&format!("wrote {path} (pid {pid})"));
-            }
-            return;
+            return Some((if t.starts_with("/dev/") { t } else { format!("/dev/{t}") }, Some(pid)));
         }
         match ppid {
             Some(pp) => pid = pp,
             None => break,
         }
     }
-    say("no terminal to write to");
+    None
+}
+
+/// The OSC 7501 report written to `target` ([`tty_target`]). Best effort, silent.
+fn tty_write(p: &AgentReportParams, target: TtyTarget, say: &dyn Fn(&str)) {
+    let Some((path, from)) = target else {
+        say("no terminal to write to");
+        return;
+    };
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    let state = p.state.unwrap_or(AgentState::Idle);
+    let app = p.app.as_deref().filter(|a| a.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))).unwrap_or("agent");
+    let tmux = set("TMUX");
+    let seq = hooks::osc_bytes(state, app, p.ended, tmux, !tmux && set("STY"));
+    if std::fs::OpenOptions::new().write(true).open(&path).and_then(|mut f| f.write_all(&seq)).is_ok() {
+        say(&match from {
+            Some(pid) => format!("wrote {path} (pid {pid})"),
+            None => format!("wrote {path}"),
+        });
+    }
 }
 
 /// pid → (tty, ppid) for every process, from one `ps -A` (macOS, BSD).
@@ -521,6 +555,7 @@ struct HostArgs {
 
 fn parse_hosts(args: &[String], json: bool) -> Result<HostArgs, String> {
     let mut h = HostArgs { json, direct: false, hosts: vec![] };
+    let mut all_nodes = false; // f55
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -528,9 +563,14 @@ fn parse_hosts(args: &[String], json: bool) -> Result<HostArgs, String> {
             "--direct" => h.direct = true,
             "--host" | "-H" => h.hosts.push(it.next().ok_or("--host needs a name")?.clone()),
             x if x.starts_with("--host=") => h.hosts.push(x["--host=".len()..].to_string()),
+            "--node" => h.hosts.push(it.next().ok_or("--node needs a name")?.clone()), // f55: = --host
+            "--all-nodes" => all_nodes = true, // f55: every machine (the default)
             x => return Err(format!("unexpected `{x}`")),
         }
     }
+    if all_nodes && !h.hosts.is_empty() { // f55
+        return Err("--all-nodes and --host/--node name different machines: pass one".into()); // f55
+    } // f55
     Ok(h)
 }
 

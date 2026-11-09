@@ -12,6 +12,19 @@ use std::{
 use mmux_core::conn::HostConn;
 use tokio::sync::watch;
 
+/// How a node's connection reached this relay (CONTRACTS §5.5, §6.3.3): the
+/// signature rule depends on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LinkKind {
+    /// The Mac dialed the daemon over ssh / QUIC (today's path; unsigned messages accepted).
+    #[default]
+    RelayMac,
+    /// The daemon dialed a hub over WebSocket (accept mode).
+    Ws,
+    /// The daemon dialed through a custom link driver.
+    Driver,
+}
+
 /// The set of daemons the relay routes between.
 pub trait Nodes: Send + Sync + 'static {
     /// The connection to node `name`, if known (it may be reconnecting).
@@ -22,6 +35,11 @@ pub trait Nodes: Send + Sync + 'static {
     fn local(&self) -> Option<String>;
     /// Bumps whenever the set (or the local node) changes.
     fn changed(&self) -> watch::Receiver<u64>;
+    /// How node `name` is connected; every node of a Mac relay is [`LinkKind::RelayMac`].
+    fn link_kind(&self, name: &str) -> LinkKind {
+        let _ = name;
+        LinkKind::RelayMac
+    }
 }
 
 /// A hand-managed [`Nodes`]: `insert`, `remove`, `set_local`. Cheap to clone.

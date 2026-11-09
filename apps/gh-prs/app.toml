@@ -1,0 +1,55 @@
+# gh-prs: pull requests from the `gh` CLI on the machine where gh is logged in.
+#
+#   prs (one machine, prefers label:gh) ── execFile gh pr list -R <repo> --json … (argv, no shell)
+#   Mac status item ── app.ui.request prs.summary every 60s ──► prs   → "4 open · 1 failing"
+#   Mac web panel   ── mmux.app.request('prs', 'prs.list') ──► prs    → rows grouped by repo
+#
+# Label the machine whose gh is logged in: `mmux fleet label <node> gh`. No gh grant: gh uses that
+# machine's own `gh auth`. To use a token from the fleet's secrets instead: add
+#   "secrets:GH_TOKEN" to [roles.prs] grants
+#   [[secrets]]
+#   name = "GH_TOKEN"
+#   roles = ["prs"]
+# set token_secret = "GH_TOKEN" below, and `mmux apps secret set gh-prs GH_TOKEN` (the value from
+# stdin). Consent then asks for secrets:GH_TOKEN on the prs machine.
+#
+# f63: `gh-prs.refresh` (palette, keys, `mmux commands`) asks prs to run gh again; the panel's rows
+# open the PR with `mmux.app.commands.run("open-url <url>")`: grant ui.commands with the allowlist
+# entry open-url only, asked on the Mac (consent marks it powerful).
+name = "gh-prs"
+version = "0.1.0"
+description = "Pull requests from gh on the machine where it is logged in"
+
+[roles.prs]
+place = { count = 1, prefer = ["label:gh"] }
+service = { exec = ["node", "prs.mjs"], restart = "always", limits = { memory_mb = 256 } }
+serve = ["prs.list", "prs.summary", "prs.refresh"]
+grants = ["ui.commands:open-url"]
+
+[talk]
+"mac -> prs" = ["topic:prs.list", "topic:prs.summary", "topic:prs.refresh"]
+
+[network]
+needs = ["request"]
+
+[ui]
+status = { role = "prs", command = "prs.summary", every = "60s" }
+
+[[commands]]
+name = "refresh"
+title = "Refresh pull requests"
+description = "Run gh again for every configured repo (skips the cache)"
+role = "prs"
+topic = "prs.refresh"
+
+[[ui.panel]]
+id = "prs"
+kind = "web"
+entry = "web/index.html"
+title = "Pull requests"
+
+[config]
+repos = { type = "string", default = "", description = "Repos to list, owner/name, comma or space separated" }
+cache_s = { type = "int", default = 30, min = 0, max = 3600, description = "Seconds a repo's list is reused (the status item and the panel share it)" }
+timeout_s = { type = "int", default = 15, min = 1, max = 300, description = "Seconds one gh run may take before it is killed (error: timeout)" }
+token_secret = { type = "string", default = "", description = "A fleet secret to pass to gh as GH_TOKEN; empty = the machine's own gh auth" }

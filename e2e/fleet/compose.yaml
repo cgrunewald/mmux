@@ -1,0 +1,91 @@
+# The real fleet e2e (bead f42): the design's devboxes fabric on real processes. Driven by
+# scripts/fleet-e2e.sh up|test|down; never run by hand without its env.
+#
+#   host controller (mmux --headless, temp HOME) ── docker exec … mmuxd bridge ──► hub, devbox-7/8, beads-hub
+#                                                └─ ssh 127.0.0.1:$FLEET_E2E_HOME1_PORT ──► home-1
+#   network mmux-f42-mmuxfleet:
+#     hub        mmuxd + `mmux hub run --fabric devboxes` (wss, self-signed, accept mode)  127.0.0.1:$FLEET_E2E_HUB_PORT
+#     devbox-7   worker ─ws→ hub              devbox-8  worker ─CONNECT proxy→ hub
+#     beads-hub  server (queue `work`) ─ws→ hub
+#     home-1     worker (fabric home; its `lan` link ─ws→ hub, like omarchy's tailscale link)
+#     proxy      fleet-proxy (HTTP CONNECT, only to hub:8443)
+#
+# Every name is prefixed mmux-f42-; nothing here touches the mmux-e2e-* suite.
+name: mmux-fleet-e2e
+
+x-node: &node
+  image: mmux-e2e-machine:latest
+  pull_policy: never
+  init: true
+  stop_grace_period: 2s
+  entrypoint: ["/bin/sh", "/opt/mmux-e2e/node.sh"]
+  volumes:
+    - ${FLEET_E2E_BIN:?run scripts/fleet-e2e.sh}:/opt/mmux:ro
+    - ./:/opt/mmux-e2e:ro
+    - shared:/shared
+  networks: [mmuxfleet]
+  healthcheck:
+    test: ["CMD-SHELL", "test -S /home/dev/.local/state/mmux/mmuxd.sock"]
+    interval: 1s
+    timeout: 2s
+    retries: 60
+
+services:
+  hub:
+    <<: *node
+    container_name: mmux-f42-hub
+    hostname: hub
+    environment: { ROLE: hub }
+    ports: ["127.0.0.1:${FLEET_E2E_HUB_PORT:-28443}:8443"]
+
+  devbox-7:
+    <<: *node
+    container_name: mmux-f42-devbox-7
+    hostname: devbox-7
+
+  devbox-8:
+    <<: *node
+    container_name: mmux-f42-devbox-8
+    hostname: devbox-8
+    environment: { HTTPS_PROXY: "http://proxy:3128" }
+
+  beads-hub:
+    <<: *node
+    container_name: mmux-f42-beads-hub
+    hostname: beads-hub
+
+  home-1:
+    <<: *node
+    container_name: mmux-f42-home-1
+    hostname: home-1
+    environment: { SSHD: "1" }
+    ports: ["127.0.0.1:${FLEET_E2E_HOME1_PORT:-22441}:22"]
+    volumes:
+      - ${FLEET_E2E_BIN:?run scripts/fleet-e2e.sh}:/opt/mmux:ro
+      - ./:/opt/mmux-e2e:ro
+      - shared:/shared
+      - ${FLEET_E2E_SEED:?run scripts/fleet-e2e.sh}:/run/mmux-seed:ro
+
+  proxy:
+    image: mmux-e2e-machine:latest
+    pull_policy: never
+    init: true
+    stop_grace_period: 1s
+    container_name: mmux-f42-proxy
+    hostname: proxy
+    entrypoint: ["/opt/mmux/fleet-proxy", "--listen", "0.0.0.0:3128", "--allow", "hub:8443"]
+    volumes: ["${FLEET_E2E_BIN:?run scripts/fleet-e2e.sh}:/opt/mmux:ro"]
+    networks: [mmuxfleet]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3128/stats >/dev/null"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+networks:
+  mmuxfleet:
+    name: mmux-f42-mmuxfleet
+
+volumes:
+  shared:
+    name: mmux-f42-shared

@@ -10,6 +10,10 @@ import MmuxUI
 @_silgen_name("mmux_paste") private func mmux_paste(_ json: UnsafePointer<CChar>?) -> Int32
 private typealias PasteboardFn = @convention(c) (UnsafePointer<CChar>?, UnsafeMutablePointer<Int>?) -> UnsafeMutablePointer<UInt8>?
 @_silgen_name("mmux_set_pasteboard_provider") private func mmux_set_pasteboard_provider(_ cb: PasteboardFn?)
+@_silgen_name("mmux_set_secret_provider") private func mmux_set_secret_provider(_ get: AppContrib.SecretGetFn?, _ set: AppContrib.SecretSetFn?)   // f37: Keychain (AppContrib.swift)
+// f36: app web panels (harness/apps/CONTRACTS.md §12.2; mmux-ffi apps.rs). WebPanel.swift (MmuxUI, no FFI) calls these.
+@_silgen_name("mmux_app_panel_call") private func mmux_app_panel_call(_ panel: UnsafePointer<CChar>?, _ json: UnsafePointer<CChar>?) -> Int32 // f36
+@_silgen_name("mmux_app_panel_file") private func mmux_app_panel_file(_ app: UnsafePointer<CChar>?, _ path: UnsafePointer<CChar>?, _ len: UnsafeMutablePointer<Int>?) -> UnsafeMutablePointer<UInt8>? // f36
 
 /// Core asks for the pasteboard (clipboard bridge): a malloc'ed copy core frees.
 private let pasteboardProvider: PasteboardFn = { query, outLen in
@@ -21,7 +25,7 @@ private let pasteboardProvider: PasteboardFn = { query, outLen in
 }
 
 final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
-    var core: MmuxCore! { didSet { if core != nil { installPasteboardProvider() } } }
+    var core: MmuxCore! { didSet { if core != nil { installPasteboardProvider(); mmux_set_secret_provider(AppContrib.keychainGet, AppContrib.keychainSet) } } }   // f37: + Keychain
     let merger = ViewModelMerger()
     var onModel: ((ViewModelUI) -> Void)?
     var onCtl: ((UInt64, CtlUIRequest) -> Void)?
@@ -70,6 +74,24 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
             case "paste_image":
                 let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
                 pasteFiles(pane: o?["pane"] as? String, PasteBridge.collect(.general))
+            // harness/apps/CONTRACTS.md §12
+            case "app_consent": ConsentSheet.present(json)
+            case "app_panel_reply": WebPanelView.reply(json)
+            case "app_notify": AgentAlerts.post(AppContrib.alertJSON(json))   // f37: the agent-alert path (MMUX_ALERTS=log)
+            // f62: the `copy` / `about` / `quit` commands
+            case "copy":
+                let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+                if let t = o?["text"] as? String {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(t, forType: .string)
+                }
+            case "app":
+                let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+                switch o?["action"] as? String {
+                case "about": NSApp.orderFrontStandardAboutPanel(nil)
+                case "quit": NSApp.terminate(nil)
+                default: break
+                }
             default: break
             }
             return
@@ -132,7 +154,9 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
     }
 
     /// Register the pasteboard provider for the clipboard bridge (after the core exists).
-    func installPasteboardProvider() { mmux_set_pasteboard_provider(pasteboardProvider); PasteBridge.send = { [weak self] in self?.pasteFiles(pane: $0, $1, input: $2) } }
+    func installPasteboardProvider() { mmux_set_pasteboard_provider(pasteboardProvider); PasteBridge.send = { [weak self] in self?.pasteFiles(pane: $0, $1, input: $2) }
+        WebPanelView.call = { p, j in _ = p.withCString { pp in j.withCString { mmux_app_panel_call(pp, $0) } } } // f36
+        WebPanelView.file = { a, f in var n = 0; guard let b = a.withCString({ ap in f.withCString { mmux_app_panel_file(ap, $0, &n) } }) else { return nil }; return Data(bytesNoCopy: b, count: n, deallocator: .free) } } // f36
 
     func viewport(window: UInt64, w: Double, h: Double, cellW: Double, cellH: Double, scale: Double) {
         core?.viewport(window: window, w: w, h: h, cellW: cellW, cellH: cellH, scale: scale)

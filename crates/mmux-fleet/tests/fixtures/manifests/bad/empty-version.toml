@@ -1,0 +1,7 @@
+name = "demo"
+version = ""
+
+[roles.server]
+place = { count = 1 }
+service = { exec = ["./server"] }
+serve = ["demo.get"]

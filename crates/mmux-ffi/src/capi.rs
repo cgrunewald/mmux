@@ -81,6 +81,15 @@ impl Observer for CObserver {
     fn on_dock_badge(&self, text: Option<&str>) {
         self.on_open_url(&event_url(EVENT_DOCK_BADGE, &serde_json::json!({ "text": text }).to_string()));
     }
+    fn on_app_consent(&self, json: &str) {
+        self.on_open_url(&event_url(EVENT_APP_CONSENT, json));
+    }
+    fn on_app_panel_reply(&self, json: &str) {
+        self.on_open_url(&event_url(EVENT_APP_PANEL_REPLY, json));
+    }
+    fn on_app_notify(&self, json: &str) {
+        self.on_open_url(&event_url(EVENT_APP_NOTIFY, json));
+    }
 }
 
 /// Callback kinds that ride `on_open_url` (no new slot in `MmuxObserver`, so the C ABI
@@ -94,6 +103,16 @@ pub const EVENT_DOCK_BADGE: &str = "dock_badge";
 /// `paste image` (`Effect::PasteImage`): `{"pane": "<host>/<pane>" | null}`; Swift collects the
 /// pasteboard and calls [`mmux_paste`].
 pub const EVENT_PASTE_IMAGE: &str = "paste_image";
+/// Apps consent sheet (harness/apps/CONTRACTS.md §9.4): `{"plan": <ConsentPlan JSON>}`.
+pub const EVENT_APP_CONSENT: &str = "app_consent";
+/// Web panel bridge reply (§12.2): `{"panel": "<app>/<panel>", "id": n, "json": <value>}`.
+pub const EVENT_APP_PANEL_REPLY: &str = "app_panel_reply";
+/// App notification: `{"app", "title", "body"}`.
+pub const EVENT_APP_NOTIFY: &str = "app_notify";
+/// f62: `copy <text>` (`Effect::Copy`): `{"text": "…"}` onto the general pasteboard.
+pub const EVENT_COPY: &str = "copy";
+/// f62: `about` / `quit` (`Effect::AppUi`): `{"action": "about" | "quit"}`.
+pub const EVENT_APP: &str = "app";
 
 /// `mmux-event:<kind>?<json, every byte but [A-Za-z0-9-._~] percent-encoded>`.
 pub fn event_url(kind: &str, json: &str) -> String {
