@@ -25,14 +25,15 @@ use mmuxd::testclient::{InPane, TestClient, PANE_RUNNER};
 /// Upper bound of every condition wait.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// `fake-agent.py` copied into `<dir>/bin/<name>`.
+/// `fake-agent.py` linked as `<dir>/bin/<name>` (a symlink, not a copy: macOS assesses every
+/// new executable file on its first exec, and right after a rebuild that queue holds every
+/// freshly linked test binary, so a per-test copy could wait seconds before it ran at all).
 fn fake_agent(dir: &std::path::Path, name: &str) -> PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let dst = bin.join(name);
-    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/agents/fake-agent.py"), &dst).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_file(&dst); // a second agent of the same name: relink, as the copy overwrote
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/agents/fake-agent.py"), &dst).unwrap();
     dst
 }
 
@@ -360,4 +361,28 @@ async fn report_with_two_codex_panes_goes_by_session_cwd_and_activity() {
     // nothing to go by: the most recently active one
     let r = c.ok::<am::AgentReport>(&rep(AgentState::Working, None, None, None)).await;
     assert_eq!(r.pane, b, "most recently active: {r:?}");
+}
+
+/// A daemon that gives its panes a `HOME` of their own (`Config.pane_env`, as every
+/// in-process test daemon does) starts a session without a cwd in that `HOME`, not in
+/// the daemon's. Before, such panes started in the user's real home with the test's
+/// `HOME`: a mise shim on `PATH` (`python3`, which runs `fake-agent.py`) then read
+/// `<real home>/.config/mise/config.toml` as an untrusted project config and exited, so
+/// the fake agents above never printed and their screen states never came.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_without_cwd_starts_in_the_panes_home() {
+    let env = start().await;
+    let home = env.dir.path().join("home");
+    let mut c = env.client().await;
+    let s = c.ok::<m::SessionCreate>(&mmux_proto::methods::SessionCreateParams { name: "t".into(), worktree: None, cwd: None }).await;
+    assert_eq!(s.cwd, home.to_string_lossy(), "{s:?}");
+    let out = env.dir.path().join("pwd");
+    spawn(&mut c, s.id, sh(&format!("pwd -P > {}.tmp && mv {0}.tmp {0}", out.display())), (80, 24)).await;
+    let t0 = Instant::now();
+    while !out.exists() {
+        assert!(t0.elapsed() < WAIT, "pane never wrote its cwd");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pwd = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(pwd.trim_end(), std::fs::canonicalize(&home).unwrap().to_string_lossy(), "pane cwd");
 }

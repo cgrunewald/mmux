@@ -80,6 +80,10 @@ impl Env {
             .env("HOME", self.path("home"))
             .env("XDG_RUNTIME_DIR", self.path("xdg"))
             .env("PATH", path)
+            // run in the temp dir, not the test's cwd: with a HOME of its own, a process under
+            // the user's real home resolves tools against it (a mise shim on PATH reads
+            // `~/.config/mise/config.toml` as an untrusted project config and fails)
+            .current_dir(self.dir.path())
             .stdin(Stdio::null());
         c
     }
@@ -317,6 +321,11 @@ fn machine_ls_add_rename_rm() {
     // what the probe looks for on a remote: ~/.local/bin/mmuxd (the multi-call mmux)
     std::fs::create_dir_all(e.path("home/.local/bin")).unwrap();
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_mmux"), e.path("home/.local/bin/mmuxd")).unwrap();
+    // run it once before the probe does: macOS scans a freshly linked binary on its first exec
+    // (seconds for this ~140 MB debug build on a loaded Mac), and the probe's
+    // `~/.local/bin/mmuxd --version` shares `hc machine ls`'s 3 s answer bound with the connect
+    let o = e.cmd(&e.path("home/.local/bin/mmuxd")).arg("--version").output().unwrap();
+    assert!(o.status.success(), "{o:?}");
     let ls = e.json(&["machine", "ls"]);
     let ms = ls["machines"].as_array().unwrap();
     assert_eq!(ms.iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["dead", "lp"], "{ls}");
