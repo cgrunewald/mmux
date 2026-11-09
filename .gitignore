@@ -14,3 +14,7 @@
 /docs/img/qa-r2
 .venv-dmg/
 /e2e/herdr-live/
+
+# local beads database (bd)
+.beads/
+.beads.gate.lock
