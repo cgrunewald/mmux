@@ -51,8 +51,9 @@ Send back if different: the step number, the events, a screenshot, and `codex --
 
 ## 3. Tool permission prompts for an app's agent tools (beads-fleet)
 
-Apps that hold `agents.approve` get their declared tools pre-allowed in that session's own
-`--settings` file (never in `~/.claude`). Check that real Claude does not ask about them.
+Apps that hold `agents.approve` get every tool their role declares pre-allowed in that session's
+own `--settings` file (never in `~/.claude`), also tools added after the start and resumed
+sessions. Check that real Claude does not ask about them.
 
 1. `mmux apps install apps/beads-fleet` (from this repo). The consent sheet must list, on each
    worker machine, `agents.tools` with `bead_done` and `bead_note` under it.
@@ -65,6 +66,15 @@ without a permission prompt; the bead moves to Done on the board panel.
    mmux passes `-c mcp_servers.mmux.tools.<tool>.approval_mode="approve"` for that one session;
    the Codex docs do not say exactly what `approve` does, so this is the check that it means
    "no prompt".
+
+4. Live rewrite (real Claude must pick up the edited settings file). From an app that holds
+   `agents.approve` and declares a tool: start a Claude session (no tools), `detach` it (mmux
+   removes the rules from that session's `claude-settings.json`), `attach` it again and
+   `tools.add` the tool (mmux writes the rules back while Claude runs), then ask Claude to call it.
+   Expected: no permission prompt. The tests only prove a stand-in re-reads the file, not that
+   Claude Code applies `--settings` edits without a restart; a prompt here means it does not.
+5. Resume: from the same app, stop a Claude session that called a tool, `agents.resume` it, and
+   have it call the tool again. Expected: no permission prompt.
 
 Send back if different: whether Claude/Codex showed a permission prompt and its exact text, the
 worker log (`mmux apps logs beads-fleet/worker@<node>`), and `claude --version` / `codex --version`.

@@ -22,7 +22,7 @@ public final class StatusBarView: ChromeView {
         if let b = s.branch { ctxParts.append(b) }
         if let a = s.ahead { ctxParts.append(a) }
         let ctxText = s.context ?? ctxParts.joined(separator: " · ")
-        // relay item (docs/relay.html): left of the context, same mono/faint styling; a config error ends in `!` (err)
+        // relay item (docs/relay.html): left of the context, same mono/muted styling; a config error ends in `!` (err)
         let relayText = s.relay.flatMap { $0.isEmpty ? nil : $0 }
         let ctxW = ctxText.isEmpty ? 0 : Draw.width(ctxText, UITheme.mono(11)) + 13
         let relayW = relayText.map { Draw.width($0, UITheme.mono(11)) + 18 } ?? 0
@@ -52,21 +52,21 @@ public final class StatusBarView: ChromeView {
                 Draw.text(p, x: x + 6, midY: mid, font: f, color: t["fg"])
                 x += w + 8
             }
-            let modeColor = s.mode != nil ? (s.machine.map { CSSColor.parse($0.color) } ?? t["muted"]) : t["muted"]
+            let modeColor = s.mode != nil ? (s.machine.map { t.readable(CSSColor.parse($0.color), on: t["term"]) } ?? t["muted"]) : t["muted"]   // fu-ui: machine colour as text ≥ 4.5:1
             x = Draw.text(s.mode ?? s.mode_label.flatMap { $0.isEmpty ? nil : $0 } ?? modeName, x: x, midY: mid, font: small, color: modeColor)
             if !s.hints.isEmpty {
                 x += 8
                 for (i, h) in s.hints.enumerated() {
                     let need = h.key.split(separator: " ").reduce(CGFloat(0)) { $0 + Draw.width(String($1), UITheme.mono(10.5)) + 11 }
                         + Draw.width(" " + h.title, small) + Draw.width(" · ", small)
-                    if x + need > leftLimit { x = Draw.text(" · …", x: x, midY: mid, font: small, color: t["faint"]); break }
-                    if i > 0 { x = Draw.text(" · ", x: x, midY: mid, font: small, color: t["faint"]) }
+                    if x + need > leftLimit { x = Draw.text(" · …", x: x, midY: mid, font: small, color: t.decor); break }
+                    if i > 0 { x = Draw.text(" · ", x: x, midY: mid, font: small, color: t.decor) }
                     let hintX = x
                     let keys = h.key.split(separator: " ").map(String.init)
                     for (j, k) in keys.enumerated() {
                         x = Draw.kbd(k, x: x + (j > 0 ? 3 : 0), midY: mid, theme: t)
                     }
-                    x = Draw.text(" " + h.title, x: x, midY: mid, font: small, color: t["faint"])
+                    x = Draw.text(" " + h.title, x: x, midY: mid, font: small, color: t["muted"])
                     if h.command != nil {
                         hintEls.append(("status.hint:\(i)", CGRect(x: hintX - 3, y: 0, width: x - hintX + 6, height: bounds.height)))
                     }
@@ -80,7 +80,7 @@ public final class StatusBarView: ChromeView {
         var ctxStart = bounds.width - 12
         if !ctxText.isEmpty {
             let start = Draw.textRight(ctxText, right: bounds.width - 12, midY: mid,
-                                       font: UITheme.mono(11), color: t["faint"])
+                                       font: UITheme.mono(11), color: t["muted"])
             if let m = s.machine { Draw.dot(CSSColor.parse(m.color), center: CGPoint(x: start - 6 - 3.5, y: mid)) }
             ctxStart = start - (s.machine != nil ? 13 : 0)
         }

@@ -110,7 +110,39 @@ impl Outcome {
             Outcome::Cancelled => Some("cancelled".into()),
         }
     }
+
+    /// fu-ui: the Mac toast for a failed run, in plain words (no engine names like `RuntimeLimitError`); the
+    /// detail ([`Self::failure`]) goes to the log at debug. None when it succeeded.
+    pub fn toast(&self) -> Option<String> { // fu-ui
+        match self { // fu-ui
+            Outcome::Ok(_) => None, // fu-ui
+            Outcome::Cancelled => Some("Script cancelled".into()), // fu-ui
+            Outcome::Killed { budget_ms } => Some(format!("Script stopped: it ran longer than {}", duration_words(*budget_ms))), // fu-ui
+            Outcome::Error(m) => Some(plain_error(m)), // fu-ui
+        } // fu-ui
+    } // fu-ui
 }
+
+/// fu-ui: `2000` → `2 s`, `300` → `300 ms`.
+fn duration_words(ms: u64) -> String { // fu-ui
+    if ms >= 1000 && ms.is_multiple_of(1000) { format!("{} s", ms / 1000) } else if ms >= 1000 { format!("{:.1} s", ms as f64 / 1000.0) } else { format!("{ms} ms") } // fu-ui
+} // fu-ui
+
+/// fu-ui: an engine error as a sentence a user can act on. A thrown `Error("x")` keeps its message; the engine's
+/// own limits and error class names become words.
+fn plain_error(m: &str) -> String { // fu-ui
+    let m = m.trim(); // fu-ui
+    if m.contains("RuntimeLimitError") { // fu-ui
+        return if m.contains("recurs") { "Script stopped: it called itself too many times".into() } else { "Script stopped: a loop ran too many times".into() }; // fu-ui
+    } // fu-ui
+    if m.contains(crate::engine::NEVER_SETTLES) { return "Script stopped: it waited for something that never finished".into(); } // fu-ui
+    if let Some(rest) = m.strip_prefix("js-file: ") { return format!("Script file: {rest}"); } // fu-ui: already plain
+    let first = m.lines().next().unwrap_or(m); // fu-ui
+    for (class, lead) in [("SyntaxError: ", "Script has a mistake: "), ("ReferenceError: ", "Script error: "), ("TypeError: ", "Script error: "), ("RangeError: ", "Script error: "), ("Uncaught ", "Script error: "), ("Error: ", "Script error: ")] { // fu-ui
+        if let Some(rest) = first.strip_prefix(class) { return format!("{lead}{rest}"); } // fu-ui
+    } // fu-ui
+    format!("Script error: {first}") // fu-ui
+} // fu-ui
 
 /// An error a host call fails with. In JS: an `Error` with `.code`.
 #[derive(Debug, Clone, PartialEq)]

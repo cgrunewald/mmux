@@ -27,7 +27,7 @@ public enum PreviewScene {
         let r2 = Rect(x: 232 + w1 + 1, y: 0, w: stageW - w1 - 1, h: h2)
         let r3 = Rect(x: r2.x, y: h2 + 1, w: r2.w, h: stageH - h2 - 1)
 
-        func hex(_ token: String) -> String { t[token].hexString }
+        func hex(_ token: String) -> String { (token == "faint" ? t.decor : t[token]).hexString }   // terminal dim text, not UI
         let mut = "faint", ok = "ok", err = "err", fg = "fg", fnc = "fn", kw = "kw"
         let atlasLines: [[(String, String)]] = [
             [("❯", mut), (" cargo test -p mmuxd pane::", "")],
@@ -169,7 +169,7 @@ public enum PreviewScene {
             InspectorTabModel(id: "insp.tab:log", title: "log", kind: "log", host: "forge", color: col["forge"]!, pinned: false, follow: false, active: false, uri: "~/.local/state/mmux/mmuxd.log"),
         ]
         let diff = InspectorContent(kind: "diff",
-            sub: .init(color: col["atlas"]!, text: "atlas · feat/fanout", summary: [Span("2 files · ", "faint"), Span("+14", "addfg"), Span(" −3", "delfg")], action: "Stage all", action_id: "insp.stage-all"),
+            sub: .init(color: col["atlas"]!, text: "atlas · feat/fanout", summary: [Span("2 files · ", "muted"), Span("+14", "addfg"), Span(" −3", "delfg")], action: "Stage all", action_id: "insp.stage-all"),
             diff: [
                 DiffFile(path: "crates/mmuxd/src/pty/fanout.rs", add: 11, del: 3, hunks: [
                     DiffHunk(id: "h1", header: "@@ -132,13 +132,21 @@ impl Subscriber", lines: [

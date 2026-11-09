@@ -31,6 +31,7 @@ AGENTS_PLAN='{"app":"beads-fleet","version":"2.0.0","machines":{"forge":{"roles"
 CMDS_PLAN='{"app":"gh-prs","version":"0.1.0","machines":{"omarchy":{"roles":["prs"],"grants":[],"talk":["mac -> prs topic:prs.list, topic:prs.summary, topic:prs.refresh"]},"mbp":{"roles":[],"grants":["ui.commands:open-url"],"talk":["mac -> prs topic:prs.list, topic:prs.summary, topic:prs.refresh"]}},"commands":["gh-prs.refresh — Refresh pull requests"],"added":["mbp: ui.commands:open-url","talk mac -> prs topic:prs.list, topic:prs.summary, topic:prs.refresh"],"removed":[],"needs_prompt":true}'   # f43
 # f43 (f64 gap): a JS binding's mmux.prompt (palette input) and a long-running snippet cancelled with Esc
 JS_PROMPT="@intent {\"intent\":\"command\",\"text\":\"js 'const b = await mmux.prompt(\\\"Branch to check out?\\\"); mmux.notify(\\\"checking out \\\" + b)'\"}"   # f43
+JS_SPIN="@intent {\"intent\":\"command\",\"text\":\"js 'while (true) {}'\"}"   # fu-ui
 JS_LONG="@intent {\"intent\":\"command\",\"text\":\"js 'await mmux.sleep(30000)'\"}"   # f43
 # agents-alert (a12): pane ids are random per run, so steps are built from the drive log's last `ctl agents` reply.
 #   click-done:    the notification click (agent_alert_clicked) on the first unseen done row
@@ -74,7 +75,7 @@ paste_env() {
 fix_for() {
   case "$1" in
     # harness/apps/CONTRACTS.md §12.4: apps states on fixtures/apps.json (base three-hosts + two apps)
-    apps-real|apps-confirm|*apps-board|*apps-health) echo "$ROOT/crates/mmux-ffi/fixtures/apps-real.json" ;;   # f43: the real beads-fleet / fleet-health bundles (fixtures/apps-real.mjs)
+    apps-real|apps-confirm|*apps-undo|*apps-board|*apps-health) echo "$ROOT/crates/mmux-ffi/fixtures/apps-real.json" ;;   # f43: the real beads-fleet / fleet-health bundles (fixtures/apps-real.mjs)
     *apps*) echo "${MMUX_APPS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/apps.json}" ;;
     *relay-empty) echo "$FIX" ;;
     # f52: agent sessions (controller badges, tags, a human-mode session) on top of fixtures/agents.json
@@ -154,6 +155,12 @@ check_for() {
       grep -q '"id":"apppanel:[a-z-]*/board"' "$2" || { echo "the panel never opened: $(grep -o '"id":"\(apppanel\|insp.tab\):[^}]*' "$2" | head -4 | tr '\n' ' ')"; return 1; } ;;   # f43
     js-prompt)   # f43: mmux.prompt opened the palette as a prompt with its title
       grep -q 'Branch to check out' "$2" || { echo "no prompt titled 'Branch to check out?' in the view"; return 1; } ;;   # f43
+    apps-undo|paper-apps-undo)   # fu-ui: Remove confirmed -> an undo toast with a drawn Undo button; nothing removed yet
+      grep -q '"id":"toast.undo:apps.rm:fleet-health","label":"Undo","rect":{' "$2" || { echo "no drawn Undo button (toast.undo:apps.rm:fleet-health): $(grep -o '"id":"toast[^}]*' "$2" | head -3)"; return 1; }   # fu-ui
+      ! grep -q 'fleet-health rm (fixture)' "$2" || { echo "removed inside the undo window"; return 1; } ;;   # fu-ui
+    js-error)   # fu-ui: a runaway snippet's toast is plain words (no engine names)
+      grep -q '"label":"Script stopped: [a-z0-9 ]*"' "$2" || { echo "no plain-words 'Script stopped' toast: $(grep -o '"id":"toast:[^}]*' "$2" | head -3)"; return 1; }   # fu-ui
+      ! grep -o '"id":"toast:[^}]*' "$2" | grep -q 'Error' || { echo "engine jargon in a toast"; return 1; } ;;   # fu-ui
     js-cancel)   # f43: Esc while a snippet runs cancels it (toast)
       grep -q '"label":"JS snippet cancelled"' "$2" || { echo "no 'JS snippet cancelled' toast: $(grep -o '"id":"toast:[^}]*' "$2" | head -3)"; return 1; } ;;   # f43
     paste-old-daemon)
@@ -362,6 +369,10 @@ steps_for() {
     apps-confirm)     echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.8"; j click '{"el":"insp.apps.action:rm:fleet-health"}'; echo "SLEEP 0.5"; j find '{"query":"id:insp.apps.confirm:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
     # f43 (f64 gap): JS bindings: a prompt in the palette, and Esc cancelling a running snippet
     js-prompt) echo "$CANCEL_SHEET"; echo "$JS_PROMPT"; echo "SLEEP 1"; j find '{"query":"id:palette*"}' ;;   # f43
+    # fu-ui: Remove confirmed: the 6 s undo toast (shot inside the window)
+    apps-undo)        echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.8"; j click '{"el":"insp.apps.action:rm:fleet-health"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.8"; j find '{"query":"id:insp.apps.confirm:*"}'; j click '{"el":"insp.apps.confirm:rm:fleet-health"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.8"; j find '{"query":"id:toast*"}' ;;   # fu-ui
+    # fu-ui: a spinning snippet stopped by the 2 s budget: the toast in plain words
+    js-error) echo "$CANCEL_SHEET"; echo "$JS_SPIN"; echo "SLEEP 3"; j find '{"query":"id:toast:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.4" ;;   # fu-ui
     js-cancel) echo "$CANCEL_SHEET"; echo "$JS_LONG"; echo "SLEEP 0.8"; j keys '{"keys":"<esc>"}'; echo "SLEEP 0.4"; j find '{"query":"id:toast:*"}' ;;   # f43
     # harness/agents/CONTRACTS.md §9 (p04/p08): upload progress toast mid-upload (wait:false), and an old daemon
     # without the `files` cap (error toast naming `mmux host test`)
@@ -522,6 +533,7 @@ run_one() {
     echo quit
   } | env $(paste_env "$name") MMUX_HERDR_OFFLINE=1 MMUX_ALERTS=log MMUX_ALERT_LOG="$WORK/$name.alerts" MMUX_DEBUG_HERDR="$hdbg" MMUX_HERDR_HOME="$hh" MMUX_HERDR_CLOCK_MS="$hclock" MMUX_CONFIG="$cfg/config.toml" "$APPBIN" --offscreen ${size[@]+"${size[@]}"} --fixture "$fix" --drive --config "$cfg" --data "$WORK/data-$name" \
       > "$WORK/$name.log" 2>&1
+  [[ -n "${UI_LOG_DIR:-}" ]] && cp "$WORK/$name.log" "$UI_LOG_DIR/$name.log"   # fu-ui: keep the drive log to debug a state
   if [[ ! -f "$png" ]]; then echo "FAIL $name: no shot"; sed 's/^/    /' "$WORK/$name.log" | tail -5; return 1; fi
   herdr_assert "$name" "$WORK/$name.log" || { sed 's/^/    /' "$WORK/$name.log" | tail -8; return 1; }
   if grep -q '"ok":false' "$WORK/$name.log"; then echo "WARN $name: a ctl step failed:"; grep '"ok":false' "$WORK/$name.log" | sed 's/^/    /'; fi
@@ -545,6 +557,7 @@ AGENTS="agents-badges agents-narrow agents-narrow-tab agents-view agents-view-ne
 # harness/apps/CONTRACTS.md §12.4: fail until f35–f37 land (Apps tab, web panel, consent, contributions)
 APPS="apps-view apps-view-logs apps-view-failed apps-panel apps-panel-close apps-consent apps-status-item apps-old-daemon paper-apps-view dracula-apps-panel apps-consent-agents"   # f52: + apps-consent-agents
 APPS="$APPS apps-consent-commands apps-real apps-confirm apps-board paper-apps-board dracula-apps-board nightfall-apps-board apps-health paper-apps-health dracula-apps-health nightfall-apps-health js-prompt js-cancel"   # f43: apps-real* = fixtures/apps-real.json
+APPS="$APPS apps-undo paper-apps-undo js-error"   # fu-ui
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
 [[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $APPS $HERDR $HERDR_EX"

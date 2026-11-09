@@ -162,7 +162,7 @@ struct AppsView {
         case "running": return "ok"
         case "failed": return "err"
         case "degraded", "consent": return "warn"
-        default: return "faint"
+        default: return "muted"
         }
     }
 
@@ -173,7 +173,7 @@ struct AppsView {
         case "starting": return "fn"
         case "backoff", "restarting", "stopping": return "warn"
         case "failed": return "err"
-        default: return "faint"
+        default: return "muted"
         }
     }
 
@@ -237,7 +237,7 @@ struct AppsView {
         if draw {
             if model.selected == r.id { Draw.fill(head.insetBy(dx: 0, dy: 1), t["sel"], radius: 6) }   // f43: core
             let mid = head.midY
-            Draw.text(open ? "▾" : "▸", x: p, midY: mid, font: UITheme.sans(10), color: t["faint"])
+            Draw.text(open ? "▾" : "▸", x: p, midY: mid, font: UITheme.sans(10), color: t["muted"])
             Draw.dot(t[AppsView.healthToken(health)], center: CGPoint(x: p + 18.5, y: mid))
             let word: String
             switch health {
@@ -278,7 +278,7 @@ struct AppsView {
                 Draw.text(q, x: box.minX + 10, midY: box.midY, font: UITheme.sans(12), color: t["fg"], maxWidth: max(0, gr.minX - 8 - box.minX - 10))
                 Draw.fill(gr, tone.withAlphaComponent(t.isLight ? 0.14 : 0.18), radius: 5)
                 Draw.text(go, x: gr.minX + 8, midY: gr.midY, font: bf, color: tone)
-                Draw.stroke(cr, t["line2"], radius: 5)
+                Draw.stroke(cr, t.input, radius: 5)
                 Draw.text(cancel, x: cr.minX + 8, midY: cr.midY, font: bf, color: t["muted"])
             }
             els.append((c.confirm_id, gr))
@@ -329,10 +329,10 @@ struct AppsView {
             var rx = right
             if let a = i.age, !a.isEmpty, !old {
                 rx = Draw.textRight(a, right: rx, midY: mid1, font: af, color: t["muted"])
-                rx = Draw.textRight(" · ", right: rx, midY: mid1, font: UITheme.sans(11.5), color: t["faint"])
+                rx = Draw.textRight(" · ", right: rx, midY: mid1, font: UITheme.sans(11.5), color: t.decor)
             }
             let quiet = st == "running" || old || st == "stopped" || st == "unknown"
-            rx = Draw.textRight(st, right: rx, midY: mid1, font: AppsView.num(11.5, quiet ? .regular : .medium), color: quiet ? (old ? t["faint"] : t["muted"]) : c)   // f43: tabular
+            rx = Draw.textRight(st, right: rx, midY: mid1, font: AppsView.num(11.5, quiet ? .regular : .medium), color: quiet ? (old ? t["muted"] : t["muted"]) : c)   // f43: tabular
             Draw.text(at, x: x2, midY: mid1, font: UITheme.mono(11.5), color: old ? t["muted"] : t["fg"], maxWidth: max(0, rx - 12 - x2))
         }
 
@@ -357,7 +357,7 @@ struct AppsView {
             let lim = bx - 6
             func part(_ s: String, _ c: NSColor) {
                 guard !s.isEmpty, x + 16 < lim else { return }
-                if x > x2 { x = Draw.text(" · ", x: x, midY: mid2, font: UITheme.sans(11), color: t["faint"], maxWidth: max(0, lim - x)) }
+                if x > x2 { x = Draw.text(" · ", x: x, midY: mid2, font: UITheme.sans(11), color: t.decor, maxWidth: max(0, lim - x)) }
                 x = Draw.text(s, x: x, midY: mid2, font: mf, color: c, maxWidth: max(0, lim - x))
             }
             if old {
@@ -396,7 +396,7 @@ struct AppsView {
                     } else if ["out", "err", "sup"].contains(line) { stream = line; text = "" }
                     let c: NSColor = stream == "sup" ? t["muted"] : stream == "err" ? t["err"] : t["text"]
                     var x = box.minX + 8
-                    if stream == "sup" { x = Draw.text("▸ ", x: x, midY: ly, font: f, color: t["faint"]) }
+                    if stream == "sup" { x = Draw.text("▸ ", x: x, midY: ly, font: f, color: t["muted"]) }
                     Draw.text(text, x: x, midY: ly, font: f, color: c, maxWidth: max(0, box.maxX - 8 - x))
                     ly += AppsView.logLineH
                 }

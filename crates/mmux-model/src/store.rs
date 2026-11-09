@@ -444,6 +444,9 @@ pub struct Toast {
     /// What raised it (`config`): a later success clears toasts with the same key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// fu-ui: a button on the toast (`Undo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<crate::view::ToastAction>,
 }
 
 /// M12: below this window width the sidebar / inspector give room to the panes.
@@ -2094,7 +2097,7 @@ impl AppState {
         if let Some(k) = &key {
             self.toasts.retain(|t| t.key.as_ref() != Some(k));
         }
-        self.toasts.push(Toast { id, text, level: level.into(), key });
+        self.toasts.push(Toast { id, text, level: level.into(), key, action: None });
         if self.toasts.len() > 5 {
             self.toasts.remove(0);
         }
@@ -2214,6 +2217,7 @@ impl AppState {
             r => r,
         };
         if let Some(at) = self.engine.next_deadline(&km) {
+            let at = self.apps.next_deadline().map_or(at, |r| r.min(at)); // fu-ui: one tick timer: never push a later one over a Remove's undo deadline
             fx.push(Effect::ScheduleTick { at_ms: at });
         }
         self.finish(&mut fx);
@@ -2640,7 +2644,7 @@ impl AppState {
                     fx.push(Effect::AppAction { app, action: "logs".into(), target });
                 }
                 AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_) => {} // f62: run_f62
-                AppsCmd::Select(_) | AppsCmd::Toggle(_) | AppsCmd::Enter | AppsCmd::Ask(..) | AppsCmd::Cancel | AppsCmd::Back => {} // f43: run_f62
+                AppsCmd::Select(_) | AppsCmd::Toggle(_) | AppsCmd::Enter | AppsCmd::Ask(..) | AppsCmd::Cancel | AppsCmd::Back | AppsCmd::RmUndoable(_) | AppsCmd::Undo(_) => {} // f43: run_f62 (fu-ui: + RmUndoable, Undo)
             },
             Command::Paste(PasteCmd::Image) => fx.push(Effect::PasteImage { pane: self.focused_pane() }),
             Command::Paste(PasteCmd::ClipboardBridge(on)) => {
@@ -3911,7 +3915,7 @@ impl AppState {
             palette,
             picker: self.picker_view(&color),
             inspector,
-            toasts: self.toasts.iter().map(|t| ToastView { id: t.id, text: t.text.clone(), level: t.level.clone(), key: t.key.clone() }).collect(),
+            toasts: self.toasts.iter().map(|t| ToastView { id: t.id, text: t.text.clone(), level: t.level.clone(), key: t.key.clone(), action: t.action.clone() }).collect(),
             driving: self.driving.as_ref().map(|d| DrivingView { agent: d.agent.clone(), pointer: d.pointer, ripple: d.ripple }),
             connect: self.connect.as_ref().map(|c| ConnectView {
                 id: "sheet.connect".into(),
@@ -4148,6 +4152,11 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                     }
                 }
                 TickResult::ShowWhichKey | TickResult::Nothing => {}
+            }
+            // fu-ui: Removes whose undo window ended: the real `apps rm` now (before the next deadline is picked)
+            for a in s.apps.due_removals(s.now_ms) {
+                s.toasts.retain(|t| t.key.as_deref() != Some(&format!("apps.rm:{a}")));
+                fx.extend(s.apps.click(&format!("insp.apps.action:rm:{a}")));
             }
             if let Some(at) = [s.engine.next_deadline(&km), s.paste.next_deadline(), s.apps.next_deadline()].into_iter().flatten().min() {
                 fx.push(Effect::ScheduleTick { at_ms: at });
@@ -4783,7 +4792,14 @@ impl AppState {
             Command::NotifySystem(text) => fx.push(Effect::Notify { text }),
             Command::TalkText(text) => fx.push(Effect::Message { pane: self.focused_pane(), text }),
             Command::About => fx.push(Effect::AppUi { action: "about".into() }),
-            Command::Quit => fx.push(Effect::AppUi { action: "quit".into() }),
+            Command::Quit => {
+                // fu-ui: a Remove still in its undo window is cancelled, never half-done: nothing was sent yet, and the
+                // app stays installed (quitting by any other path drops the in-memory window the same way)
+                for a in std::mem::take(&mut self.apps.pending_rm).into_keys() {
+                    self.toasts.retain(|t| t.key.as_deref() != Some(&format!("apps.rm:{a}")));
+                }
+                fx.push(Effect::AppUi { action: "quit".into() })
+            }
             Command::Session(SessionCmd::Open(name)) => self.session_open(&name, fx),
             Command::Agents(AgentsCmd::Focus(key)) => {
                 if let Some(p) = self.agents.alert_clicked(&key) {
@@ -4837,8 +4853,39 @@ impl AppState {
             }
             Command::Apps(AppsCmd::Rm(a)) => { // f43: + closes the inline confirm
                 self.apps.confirming = None; // f43
+                self.apps.pending_rm.remove(&a); // fu-ui: typed now, runs now
+                self.toasts.retain(|t| t.key.as_deref() != Some(&format!("apps.rm:{a}"))); // fu-ui
                 fx.extend(self.apps.click(&format!("insp.apps.action:rm:{a}"))) // f43
             } // f43
+            // fu-ui: the Remove confirm: an undo toast, and `apps rm` only when its window ends (Apps tick)
+            Command::Apps(AppsCmd::RmUndoable(a)) => {
+                self.apps.confirming = None;
+                if self.apps.app(&a).is_none() {
+                    self.toast(format!("apps: {a} is not installed"), "error");
+                } else {
+                    self.apps.pending_rm.insert(a.clone(), None);
+                    let key = format!("apps.rm:{a}");
+                    let secs = crate::apps::RM_UNDO_MS / 1000;
+                    let id = self.push_toast(format!("Removing {a} from all machines in {secs} s"), "warn", Some(key));
+                    if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
+                        t.action = Some(crate::view::ToastAction { label: "Undo".into(), id: format!("toast.undo:apps.rm:{a}") });
+                    }
+                    fx.push(Effect::ScheduleTick { at_ms: 0 }); // the next tick starts the window on the real clock
+                }
+            }
+            Command::Apps(AppsCmd::Undo(a)) => {
+                // empty = every Remove still in its window
+                let undo: Vec<String> = if a.is_empty() { self.apps.pending_rm.keys().cloned().collect() } else { vec![a] };
+                let kept: Vec<String> = undo.into_iter().filter(|a| self.apps.pending_rm.remove(a).is_some()).collect();
+                for a in &kept {
+                    self.toasts.retain(|t| t.key.as_deref() != Some(&format!("apps.rm:{a}")));
+                }
+                if kept.is_empty() {
+                    self.toast("apps undo: nothing to undo", "info");
+                } else {
+                    self.toast(format!("Kept {}: nothing was removed", kept.join(", ")), "info");
+                }
+            }
             Command::Apps(AppsCmd::Panel(t)) => { // f43: empty = the selected row's app (its first panel)
                 let t = if t.is_empty() { self.apps.selected_target().map(|t| t.split('/').next().unwrap_or_default().to_owned()).unwrap_or_default() } else { t }; // f43
                 fx.extend(self.apps.click(&format!("insp.apps.action:panel:{t}"))) // f43

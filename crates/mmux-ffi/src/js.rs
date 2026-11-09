@@ -270,7 +270,10 @@ impl Host for UiHost {
         match outcome {
             Outcome::Ok(_) => {}
             Outcome::Cancelled => i.toast_pub("JS snippet cancelled".into(), "info"),
-            o => i.toast_pub(format!("JS: {}", o.failure().unwrap_or_default()), "error"),
+            o => { // fu-ui: plain words in the toast; the engine's detail in the log
+                tracing::debug!(run = ?run, "js: {}", o.failure().unwrap_or_default()); // fu-ui
+                i.toast_pub(o.toast().unwrap_or_default(), "error") // fu-ui
+            } // fu-ui
         }
     }
 

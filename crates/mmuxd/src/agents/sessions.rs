@@ -261,10 +261,14 @@ struct Rec {
     spawned: bool,
     /// Per-session files (adapter launch files), removed with the record.
     runtime_dir: Option<PathBuf>,
+    /// fu-agents: the session's own claude `--settings` file (rewritten when its pre-allowed tools
+    /// change) and the tools (exposed names) it allows now.
+    settings: Option<PathBuf>,
+    allow: Vec<String>,
 }
 
 impl Rec {
-    fn new(s: AgentSession) -> Rec { Rec { s, ring: VecDeque::new(), state_src: None, human_ms: 0, human_ev_ms: 0, spawned: false, runtime_dir: None } }
+    fn new(s: AgentSession) -> Rec { Rec { s, ring: VecDeque::new(), state_src: None, human_ms: 0, human_ev_ms: 0, spawned: false, runtime_dir: None, settings: None, allow: Vec::new() } } // fu-agents: settings, allow
 }
 
 #[derive(Default)]
@@ -282,13 +286,15 @@ struct Inner {
 /// The daemon's agent session registry (a field of [`super::Agents`]).
 pub struct Sessions {
     inner: Mutex<Inner>,
+    /// fu-agents: one [`Sessions::sync_allow`] at a time (compute + rewrite outside `inner`).
+    allow_sync: Mutex<()>,
     notes: broadcast::Sender<Note>,
     store: OnceLock<Store>,
     conn: OnceLock<Arc<ConnCtx>>,
 }
 
 impl Default for Sessions {
-    fn default() -> Self { Self { inner: Mutex::default(), notes: broadcast::channel(NOTE_DEPTH).0, store: OnceLock::new(), conn: OnceLock::new() } }
+    fn default() -> Self { Self { inner: Mutex::default(), allow_sync: Mutex::default(), notes: broadcast::channel(NOTE_DEPTH).0, store: OnceLock::new(), conn: OnceLock::new() } } // fu-agents: allow_sync
 }
 
 impl std::fmt::Debug for Sessions {
@@ -806,6 +812,7 @@ impl Sessions {
             }
         };
         let argv_hint = adapter.argv_hint(&launch);
+        let settings = launch.files.iter().map(|(p, _)| p.clone()).find(|p| p.file_name().is_some_and(|n| n == harness::claude::SETTINGS_FILE)); // fu-agents: rewritable
         // claim the pane before its first output can reach the engine
         let reservation = {
             self.lock(d).pending += 1;
@@ -830,6 +837,8 @@ impl Sessions {
         let mut rec = Rec::new(s);
         rec.spawned = true;
         rec.runtime_dir = Some(dir);
+        rec.settings = settings; // fu-agents
+        rec.allow = opts.allow_tools.clone(); // fu-agents: what the launch allowed
         let out = {
             let mut g = self.lock(d);
             let deferred = g.deferred.remove(&pane);
@@ -865,6 +874,56 @@ impl Sessions {
     }
 }
 
+impl Sessions {
+    /// fu-agents: keep each live session's pre-allowed tools (§17.7) equal to what its controller
+    /// may pre-allow now ([`super::tools::allow_for`]: the role's declared tools while its app holds
+    /// `agents.approve`), for `only` or every session. A claude session's own `--settings` file is
+    /// rewritten (atomically, 0600, hooks kept) and Claude Code applies settings file edits while it
+    /// runs; nothing else is touched (never ~/.claude). Codex reads `-c` once at launch: there is no
+    /// per-session file to rewrite, so its set is fixed at start / resume (the full declared set).
+    pub(crate) fn sync_allow(&self, d: &Daemon, only: Option<&AgentSessionId>) {
+        let _one = self.allow_sync.lock().unwrap();
+        let todo: Vec<(AgentSessionId, Option<Controller>, PathBuf, Vec<String>)> = {
+            let g = self.inner.lock().unwrap();
+            g.recs
+                .values()
+                .filter(|r| r.s.live() && only.is_none_or(|id| *id == r.s.id))
+                .filter_map(|r| Some((r.s.id.clone(), r.s.controller.clone(), r.settings.clone()?, r.allow.clone())))
+                .collect()
+        };
+        for (id, controller, path, had) in todo {
+            let want = super::tools::allow_for(d, controller.as_ref());
+            if want == had {
+                continue;
+            }
+            match rewrite_allow(&path, &harness::claude::allow_rules(&want)) {
+                Ok(()) => {
+                    tracing::debug!(session = %id, rules = want.len(), "agent session: pre-allowed tools rewritten");
+                    if let Some(r) = self.inner.lock().unwrap().recs.get_mut(&id) {
+                        r.allow = want;
+                    }
+                }
+                Err(e) => tracing::warn!(session = %id, path = %path.display(), "agent session: rewrite pre-allowed tools: {e}"),
+            }
+        }
+    }
+}
+
+/// fu-agents: `permissions.allow` of the claude settings file at `path` := `allow` (Claude rules; the key goes when
+/// empty); written to a temp file beside it and renamed over it (a reader never sees half a file).
+fn rewrite_allow(path: &Path, allow: &[String]) -> std::io::Result<()> {
+    let mut v: Json = serde_json::from_slice(&std::fs::read(path)?).map_err(std::io::Error::other)?;
+    let Some(o) = v.as_object_mut() else { return Err(std::io::Error::other("not a JSON object")) };
+    if allow.is_empty() {
+        o.remove("permissions");
+    } else {
+        o.insert("permissions".into(), json!({ "allow": allow }));
+    }
+    let tmp = path.with_extension("json.tmp");
+    write_private(&tmp, &serde_json::to_vec_pretty(&v).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, path)
+}
+
 fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     if let Some(dir) = path.parent() {
@@ -894,10 +953,7 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             }
             let (tags, _) = tag_edit(caller, &BTreeMap::new(), &p.tags, &[])?;
             let opts = LaunchOpts { cwd: p.cwd.clone(), model: p.model.clone(), args: p.args.clone(), tools: p.tools.clone(), mmuxd: crate::handoff::exe().unwrap_or_default(), ..Default::default() }; // f50: the recorded binary (the `mmuxd` link; MMUX_HANDOFF_EXE in tests)
-            let allow_tools = match caller { // f43: pre-allowed tools (declared + agents.approve), this session's launch only
-                Caller::App(c) if !p.tools.is_empty() => super::tools::allow_list(&c.app, &super::tools::declared_names(d, c), app_has(d, c, &Grant::AgentsApprove), &p.tools), // f43
-                _ => Vec::new(), // f43
-            }; // f43
+            let allow_tools = super::tools::allow_for(d, caller.app()); // f43: pre-allowed tools (declared + agents.approve), this session's launch only; fu-agents: also with no tools at start (added later)
             let opts = LaunchOpts { allow_tools, ..opts }; // f43
             let a = adapter.clone();
             let s = ss.spawn(d, caller, adapter, move |o| a.launch(o), opts, &p, tags, None).await?;
@@ -917,7 +973,7 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
                 return Err(fleet_error(ErrorCode::InvalidParams, why::NOT_SUPPORTED, format!("harness {} cannot resume", adapter.name())));
             }
             let sp = StartParams { harness: old.harness.clone(), cwd: Some(old.cwd.clone()).filter(|c| !c.is_empty()), yield_policy: Some(old.yield_policy), ..Default::default() };
-            let opts = LaunchOpts { cwd: sp.cwd.clone(), mmuxd: crate::handoff::exe().unwrap_or_default(), ..Default::default() }; // f50: the recorded binary (the `mmuxd` link; MMUX_HANDOFF_EXE in tests)
+            let opts = LaunchOpts { cwd: sp.cwd.clone(), mmuxd: crate::handoff::exe().unwrap_or_default(), allow_tools: super::tools::allow_for(d, caller.app()), ..Default::default() }; // f50: the recorded binary (the `mmuxd` link; MMUX_HANDOFF_EXE in tests); fu-agents: allow_tools (the resumer's, as at a start)
             let a = adapter.clone();
             let hs2 = hs.clone();
             let launch = move |o: &LaunchOpts| a.resume(&hs2, o).unwrap_or_else(|| Err("cannot resume".into()));
@@ -958,7 +1014,10 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
                 r.s.yield_policy = y;
             }
             ss.changed(d, &mut g, &id);
-            to_json(&g.recs[&id].s)
+            let out = to_json(&g.recs[&id].s);
+            drop(g);
+            ss.sync_allow(d, Some(&id)); // fu-agents: a new controller: its pre-allowed tools
+            out
         }
         "agents.detach" => {
             let p: SessionRef = params(p)?;
@@ -972,6 +1031,8 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             if r.s.controller.take().is_some() {
                 ss.changed(d, &mut g, &p.session);
             }
+            drop(g);
+            ss.sync_allow(d, Some(&p.session)); // fu-agents: no controller: nothing pre-allowed
             Ok(json!({}))
         }
         "agents.sessions.list" => {

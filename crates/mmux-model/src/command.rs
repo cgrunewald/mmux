@@ -224,6 +224,10 @@ pub enum AppsCmd {
     Cancel, // f43
     /// f43: `apps back`: Esc on the Apps tab: close the inline confirm, else back to the pane.
     Back, // f43
+    /// fu-ui: `apps rm --undoable <app>`: the Remove confirm: an undo toast, `apps rm` after its window.
+    RmUndoable(String),
+    /// fu-ui: `apps undo [<app>]`: cancel a Remove still in its undo window (empty = every one pending).
+    Undo(String),
 }
 
 /// `paste image` · `paste clipboard-bridge on|off` (harness/agents/CONTRACTS.md §8, §11).
@@ -1047,7 +1051,10 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["restart", app] => Command::Apps(AppsCmd::Restart(app.to_owned())),
             ["rollback", app] => Command::Apps(AppsCmd::Rollback(app.to_owned())),
             ["logs", t] => Command::Apps(AppsCmd::Logs(t.to_owned())),
+            ["rm", "--undoable", app] => Command::Apps(AppsCmd::RmUndoable(app.to_owned())), // fu-ui
             ["rm", app] => Command::Apps(AppsCmd::Rm(app.to_owned())),
+            ["undo"] => Command::Apps(AppsCmd::Undo(String::new())), // fu-ui
+            ["undo", app] => Command::Apps(AppsCmd::Undo(app.to_owned())), // fu-ui
             ["panel", t] => Command::Apps(AppsCmd::Panel(t.to_owned())),
             ["consent", "approve"] => Command::Apps(AppsCmd::Consent(ConsentCmd::Approve)),
             ["consent", "cancel"] => Command::Apps(AppsCmd::Consent(ConsentCmd::Cancel)),
@@ -1062,7 +1069,7 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["back"] => Command::Apps(AppsCmd::Back), // f43
             ["restart"] => Command::Apps(AppsCmd::Restart(String::new())), // f43: the selected row
             ["logs"] => Command::Apps(AppsCmd::Logs(String::new())), // f43: the selected row
-            _ => return cerr("usage: apps open | apps restart|logs [<app>[/<role>@<node>]] | apps rollback|rm <app> | apps panel <app>[/<panel>] | apps consent approve|cancel|toggle <node>:<grant> | apps select +n|-n|<target> | apps toggle <app> | apps enter | apps ask rm|rollback <app> | apps cancel | apps back"), // f43: + select/toggle/enter/ask/cancel/back
+            _ => return cerr("usage: apps open | apps restart|logs [<app>[/<role>@<node>]] | apps rollback|rm <app> | apps panel <app>[/<panel>] | apps consent approve|cancel|toggle <node>:<grant> | apps select +n|-n|<target> | apps toggle <app> | apps enter | apps ask rm|rollback <app> | apps cancel | apps back | apps rm --undoable <app> | apps undo [<app>]"), // f43: + select/toggle/enter/ask/cancel/back
         },
         "paste" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["image"] => Command::Paste(PasteCmd::Image),
@@ -1356,6 +1363,9 @@ impl fmt::Display for Command {
             Apps(AppsCmd::Ask(k, a)) => write!(f, "apps ask {k} {}", quote(a)), // f43
             Apps(AppsCmd::Cancel) => f.write_str("apps cancel"), // f43
             Apps(AppsCmd::Back) => f.write_str("apps back"), // f43
+            Apps(AppsCmd::RmUndoable(a)) => write!(f, "apps rm --undoable {}", quote(a)), // fu-ui
+            Apps(AppsCmd::Undo(a)) if a.is_empty() => f.write_str("apps undo"), // fu-ui
+            Apps(AppsCmd::Undo(a)) => write!(f, "apps undo {}", quote(a)), // fu-ui
             Paste(PasteCmd::Image) => f.write_str("paste image"),
             Paste(PasteCmd::ClipboardBridge(true)) => f.write_str("paste clipboard-bridge on"),
             Paste(PasteCmd::ClipboardBridge(false)) => f.write_str("paste clipboard-bridge off"),
@@ -1454,7 +1464,7 @@ impl Command {
             PaletteOp(_) | Picker(_) | Connect(_) | ToastDismiss(_) | HostReconnect(_) | PluginView(_) | Press(_) | Copy(_) | Open { .. } | OpenUrl(_) | SendKeysTo { .. } | NvimOpenKeepFocus(_) // f63: OpenUrl needs its URL
             | SayTtl { .. } | NotifySystem(_) | TalkText(_) | About | Quit | Run { .. } => false,
             Session(SessionCmd::Open(_)) | Inspector(InspectorCmd::Tab(_)) | Agents(AgentsCmd::Focus(_) | AgentsCmd::Filter(_)) => false,
-            Apps(AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_)) => false,
+            Apps(AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_) | AppsCmd::RmUndoable(_)) => false, // fu-ui: + RmUndoable (the confirm's)
             _ => registry().iter().find(|s| s.name == self.spec_name()).is_none_or(|s| s.palette),
         }
     }
@@ -1622,6 +1632,9 @@ impl Command {
             Apps(AppsCmd::Ask(k, a)) => format!("Apps: {} {a}…", if k == "rm" { "remove" } else { "roll back" }), // f43
             Apps(AppsCmd::Cancel) => "Apps: cancel".into(), // f43
             Apps(AppsCmd::Back) => "Apps: back".into(), // f43
+            Apps(AppsCmd::RmUndoable(a)) => format!("Apps: remove {a} (with undo)"), // fu-ui
+            Apps(AppsCmd::Undo(a)) if a.is_empty() => "Apps: undo remove".into(), // fu-ui
+            Apps(AppsCmd::Undo(a)) => format!("Apps: undo remove of {a}"), // fu-ui
             Paste(PasteCmd::Image) => "Paste image".into(),
             Paste(PasteCmd::ClipboardBridge(true)) => "Paste: clipboard bridge on".into(),
             Paste(PasteCmd::ClipboardBridge(false)) => "Paste: clipboard bridge off".into(),

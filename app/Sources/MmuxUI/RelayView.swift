@@ -129,8 +129,8 @@ struct RelayView {
 
         func section(_ title: String, _ count: Int?) {
             if draw {
-                Draw.text(title, x: p, midY: y + 13, font: UITheme.sans(11.5, .semibold), color: t["faint"])
-                if let n = count { Draw.textRight("\(n)", right: right, midY: y + 13, font: UITheme.mono(11), color: t["faint"]) }
+                Draw.text(title, x: p, midY: y + 13, font: UITheme.sans(11.5, .semibold), color: t["muted"])
+                if let n = count { Draw.textRight("\(n)", right: right, midY: y + 13, font: UITheme.mono(11), color: t["muted"]) }
                 Draw.hline(y + 25, x0: p, x1: right, t["line"])
             }
             y += 30
@@ -149,10 +149,10 @@ struct RelayView {
                     else { Draw.stroke(CGRect(x: p, y: r.midY - 3.5, width: 7, height: 7), c, radius: 3.5) }
                     let d = n.detail ?? ""
                     let dx = Draw.textRight(d, right: right, midY: r.midY, font: UITheme.mono(11),
-                                            color: (n.queued ?? 0) > 0 ? t["warn"] : t["faint"])
+                                            color: (n.queued ?? 0) > 0 ? t["warn"] : t["muted"])
                     let e = Draw.text(n.name, x: p + 15, midY: r.midY, font: UITheme.sans(12.5), color: on ? t["fg"] : t["muted"],
                                       maxWidth: max(0, dx - 12 - p - 15))
-                    if n.local == true { Draw.text("local", x: e + 7, midY: r.midY, font: UITheme.sans(11.5), color: t["faint"], maxWidth: max(0, dx - 12 - e - 7)) }
+                    if n.local == true { Draw.text("local", x: e + 7, midY: r.midY, font: UITheme.sans(11.5), color: t["muted"], maxWidth: max(0, dx - 12 - e - 7)) }
                 }
                 y += RelayView.rowH
             }
@@ -180,7 +180,7 @@ struct RelayView {
                 let pw = Draw.width(label, pf) + 12
                 let pill = CGRect(x: xr - pw, y: mid - 8, width: pw, height: 16)
                 if draw {
-                    let pc = up ? t["ok"] : t["faint"]
+                    let pc = up ? t["ok"] : t["muted"]
                     Draw.fill(pill, pc.withAlphaComponent(t.isLight ? 0.12 : 0.14), radius: 8)
                     Draw.text(label, x: pill.minX + 6, midY: mid, font: pf, color: up ? t["ok"] : t["muted"])
                     Draw.dot(t.color(b.color ?? "muted"), center: CGPoint(x: p + 3.5, y: mid))
@@ -189,7 +189,7 @@ struct RelayView {
                 }
                 y += RelayView.rowH
                 if let s = b.stats, !s.isEmpty {
-                    if draw { Draw.text(s, x: p + 15, midY: y + 8, font: UITheme.mono(11), color: t["faint"], maxWidth: max(0, right - p - 15)) }
+                    if draw { Draw.text(s, x: p + 15, midY: y + 8, font: UITheme.mono(11), color: t["muted"], maxWidth: max(0, right - p - 15)) }
                     y += 18
                 }
                 if let e = b.error, !e.isEmpty {
@@ -218,14 +218,14 @@ struct RelayView {
                 let col: (String) -> NSColor = { base in denied ? t["warn"] : t[base] }
                 if draw {
                     var x = p
-                    Draw.text(r.time ?? "", x: x, midY: mid, font: f, color: col("faint"))
+                    Draw.text(r.time ?? "", x: x, midY: mid, font: f, color: col("muted"))
                     x += timeW
                     // core colours rows with no node (bridge / relay.toml) in the theme foreground: no dot for those
                     if let c = r.color, !c.isEmpty, c.lowercased() != t.model.foreground.lowercased() { Draw.dot(t.color(c), center: CGPoint(x: x + 3, y: mid), d: 6) }
                     Draw.text(r.edge ?? "", x: x + 12, midY: mid, font: f, color: col("muted"), maxWidth: edgeW - 12 - 8)
                     x += edgeW
                     let detail = r.detail ?? ""
-                    let dcol: NSColor = denied ? t["warn"] : level == "failed" ? t["err"] : t["faint"]
+                    let dcol: NSColor = denied ? t["warn"] : level == "failed" ? t["err"] : t["muted"]
                     let room = right - x
                     let dw = min(Draw.width(detail, f), room * 0.45)
                     if dw > 0 { Draw.text(detail, x: right - dw, midY: mid, font: f, color: dcol, maxWidth: dw) }
@@ -262,7 +262,7 @@ struct RelayView {
         if model.empty == nil || !rules.isEmpty {
             section("Rules", rules.count)
             if rules.isEmpty {
-                if draw { Draw.text("No rules · every message is denied", x: p, midY: y + 11, font: UITheme.sans(12), color: t["faint"]) }
+                if draw { Draw.text("No rules · every message is denied", x: p, midY: y + 11, font: UITheme.sans(12), color: t["muted"]) }
                 y += 22
             }
             for r in rules {

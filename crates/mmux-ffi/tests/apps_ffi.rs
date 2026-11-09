@@ -430,6 +430,63 @@ fn live_install_consent_and_panel_bridge() {
     assert_eq!((rep["approved"].clone(), rep["report"]["nodes"]["atlas"]["ok"].clone()), (json!(true), json!(true)), "{rep}");
     assert!(verb(&mut c, "apps.nope", json!({})).is_err());
 
+    // ---- fu-agents: `--set` through the running app (the UX-pass gap "`--set` via running app
+    // refused"). The CLI's ctl path (apps.plan/apps.install `set`) and the consent sheet (`apps install
+    // … --set`) stage exactly the bundle the headless controller stages: the same tree sha (the bundle's
+    // bytes, its app.toml [config] defaults included) and the same config values.
+    let sets = [("workers".to_owned(), "5".to_owned()), ("loud".to_owned(), "true".to_owned())];
+    let set_words = json!(["workers=5", "loud=true"]);
+    let cfg_app = |name: &str| {
+        let d = mmux_fakefleet::stage(&manifest().join("fixtures/apps/test/echo-b"), &[("bin/fake-service", &fake)]).unwrap();
+        let toml = std::fs::read_to_string(d.path().join("app.toml")).unwrap().replace("name = \"echo-b\"", &format!("name = \"{name}\""));
+        std::fs::write(d.path().join("app.toml"), format!("{toml}\n[config]\nworkers = {{ type = \"int\", default = 2, min = 1, max = 8 }}\nloud = {{ type = \"bool\", default = false }}\n")).unwrap();
+        d
+    };
+    let direct = |d: &tempfile::TempDir| {
+        // the headless path (`mmux apps install --set --headless`): its own controller's stage_with
+        let st = tempfile::Builder::new().prefix("mmd").tempdir_in("/tmp").unwrap();
+        let ctl = mmux_fleetctl::Controller::new(
+            std::sync::Arc::new(mmux_fleetctl::DirectLink::default()),
+            std::sync::Arc::new(mmux_fleetctl::FileKeyProvider::new(st.path().join("keys"))),
+            std::sync::Arc::new(mmux_fleetctl::FileSecrets::new(st.path().join("secrets"))),
+            &st.path().join("ctl"),
+        )
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let staged = rt.block_on(ctl.stage_with(&src(d), &sets)).unwrap();
+        let config: serde_json::Map<String, Value> = staged.manifest.config.iter().filter_map(|(k, f)| Some((k.clone(), f.default.clone()?))).collect();
+        (staged.tree, Value::Object(config))
+    };
+    let placed_tree = |c: &mut Client, app: &str| verb(c, "apps.fleet.docs", json!({})).unwrap()["placement"]["apps"][app]["bundle"].as_str().map(str::to_owned);
+    let echo_c = cfg_app("echo-c");
+    let (want_tree, want_config) = direct(&echo_c);
+    assert_eq!(want_config, json!({"workers": 5, "loud": true}));
+    let plan = verb(&mut c, "apps.plan", json!({"source": src(&echo_c), "set": set_words})).unwrap();
+    assert_eq!((&plan["tree"], &plan["config"]), (&json!(want_tree), &want_config), "ctl plan with set = the headless stage: {plan}");
+    let plain = verb(&mut c, "apps.plan", json!({"source": src(&echo_c)})).unwrap();
+    assert_ne!(plain["tree"], plan["tree"], "the values are part of the bundle");
+    assert_eq!(plain["config"], json!({"workers": 2, "loud": false}));
+    // approved for one tree, asked to install another (other values): refused, nothing installed
+    let e = verb(&mut c, "apps.install", json!({"source": src(&echo_c), "approve": true, "set": ["workers=6"], "tree": want_tree})).unwrap_err();
+    assert!(e.contains("consent_required") && e.contains("plan again"), "{e}");
+    assert!(verb(&mut c, "apps.status", json!({"app": "echo-c"})).is_err(), "installed another tree than approved");
+    let rep = verb(&mut c, "apps.install", json!({"source": src(&echo_c), "approve": true, "set": set_words, "tree": want_tree})).unwrap();
+    assert_eq!(rep["report"]["nodes"]["atlas"]["ok"], true, "{rep}");
+    assert_eq!(placed_tree(&mut c, "echo-c").as_deref(), Some(want_tree.as_str()), "the CLI's ctl path installs the headless bundle");
+    // the consent sheet: `ctl apps install <src> --set …` shows the values, approve installs that tree
+    let echo_d = cfg_app("echo-d");
+    let (want_tree, want_config) = direct(&echo_d);
+    assert!(ctl(&mut c, words(&["status", "--set", "workers=5"])).unwrap_err().contains("--set applies to `apps install` only"));
+    let p = ctl(&mut c, words(&["install", &src(&echo_d), "--set", "workers=5", "--set=loud=true"])).unwrap();
+    assert_eq!(p["pending"], true, "{p}");
+    assert_eq!((&p["consent"]["tree"], &p["consent"]["config"]), (&json!(want_tree), &want_config), "the sheet's plan: {p}");
+    until("consent sheet in the model", Duration::from_secs(5), || h.core.with_state(|s| s.apps.consent.is_some()));
+    let rep = ctl(&mut c, words(&["consent", "approve"])).unwrap();
+    assert_eq!(rep["nodes"]["atlas"]["ok"], true, "{rep}");
+    assert_eq!(placed_tree(&mut c, "echo-d").as_deref(), Some(want_tree.as_str()), "the sheet installs the headless bundle");
+    verb(&mut c, "apps.rm", json!({"app": "echo-c"})).unwrap();
+    verb(&mut c, "apps.rm", json!({"app": "echo-d"})).unwrap();
+
     drop(c);
     drop(h);
     drop((mac, atlas));

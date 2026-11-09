@@ -1,6 +1,6 @@
 bad.toml:6:21: error: prefix_timeout_ms must be a non-negative integer
 bad.toml:19:18: error: theme.colors.fg: invalid color "#zzz"
-bad.toml:19:25: error: unknown color token `glow` (one of: term, side, insp, line, line2, fg, muted, faint, hover, sel, add, del, addfg, delfg, ok, err, warn, kw, fn, text, pop)
+bad.toml:19:25: error: unknown color token `glow` (one of: term, side, insp, line, line2, fg, muted, faint, hover, sel, add, del, addfg, delfg, ok, err, warn, kw, fn, text, pop, input)
 bad.toml:22:10: error: hosts.atlas.color: invalid color "orange"
 bad.toml:25:10: error: toast `loud`: use app|system|off
 bad.toml:3:20: error: bad key `ctrl+alt+hh`: unknown key `hh`

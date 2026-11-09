@@ -32,7 +32,7 @@ pub const TOKEN_MAP: [(&str, &str); 13] = [
     ("surface", "insp"),
     ("popover", "pop"),
     ("border", "line"),
-    ("input", "line2"),
+    ("input", "input"), // fu-ui: herdr input = control outline (was line2, a hairline)
     ("hover", "hover"),
     ("selected", "sel"),
     ("muted", "muted"),

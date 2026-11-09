@@ -537,10 +537,10 @@ public final class ConsentOverlay: ChromeView {
         let aw = Draw.width(approve, bf) + 30
         let ar = CGRect(x: r.maxX - pad - aw, y: fy + 15, width: aw, height: 30)
         Draw.fill(ar, enabled ? t["fn"] : t["line2"], radius: 7)
-        Draw.text(approve, x: ar.minX + 15, midY: ar.midY, font: bf, color: enabled ? CSSColor.bestInk(on: t["fn"]) : t["faint"])
+        Draw.text(approve, x: ar.minX + 15, midY: ar.midY, font: bf, color: enabled ? CSSColor.bestInk(on: t["fn"]) : t["muted"])
         let cw = Draw.width("Cancel", bf) + 30
         let cr = CGRect(x: ar.minX - 10 - cw, y: ar.minY, width: cw, height: 30)
-        Draw.stroke(cr, t["muted"], radius: 7)   // f43: a visible outline (line2 was 1.3:1)
+        Draw.stroke(cr, t.input, radius: 7)   // f43: a visible outline (line2 was 1.3:1); fu-ui: the control-outline token
         Draw.text("Cancel", x: cr.minX + 15, midY: cr.midY, font: bf, color: t["fg"])
         let all = m.allGrants
         let on = all.filter { $0.checked ?? true }.count

@@ -172,10 +172,52 @@ pub enum Appearance {
 }
 
 /// The interface tokens every theme defines (CSS variables of docs/mocks.html).
-pub const UI_TOKENS: [&str; 21] = [
+///
+/// fu-ui (WCAG 2.2 AA, Diptych review): every token drawn as meaningful text (`fg`, `text`, `muted`, `ok`,
+/// `err`, `warn`, `kw`, `fn`, `addfg`, `delfg`) is ≥ 4.5:1 on every surface it sits on (see [`TEXT_TOKENS`],
+/// [`text_surfaces`]); `input` (control outlines: fields, buttons, checkboxes, OTP boxes) is ≥ 3:1.
+/// `faint`, `line` and `line2` are decorative only (separators, hairlines, a scroller knob): never text
+/// a reader needs, never the only edge of a control.
+pub const UI_TOKENS: [&str; 22] = [
     "term", "side", "insp", "line", "line2", "fg", "muted", "faint", "hover", "sel", "add", "del",
-    "addfg", "delfg", "ok", "err", "warn", "kw", "fn", "text", "pop",
+    "addfg", "delfg", "ok", "err", "warn", "kw", "fn", "text", "pop", "input",
 ];
+
+/// fu-ui: the tokens drawn as text a reader needs (≥ 4.5:1 on every [`text_surfaces`] entry).
+pub const TEXT_TOKENS: [&str; 10] = ["fg", "text", "muted", "ok", "err", "warn", "kw", "fn", "addfg", "delfg"];
+
+/// fu-ui: the scrim under the palette / connect sheet (Overlays.swift `rgba(10,11,16,.28)`).
+pub const SCRIM: Color = Color::rgba(10, 11, 16, 71);
+
+/// `fg` composited over an opaque `bg` (alpha ignored on the result), as the screen shows it.
+pub fn over(fg: Color, bg: Color) -> Color {
+    let a = fg.a as f64 / 255.0;
+    let m = |x: u8, y: u8| (x as f64 * a + y as f64 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+    Color::rgb(m(fg.r, bg.r), m(fg.g, bg.g), m(fg.b, bg.b))
+}
+
+/// fu-ui: every opaque surface text is drawn on in the Mac app, by name: the pane / status bar (`term`),
+/// the inspector (`insp`), the sidebar (`side` over `term`), popovers and toasts (`pop` over `term`, over
+/// the scrim, over `insp`), selected rows (`sel` over `insp` / `side` / `term`) and hovered fields
+/// (`hover` over `insp`).
+pub fn text_surfaces(t: &Theme) -> Vec<(&'static str, Color)> {
+    let tk = |k: &str| t.token(k).unwrap_or(t.background);
+    let term = over(tk("term"), t.background);
+    let insp = over(tk("insp"), term);
+    let side = over(tk("side"), term);
+    vec![
+        ("term", term),
+        ("insp", insp),
+        ("side/term", side),
+        ("pop/term", over(tk("pop"), term)),
+        ("pop/scrim", over(tk("pop"), over(SCRIM, term))),
+        ("pop/insp", over(tk("pop"), insp)),
+        ("sel/insp", over(tk("sel"), insp)),
+        ("sel/side", over(tk("sel"), side)),
+        ("sel/term", over(tk("sel"), term)),
+        ("hover/insp", over(tk("hover"), insp)),
+    ]
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Theme {
@@ -216,15 +258,15 @@ impl Theme {
 pub const BUILTIN_THEMES: [&str; 4] = ["graphite", "dracula", "nightfall", "paper"];
 
 /// `:root` block of docs/mocks.html (graphite) — every other built-in inherits it.
-const GRAPHITE_UI: [(&str, &str); 21] = [
+const GRAPHITE_UI: [(&str, &str); 22] = [
     ("term", "#191b24"),
     ("side", "rgba(30, 33, 45, .82)"),
     ("insp", "#1c1f29"),
     ("line", "rgba(255,255,255,.06)"),
     ("line2", "rgba(255,255,255,.1)"),
     ("fg", "#dfe2ea"),
-    ("muted", "#8a90a2"),
-    ("faint", "#5c6274"),
+    ("muted", "#9399a9"), // fu-ui: was #8a90a2 (4.1:1 on a selected sidebar row)
+    ("faint", "#5c6274"), // decorative only (fu-ui)
     ("hover", "rgba(255,255,255,.04)"),
     ("sel", "rgba(255,255,255,.07)"),
     ("add", "rgba(127,214,180,.11)"),
@@ -238,6 +280,8 @@ const GRAPHITE_UI: [(&str, &str); 21] = [
     ("fn", "#8fb8ff"),
     ("text", "#c9cdd8"),
     ("pop", "rgba(36,39,52,.92)"),
+    // fu-ui: control outlines ≥ 3:1 (line2 is 1.3:1, a hairline)
+    ("input", "rgba(255,255,255,.36)"),
 ];
 
 const DRACULA_UI: &[(&str, &str)] = &[
@@ -252,7 +296,7 @@ const DRACULA_UI: &[(&str, &str)] = &[
     ("addfg", "#7dfb9f"),
     ("delfg", "#ff8a8a"),
     ("ok", "#50fa7b"),
-    ("err", "#ff5555"),
+    ("err", "#ff7c7c"), // fu-ui: was #ff5555 (3.7:1 on a selected row); the ANSI red stays official
     ("warn", "#f1fa8c"),
     ("kw", "#ff79c6"),
     ("fn", "#8be9fd"),
@@ -267,22 +311,25 @@ const PAPER_UI: &[(&str, &str)] = &[
     ("line", "rgba(0,0,0,.07)"),
     ("line2", "rgba(0,0,0,.12)"),
     ("fg", "#24262d"),
-    ("muted", "#646a78"),
-    ("faint", "#9ea2ad"),
+    ("muted", "#5d6370"), // fu-ui: was #646a78
+    ("faint", "#9ea2ad"), // decorative only (fu-ui)
     ("hover", "rgba(0,0,0,.035)"),
     ("sel", "rgba(0,0,0,.06)"),
     ("add", "rgba(34,149,108,.1)"),
     ("del", "rgba(205,60,75,.09)"),
-    ("addfg", "#1d7a58"),
-    ("delfg", "#b8394a"),
-    ("ok", "#22956c"),
-    ("err", "#c63b4c"),
-    // R3: ochre, off amber so atlas can be amber (5.1:1 on term)
-    ("warn", "#7f6b00"),
-    ("kw", "#8a4fd6"),
-    ("fn", "#3d6fd9"),
+    // fu-ui: paper's coloured text darkened to ≥ 4.5:1 on every surface (was 2.9–4.4:1 on a selected sidebar
+    // row): addfg #1d7a58, delfg #b8394a, ok #22956c, err #c63b4c, warn #7f6b00, kw #8a4fd6, fn #3d6fd9
+    ("addfg", "#1b7051"),
+    ("delfg", "#b13747"),
+    ("ok", "#1a7051"),
+    ("err", "#b0334c"),
+    // R3: ochre, off amber so atlas can be amber
+    ("warn", "#6c6400"),
+    ("kw", "#7b46be"),
+    ("fn", "#345fbb"),
     ("text", "#3b3e47"),
     ("pop", "rgba(252,252,250,.94)"),
+    ("input", "rgba(0,0,0,.43)"), // fu-ui: control outlines ≥ 3:1
 ];
 
 const NIGHTFALL_UI: &[(&str, &str)] = &[
@@ -557,6 +604,7 @@ pub fn theme_from_ghostty(name: &str, g: &GhosttyTheme, base: Option<&Theme>) ->
         ("fn", blue),
         ("text", fg.mix(bg, 0.1)),
         ("pop", bg.mix(fg, 0.06).with_alpha(0.92)),
+        ("input", fg.mix(bg, 0.55)), // fu-ui: control outlines
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))

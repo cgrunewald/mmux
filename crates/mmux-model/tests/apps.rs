@@ -949,3 +949,112 @@ fn instance_age_tolerates_small_clock_skew() { // f43
     h.at(T0 + 3_600_000 + 61_000);
     assert_eq!(h.inst("beads-fleet/worker@forge").age, "1m");
 }
+
+// ------------------------------------------------------------------ fu-ui: undo for Remove, reserved agent glyphs
+
+fn click(h: &mut H, id: &str) -> Vec<Effect> {
+    let cmds = mmux_model::registry::route_click(&h.s, id, 1).unwrap_or_else(|| panic!("no route for {id}"));
+    h.run(Intent::Commands { commands: cmds })
+}
+
+fn rms(fx: &[Effect]) -> usize { actions(fx).iter().filter(|(a, k, _)| a == BF && k == "rm").count() }
+
+fn rm_toast(h: &H) -> Option<Toast> { h.s.toasts.iter().find(|t| t.key.as_deref() == Some("apps.rm:beads-fleet")).cloned() }
+
+/// Confirm Remove → an undo toast; `apps rm` only when its 6 s window (on the real clock: the first tick after the
+/// confirm starts it) has passed.
+#[test]
+fn remove_waits_out_its_undo_window_then_runs() {
+    let mut h = H::fixture();
+    h.open_apps();
+    assert_eq!(rms(&click(&mut h, "insp.apps.action:rm:beads-fleet")), 0, "the first click only arms the confirm");
+    assert!(h.ids().contains(&"insp.apps.confirm:rm:beads-fleet".to_owned()), "the confirm button is an element (ctl can click it)");
+    let fx = click(&mut h, "insp.apps.confirm:rm:beads-fleet");
+    assert_eq!(rms(&fx), 0, "confirm does not remove yet");
+    assert!(fx.iter().any(|e| matches!(e, Effect::ScheduleTick { at_ms: 0 })), "a tick right away starts the window");
+    let t = rm_toast(&h).expect("undo toast");
+    assert_eq!(t.text, "Removing beads-fleet from all machines in 6 s");
+    assert_eq!(t.action.as_ref().map(|a| (a.label.as_str(), a.id.as_str())), Some(("Undo", "toast.undo:apps.rm:beads-fleet")));
+    assert!(h.ids().contains(&"toast.undo:apps.rm:beads-fleet".to_owned()), "the Undo button is an element");
+    assert!(h.row(BF).confirm.is_none(), "the inline confirm closed");
+    // the window starts at the next tick (T0 + 2 s), even though the store clock was older
+    let fx = h.at(T0 + 2_000);
+    assert_eq!(rms(&fx), 0);
+    assert!(fx.iter().any(|e| matches!(e, Effect::ScheduleTick { at_ms } if *at_ms == T0 + 8_000)), "{fx:?}");
+    assert_eq!(rms(&h.at(T0 + 7_999)), 0, "still undoable");
+    assert!(rm_toast(&h).is_some());
+    let fx = h.at(T0 + 8_000);
+    assert_eq!(rms(&fx), 1, "the window ended: apps rm");
+    assert!(rm_toast(&h).is_none(), "the undo toast goes with it");
+    assert_eq!(rms(&h.at(T0 + 20_000)), 0, "once");
+}
+
+#[test]
+fn undo_cancels_the_remove() {
+    let mut h = H::fixture();
+    h.open_apps();
+    click(&mut h, "insp.apps.action:rm:beads-fleet");
+    click(&mut h, "insp.apps.confirm:rm:beads-fleet");
+    h.at(T0 + 1_000);
+    let fx = click(&mut h, "toast.undo:apps.rm:beads-fleet");
+    assert_eq!(rms(&fx), 0);
+    assert!(rm_toast(&h).is_none());
+    assert!(h.s.toasts.iter().any(|t| t.text == "Kept beads-fleet: nothing was removed"));
+    for ms in [T0 + 7_000, T0 + 30_000] {
+        assert_eq!(rms(&h.at(ms)), 0, "undone: never removed");
+    }
+    // `apps undo` (keyboard / palette) with nothing pending says so
+    h.run(Intent::Command { text: "apps undo".into() });
+    assert!(h.s.toasts.iter().any(|t| t.text == "apps undo: nothing to undo"));
+    // and with one pending, a bare `apps undo` undoes it
+    click(&mut h, "insp.apps.action:rm:beads-fleet");
+    click(&mut h, "insp.apps.confirm:rm:beads-fleet");
+    h.run(Intent::Command { text: "apps undo".into() });
+    assert_eq!(rms(&h.at(T0 + 60_000)), 0);
+}
+
+/// Quitting inside the window cancels the Remove (the safe side: nothing was sent, the app stays installed).
+#[test]
+fn quit_during_the_window_cancels_the_remove() {
+    let mut h = H::fixture();
+    h.open_apps();
+    click(&mut h, "insp.apps.action:rm:beads-fleet");
+    click(&mut h, "insp.apps.confirm:rm:beads-fleet");
+    h.at(T0 + 1_000);
+    let fx = h.run(Intent::Command { text: "quit".into() });
+    assert_eq!(rms(&fx), 0, "quit does not rush the remove through");
+    assert!(fx.iter().any(|e| matches!(e, Effect::AppUi { action } if action == "quit")));
+    assert!(h.s.apps.pending_rm.is_empty() && rm_toast(&h).is_none());
+    assert_eq!(rms(&h.at(T0 + 30_000)), 0, "and nothing fires later");
+}
+
+/// A typed `apps rm <app>` (scripts, ctl) is explicit: it runs at once, and takes over a pending undo window.
+#[test]
+fn typed_apps_rm_runs_now() {
+    let mut h = H::fixture();
+    h.open_apps();
+    click(&mut h, "insp.apps.action:rm:beads-fleet");
+    click(&mut h, "insp.apps.confirm:rm:beads-fleet");
+    let fx = h.run(Intent::Command { text: "apps rm beads-fleet".into() });
+    assert_eq!(rms(&fx), 1);
+    assert!(rm_toast(&h).is_none());
+    assert_eq!(rms(&h.at(T0 + 30_000)), 0, "not twice");
+}
+
+/// An app's pane badge can't pass for the agent chip: no `◆ ● ✓ ○` glyphs, and `needs you` names the app.
+#[test]
+fn app_badges_cannot_wear_the_agent_chip() {
+    let mut h = H::fixture();
+    h.set_ui(BF, badge_ui());
+    let p = pane_on(&mut h, ATLAS);
+    let pane = p.pane_id.to_string();
+    for (sent, shown) in [("◆ needs you", "beads-fleet: ne…"), ("● 3 working", "3 working"), ("~✓ done", "done"), ("~/src ok", "/src ok")] {
+        h.signal("atlas", BF, "beads.badge", json!({"pane": pane, "text": sent, "tone": "warn"}));
+        let b = h.m().pane_badge("atlas", p, h.s.now_ms);
+        assert_eq!(b[0].label, shown, "{sent}");
+        assert!(!b[0].label.contains(AGENT_GLYPHS), "{sent}");
+    }
+    assert_eq!(unreserved_badge_text("gh-prs", "◆ Needs you"), "gh-prs: Needs you");
+    assert_eq!(unreserved_badge_text("gh-prs", "gh-prs needs you"), "gh-prs needs you");
+    assert_eq!(unreserved_badge_text("gh-prs", "3 open"), "3 open");
+}

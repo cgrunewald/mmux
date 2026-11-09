@@ -89,7 +89,7 @@ public enum Draw {
         let w = min(r.width - 32, 420)
         let p = NSMutableParagraphStyle(); p.alignment = .center; p.lineBreakMode = .byWordWrapping
         let title = NSAttributedString(string: e.title, attributes: [.font: UITheme.sans(13, .medium), .foregroundColor: t["muted"], .paragraphStyle: p])
-        let detail = NSAttributedString(string: e.detail ?? "", attributes: [.font: UITheme.sans(12), .foregroundColor: t["faint"], .paragraphStyle: p])
+        let detail = NSAttributedString(string: e.detail ?? "", attributes: [.font: UITheme.sans(12), .foregroundColor: t["muted"], .paragraphStyle: p])
         let th = ceil(title.boundingRect(with: CGSize(width: w, height: 200), options: .usesLineFragmentOrigin).height)
         let dh = (e.detail ?? "").isEmpty ? 0 : ceil(detail.boundingRect(with: CGSize(width: w, height: 200), options: .usesLineFragmentOrigin).height) + 6
         let hints = e.hints ?? []
@@ -106,9 +106,9 @@ public enum Draw {
             var hx = (r.midX - (widths.reduce(0, +) + sep * CGFloat(hints.count - 1)) / 2).rounded()
             let mid = y + 14 + 4
             for (i, h) in hints.enumerated() {
-                if i > 0 { hx = text(" · ", x: hx, midY: mid, font: f, color: t["faint"]) }
+                if i > 0 { hx = text(" · ", x: hx, midY: mid, font: f, color: t.decor) }
                 for (j, k) in h.key.split(separator: " ").enumerated() { hx = kbd(String(k), x: hx + (j > 0 ? 3 : 0), midY: mid, theme: t) }
-                hx = text(" " + h.title, x: hx, midY: mid, font: f, color: t["faint"])
+                hx = text(" " + h.title, x: hx, midY: mid, font: f, color: t["muted"])
             }
         }
         return CGRect(x: x, y: (r.midY - total / 2).rounded(), width: w, height: total)

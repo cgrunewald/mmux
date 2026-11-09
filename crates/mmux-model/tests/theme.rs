@@ -125,7 +125,7 @@ fn paper_matches_block_and_is_light() {
     assert_eq!(tok(&t, "term"), col("#fbfbfa"));
     assert_eq!(tok(&t, "line"), col("rgba(0,0,0,.07)"));
     assert_eq!(tok(&t, "hover"), col("rgba(0,0,0,.035)"));
-    assert_eq!(tok(&t, "err"), col("#c63b4c"));
+    assert_eq!(tok(&t, "err"), col("#b0334c")); // fu-ui: was #c63b4c (AA on every surface)
     assert_eq!(tok(&t, "pop"), col("rgba(252,252,250,.94)"));
     assert_eq!(&t.machine[..3], &[col("#055987"), col("#9b4004"), col("#0594a3")] /* V8: no meaning hue */);
     assert!(t.background.luminance() > 0.4);
@@ -275,7 +275,7 @@ line = "rgba(0,0,0,.2)"
     assert_eq!(t.appearance, Appearance::Light);
     assert_eq!(tok(&t, "fg"), col("#000000"));
     assert_eq!(tok(&t, "line"), col("rgba(0,0,0,.2)"));
-    assert_eq!(tok(&t, "err"), col("#c63b4c")); // inherited from paper
+    assert_eq!(tok(&t, "err"), col("#b0334c")); // inherited from paper (fu-ui: was #c63b4c)
     assert_eq!(t.machine, vec![col("#111111"), col("#222222")]);
     assert_eq!(t.background, col("#ffffff"));
     assert_eq!(t.cursor, Some(col("#ff0000")));

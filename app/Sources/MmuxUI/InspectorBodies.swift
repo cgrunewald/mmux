@@ -33,7 +33,7 @@ extension InspectorContentView {
             let r = CGRect(x: x - w, y: midY - 9, width: w, height: 18)
             if draw && visible {
                 Draw.text(title, x: r.minX, midY: midY, font: f, color: t["muted"])
-                if i > 0 { Draw.text(" · ", x: r.minX - sep, midY: midY, font: f, color: t["faint"]) }
+                if i > 0 { Draw.text(" · ", x: r.minX - sep, midY: midY, font: f, color: t.decor) }
             }
             els.append((id!, r.insetBy(dx: -3, dy: 0)))
             x = r.minX - (i > 0 ? sep : 0)
@@ -152,7 +152,7 @@ extension InspectorContentView {
                 y += put(mdInline(s, font: UITheme.sans(12.5), color: t["muted"]), x: x, w: w) + 8
             case .bullet(let s):
                 let f = UITheme.sans(12.5)
-                if draw { Draw.text("•", x: x + 2, midY: y + 8, font: f, color: t["faint"]) }
+                if draw { Draw.text("•", x: x + 2, midY: y + 8, font: f, color: t["muted"]) }
                 y += put(mdInline(s, font: f, color: t["fg"]), x: x + 16, w: w - 16) + 4
             case .code(let s):
                 let a = NSAttributedString(string: s, attributes: [.font: InspectorContentView.mono115, .foregroundColor: t["fg"]])
@@ -197,7 +197,7 @@ extension InspectorContentView {
         if wantsSplit && !split {
             if draw {
                 Draw.text("Split view needs a wider inspector · showing unified", x: 16, midY: y + 10,
-                          font: UITheme.sans(11.5), color: t["faint"], maxWidth: w - 32)
+                          font: UITheme.sans(11.5), color: t["muted"], maxWidth: w - 32)
             }
             y += 22
         }
@@ -227,7 +227,7 @@ extension InspectorContentView {
                 let hb: [(String, String?)] = staged ? [("Unstage", h.unstage_id)] : [("Stage", h.stage_id), ("Discard", h.discard_id)]
                 let hl = diffButtons(hb, right: w - 16, midY: head.midY, draw: draw, visible: hcur, els: &els)
                 if draw {
-                    Draw.text(h.header, x: 16, midY: head.midY, font: f, color: t["faint"], maxWidth: (hcur ? hl - 8 : w - 16) - 16)
+                    Draw.text(h.header, x: 16, midY: head.midY, font: f, color: t["muted"], maxWidth: (hcur ? hl - 8 : w - 16) - 16)
                 }
                 y += InspectorContentView.hunkHeadH
                 if split, let rows = h.rows {
@@ -254,7 +254,7 @@ extension InspectorContentView {
                             if l.k == "+" { Draw.fill(r, t["add"]); fg = t["addfg"] }
                             if l.k == "-" { Draw.fill(r, t["del"]); fg = t["delfg"] }
                             // unified: removed rows carry no number (old numbers belong to split view, V-r2 N6)
-                            if l.k != "-", let n = l.n ?? l.o { Draw.textRight(String(n), right: 30, midY: r.minY + lh / 2, font: f, color: t["faint"]) }
+                            if l.k != "-", let n = l.n ?? l.o { Draw.textRight(String(n), right: 30, midY: r.minY + lh / 2, font: f, color: t["muted"]) }
                             for (i, ch) in chunks.enumerated() {
                                 Draw.text(ch, x: 40, midY: r.minY + CGFloat(i) * lh + lh / 2, font: f, color: fg)
                             }
@@ -283,7 +283,7 @@ extension InspectorContentView {
         if l.k == "-" { Draw.fill(r, t["del"]); fg = t["delfg"] }
         if l.k == "+" { Draw.fill(r, t["add"]); fg = t["addfg"] }
         let no = old ? (l.o ?? l.n) : l.n
-        if let no { Draw.textRight(String(no), right: x + InspectorContentView.splitGutter - 6, midY: y + lh / 2, font: f, color: t["faint"]) }
+        if let no { Draw.textRight(String(no), right: x + InspectorContentView.splitGutter - 6, midY: y + lh / 2, font: f, color: t["muted"]) }
         for (i, ch) in chunks.enumerated() {
             Draw.text(ch, x: x + InspectorContentView.splitGutter, midY: y + CGFloat(i) * lh + lh / 2, font: f, color: fg)
         }
@@ -367,11 +367,11 @@ extension InspectorContentView {
                     }
                     var right = rr.maxX - 8
                     if let bd = r.badge, !bd.isEmpty {
-                        right = Draw.textRight(bd, right: right, midY: rr.midY, font: UITheme.mono(11), color: t["faint"]) - 8
+                        right = Draw.textRight(bd, right: right, midY: rr.midY, font: UITheme.mono(11), color: t["muted"]) - 8
                     }
                     let e = Draw.text(r.label ?? "", x: x, midY: rr.midY, font: UITheme.sans(12.5), color: t["fg"], maxWidth: max(0, right - x))
                     if let d = r.description, !d.isEmpty {
-                        Draw.text(d, x: e + 8, midY: rr.midY, font: UITheme.sans(12), color: t["faint"], maxWidth: max(0, right - e - 8))
+                        Draw.text(d, x: e + 8, midY: rr.midY, font: UITheme.sans(12), color: t["muted"], maxWidth: max(0, right - e - 8))
                     }
                 }
                 els.append((r.id, rr))
@@ -389,7 +389,7 @@ extension InspectorContentView {
                 default: Draw.text(s, x: x0, midY: mid, font: font, color: color, maxWidth: cw - 8)
                 }
             }
-            if draw { for (i, c) in cols.enumerated() { cell(c.title, i, y + 14, UITheme.sans(11.5, .medium), t["faint"]) } }
+            if draw { for (i, c) in cols.enumerated() { cell(c.title, i, y + 14, UITheme.sans(11.5, .medium), t["muted"]) } }
             y += 28
             for r in b.rows ?? [] {
                 let rr = CGRect(x: 16, y: y, width: w - 32, height: rowH)
@@ -418,7 +418,7 @@ extension InspectorContentView {
                     if draw {
                         let on: Bool = { if case .bool(true) = v { return true }; return false }()
                         if on { Draw.fill(box, t["fn"], radius: 3); Draw.text("✓", x: box.minX + 2, midY: box.midY, font: UITheme.sans(10, .bold), color: t["term"]) }
-                        else { Draw.stroke(box, t["line2"], radius: 3) }
+                        else { Draw.stroke(box, t.input, radius: 3) }
                         if formFocus == fld.key { Draw.stroke(box.insetBy(dx: -3, dy: -3), t.color(model?.sub?.color ?? "fn").withAlphaComponent(0.6), radius: 5) }
                         Draw.text(fld.label, x: box.maxX + 8, midY: box.midY, font: UITheme.sans(12.5), color: t["fg"])
                     }
@@ -439,7 +439,7 @@ extension InspectorContentView {
                         let r = CGRect(x: 16 + CGFloat(i) * sw, y: y, width: sw, height: 26)
                         if draw {
                             if n == cur { Draw.fill(r, t["sel"], radius: 6); Draw.stroke(r, t.color(model?.sub?.color ?? "fn"), radius: 6) }
-                            else { Draw.stroke(r, t["line2"], radius: 6) }
+                            else { Draw.stroke(r, t.input, radius: 6) }
                             let lw = Draw.width("\(n)", UITheme.sans(12.5))
                             Draw.text("\(n)", x: r.midX - lw / 2, midY: r.midY, font: UITheme.sans(12.5), color: n == cur ? t["fg"] : t["muted"])
                         }
@@ -455,12 +455,12 @@ extension InspectorContentView {
                 let r = CGRect(x: 16, y: y, width: w - 32, height: h)
                 if draw {
                     Draw.fill(r, t["hover"], radius: 6)
-                    Draw.stroke(r, formErrors.contains(fld.key) ? t["err"] : formFocus == fld.key ? t.color(model?.sub?.color ?? "fn") : t["line2"], radius: 6)
+                    Draw.stroke(r, formErrors.contains(fld.key) ? t["err"] : formFocus == fld.key ? t.color(model?.sub?.color ?? "fn") : t.input, radius: 6)
                     var shown = v.display
                     if fld.input == "select", let o = fld.options?.first(where: { $0.value == v }) { shown = o.label ?? shown }
                     if shown.isEmpty {
                         if formFocus == fld.key { Draw.fill(CGRect(x: r.minX + 8, y: r.minY + 6, width: 1.5, height: 14), t["fg"]) }
-                        Draw.text(fld.placeholder ?? "", x: r.minX + 8, midY: fld.multiline == true ? r.minY + 13 : r.midY, font: UITheme.sans(12.5), color: t["faint"], maxWidth: r.width - 16)
+                        Draw.text(fld.placeholder ?? "", x: r.minX + 8, midY: fld.multiline == true ? r.minY + 13 : r.midY, font: UITheme.sans(12.5), color: t["muted"], maxWidth: r.width - 16)
                     } else {
                         let tf = UITheme.sans(12.5)
                         let tmid = fld.multiline == true ? r.minY + 13 : r.midY
@@ -475,7 +475,7 @@ extension InspectorContentView {
                             Draw.fill(CGRect(x: cx + 0.5, y: r.minY + 6, width: 1.5, height: 14), t["fg"])
                         }
                     }
-                    if fld.input == "select" { Draw.textRight("⌄", right: r.maxX - 8, midY: r.midY - 2, font: UITheme.sans(12), color: t["faint"]) }
+                    if fld.input == "select" { Draw.textRight("⌄", right: r.maxX - 8, midY: r.midY - 2, font: UITheme.sans(12), color: t["muted"]) }
                 }
                 els.append((fld.id, r))
                 y += h + 10
@@ -508,9 +508,9 @@ extension InspectorContentView {
             var x: CGFloat = 34
             let af = UITheme.sans(12, .medium)
             for (i, (title, id)) in [("Open plugin.toml", "plugin.open_manifest"), ("Reload", "plugin.reload")].enumerated() {
-                if i > 0 { x = draw ? Draw.text(" · ", x: x, midY: y + 10, font: af, color: t["faint"]) : x + Draw.width(" · ", af) }
+                if i > 0 { x = draw ? Draw.text(" · ", x: x, midY: y + 10, font: af, color: t.decor) : x + Draw.width(" · ", af) }
                 let tw = Draw.width(title, af)
-                if draw { Draw.text(title, x: x, midY: y + 10, font: af, color: t.color(model?.sub?.color ?? "fn")) }
+                if draw { Draw.text(title, x: x, midY: y + 10, font: af, color: t.readable(t.color(model?.sub?.color ?? "fn"), on: t["insp"])) }   // fu-ui: ≥ 4.5:1
                 els.append((id, CGRect(x: x - 3, y: y, width: tw + 6, height: 20)))
                 x += tw
             }

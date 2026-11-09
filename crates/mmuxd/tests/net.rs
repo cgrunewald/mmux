@@ -541,10 +541,12 @@ async fn hub_gone_queues_durable_then_flushes() {
     let mut c = dev.client().await;
     let r = c.ok::<m::BusPublish>(&signal("f22.done", "beads-hub", true)).await;
     assert!(wait_for(T, || fabric(&dev.status(), "devboxes").is_some_and(|f| f.queued == 1)).await, "{:?}", dev.status());
-    let st = dev.status();
-    assert_eq!(st.queued, 1);
-    let text = status_text(&st, mmux_relay::now_ms());
-    assert!(text.starts_with("devboxes: hub beads-hub unreachable ") && text.contains(" · 1 durable queued · links: ws down"), "{text}");
+    // fu-agents: between redials the link reads `connecting`, not `unreachable` (a loaded run catches
+    // it there): wait for the unreachable text instead of reading it once
+    let text = || status_text(&dev.status(), mmux_relay::now_ms());
+    let ok = |t: &str| t.starts_with("devboxes: hub beads-hub unreachable ") && t.contains(" · 1 durable queued · links: ws down");
+    assert!(wait_for(T, || ok(&text())).await, "{}", text());
+    assert_eq!(dev.status().queued, 1);
 
     w.start_hub().await;
     w.joined("devbox").await;

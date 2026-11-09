@@ -29,13 +29,13 @@ enum AgentBadges {
         b?.text.flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    /// Theme token for a state: blocked = warn, working = fn (the accent), done = ok, idle = faint.
+    /// Theme token for a state: blocked = warn, working = fn (the accent), done = ok, idle = muted (fu-ui: was faint, 2.8:1).
     static func token(_ state: String?) -> String {
         switch state {
         case "blocked": return "warn"
         case "working": return "fn"
         case "done": return "ok"
-        default: return "faint"
+        default: return "muted"
         }
     }
 
@@ -141,7 +141,7 @@ enum AgentBadges {
         var r = right
         for (i, p) in parts.enumerated().reversed() {
             r = Draw.textRight(p, right: r, midY: midY, font: f, color: t[token(state(glyph: p.first))])
-            if i > 0 { r = Draw.textRight(" · ", right: r, midY: midY, font: f, color: t["faint"]) }
+            if i > 0 { r = Draw.textRight(" · ", right: r, midY: midY, font: f, color: t.decor) }
         }
         return r
     }

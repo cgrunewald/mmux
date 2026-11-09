@@ -46,7 +46,7 @@ fn table() -> AgentTable {
     AgentTable { programs: BTreeMap::from([("claude".to_owned(), claude)]), ..AgentTable::default() }
 }
 
-fn proc_(app: Option<&str>, pid: u32) -> Step { Step::O(Obs::Process { app: app.map(str::to_owned), pid: Some(pid) }) }
+fn proc_(app: Option<&str>, pid: u32) -> Step { Step::O(Obs::Process { app: app.map(str::to_owned), pid: Some(pid), parents: Vec::new() }) }
 fn claude(pid: u32) -> Step { proc_(Some("claude"), pid) }
 fn none() -> Step { proc_(None, 1) }
 fn osc(state: AgentState) -> Step { Step::O(Obs::Osc { state, app: Some("claude".into()) }) }
@@ -128,6 +128,15 @@ fn cases() -> Vec<Case> {
             steps: [appear(), vec![(T + 1000, none())]].concat(),
             until: 3000,
             want: vec![APPEARED, (T + 2000, Want::Gone)],
+        },
+        Case {
+            // fu-agents: the agent (pid 1) gave the terminal to its own job (pid 7, parent 1) for
+            // 3 × gone_ms: still there; then a program that is not its child: gone after gone_ms
+            name: "own_child_in_front_keeps_agent",
+            table: table(),
+            steps: [appear(), vec![(T + 1000, Step::O(Obs::Process { app: None, pid: Some(7), parents: vec![1] })), (T + 4000, Step::O(Obs::Process { app: None, pid: Some(7), parents: vec![1] })), (T + 5000, claude(1)), (T + 6000, Step::O(Obs::Process { app: None, pid: Some(9), parents: vec![3] }))]].concat(),
+            until: 3000,
+            want: vec![APPEARED, (T + 7000, Want::Gone)],
         },
         Case {
             name: "process_blip_shorter_than_gone_ms_keeps_agent",
@@ -342,7 +351,7 @@ fn report_detail_kept_and_default_app_is_agent() {
 #[test]
 fn osc_agent_behind_ssh_goes_when_ssh_leaves() {
     let ssh = |t| (t, proc_(None, 42));
-    let shell = |t| (t, Step::O(Obs::Process { app: None, pid: None }));
+    let shell = |t| (t, Step::O(Obs::Process { app: None, pid: None, parents: Vec::new() }));
     let steps = vec![ssh(T), (T + 100, osc(Working)), ssh(T + 1000), ssh(T + 2000), shell(T + 3000), shell(T + 4000), shell(T + 5000)];
     assert_eq!(summarize(&run(table(), steps, 0)), vec![(T + 100, Want::S(Working, Osc)), (T + 4000, Want::Gone)]);
     // the OSC comes after a few ticks with no agent (the pane state must remember what is in front)
@@ -361,7 +370,7 @@ fn osc_agent_behind_ssh_goes_when_ssh_leaves() {
 #[test]
 fn osc_agent_after_an_ended_one_is_anchored_too() {
     let ssh = |t| (t, proc_(None, 42));
-    let shell = |t| (t, Step::O(Obs::Process { app: None, pid: None }));
+    let shell = |t| (t, Step::O(Obs::Process { app: None, pid: None, parents: Vec::new() }));
     let mut steps = vec![ssh(T), (T + 100, osc(Working)), ssh(T + 200), (T + 300, ended())];
     for i in 0..10 {
         steps.push(ssh(T + 400 + i * 200));
@@ -593,7 +602,7 @@ fn known_ui_redraw_without_working_indicator_is_not_work() {
 #[test]
 fn ui_seen_behind_ssh_is_present_until_it_leaves() {
     let ssh = |t| (t, proc_(None, 42));
-    let shell = |t| (t, Step::O(Obs::Process { app: None, pid: None }));
+    let shell = |t| (t, Step::O(Obs::Process { app: None, pid: None, parents: Vec::new() }));
     let seen = |t| (t, Step::O(Obs::Seen { app: "claude".into() }));
     let idle = claude_tail("? for shortcuts", " ▝▝   ▝▝   ~/work");
     let work = claude_tail("esc to interrupt", "✽ Finagling…");
