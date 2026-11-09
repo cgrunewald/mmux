@@ -13,7 +13,7 @@
 # (aarch64-darwin: 12.3 MB at opt-level 3 → 7.3 MB; the vendored libghostty-vt stays ReleaseFast);
 # defined as [profile.ship] in the workspace Cargo.toml (other release builds are untouched).
 # Linux targets are static musl via scripts/build-linux.sh (cargo-zigbuild). Every staged Linux binary must
-# be <= BUDGET_BYTES = 30,000,000 (--max-mb, CONTRACTS §11) and statically linked, else the target fails (darwin: size reported).
+# be <= BUDGET_BYTES = 35,000,000 (--max-mb, CONTRACTS §11) and statically linked, else the target fails (darwin: size reported).
 # Binaries are read from cargo's target dir (CARGO_TARGET_DIR honoured); staging stays $MMUX_DIST. A failed target is
 # reported and skipped; the script exits non-zero if any requested target failed.
 set -uo pipefail
@@ -21,7 +21,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT" || exit 1
 DIST=${MMUX_DIST:-$ROOT/target/dist}
 # f56: the size budget for every Linux musl payload (CONTRACTS §11) — the one source of truth;
 # scripts/fleet-e2e.sh reads it with --print-budget. --max-mb N overrides it for one run.
-BUDGET_BYTES=30000000  # f56
+BUDGET_BYTES=35000000  # f56; raised 30 → 35 MB by the user 2026-12-08 (x86_64 30.21 MB at 3ab6257, 30.55 MB with f64)
 targets=() profile=ship max_bytes=$BUDGET_BYTES host=1
 while [ $# -gt 0 ]; do
   case "$1" in
