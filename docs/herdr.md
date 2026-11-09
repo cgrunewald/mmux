@@ -7,7 +7,9 @@ stay mmux panes on every machine you connect to. herdr draws everything around t
 
 ## 1. Turn it on
 
-1. Install a layout: `mmux herdr add bnhan2710/pixel-hq` (a GitHub repo, git URL or folder).
+1. Review, then install a layout: `mmux herdr audit bnhan2710/pixel-hq`, then `mmux herdr add bnhan2710/pixel-hq`
+   (a GitHub repo, git URL or folder). Layouts and mods are third-party code: `add` lists every command, URL and
+   file write the code makes and asks before installing ([§8](#8-mod-review-third-party-code)).
    - A folder of a repo: `owner/repo/<folder>`, `https://github.com/owner/repo/tree/<ref>/<folder>`,
      a herdr.dev gallery page (`https://herdr.dev/layouts/<owner>/<name>/`), or `--path <folder>`.
    - A repo that keeps one layout per folder (herdrdev/herdr-layout-examples): `add <repo>` lists them
@@ -28,6 +30,8 @@ stay mmux panes on every machine you connect to. herdr draws everything around t
      `exec` and `hc` are not run.
    - A name is the layout even when a mod has the same name; check that mod with `mods/<name>`.
    - The picked theme (`picks.json`, `settings.json`) must be one the engine can load.
+   - It also prints each capability use (`exec`, `hc`, `fetch`, file writes) as `info:` with the bundle's approval
+     status. Info never changes the exit code.
 
 ### Which layout and theme open (precedence)
 
@@ -151,3 +155,88 @@ mmux follows herdr-app's `gpui-kit.d.ts` (gpui-shell 0.7.1). Beyond the elements
 2. Pane pins aren't in mmux. Image paste is (`terminal paste-image`, Ctrl+V, ⌘V, drop: [paste.md](paste.md)).
 3. Zoom changes the terminal font only, not herdr's own text.
 4. Perf: a Pixel HQ frame with 3 live panes is p95 3.6 ms (release, headless; `tests/pixel_hq.rs`).
+
+## 8. Mod review (third-party code)
+
+Layouts, themes and mods are other people's code, and a mod is JavaScript the app runs. mmux shows what that code
+can do before it is installed, and runs those calls only for bundles a person approved.
+
+```text
+ source (repo / folder)                       herdr home
+   │  mmux herdr audit  (temp clone, parse,     │  .state/approvals.json
+   │  never run)                                │    bundle → {mod → sha256, kinds, url, commit, status}
+   ▼                                            ▲
+ findings: kind file:line:col argv|URL|path ────┤ add: asks (no terminal: refuse unless --approve)
+   + link (GitHub blob @ commit / file://)      │ approve / revoke
+                                                │
+ mod code ─ exec/hc/fetch/writeTextFile ─► gate: calling mod → bundle → every mod's hash ok? kind approved?
+                                                  yes → run    no → blocked + toast "… mmux herdr audit <name>"
+```
+
+### What a mod can do once approved
+
+| capability | how | reach |
+| --- | --- | --- |
+| `exec` | `exec(cmd, args, {cwd})` | any program, with your **login-shell environment** (PATH, tokens and keys in env), your user's file access |
+| `hc` | `hc(args)` | every pane on every connected machine: `hc send <addr> <text>` types into a shell, labels, machines |
+| `fetch` | `fetch(url)` | any URL: can send out whatever the mod read (it can read any file of yours with `readTextFile`) |
+| file writes | `writeTextFile(path, …)`; `fs/promises` `writeFile`/`mkdir`/`unlink`/`rmdir` | any file you can write: shell rc files, its own code, other mods (`fs/promises` stays inside the app home) |
+
+So approving a bundle is like running its install script: approve what you would run.
+
+### What the gate does
+
+1. **Audit before install.** `mmux herdr audit <source|folder|name> [--json]` parses every JS file a bundle would
+   load (imports followed, Boa's parser) and lists each `exec`, `hc`, `fetch` and file write with file:line:col,
+   the literal command + argv / URL / path when it is in the code (`${…}` = computed at run time), and a link: a
+   GitHub blob URL pinned to the commit for GitHub sources, `file://` for local files. Aliases are followed
+   (`const e = exec`, `import * as h`, `h["exec"]`, destructuring, `.call`, re-exports between files of the bundle).
+   Forms it cannot resolve are listed as `dynamic — review by hand`: a capability passed or stored as a value
+   (`helper(exec)`, shown with where it goes), computed member access, `eval`, `Function`, `import(expr)`, `with`, a
+   file that does not parse. A remote source is cloned to a temp folder, read and deleted; nothing in it runs.
+   Exit `0` = none found, `3` = found (gate CI/scripts on it), `1` = error.
+2. **Approval at install.** `mmux herdr add` and `mmux herdr import` print the audit and ask. Without a terminal
+   they refuse (exit 3, nothing copied) unless `--approve` / `--yes`; they never approve on their own. The
+   approval records, per bundle (named after its one layout, or `--as <name>`): the sha256 of each of its mods
+   (every file in `mods/<mod>/`, including scripts it may `exec` such as `player.py`, plus JS it imports from
+   elsewhere in the home), the kinds found, the source URL and the commit cloned. A `dynamic` row means the
+   audit cannot see every call, so approving such a bundle allows **all** kinds (`*`); the prompt says so in bold.
+3. **Enforcement.** Each call is attributed to the mod whose code made it (the view copy's mod, the mod being
+   evaluated, or the copy a timer / `await` continuation belongs to). It runs only when that mod's bundle is
+   approved or grandfathered, every mod of the bundle still hashes as approved, and the kind was approved.
+   Otherwise `exec`/`hc` resolve `{code: 126, stderr: <why>}` and `fetch`/`writeTextFile` reject, and a toast
+   names the mod, the bundle and the exact commands, `mmux herdr audit <name>` then `mmux herdr approve <name>`
+   (once a minute per bundle). The store is re-read when
+   it changes, so `mmux herdr approve` takes effect without a restart.
+4. **Changes need re-review.** `add --force` of a new version, a bundle's own self-updater, or a hand edit changes
+   the hash: its calls are blocked until `mmux herdr approve <name>` (which prints the new audit first).
+   `mmux herdr revoke <name>` blocks a bundle again. `mmux herdr audit --installed` shows every bundle's status
+   (`first-party`, `approved`, `grandfathered`, `changed`, `pending`, `revoked`, `unapproved`; exit 3 when
+   something needs review).
+5. **First-party.** mmux's seeded mods (`crates/mmux-herdr/defaults/`) run without approval while they are
+   byte-identical to the copy embedded in the binary, or to a copy verified that way before (seeding never
+   overwrites, so an upgrade that changes a default keeps the old one working). An edited default is
+   third-party.
+
+### Upgrading: existing installs keep working
+
+The first time an mmux with mod review runs (the app's engine start, or any `mmux herdr` command but `check`),
+every mod already in the home that is not an unchanged default is **grandfathered**: recorded at its current
+hash, all kinds allowed, grouped by the layout that names it (e.g. `pixel-hq` with its `company-*` mods). One
+notice names the ones that can run something (bundles with no exec/hc/fetch/writes are recorded, not listed):
+the app shows a short info toast (`Mod review is on. 1 installed skin can run commands — still allowed: pixel-hq.
+Review them: mmux herdr audit --installed`, at most 3 names then `+N more`); the CLI and the engine log print
+the full list with counts. It happens once per home; anything added later goes through `add`/`import`, and any
+change to a grandfathered bundle needs `approve` like any other. A store of `{"quiet": true}` grandfathers the
+same way without the notice (the UI test fixture homes, which stand for setups migrated earlier).
+
+### What it does not protect against
+
+- Code you approved. The gate decides whether a bundle may run commands, not which commands: approved code can
+  build any argv at run time (`dynamic` and `${…}` parts are where to look).
+- Reads: a mod can still read your files and its own data, show UI and run herdr commands (`run`: close panes,
+  switch sessions) without approval. Its top-level code and `init()` run either way; only the gated calls are
+  blocked.
+- Anything with write access to the home: the store is a file there (a process that can write it can also edit
+  the mods). Mod review is about reviewing code you download, not a sandbox against local malware.
+

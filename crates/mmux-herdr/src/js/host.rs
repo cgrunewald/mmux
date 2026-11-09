@@ -456,6 +456,8 @@ fn h_fetch_start(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
         body,
     };
     req.validate().map_err(type_err)?;
+    // mod-audit: only approved bundles may reach the network
+    crate::audit::gate::check(ctx, crate::audit::Kind::Fetch).map_err(type_err)?;
     let h = host(ctx);
     let mut h = h.borrow_mut();
     let origin = h.origin.copy;
@@ -518,6 +520,7 @@ fn bytes_value(bytes: &[u8], ctx: &mut Context) -> JsResult<JsValue> {
     JsValue::from_json(&serde_json::Value::from(arr), ctx)
 }
 fn h_fs_write(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    crate::audit::gate::check(ctx, crate::audit::Kind::FsWrite).map_err(|e| js_error!(Error: "{}", e))?; // mod-audit
     let p = arg_str(args, 0, ctx)?;
     let bytes = arg_bytes(args, 1, ctx)?;
     let home = host(ctx).borrow().home.clone();
@@ -525,6 +528,7 @@ fn h_fs_write(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsValue::undefined())
 }
 fn h_fs_mkdir(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    crate::audit::gate::check(ctx, crate::audit::Kind::FsWrite).map_err(|e| js_error!(Error: "{}", e))?; // mod-audit
     let p = arg_str(args, 0, ctx)?;
     let recursive = arg(args, 1).to_boolean();
     let home = host(ctx).borrow().home.clone();
@@ -532,12 +536,14 @@ fn h_fs_mkdir(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsValue::undefined())
 }
 fn h_fs_unlink(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    crate::audit::gate::check(ctx, crate::audit::Kind::FsWrite).map_err(|e| js_error!(Error: "{}", e))?; // mod-audit
     let p = arg_str(args, 0, ctx)?;
     let home = host(ctx).borrow().home.clone();
     jsfs::unlink(&home, &p).map_err(|e| js_error!(Error: "{}", e))?;
     Ok(JsValue::undefined())
 }
 fn h_fs_rmdir(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    crate::audit::gate::check(ctx, crate::audit::Kind::FsWrite).map_err(|e| js_error!(Error: "{}", e))?; // mod-audit
     let p = arg_str(args, 0, ctx)?;
     let home = host(ctx).borrow().home.clone();
     jsfs::rmdir(&home, &p).map_err(|e| js_error!(Error: "{}", e))?;

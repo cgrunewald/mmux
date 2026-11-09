@@ -163,6 +163,12 @@ fn resolved(v: &Value, ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsPromise::resolve(v, ctx)?.into())
 }
 
+/// mod-audit: a blocked `exec`/`hc` resolves like a command that could not run (126), so mods that check
+/// `code` keep working.
+fn denied(why: &str, ctx: &mut Context) -> JsResult<JsValue> {
+    resolved(&json!({"code": 126, "stdout": "", "stderr": why}), ctx)
+}
+
 fn rejected(msg: &str, ctx: &mut Context) -> JsResult<JsValue> {
     let e = JsError::from_native(JsNativeError::error().with_message(msg.to_string()));
     Ok(JsPromise::reject(e, ctx)?.into())
@@ -405,6 +411,9 @@ fn start_op(
 
 fn exec(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let command = req_str(args, 0, "exec(command)")?;
+    if let Err(why) = crate::audit::gate::check(ctx, crate::audit::Kind::Exec) {
+        return denied(&why, ctx); // mod-audit
+    }
     let argv: Vec<String> = match to_json(&arg(args, 1), ctx)? {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(a)) => a
@@ -461,6 +470,9 @@ fn hc(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             other => other.to_string(),
         })
         .collect();
+    if let Err(why) = crate::audit::gate::check(ctx, crate::audit::Kind::Hc) {
+        return denied(&why, ctx); // mod-audit
+    }
     let rx = api(ctx).borrow().data.clone().hc(argv);
     start_op(ctx, rx, HC_TIMEOUT_MS, OpKind::Exec)
 }
@@ -514,6 +526,9 @@ fn write_text_file(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
     } else {
         Some(req_str(args, 2, "writeTextFile(path, text, expected)")?)
     };
+    if let Err(why) = crate::audit::gate::check(ctx, crate::audit::Kind::FsWrite) {
+        return rejected(&why, ctx); // mod-audit
+    }
     match shared::write_text_cas(&path, &text, expected.as_deref()) {
         Ok(()) => resolved(&Value::Null, ctx),
         Err(e) => rejected(&e, ctx),

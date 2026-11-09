@@ -13,6 +13,8 @@
 //! mmux herdr check [--strict] [layout|mod folder…]  parse every file, then load every layout and mod headless
 //!                                         (init, 60 frames, checking() true); exit 1 on errors (--strict: warnings)
 //! mmux herdr seed                         write the shipped defaults (every command but check does this first)
+//! mmux herdr audit <source|name> [--json]  list a bundle's exec/hc/fetch/file writes, linked to the code (mod-audit)
+//! mmux herdr approve <name> [--yes] / revoke <name>   approve / take back a bundle's capabilities
 //! ```
 //!
 //! The home is `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`. Seeding never overwrites a file (see
@@ -32,6 +34,8 @@ use mmux_herdr::formats::{modjson, ParseResult, Parsed};
 use mmux_herdr::home::HomeError;
 use mmux_herdr::layout::builtin::BUILTIN_BLOCKS;
 use mmux_herdr::{Diag, Home, MonoMeasure};
+
+mod audit; // mod-audit
 
 /// The shipped defaults (`FILES`, `seed`), embedded from `crates/mmux-herdr/defaults/`.
 pub mod defaults {
@@ -64,6 +68,9 @@ enum HerdrCmd {
         /// Replace files that differ.
         #[arg(long)]
         force: bool,
+        /// Approve the imported mods' capabilities without asking (required without a terminal). // mod-audit
+        #[arg(long, visible_alias = "yes")]
+        approve: bool,
         /// herdr-app home (default $HERDR_APP_HOME, else ~/.config/herdr-app).
         #[arg(long)]
         from: Option<PathBuf>,
@@ -85,7 +92,37 @@ enum HerdrCmd {
         /// named like it, and its `layout:<name>` keys (for a name you already have).
         #[arg(long = "as", value_name = "NAME")]
         rename: Option<String>,
+        /// Approve the capabilities `add` lists (exec, hc, fetch, file writes) without asking. Without it `add`
+        /// asks on the terminal, and refuses when there is none. // mod-audit
+        #[arg(long, visible_alias = "yes")]
+        approve: bool,
     },
+    /// List every exec, hc, fetch and file write a bundle's code makes, each linked to its line: a repo
+    /// (owner/repo[/folder], URL; cloned to a temp folder and only read), a folder, or an installed name.
+    /// Exit 0 = none found, 3 = found. No target / --installed: every installed bundle and its approval.
+    Audit {
+        targets: Vec<String>,
+        /// A folder inside the source that is laid out like a herdr home.
+        #[arg(long)]
+        path: Option<String>,
+        /// Status of everything installed (exit 3 when something needs review).
+        #[arg(long)]
+        installed: bool,
+        #[arg(long)]
+        json: bool,
+        /// Leave out the links.
+        #[arg(long)]
+        no_links: bool,
+    },
+    /// Approve an installed bundle's capabilities as its files are now (prints its audit first).
+    Approve {
+        name: String,
+        /// Don't ask (required without a terminal).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Take an approval back: the bundle's exec, hc, fetch and file writes are blocked.
+    Revoke { name: String },
     /// Parse every layout, theme, mod, settings, keys and programs file, then load every layout and mod headless
     /// (init + 60 frames, `checking()` true); exit 1 on errors.
     Check {
@@ -126,10 +163,18 @@ fn run(cmd: HerdrCmd) -> Result<i32> {
     let home = home()?;
     match cmd {
         HerdrCmd::Check { targets, strict } => return Ok(check(&home, &targets, strict)),
-        HerdrCmd::Import { force, from } => return import(&home, force, from),
+        HerdrCmd::Import {
+            force,
+            from,
+            approve,
+        } => {
+            audit::prepare(&home); // mod-audit: grandfather what was there before the import
+            return import(&home, force, from, approve);
+        }
         _ => {}
     }
     let seeded = seed(&home)?;
+    audit::prepare(&home); // mod-audit
     match cmd {
         HerdrCmd::Seed => {
             if seeded.written.is_empty() && seeded.kept.is_empty() {
@@ -149,7 +194,25 @@ fn run(cmd: HerdrCmd) -> Result<i32> {
             all,
             force,
             rename,
-        } => add(&home, &source, path.as_deref(), all, force, rename.as_deref()),
+            approve,
+        } => add(
+            &home,
+            &source,
+            path.as_deref(),
+            all,
+            force,
+            rename.as_deref(),
+            approve,
+        ),
+        HerdrCmd::Audit {
+            targets,
+            path,
+            installed,
+            json,
+            no_links,
+        } => audit::audit(&home, &targets, path.as_deref(), installed, json, !no_links),
+        HerdrCmd::Approve { name, yes } => audit::approve(&home, &name, yes),
+        HerdrCmd::Revoke { name } => audit::revoke(&home, &name),
         HerdrCmd::Check { .. } | HerdrCmd::Import { .. } => unreachable!("handled above"),
     }
 }
@@ -396,15 +459,28 @@ fn copy_result(what: &str, r: Result<mmux_herdr::home::CopyReport, HomeError>) -
 }
 
 /// Import first, then seed: what herdr-app had wins over the shipped defaults.
-fn import(home: &Home, force: bool, from: Option<PathBuf>) -> Result<i32> {
+fn import(home: &Home, force: bool, from: Option<PathBuf>, approve: bool) -> Result<i32> {
     let src = from
         .or_else(Home::herdr_app_home)
         .ok_or_else(|| anyhow!("no herdr-app home: pass --from or set HERDR_APP_HOME"))?;
+    // mod-audit: the same review as `add`: the imported mods' calls are listed and approved before the copy
+    let targets = vec![(src.clone(), "herdr-app".to_string())];
+    let origins = vec![audit::origin_for(&Fetch::Local(src.clone()), None, &src)];
+    let verb = format!("mmux herdr import --from {}", src.display());
+    let plans = match audit::review_before_add(&targets, origins, approve, &verb)? {
+        Ok(p) => p,
+        Err(code) => return Ok(code),
+    };
     let code = copy_result(
         &format!("import {}", src.display()),
         home.import_from(&src, force),
     )?;
     seed(home)?;
+    if code == 0 {
+        let mut plan = plans.into_iter().next().expect("one target");
+        audit::drop_first_party(home, &mut plan);
+        audit::record_after_add(home, &plan)?; // mod-audit
+    }
     Ok(code)
 }
 
@@ -699,6 +775,7 @@ fn add(
     all: bool,
     force: bool,
     rename: Option<&str>,
+    approve: bool,
 ) -> Result<i32> {
     if let Some(n) = rename {
         if all {
@@ -746,12 +823,14 @@ fn add(
         }
     }
     let _tmp;
+    let mut clone_root = None; // mod-audit: the commit the files come from
     let (root, shown) = match &src.fetch {
         Fetch::Local(p) => (p.clone(), p.display().to_string()),
         Fetch::Git { url, rev } => {
             let tmp = temp_dir("add")?;
             let dest = tmp.0.join("repo");
             clone(url, rev.as_deref(), &dest)?;
+            clone_root = Some(dest.clone());
             _tmp = tmp;
             (dest, url.clone())
         }
@@ -806,6 +885,11 @@ fn add(
                 .collect()
         }
     };
+    // mod-audit: where each target came from (before a rename moves it to a temp folder)
+    let origins = targets
+        .iter()
+        .map(|(d, _)| audit::origin_for(&src.fetch, clone_root.as_deref(), d))
+        .collect();
     let mut code = 0;
     let _renamed;
     let targets = match rename {
@@ -819,8 +903,23 @@ fn add(
         }
         None => targets,
     };
-    for (dir, label) in targets {
-        code = code.max(copy_result(&format!("add {label}"), home.add(&dir, force))?);
+    // mod-audit: list each bundle's capabilities (under its final name) and get them approved before anything
+    // is copied
+    let verb = format!(
+        "mmux herdr add {source}{}{}",
+        path.map(|p| format!(" --path {p}")).unwrap_or_default(),
+        rename.map(|n| format!(" --as {n}")).unwrap_or_default()
+    );
+    let plans = match audit::review_before_add(&targets, origins, approve, &verb)? {
+        Ok(p) => p,
+        Err(code) => return Ok(code),
+    };
+    for ((dir, label), plan) in targets.into_iter().zip(&plans) {
+        let c = copy_result(&format!("add {label}"), home.add(&dir, force))?;
+        if c == 0 {
+            audit::record_after_add(home, plan)?; // mod-audit
+        }
+        code = code.max(c);
     }
     if code == 0 {
         println!("layouts now: {}", home.layouts().join(", "));
@@ -1059,6 +1158,7 @@ fn check(home: &Home, args: &[PathBuf], strict: bool) -> i32 {
     for d in &c.diags {
         println!("{d}");
     }
+    audit::check_info(home, &plan.mods, &outside); // mod-audit: info only, never the exit code
     let errors = c.diags.iter().filter(|d| d.is_error()).count();
     let warnings = c.diags.len() - errors;
     let failed: Vec<&String> = r
