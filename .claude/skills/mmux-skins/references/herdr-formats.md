@@ -82,6 +82,13 @@ Imports: `gpui-kit` (`View`, `div`, `image`, …), `gpui-base` (`h_flex`, `v_fle
 
 During `mmux herdr check`, `checking()` is true and `exec`/`hc` are not run.
 
+Capabilities are gated (mod review, [mod-review.md](mod-review.md)): `exec`, `hc`, `fetch` and `writeTextFile`
+run only for a mod of an approved bundle (or mmux's unchanged seeded mods). Blocked: `exec`/`hc` resolve
+`{code: 126, stderr: "<why>"}`, `fetch`/`writeTextFile` reject. Writing your own mod into the home: run
+`mmux herdr approve <mod>` once it uses any of them (and again after each edit), or test with `mmux herdr check`.
+Use literal commands/argv where you can: `mmux herdr audit` shows them verbatim; a capability passed as a value
+(`helper(exec)`) shows as `dynamic` and has to be read by hand.
+
 ## 4. keys.json
 
 ```json

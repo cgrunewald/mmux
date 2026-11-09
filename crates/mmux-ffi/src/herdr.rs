@@ -279,6 +279,8 @@ pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> 
     bridge.fixture_agents();
     let handle = EngineHandle::spawn(home.clone(), bridge.clone(), measure)
         .map_err(|e| format!("herdr thread: {e}"))?;
+    // mod-audit: only approved bundles (and mmux's own seeded mods) may exec / hc / fetch / write files
+    mmux_herdr::audit::gate::install(&handle, &root, defaults::FILES);
     let run = Arc::new(Running {
         handle,
         bridge: bridge.clone(),
@@ -635,6 +637,12 @@ impl Bridge {
     /// New engine diagnostics (warnings and errors) → a rate-limited mmux toast. Also flushes ones held back
     /// by the rate limit once it allows (call it every frame, with or without new ones).
     pub fn toast_diags(&self, ds: &[Diag]) {
+        // mod-audit: the one-time mod review notice is a toast of its own (info, as written, not rate limited)
+        for d in ds.iter().filter(|d| d.file == mmux_herdr::audit::gate::NOTICE_FILE) {
+            if let Ok(i) = self.inner() {
+                i.toast_pub(d.msg.clone(), if d.level >= mmux_herdr::Level::Warn { "warn" } else { "info" });
+            }
+        }
         let mut g = self.diag_gate.lock().unwrap();
         g.pending
             .extend(ds.iter().filter(|d| d.level >= mmux_herdr::Level::Warn).cloned());

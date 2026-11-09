@@ -126,6 +126,7 @@ fn seed_writes_every_default_byte_exact() {
         })
         .collect();
     expected.push(".state/seeded".into());
+    expected.push(".state/approvals.json".into()); // mod-audit: first-party hashes recorded at seed
     expected.sort();
     // nothing in the defaults folder is missing from seed.rs's FILES, and nothing extra is written
     assert_eq!(tree(&t.home()), expected);
@@ -395,18 +396,19 @@ fn px_home_fixture_is_seed_plus_pixel_hq() {
     let t = T::new();
     t.ok(&["seed"], 0);
     let px = fixtures().join("ref/px");
-    let out = t.ok(&["add", px.to_str().unwrap()], 0);
+    let out = t.ok(&["add", px.to_str().unwrap(), "--approve"], 0); // mod-audit: no terminal to ask on
     assert!(out.contains("79 new"), "{out}"); // h16: + mods/company-brand/logo.png
     let fixture = fixtures().join("px-home");
     let want: Vec<PathBuf> = tree(&fixture)
         .into_iter()
         .filter(|p| !p.starts_with("licenses/pixel-hq"))
         .collect();
-    assert_eq!(
-        tree(&t.home()),
-        want,
-        "regenerate px-home (tests/fixtures/NOTICE)"
-    );
+    // mod-audit: the approval store is per home, not part of the fixture
+    let got: Vec<PathBuf> = tree(&t.home())
+        .into_iter()
+        .filter(|p| p != Path::new(".state/approvals.json"))
+        .collect();
+    assert_eq!(got, want, "regenerate px-home (tests/fixtures/NOTICE)");
     for rel in want {
         assert_eq!(
             fs::read(t.home().join(&rel)).unwrap(),
@@ -784,7 +786,7 @@ fn check_writes_nothing_and_mods_see_checking() {
 fn check_passes_on_every_layout_example() {
     let t = T::new();
     let ex = fixtures().join("ref/ex");
-    let out = t.ok(&["add", ex.to_str().unwrap(), "--all"], 0);
+    let out = t.ok(&["add", ex.to_str().unwrap(), "--all", "--approve"], 0); // mod-audit
     assert!(
         out.contains("layouts now: board, call, chat, code, mission, mmux, pasture, threads"),
         "{out}"

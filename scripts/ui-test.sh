@@ -411,6 +411,8 @@ steps_for() {
     paper-*|dracula-*|nightfall-*) steps_for "${1#*-}" ;;
     # h14 herdr layouts (HerdrCanvasView): Pixel HQ, and mmux's own panels as native blocks (layouts/mmux.json)
     herdr-pixel-hq) echo "$CANCEL_SHEET"; herdr_layout pixel-hq ;;
+    # mod-audit: first start of a home from before mod review: Pixel HQ grandfathered, one info toast
+    herdr-review-notice) echo "$CANCEL_SHEET"; herdr_layout pixel-hq ;;
     herdr-main)     echo "$CANCEL_SHEET"; herdr_layout mmux ;;
     # click the second space row in company-spaces → mmux focuses that session (ctl state before/after in the log)
     herdr-click-space)
@@ -516,6 +518,11 @@ run_one() {
   local hh="$cfg/herdr" hclock="" fix="$(fix_for "$name")" hdbg="${MMUX_DEBUG_HERDR:-}"
   if [[ "$name" == herdr-ex-* ]]; then hh="$WORK/herdr-$name"; cp -R "${HERDR_EX_HOME:-$(ex_home)}" "$hh"; hclock="$HERDR_CLOCK"; fix="$(ex_fixture)"
   elif [[ "$name" == herdr-* ]]; then hh="$WORK/herdr-$name"; cp -R "$HERDR_HOME_FIX" "$hh"; hclock="$HERDR_CLOCK"; fi
+  # mod-audit: the fixture homes stand for setups that already went through mod review's one-time grandfathering
+  # (quiet: grandfathered at start, no notice); herdr-review-notice starts from a home that never did
+  if [[ "$name" == herdr-* && "$name" != herdr-review-notice && ! -f "$hh/.state/approvals.json" ]]; then
+    mkdir -p "$hh/.state" && echo '{"version": 1, "quiet": true}' > "$hh/.state/approvals.json"
+  fi
   [[ "$name" == herdr-office ]] && fix="$ROOT/crates/mmux-ffi/fixtures/herdr-office.json"
   [[ "$name" == herdr-keys || "$name" == herdr-scroll || "$name" == herdr-select || "$name" == herdr-pane-frames ]] && hdbg=1
   local size=(); [[ "$name" == agents-narrow* ]] && size=(--size 960x634)
@@ -548,7 +555,7 @@ run_one() {
 ALL="default palette picker resize prefix whichkey focus connect agent theme-graphite theme-dracula theme-nightfall theme-paper"
 WAVE7="diff-split diff-cursor plugin-tree plugin-table plugin-form plugin-md plugin-invalid page terminal selection"
 A6="pane-stale pane-dead pane-exited reconnecting"
-HERDR="herdr-pixel-hq herdr-main herdr-click-space herdr-type herdr-type-input herdr-office herdr-keys herdr-select herdr-scroll herdr-pane-frames"
+HERDR="herdr-pixel-hq herdr-review-notice herdr-main herdr-click-space herdr-type herdr-type-input herdr-office herdr-keys herdr-select herdr-scroll herdr-pane-frames"
 HERDR_EX="herdr-ex-board herdr-ex-call herdr-ex-chat herdr-ex-code herdr-ex-mission herdr-ex-pasture herdr-ex-threads herdr-ex-pixel-hq"
 THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-cursor paper-diff-split paper-plugin-form paper-plugin-invalid paper-pane-dead paper-reconnecting paper-page dracula-palette dracula-diff-split dracula-plugin-form dracula-pane-dead nightfall-whichkey nightfall-diff-split"
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"

@@ -20,18 +20,42 @@ Two independent looks. Pick the right one first:
 
 ## A. Install a shared layout (e.g. Pixel HQ)
 
-1. Install: `mmux herdr add bnhan2710/pixel-hq`
+Layouts and mods are **third-party code**: once approved, a mod's `exec` runs any command with your login
+environment, `hc send` types into your panes, `fetch` reaches the network, `writeTextFile` writes your files.
+Review before install; the app runs these calls only for approved bundles ([references/mod-review.md](references/mod-review.md)).
+
+```text
+ audit (read-only, temp clone) ──► read the listed calls via their links ──► add (asks) / add --approve ──► use
+```
+
+1. Audit first: `mmux herdr audit bnhan2710/pixel-hq` (same source forms as `add`; `--json` for scripts).
+   - Lists every `exec` / `hc` / `fetch` / file write: `kind  file:line:col  command argv | URL | path`, then a
+     GitHub link pinned to the commit (`…/blob/<sha>/<path>#L<line>`). `dynamic` = not statically known
+     (computed access, a capability passed as a value, `eval`): open that link and read it.
+   - Never runs anything: clones to a temp folder, parses, deletes. Exit 0 = no capability use, 3 = some found.
+   - Show the person the summary line and the `dynamic` rows; don't approve on their behalf without asking.
+2. Install: `mmux herdr add bnhan2710/pixel-hq`
+   - It prints the same audit and asks `Approve and install …? [y/N]`. Without a terminal (an agent's shell)
+     it refuses (exit 3, nothing installed) unless `--approve` (alias `--yes`): pass it only after the person
+     reviewed the list and said yes.
    - Other sources: `owner/repo/<folder>`, `https://github.com/owner/repo/tree/<ref>/<folder>`,
      `https://herdr.dev/layouts/<owner>/<name>/`, a git URL, a local folder, or `--path <folder>`.
    - Repo with one layout per folder (e.g. `herdrdev/herdr-layout-examples`): plain `add` lists them and exits 2; `--all` installs all.
    - `--force` replaces files and key bindings that differ from yours (default: keeps yours, prints `key kept …`).
    - Name clash with a layout you have: `--as <new-name>` (renames layout, preview, same-named theme, `layout:` keys).
    - A repo with exactly one layout folder installs it directly (no `--path`).
-2. Validate: `mmux herdr check pixel-hq` (exit 1 on errors; `--strict` fails on warnings). Runs headless on a temp copy, writes nothing.
-3. Switch: `mmux herdr use pixel-hq` (switches a running app too, else applies at its next start), or the
+3. Validate: `mmux herdr check pixel-hq` (exit 1 on errors; `--strict` fails on warnings). Runs headless on a temp copy, writes nothing. Also
+   prints each capability use as `info:` with its approval status (never changes the exit code).
+4. Switch: `mmux herdr use pixel-hq` (switches a running app too, else applies at its next start), or the
    palette `herdr layout pixel-hq` / `mmux app herdr layout pixel-hq`.
-4. Back to mmux's own UI: `mmux herdr use off` (or `herdr layout off`).
-5. Bring a herdr-app setup over: `mmux herdr import` (reads `$HERDR_APP_HOME` or `~/.config/herdr-app`, never writes there; `--from DIR`, `--force`).
+5. Back to mmux's own UI: `mmux herdr use off` (or `herdr layout off`).
+6. Bring a herdr-app setup over: `mmux herdr import` (reads `$HERDR_APP_HOME` or `~/.config/herdr-app`, never writes there; `--from DIR`, `--force`).
+   Same review as `add`: it lists the mods' calls and asks; without a terminal it refuses unless `--approve`.
+7. Approvals: `mmux herdr audit --installed` (status of every bundle; exit 3 = something needs review),
+   `mmux herdr approve <name>` (re-review after an update or edit), `mmux herdr revoke <name>`.
+   - Updating a bundle (`add --force`, its own updater, a hand edit) changes its hash → its calls are blocked
+     (toast names the exact `mmux herdr audit <name>` and `mmux herdr approve <name>`) until re-approved.
+   - Bundles installed before mod review existed were grandfathered once at their hash (one-time notice).
 
 Precedence: the most recent explicit choice wins, CLI or app. Both record it in `<home>/picks.json`; the CLI also tells a running app over its ctl socket. A picked theme overrides the layout's own `"theme"`. Full rule: docs/herdr.md "Which layout and theme open".
 
@@ -153,6 +177,8 @@ Apply: `mmux app reload-config` (or `⌃S ⇧R`). Colors: `#rgb`, `#rrggbb`, `#r
 | `picks.json: error: theme "<n>": no themes/<n>.json yet` | run `mmux herdr theme <n>` once |
 | `herdr: the engine is not running` toast | turn a layout on first: `herdr layout <name>` |
 | `N file(s) differ from yours; nothing copied` | re-run `add`/`import` with `--force` |
+| `not installed (no terminal to ask on …)` (exit 3) | show the person the audit; after their yes: `add … --approve` |
+| `exec blocked for mod "x": …` toast, a layout panel stays empty | `mmux herdr audit <name>`, review, `mmux herdr approve <name>` |
 | A key does nothing in a layout | not in keys.json → goes to the terminal; or a focused herdr input has all keys until you click a terminal |
 | Not available in mmux toast | `session move`, `tab move/settle`, `pane pin`, `terminal search`, `app settings` have no mmux equivalent |
 | Debug input/focus | launch with `MMUX_DEBUG_HERDR=1` |
