@@ -108,6 +108,8 @@ fn fabric() -> FabricStatus {
         hub: "wss://beads-hub:8443/bus".into(),
         state: "up".into(),
         since_ms: 5,
+        attached: Some(true),
+        attached_since_ms: 7,
         rtt_ms: Some(61),
         retry_in_ms: None,
         describe: "ws wss://beads-hub:8443/bus via proxy:3128".into(),
@@ -384,4 +386,22 @@ fn role_targets_and_keys() {
     }
     assert!(key_valid("01JD7Z5Q8M3W9X2R4T6Y8A0B1C") && key_valid("a.b_c:d-e"));
     assert!(!key_valid("") && !key_valid("has space") && !key_valid(&"k".repeat(65)));
+}
+
+/// `attached` is additive: a `net.status` entry from an older daemon (no such key) decodes as
+/// `None` (unknown), never as "not attached"; an old peer reading a new entry ignores the keys.
+#[test]
+fn fabric_status_attached_is_additive() {
+    #[derive(Serialize, Deserialize, PartialEq, Debug, Default)]
+    #[serde(default)]
+    struct Old {
+        fabric: String,
+        state: String,
+        since_ms: u64,
+    }
+    let old = from_msgpack::<FabricStatus>(&to_msgpack(&Old { fabric: "devboxes".into(), state: "up".into(), since_ms: 5 }).unwrap()).unwrap();
+    assert_eq!((old.state.as_str(), old.attached, old.attached_since_ms), ("up", None, 0));
+    let new = fabric();
+    let seen = from_msgpack::<Old>(&to_msgpack(&new).unwrap()).unwrap();
+    assert_eq!(seen, Old { fabric: "devboxes".into(), state: "up".into(), since_ms: 5 });
 }
