@@ -829,7 +829,7 @@ impl Daemon {
                     .cwd
                     .filter(|c| !c.is_empty())
                     .or(wt_path)
-                    .unwrap_or_else(|| crate::paths::home().to_string_lossy().into_owned());
+                    .unwrap_or_else(|| self.default_cwd());
                 ok(&self.create_session(p.name, p.worktree, cwd))
             }
             Call::SessionRename(p) => {
@@ -1216,6 +1216,14 @@ impl Daemon {
         emit(&self.events, EventData::PaneSpawned(events::PaneSpawned { pane: h.snapshot_info().pane }));
         self.session_changed(session);
         Ok(h)
+    }
+
+    /// Where a session without a cwd starts: the `HOME` its panes get (`Config.pane_env`
+    /// for an in-process daemon), else the daemon's own. A test daemon must not start panes
+    /// in the user's real home with a `HOME` of their own: tools resolved there (a mise shim
+    /// finds `~/.config/mise/config.toml` as an untrusted project config) fail.
+    pub(crate) fn default_cwd(&self) -> String {
+        self.cfg.pane_env.iter().rev().find(|(k, v)| k == "HOME" && !v.is_empty()).map(|(_, v)| v.clone()).unwrap_or_else(|| crate::paths::home().to_string_lossy().into_owned())
     }
 
     /// New live session (journaled, `session.changed`).
