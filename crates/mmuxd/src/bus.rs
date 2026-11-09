@@ -59,7 +59,7 @@ use mmux_proto::{
     value::Value,
     Envelope, Event, Frame,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::{
     buskeys::{KeyCache, KeyLookup},
@@ -292,6 +292,8 @@ pub struct Bus {
     /// Durable messages not yet acked by a relay (`None`: the queue failed to open).
     queue: Mutex<Option<BusQueue>>,
     redeliver_every: Mutex<Duration>,
+    /// Bumped on every relay attach and detach ([`Bus::relay_changes`]).
+    relay_gen: watch::Sender<u64>,
 }
 
 /// Send one event frame straight to `out` (no `host.subscribe` filter).
@@ -341,6 +343,7 @@ impl Bus {
             buckets: Mutex::new(HashMap::new()),
             queue: Mutex::new(queue),
             redeliver_every: Mutex::new(REDELIVER_EVERY),
+            relay_gen: watch::channel(0).0,
         })
     }
 
@@ -817,6 +820,7 @@ impl Bus {
         }
         let queued = self.emit_pending(&fabric, &conn.out);
         tracing::info!(conn = conn.id, node = %p.node, relay = %p.relay, %fabric, queued, "relay attached");
+        self.relay_gen.send_modify(|g| *g += 1);
         RelayAttachResult { queued }
     }
 
@@ -826,13 +830,18 @@ impl Bus {
         self.buckets.lock().unwrap().remove(&conn_id);
         // Dropping the senders wakes the parked publishes with "cancelled".
         self.waiters.lock().unwrap().retain(|_, w| w.conn != conn_id);
+        let mut detached = false;
         self.relays.lock().unwrap().retain(|_, r| {
             let gone = r.id == conn_id;
             if gone {
                 r.tick.abort();
+                detached = true;
             }
             !gone
         });
+        if detached {
+            self.relay_gen.send_modify(|g| *g += 1);
+        }
     }
 
     /// This daemon's node name (`""` before `relay.attach`).
@@ -853,6 +862,10 @@ impl Bus {
         v.sort();
         v
     }
+
+    /// Changes on every relay attach and detach (`net` recomputes link status on it at once
+    /// instead of on its next tick, so `net.link` reports `attached` promptly).
+    pub fn relay_changes(&self) -> watch::Receiver<u64> { self.relay_gen.subscribe() }
 
     /// Install the fabric router (f22); the default sends everything to `default`.
     pub fn set_router(&self, r: Arc<dyn BusRouter>) { *self.router.lock().unwrap() = r; }

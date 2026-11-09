@@ -132,6 +132,8 @@ pub struct AcceptedConnector {
     remote: String,
     slot: Arc<Slot>,
     grace: Duration,
+    /// [`HubOpts::hold_attach`].
+    hold: Option<watch::Receiver<bool>>,
 }
 
 #[async_trait]
@@ -146,7 +148,16 @@ impl Connector for AcceptedConnector {
 
     async fn open_stream(&self, _ui: &Ui) -> Result<Stream, Failure> {
         let deadline = tokio::time::Instant::now() + self.grace;
+        let mut hold = self.hold.clone();
         loop {
+            // test seam (HubOpts::hold_attach): wait for the release, leaving any stream offered
+            while let Some(h) = hold.as_mut().filter(|h| *h.borrow()) {
+                match tokio::time::timeout_at(deadline, h.changed()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => hold = None, // the test let go of the seam
+                    Err(_) => return Err(Failure::new(STAGE_GONE, format!("{}: attach held past {} ms", self.node, self.grace.as_millis()))),
+                }
+            }
             let wait = self.slot.notify.notified();
             if let Some((session, s)) = self.slot.take() {
                 return Ok(Stream::new(Box::new(s), format!("link {} from {} session {}", self.node, self.remote, &session[..session.len().min(8)])));
@@ -189,11 +200,22 @@ pub struct HubOpts {
     /// relay.toml rules in force from the start (before any node attaches); the
     /// signed fleet policy comes with the docs.
     pub relay: RelayConfig,
+    /// Test seam: while this reads `true`, no node's HostConn takes an offered session stream, so
+    /// a dialer's link is `up` but the hub never attaches over it (`net.status` `attached: false`).
+    /// `false` (or the sender dropped) lets them through. `None`: never held.
+    pub hold_attach: Option<watch::Receiver<bool>>,
 }
 
 impl Default for HubOpts {
     fn default() -> Self {
-        Self { session: SessionOpts::default(), grace: Duration::from_secs(60), backoff: (Duration::from_millis(20), Duration::from_millis(500)), docs_poll: Duration::from_secs(10), relay: RelayConfig::default() }
+        Self {
+            session: SessionOpts::default(),
+            grace: Duration::from_secs(60),
+            backoff: (Duration::from_millis(20), Duration::from_millis(500)),
+            docs_poll: Duration::from_secs(10),
+            relay: RelayConfig::default(),
+            hold_attach: None,
+        }
     }
 }
 
@@ -335,7 +357,7 @@ impl AcceptNodes {
     /// Connect the node's HostConn, publish it, watch it until it fails; then drop the node.
     async fn run_node(self, acc: Accepted, slot: Arc<Slot>, gen: u64) {
         let opts = self.inner.opts.lock().unwrap().clone();
-        let connector: DynConnector = Arc::new(AcceptedConnector { node: acc.node.clone(), remote: acc.remote.clone(), slot: slot.clone(), grace: opts.grace });
+        let connector: DynConnector = Arc::new(AcceptedConnector { node: acc.node.clone(), remote: acc.remote.clone(), slot: slot.clone(), grace: opts.grace, hold: opts.hold_attach.clone() });
         let copts = ConnectOpts {
             client_name: "mmux-hub".into(),
             bootstrap: None,

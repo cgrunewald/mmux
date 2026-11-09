@@ -714,9 +714,16 @@ pub struct FabricStatus {
     pub link: String,
     /// Hub node or URL.
     pub hub: String,
-    /// `connecting` | `up` | `down` | `closed`.
+    /// `connecting` | `up` | `stale` | `down` | `closed`: the link (transport + session) only.
     pub state: String,
     pub since_ms: u64,
+    /// The bus routes over this fabric now: the hub's connection is attached over the link's
+    /// current session (and the link is `up`). This is the router's own up set, so `up` with
+    /// `attached: false` is the window after a (re)dial in which sends get a retryable
+    /// `no_route` until the hub re-attaches. `None`: a daemon from before this field.
+    pub attached: Option<bool>,
+    /// When `attached` last became true (ms since the epoch); 0 while not attached.
+    pub attached_since_ms: u64,
     pub rtt_ms: Option<u32>,
     pub retry_in_ms: Option<u64>,
     /// Driver description (`ws wss://hub:8443/bus via proxy:3128`), never tokens.

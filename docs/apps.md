@@ -300,6 +300,7 @@ mmux apps rollout echo --on atlas [--yes] · mmux apps rollback echo · mmux app
 mmux apps secret set echo TOKEN < value
 mmux apps revoke echo pane.write --on atlas
 mmux net status [--on a,b] [--json]
+mmux net wait devbox-7 [--fabric devboxes] [--timeout 30s]   # exit 0 once its fabrics are attached
 mmux net path omarchy beads-hub          → omarchy ─relay-mac→ mac ─gateway→ mac ─ws→ beads-hub   2 hops
 ```
 
@@ -347,11 +348,12 @@ devbox · network v1 · 1 durable queued
   devboxes: hub beads-hub unreachable 5s · 1 durable queued · links: ws down · last error: …
 ```
 
-- `up <age>` with `rtt`: the link is attached; `connecting`; `unreachable` with the links tried and
+- `up <age>` with `rtt`: the link is attached; `up (attaching)`: the link is up but the hub has
+  not attached over it yet, so sends get `no_route` (`docs/relay.md` §11); `connecting`; `unreachable` with the links tried and
   the last error (token problems name the env var, never the token).
 - `durable queued`: durable signals waiting for that fabric; they flush once, deduped, on reconnect.
-- `--json` gives `NetStatus { node, fabrics: [{fabric, link, hub, state, since_ms, rtt_ms,
-  retry_in_ms, describe, queued, last_error}], queued, network_version }`.
+- `--json` gives `NetStatus { node, fabrics: [{fabric, link, hub, state, since_ms, attached,
+  attached_since_ms, rtt_ms, retry_in_ms, describe, queued, last_error}], queued, network_version }`.
 
 ## 12. Trying it: the fake fleet
 

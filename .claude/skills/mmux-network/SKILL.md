@@ -112,7 +112,7 @@ blocks = "connect"
 2. Label: `mmux fleet label forge gh` (`--rm` removes). Apps place roles with `where`/`prefer = ["label:gh"]`.
 3. Inspect: `mmux fleet docs [--json]` (roster, policy, placement, network).
 4. Network (optional; default = every machine reaches the Mac relay): write `network.toml`, then `mmux fleet network network.toml` (validates with file:line:col, signs, pushes).
-5. Diagnose: `mmux net status [--on a,b] [--json]`, `mmux net path omarchy beads-hub`.
+5. Diagnose: `mmux net status [--on a,b] [--json]`, `mmux net path omarchy beads-hub`. Wait until a node routes: `mmux net wait devbox-7 [--fabric devboxes] [--timeout 30s]` (exit 0 = attached, 4 = not in time).
 6. Hub on a machine: `mmux hub run --fabric devboxes --listen wss://0.0.0.0:8443/bus --self-signed <dir>`.
 - `--headless` = never use the running app's controller (keys `$XDG_CONFIG_HOME/mmux/fleet/`, state `$XDG_DATA_HOME/mmux/fleet/`).
 
@@ -145,4 +145,5 @@ blocks = "connect"
 | `mmux signal` exit 3 / 4 / 5 / 6 | no rule (run the printed `mmux relay allow …`) / no relay attached / handler timeout / nobody serves the topic |
 | Bridge `denied: …` | add the `port:` rule; `topic:` rules never grant ports |
 | `fleet` exit 8 | the machine pins another fleet's key |
+| `mmux net status` says `up (attaching)`; sends exit 4 / `no_route` | the link is up but the hub has not re-attached over the new session yet (normally tens of ms after a redial); script around it with `mmux net wait <node>`; if it stays, the hub cannot drive the node: check the hub's log (docs/relay.md §11) |
 | Agent state from a host missing in the Mac's bus | relay built-in `* -> mac topic:agent.*` was turned off (`builtin = { agents = false }`) |
