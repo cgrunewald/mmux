@@ -350,6 +350,8 @@ pub const METHODS: &[&str] = &[
     "on_drop",
     "on_action",
     "on_open_change",
+    "on_item_click",
+    "on_item_secondary_click",
     // attributes
     "key_context",
     "accessibility_label",
@@ -922,6 +924,8 @@ fn event_kind(name: &str) -> Option<EventKind> {
         "on_drop" => EventKind::Drop,
         "on_action" => EventKind::Action,
         "on_open_change" => EventKind::OpenChange,
+        "on_item_click" => EventKind::ItemClick,
+        "on_item_secondary_click" => EventKind::ItemSecondaryClick,
         _ => return None,
     })
 }

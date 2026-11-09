@@ -247,19 +247,6 @@ pub fn start_theme(home: &Path, legacy_prefs: &Path) -> Option<String> {
     pick(&read_obj(&home.join(PICKS_FILE))).or_else(|| pick(&read_obj(legacy_prefs)))
 }
 
-/// `herdr theme dracula`: an mmux built-in the herdr engine has no preset for is written to
-/// `themes/<name>.json` first (never overwrites), the same rule as `mmux herdr theme` (mmux-cli
-/// `ensure_theme_file`), so one name set works everywhere.
-pub fn ensure_theme_file(home: &Path, name: &str) {
-    let path = home.join("themes").join(format!("{name}.json"));
-    if name.contains(['/', '\\']) || path.exists() || mmux_herdr::derive::preset(name).is_some() {
-        return;
-    }
-    if let Some(text) = mmux_model::theme_herdr::builtin_herdr_theme_json(name) {
-        let _ = mmux_herdr::api::shared::atomic_write(&path, text.as_bytes());
-    }
-}
-
 /// Starts (or restarts) the engine for `core`.
 pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> Result<(), String> {
     let i = &core.inner;
@@ -298,9 +285,6 @@ pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> 
         None => start_layout(&root, &legacy),
     };
     let theme = opts.theme.clone().or_else(|| start_theme(&root, &legacy));
-    if let Some(t) = &theme {
-        ensure_theme_file(&root, t);
-    }
     if let Some(l) = layout {
         if let Err(ds) = run.handle.set_layout(Some(l.clone())) {
             i.toast_pub(format!("herdr layout {l}: {}", diag_line(&ds)), "error");
@@ -441,9 +425,6 @@ pub fn on_command(i: &Arc<Inner>, args: Vec<String>) {
         }
     };
     let home = run.home.clone();
-    if let ("theme", Some(n)) = (what, arg.as_deref()) {
-        ensure_theme_file(&home, n);
-    }
     run.handle.post(move |e| {
         let r = match (what, arg.as_deref()) {
             ("layout", Some("off")) => e.set_layout(None),

@@ -3,15 +3,19 @@
 //!
 //! 1. The home is copied to a temp folder first (no `.state/`, no `shared.json`: shared state starts empty), so
 //!    nothing a mod writes during the check reaches the real home. The temp copy is removed afterwards.
-//! 2. One [`Engine`] over that copy, fed by [`CheckData`]: two spaces, three panes, one agent, an active window.
-//!    `exec` and `hc` are never run (they answer exit 127), `run` commands are accepted and dropped.
+//! 2. A fresh [`Engine`] (and Boa context) per layout, over its own copy, fed by [`CheckData`]: two spaces,
+//!    three panes, one agent, an active window. `exec` and `hc` are never run (they answer exit 127), `run`
+//!    commands are accepted and dropped. One layout's JS state never reaches the next (persona5 then board
+//!    once died of a stack-limit panic on a shared context).
 //! 3. Each layout asked for: `set_layout`, then [`FRAMES`] frames 16 ms apart (timers, async results and
 //!    re-renders all run on that clock).
 //! 4. Every mod asked for that no layout loaded is then opened once on its own (a single-block inline layout,
-//!    `props {}`), so a broken unused mod is caught too. A mod with only `link.js` (no `main.js`), or whose
-//!    default export has no `render`, is loaded but not opened.
-//! 5. The result: every diagnostic the engine noted (deduplicated, file:line relative to the home), plus the mods
-//!    whose module failed to load.
+//!    `props {}`), all on one more engine, so a broken unused mod is caught too. A mod with only `link.js` (no
+//!    `main.js`), or whose default export has no `render`, is loaded but not opened.
+//! 5. A panic in a load is caught: an error diag `the check crashed: <message>` on the layout (or, after the
+//!    batch of mods crashed and each was retried on its own engine, on the mod). Never an unwind out of here.
+//! 6. The result: every diagnostic the engines noted (deduplicated, file:line relative to the home), plus the
+//!    mods whose module failed to load.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -242,9 +246,119 @@ fn temp_home() -> std::io::Result<TempHome> {
     Ok(TempHome(dir))
 }
 
-/// Loads `plan` from `home` (see module docs). `extra_mods` are mod folders outside the home, copied into the
-/// temp home's `mods/<folder name>` first (name them in `plan.mods` by that folder name).
+/// Loads `plan` from `home` (see module docs): each layout on a fresh engine, then the mods no layout loaded on
+/// one more (each on its own if that one crashed). `extra_mods` are mod folders outside the home, copied into
+/// the temp home's `mods/<folder name>` first (name them in `plan.mods` by that folder name).
+///
+/// A panic in a load becomes an error diag. While the check runs the process panic hook is silenced (a
+/// crash is reported as a diag, not printed); it is restored afterwards.
 pub fn load_check(
+    home: &Home,
+    extra_mods: &[PathBuf],
+    plan: &CheckPlan,
+    measure: Arc<dyn TextMeasure>,
+) -> CheckReport {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let report = load_each(home, extra_mods, plan, measure);
+    std::panic::set_hook(prev);
+    report
+}
+
+/// [`load_once`], a panic as its message.
+fn load_caught(
+    home: &Home,
+    extra_mods: &[PathBuf],
+    plan: &CheckPlan,
+    measure: &Arc<dyn TextMeasure>,
+) -> Result<CheckReport, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        load_once(home, extra_mods, plan, measure.clone())
+    }))
+    .map_err(|e| {
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_else(|| "panic".into())
+    })
+}
+
+fn merge(all: &mut CheckReport, r: CheckReport) {
+    for d in r.diags {
+        if !all.diags.contains(&d) {
+            all.diags.push(d);
+        }
+    }
+    for (to, from) in [
+        (&mut all.failed_mods, r.failed_mods),
+        (&mut all.loaded_mods, r.loaded_mods),
+        (&mut all.standalone, r.standalone),
+    ] {
+        for m in from {
+            if !to.contains(&m) {
+                to.push(m);
+            }
+        }
+    }
+    all.frames += r.frames;
+}
+
+fn crashed(all: &mut CheckReport, label: &str, msg: &str) {
+    all.diags
+        .push(Diag::error(label, format!("the check crashed: {msg}")));
+}
+
+fn load_each(
+    home: &Home,
+    extra_mods: &[PathBuf],
+    plan: &CheckPlan,
+    measure: Arc<dyn TextMeasure>,
+) -> CheckReport {
+    let mut all = CheckReport::default();
+    for l in &plan.layouts {
+        let p = CheckPlan {
+            layouts: vec![l.clone()],
+            mods: Vec::new(),
+        };
+        match load_caught(home, extra_mods, &p, &measure) {
+            Ok(r) => merge(&mut all, r),
+            Err(msg) => crashed(&mut all, &format!("layouts/{l}.json"), &msg),
+        }
+    }
+    let rest: Vec<String> = plan
+        .mods
+        .iter()
+        .filter(|m| !all.loaded_mods.contains(m))
+        .cloned()
+        .collect();
+    if !rest.is_empty() {
+        let p = CheckPlan {
+            layouts: Vec::new(),
+            mods: rest.clone(),
+        };
+        match load_caught(home, extra_mods, &p, &measure) {
+            Ok(r) => merge(&mut all, r),
+            Err(_) => {
+                for m in rest {
+                    let p = CheckPlan {
+                        layouts: Vec::new(),
+                        mods: vec![m.clone()],
+                    };
+                    match load_caught(home, extra_mods, &p, &measure) {
+                        Ok(r) => merge(&mut all, r),
+                        Err(msg) => crashed(&mut all, &format!("mods/{m}"), &msg),
+                    }
+                }
+            }
+        }
+    }
+    all.failed_mods.sort();
+    all.loaded_mods.sort();
+    all
+}
+
+/// One engine over one temp copy of the home: `plan`'s layouts in turn, then its mods no layout loaded.
+fn load_once(
     home: &Home,
     extra_mods: &[PathBuf],
     plan: &CheckPlan,

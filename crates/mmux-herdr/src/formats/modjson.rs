@@ -5,6 +5,8 @@
 //! - Overlay `width`/`height`: a number ≤ 1 is a share of the window, > 1 is px (AG picker example `height: 0.8`).
 //! - Palette: malformed entries and duplicate (command, args) pairs are skipped with a warning (AG:1136).
 //! - Link rules keep the pattern text; compiling the regex is the link dispatcher's job.
+//! - Overlay `at`: a name (`"top"`, `"pointer"`) or a window point `{x, y}`, the shapes `openOverlay`'s `at`
+//!   takes (eva-launch's mod.json gives `{x: 0, y: 0}`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -45,10 +47,27 @@ pub struct Overlay {
     pub frame: Option<String>,
     pub width: Option<Dim>,
     pub height: Option<Dim>,
-    /// `"top"` by example (picker); other values are kept as given.
-    pub at: Option<String>,
+    /// `"top"` by example (picker), or a window point.
+    pub at: Option<OverlayAt>,
     pub offset: Option<f32>,
     pub extra: Map<String, Value>,
+}
+
+/// Where an overlay opens: a name (`"top"` by example; other names are kept as given) or a window point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OverlayAt {
+    Named(String),
+    Point { x: f32, y: f32 },
+}
+
+impl OverlayAt {
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            OverlayAt::Named(s) => Some(s),
+            OverlayAt::Point { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,6 +109,7 @@ pub struct ModJson {
 pub fn parse(file: &str, text: &str) -> ParseResult<ModJson> {
     parse_doc(file, text, |ctx, doc| {
         let mut o = ctx.obj("mod.json", doc, "mod.json")?;
+        o.meta();
         let mut m = ModJson::default();
         if let Some(j) = o.take("place") {
             m.place = match ctx.choice("place", j, &["right", "left", "top", "bottom", "none"]) {
@@ -144,10 +164,33 @@ fn overlay(ctx: &mut Ctx, j: &super::json::J) -> Option<Overlay> {
     ov.frame = o.take("frame").and_then(|k| ctx.str("frame", k));
     ov.width = o.take("width").and_then(|k| dim(ctx, "width", k));
     ov.height = o.take("height").and_then(|k| dim(ctx, "height", k));
-    ov.at = o.take("at").and_then(|k| ctx.str("at", k));
+    ov.at = o.take("at").and_then(|k| overlay_at(ctx, k));
     ov.offset = o.take("offset").and_then(|k| ctx.num("offset", k));
     ov.extra = o.finish(ctx);
     Some(ov)
+}
+
+fn overlay_at(ctx: &mut Ctx, j: &super::json::J) -> Option<OverlayAt> {
+    if let Some(s) = j.as_str() {
+        return Some(OverlayAt::Named(s.to_string()));
+    }
+    let num = |k: &str| {
+        j.members()?
+            .iter()
+            .rev()
+            .find(|m| m.key == k)
+            .and_then(|m| m.value.as_f64())
+    };
+    match (j.members(), num("x"), num("y")) {
+        (Some(_), Some(x), Some(y)) => Some(OverlayAt::Point {
+            x: x as f32,
+            y: y as f32,
+        }),
+        _ => {
+            ctx.expect("at", j, "a string or {\"x\": number, \"y\": number}");
+            None
+        }
+    }
 }
 
 fn palette(ctx: &mut Ctx, j: &super::json::J) -> Vec<PaletteEntry> {

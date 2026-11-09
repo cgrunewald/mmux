@@ -471,3 +471,124 @@ fn a7_fs_writes_stay_in_the_app_home() {
     );
     std::fs::rename(&nested, root).unwrap(); // TempDir cleans up
 }
+
+// ------------------------------------------------------------------------------------------------ follow-ups
+
+/// fu 1: a layout naming one of mmux's own themes (`"theme": "dracula"`) loads from the engine's presets: no
+/// `themes/dracula.json` is needed or written. Before: "no theme named \"dracula\" (no file, not a preset)".
+#[test]
+fn fu1_layout_with_an_mmux_builtin_theme_loads_without_a_file() {
+    let dir = home();
+    let root = dir.path();
+    for t in ["dracula", "nightfall"] {
+        std::fs::write(
+            root.join(format!("layouts/fu-{t}.json")),
+            format!("{{\"type\": \"row\", \"theme\": \"{t}\", \"children\": [{{\"type\": \"block\", \"content\": {{\"mod\": \"workspace-status\"}}}}]}}\n"),
+        )
+        .unwrap();
+    }
+    let mut e = Engine::new(
+        Home::new(root),
+        Arc::new(CheckData::default()),
+        Arc::new(MonoMeasure),
+    );
+    e.runtime().set_watch_interval(0);
+    e.set_layout(Some("fu-dracula"))
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    let _ = e.frame(16);
+    let errs = diag_lines(&e.diags(), Some(Level::Error));
+    assert!(errs.is_empty(), "{errs:#?}");
+    assert_eq!(e.theme_name(), Some("dracula"));
+    assert_eq!(
+        e.palette().get("ansi0").copied(),
+        mmux_herdr::derive::preset("dracula").map(|t| t.ansi[0])
+    );
+    e.set_layout(Some("fu-nightfall"))
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(e.theme_name(), Some("nightfall"));
+    assert!(diag_lines(&e.diags(), Some(Level::Error)).is_empty());
+    assert!(
+        !root.join("themes/dracula.json").exists() && !root.join("themes/nightfall.json").exists()
+    );
+    // and the check says the same
+    let plan = CheckPlan {
+        layouts: vec!["fu-dracula".into(), "fu-nightfall".into()],
+        mods: Vec::new(),
+    };
+    let r = load_check(&Home::new(root), &[], &plan, Arc::new(MonoMeasure));
+    assert!(r.diags.is_empty(), "{:#?}", diag_lines(&r.diags, None));
+}
+
+/// A text measurer that panics on one string: a stand-in for an engine crash (persona5 then board died with
+/// a Boa stack-limit panic).
+struct Boom;
+impl mmux_herdr::TextMeasure for Boom {
+    fn measure(&self, text: &str, font: &mmux_herdr::FontSpec, max_w: Option<f32>) -> (f32, f32) {
+        if text == "BOOM" {
+            panic!("boom while measuring");
+        }
+        MonoMeasure.measure(text, font, max_w)
+    }
+}
+
+fn one_block_layout(root: &Path, layout: &str, m: &str, main: &str) {
+    std::fs::write(
+        root.join(format!("layouts/{layout}.json")),
+        format!("{{\"type\": \"row\", \"children\": [{{\"type\": \"block\", \"content\": {{\"mod\": \"{m}\"}}}}]}}\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join(format!("mods/{m}"))).unwrap();
+    std::fs::write(root.join(format!("mods/{m}/main.js")), main).unwrap();
+}
+
+/// fu 2: `load_check` itself gives every layout a fresh engine (one layout's JS state never reaches the next),
+/// and a crash in one load is an error diag for that layout/mod, never a panic out of `load_check`. Before:
+/// one engine ran every layout (the CLI worked around it), and a panic unwound out of `load_check`.
+#[test]
+fn fu2_load_check_isolates_each_layout() {
+    let dir = home();
+    let root = dir.path();
+    one_block_layout(root, "fu-a", "fu-ma", "import { View, div } from \"gpui-kit\";\nexport default class A extends View { init() { globalThis.__fromA = 1; } render() { return div(); } }\n");
+    one_block_layout(root, "fu-b", "fu-mb", "import { View, div } from \"gpui-kit\";\nexport default class B extends View { init() { if (globalThis.__fromA) throw new Error(\"state from layout a leaked\"); } render() { return div(); } }\n");
+    let boom = "import { View, div } from \"gpui-kit\";\nexport default class C extends View { render() { return div().child(\"BOOM\"); } }\n";
+    one_block_layout(root, "fu-crash", "fu-mc", boom);
+    std::fs::create_dir_all(root.join("mods/fu-md")).unwrap();
+    std::fs::write(root.join("mods/fu-md/main.js"), boom).unwrap();
+    let plan = CheckPlan {
+        layouts: vec!["fu-a".into(), "fu-crash".into(), "fu-b".into()],
+        mods: vec!["fu-ma".into(), "fu-md".into(), "fu-me".into()],
+    };
+    std::fs::create_dir_all(root.join("mods/fu-me")).unwrap();
+    std::fs::write(
+        root.join("mods/fu-me/main.js"),
+        "import { View, div } from \"gpui-kit\";\nexport default class E extends View { render() { return div().child(\"fine\"); } }\n",
+    )
+    .unwrap();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        load_check(&Home::new(root), &[], &plan, Arc::new(Boom))
+    }))
+    .unwrap_or_else(|_| panic!("load_check panicked instead of reporting the crash"));
+    let lines = diag_lines(&r.diags, None);
+    assert!(!lines.iter().any(|l| l.contains("leaked")), "{lines:#?}");
+    assert!(
+        lines.iter().any(|l| l
+            .starts_with("layouts/fu-crash.json: error: the check crashed: boom while measuring")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("mods/fu-md: error: the check crashed: boom while measuring")),
+        "{lines:#?}"
+    );
+    assert_eq!(lines.len(), 2, "{lines:#?}");
+    // the layouts around the crash and the healthy standalone mod were still loaded
+    for m in ["fu-ma", "fu-mb", "fu-me"] {
+        assert!(
+            r.loaded_mods.iter().any(|l| l == m),
+            "{m}: {:?}",
+            r.loaded_mods
+        );
+    }
+    assert_eq!(r.standalone, vec!["fu-me".to_string()]);
+}

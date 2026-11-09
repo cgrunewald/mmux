@@ -177,6 +177,16 @@ impl Fx {
             "mods/bare/mod.json",
             r#"{ "place": "none", "overlay": { "frame": "none", "width": 200, "height": 100 } }"#,
         );
+        write(
+            &root,
+            "mods/pinned/main.js",
+            &PANEL.replace("class Panel", "class Pinned"),
+        );
+        write(
+            &root,
+            "mods/pinned/mod.json",
+            r#"{ "place": "none", "overlay": { "kind": "dialog", "width": 200, "height": 100, "at": { "x": 30, "y": 40 } } }"#,
+        );
         let home = Home::new(&root);
         let mut rt = Runtime::new(&home).expect("runtime builds");
         rt.set_watch_interval(0);
@@ -811,4 +821,17 @@ fn mod_open_toggles_and_overlay_close() {
     assert!(rest.is_empty());
     assert!(fx.ov.get("l").is_none());
     assert_eq!(fx.ov.take_diags().len(), 1);
+}
+
+/// fu 5: mod.json `overlay.at` as a point `{x, y}` places the overlay there, as `openOverlay`'s `at` does; the
+/// spec's own `at` still wins. Before: the mod.json failed to parse, so its overlay defaults were all dropped
+/// (centered).
+#[test]
+fn modjson_at_point_places_the_overlay() {
+    let mut fx = Fx::new();
+    fx.open("m", json!({"mod": "pinned"}));
+    assert_eq!(fx.rect("m"), Rect::new(30.0, 40.0, 200.0, 100.0));
+    fx.api_push(UiRequest::CloseOverlay { id: "m".into() });
+    fx.open("m2", json!({"mod": "pinned", "at": {"x": 70, "y": 80}}));
+    assert_eq!(fx.rect("m2"), Rect::new(70.0, 80.0, 200.0, 100.0));
 }

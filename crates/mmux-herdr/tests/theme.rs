@@ -278,5 +278,29 @@ fn presets_exist_and_unknown_is_none() {
         assert!(derive::preset(p).is_some(), "{p}");
     }
     assert!(derive::preset("GRAPHITE").is_some());
-    assert!(derive::preset("dracula").is_none());
+    assert!(derive::preset("solarized").is_none());
+}
+
+/// fu: mmux's own built-in themes (dracula, nightfall, …) are engine presets, built from mmux's theme data, so
+/// a layout or a pick naming one loads with no `themes/<name>.json` written. Before: `preset("dracula")` was
+/// `None` and the CLI / app wrote the file on first pick.
+#[test]
+fn mmux_builtin_themes_are_presets() {
+    for name in mmux_model::theme::BUILTIN_THEMES {
+        assert!(PRESETS.contains(&name), "{name} is not in PRESETS");
+        let p = derive::preset(name).unwrap_or_else(|| panic!("no preset {name}"));
+        if ["dracula", "nightfall"].contains(&name) {
+            // exactly the file mmux used to write on first pick
+            let text = mmux_model::theme_herdr::builtin_herdr_theme_json(name).unwrap();
+            let file = theme::parse(&format!("themes/{name}.json"), &text)
+                .unwrap()
+                .value;
+            assert_eq!(p, file, "{name}");
+        }
+    }
+    assert_eq!(
+        derive::preset("dracula").unwrap().background,
+        rgba("#282a36")
+    );
+    assert_eq!(derive::preset("Nightfall"), derive::preset("nightfall"));
 }

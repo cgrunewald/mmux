@@ -169,9 +169,11 @@ fn the_most_recent_theme_choice_wins_and_mmux_builtins_work_in_herdr() {
     let out = app.cli(&["theme", "ink"], true);
     assert!(out.contains("running app: herdr theme ink"), "{out}");
     until("live theme ink", || app.state()["theme"] == "ink");
-    // the palette picks an mmux built-in the engine had no file for: written, loaded
+    // the palette picks an mmux built-in: an engine preset, so no file is written
     app.core.command("herdr theme nightfall");
     until("palette nightfall", || app.state()["theme"] == "nightfall");
+    let themes = std::path::Path::new(&app.home()).join("themes");
+    assert!(!themes.join("nightfall.json").exists() && !themes.join("dracula.json").exists());
     app.quit();
     app.launch();
     assert_eq!(app.state()["theme"], "nightfall");

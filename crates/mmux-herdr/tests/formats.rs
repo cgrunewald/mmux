@@ -310,7 +310,10 @@ fn theme_modjson_keys_programs_values() {
         (ov.width, ov.height),
         (Some(Dim::Px(640.0)), Some(Dim::Share(0.8)))
     );
-    assert_eq!((ov.at.as_deref(), ov.offset), (Some("top"), Some(40.0)));
+    assert_eq!(
+        (ov.at.as_ref().and_then(|a| a.name()), ov.offset),
+        (Some("top"), Some(40.0))
+    );
 
     let k = keys::parse(
         "keys.macos.json",
@@ -1000,4 +1003,63 @@ fn add_merges_a_keys_fragment() {
             arg: Some("tmux-prefix".into())
         })
     );
+}
+
+/// fu 3: `version` and `$schema` at the top of a layout or a mod.json are metadata: kept, never warned about
+/// (Herdr-Roundup's layout and better-*/branch-* mod.json carry them). Elsewhere they are still unknown keys.
+#[test]
+fn version_and_schema_are_known_metadata() {
+    let text = "{\"$schema\": \"./layout.schema.json\", \"version\": \"0.11.0\", \"type\": \"row\", \"children\": [\n {\"type\": \"block\", \"version\": 2}]}";
+    let p = layout::parse("layouts/v.json", text).unwrap();
+    let w: Vec<String> = p.warnings.iter().map(|d| d.to_string()).collect();
+    assert_eq!(
+        w,
+        ["layouts/v.json:2: warning: unknown node key \"version\" (kept, ignored)"],
+        "only the nested node's version warns"
+    );
+    assert_eq!(p.value.root.extra["version"], serde_json::json!("0.11.0"));
+    assert_eq!(
+        p.value.root.extra["$schema"],
+        serde_json::json!("./layout.schema.json")
+    );
+    let m = modjson::parse(
+        "mods/m/mod.json",
+        "{\n \"$schema\": \"./mod.schema.json\",\n \"version\": \"2.6.0\",\n \"place\": \"none\"}",
+    )
+    .unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.value.extra["version"], serde_json::json!("2.6.0"));
+}
+
+/// fu 5: mod.json `overlay.at` is a name (`"top"`) or a window point `{x, y}`, as `openOverlay`'s `at` is.
+/// Before: `"at": expected a string, got object` (eva-launch).
+#[test]
+fn modjson_overlay_at_takes_a_point() {
+    let text = "{ \"place\": \"none\", \"title\": \"Operation Start\", \"overlay\": { \"kind\": \"window\", \"width\": 1, \"height\": 1, \"at\": { \"x\": 0, \"y\": 0 }, \"frame\": \"none\" } }";
+    let p = modjson::parse("mods/eva-launch/mod.json", text).unwrap_or_else(|d| panic!("{}", d[0]));
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    let ov = p.value.overlay.unwrap();
+    assert_eq!(
+        serde_json::to_value(&ov.at).unwrap(),
+        serde_json::json!({"x": 0.0, "y": 0.0})
+    );
+    // a string still works; a half point or another type is an error naming the shapes
+    let p = modjson::parse("mods/m/mod.json", "{\"overlay\": {\"at\": \"top\"}}").unwrap();
+    assert_eq!(
+        serde_json::to_value(&p.value.overlay.unwrap().at).unwrap(),
+        serde_json::json!("top")
+    );
+    for bad in ["{\"x\": 1}", "7", "{\"x\": 1, \"y\": \"2\"}"] {
+        let d = modjson::parse(
+            "mods/m/mod.json",
+            &format!("{{\"overlay\": {{\"at\": {bad}}}}}"),
+        )
+        .unwrap_err();
+        assert!(
+            d[0].msg
+                .contains("\"at\": expected a string or {\"x\": number, \"y\": number}"),
+            "{bad}: {}",
+            d[0]
+        );
+    }
 }

@@ -1237,3 +1237,56 @@ export default class S extends View { render() { const s = settings(); return JS
     e.frame(1);
     assert_eq!(e.render(c), json!([11, 13]));
 }
+
+/// fu 4: two stores on one shared.json (two processes: the app and `mmux herdr use`, or two app windows).
+/// `set` re-reads the file and merges only its own key, so neither clobbers the other's change; the write is
+/// atomic (temp + rename, no temp left behind). Before: each store rewrote the file from its own memory.
+#[test]
+fn shared_store_set_merges_with_the_file() {
+    use mmux_herdr::api::shared::SharedStore;
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "shared.json",
+        &json!({"layout": "office", "keep": 1}).to_string(),
+    );
+    let mut a = SharedStore::load(root);
+    let mut b = SharedStore::load(root);
+    assert!(a.set("n", Some(json!(1))).unwrap());
+    assert!(b.set("layout", Some(json!("board"))).unwrap());
+    assert!(
+        a.set("keep", None).unwrap(),
+        "a removes a key b's write still had"
+    );
+    let read = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join("shared.json")).unwrap()).unwrap()
+    };
+    assert_eq!(read(), json!({"layout": "board", "n": 1}));
+    // the store that wrote last sees the merged file
+    assert_eq!(a.get("layout"), Some(&json!("board")));
+    // an unchanged value (against the file, not a stale memory) writes nothing
+    assert!(!b.set("n", Some(json!(1))).unwrap());
+    assert_eq!(b.get("n"), Some(&json!(1)));
+    // an outside edit between two sets survives
+    write(
+        root,
+        "shared.json",
+        &json!({"layout": "board", "n": 1, "outside": true}).to_string(),
+    );
+    assert!(b.set("m", Some(json!(2))).unwrap());
+    assert_eq!(
+        read(),
+        json!({"layout": "board", "n": 1, "outside": true, "m": 2})
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .filter(|d| d.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty());
+    // a file that is not a JSON object is replaced from memory (as before), not merged
+    write(root, "shared.json", "not json");
+    assert!(b.set("z", Some(json!(true))).unwrap());
+    assert_eq!(read()["z"], json!(true));
+}

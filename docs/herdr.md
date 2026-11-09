@@ -20,14 +20,14 @@ stay mmux panes on every machine you connect to. herdr draws everything around t
    - A repo with exactly one layout folder installs it without `--path`.
 2. Pick it: `mmux herdr use pixel-hq`, or in the app run the command `herdr layout pixel-hq`.
 3. Turn it off: `mmux herdr use off` (`herdr layout off`) brings mmux's own UI back.
-4. Themes: `mmux herdr theme <name>` (`herdr theme <name>`). Names: a `themes/<name>.json` in the home, an
-   engine preset (`graphite`, `ink`, `moss`, `paper`), or one of mmux's own built-ins (`dracula`, `nightfall`),
-   which is written to `themes/<name>.json` the first time it is picked. `mmux herdr list` shows them all.
+4. Themes: `mmux herdr theme <name>` (`herdr theme <name>`). Names: a `themes/<name>.json` in the home, or an
+   engine preset: `graphite`, `ink`, `moss`, `paper` and mmux's own `dracula`, `nightfall` (built from mmux's
+   theme data; no file is written). A layout's `"theme"` takes the same names. `mmux herdr list` shows them all.
 5. Check before using: `mmux herdr check [layout|mod folder…]` (exit 1 on errors; `--strict`: warnings too).
    - Parses every file, then loads each layout headless over fake data (2 spaces, an agent): `init()` with
      `checking()` true, then 60 frames (timers, async results, re-renders). Each layout gets a fresh engine. Mods
      no layout shows are opened once on their own. It runs on a temp copy of the home (writes nothing there);
-     `exec` and `hc` are not run.
+     `exec` and `hc` are not run. A crash while loading is an error line (`the check crashed: …`), not an abort.
    - A name is the layout even when a mod has the same name; check that mod with `mods/<name>`.
    - The picked theme (`picks.json`, `settings.json`) must be one the engine can load.
    - It also prints each capability use (`exec`, `hc`, `fetch`, file writes) as `info:` with the bundle's approval
@@ -148,6 +148,12 @@ mmux follows herdr-app's `gpui-kit.d.ts` (gpui-shell 0.7.1). Beyond the elements
      accepted but mmux shows and hides at once. Its `on_open_change` never fires (herdr-app's doesn't either).
    - Limits: the content is painted in its parent's order (a later sibling can cover it) and is not kept
      inside the window.
+8. Virtual lists (`v_virtual_list`, `h_virtual_list`): `.on_item_click((key, cx) => …)` on a row click and
+   `.on_item_secondary_click((key, event, cx) => …)` on a right-button press over a row. `key` is the list's
+   `get_key(index)` for that row; `event` is located against the row. Both run after the row's own handlers,
+   then the event bubbles on past the list.
+9. mod.json `overlay.at`: `"top"` (with `offset`) or a window point `{ "x": n, "y": n }`, like `openOverlay`'s.
+10. `"version"` and `"$schema"` at the top of a layout or a mod.json are metadata (no unknown-key warning).
 
 ## 8. Limits
 
