@@ -640,10 +640,18 @@ async fn ws_drops_mid_claim() {
                 let lossy = Lossy::start(hub_addr(&f, "devboxes")).await;
                 f.daemon("devbox-7").net.set_driver("ws", Arc::new(ViaLossy(lossy.listen.clone())));
                 // a driver is picked per session: drop devbox-7's sessions and bring them back up
-                let net7 = &f.daemon("devbox-7").net;
-                net7.apply(&mmux_fleet::Topology::build(&Default::default(), &Default::default()), "devbox-7");
-                net7.reload();
+                let d7 = f.daemon("devbox-7");
+                let attachment = || d7.bus.relay_conns().into_iter().find(|(fab, _)| fab == "devboxes").map(|(_, id)| id);
+                let before = attachment();
+                d7.net.apply(&mmux_fleet::Topology::build(&Default::default(), &Default::default()), "devbox-7");
+                d7.net.reload();
                 assert!(wait_for(T, || lossy.accepted.load(Ordering::SeqCst) >= 1 && f.net_status("devbox-7").fabrics.iter().all(|s| s.state == "up")).await, "devbox-7 never redialed through the test forwarder");
+                // Link `up` is not bus `attached`: the hub's HostConn moves onto the new session after
+                // its reconnect backoff (20 ms ± 20 %) and re-attaches over hub→node frames (~17 ms
+                // after `up` on macOS, ~45 ms on Linux). Until then devbox-7 has no route (`up_set`
+                // needs an attachment) and the claim waits in SDK retries; once hub→node bytes are
+                // dropped the attach never completes and the claim never leaves (CI: "saw []").
+                assert!(wait_for(T, || attachment().is_some_and(|id| Some(id) != before)).await, "devbox-7 never re-attached to the hub over the new session: {:?} (was {before:?})", d7.bus.relay_conns());
 
                 stop_worker(&f, "devbox-7").await;
                 let prompt = "hold-t4";
