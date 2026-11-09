@@ -6,3 +6,4 @@
 - Design: `docs/design.html`; relay + bus: `docs/relay.html`, `docs/relay.md`; herdr compatibility: `docs/herdr.md`, `harness/INVENTORY.md`.
 - Harness: relay beads in `harness/` (ids.json, CONTRACTS.md); herdr beads in `harness/herdr/` + `harness/beads/h*.md`.
 - Parallel work uses the beads harness: `source harness/env.sh` first; contracts in `harness/CONTRACTS.md`.
+- Customizing mmux (skins, hosts, apps, keys/JS, agents): skills in `.claude/skills/` (index: `.claude/skills/README.md`).
