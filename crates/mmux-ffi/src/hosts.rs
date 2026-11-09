@@ -256,7 +256,8 @@ fn start_host(i: &Arc<Inner>, name: String, local: bool, c: Result<DynConnector,
         return;
     }
     match c {
-        Ok(c) => connect_host(i, name, local, c, ConnectOpts::default(), None, None),
+        // the launch connect is automatic: startup hooks with blocks = "connect" hold it
+        Ok(c) => connect_host_gated(i, name, local, c, ConnectOpts::default(), None, None, false, true),
         Err(e) => {
             i.apply(Intent::HostUpdate {
                 host_id: id,
@@ -290,10 +291,27 @@ pub fn connect_host_with(
     name: String,
     local: bool,
     connector: DynConnector,
+    opts: ConnectOpts,
+    latency_ms: Option<u32>,
+    fake: Option<mmux_core::conn::fake::FakeDaemon>,
+    auto: bool,
+) {
+    connect_host_gated(i, name, local, connector, opts, latency_ms, fake, auto, auto)
+}
+
+/// [`connect_host_with`]; `automatic` = launch or a retry: hooks with blocks = "connect" hold it
+/// (a click waits only for the host's pre-connect hooks; docs/hooks.md).
+#[allow(clippy::too_many_arguments)]
+fn connect_host_gated(
+    i: &Arc<Inner>,
+    name: String,
+    local: bool,
+    connector: DynConnector,
     mut opts: ConnectOpts,
     latency_ms: Option<u32>,
     fake: Option<mmux_core::conn::fake::FakeDaemon>,
     auto: bool,
+    automatic: bool,
 ) {
     let id = host_id_for(&name);
     i.apply(Intent::HostUpdate {
@@ -310,7 +328,12 @@ pub fn connect_host_with(
     let app_ui = Arc::new(AppUi::new(i, id, &name, auto));
     let ui: Ui = app_ui.clone();
     let w = Arc::downgrade(i);
+    let gated = !local && fake.is_none();
     i.spawn(async move {
+        if gated {
+            let Some(i) = w.upgrade() else { return };
+            crate::hooks::before_connect(&i, &name, automatic).await;
+        }
         let r = HostConn::connect(&name, connector, ui, opts).await;
         let Some(i) = w.upgrade() else { return };
         match r {

@@ -108,6 +108,15 @@ pub fn run_registered(i: &Arc<Inner>, name: String, source: String, args: Vec<St
     start(i, Script::Inline(source), ctx);
 }
 
+/// A hook's `js` / `js_file` (docs/hooks.md): queued like any snippet; the outcome comes back on the
+/// channel (the hook reports it, not the usual toast).
+pub fn run_for_hook(i: &Arc<Inner>, script: Script, context: Value) -> (RunId, std::sync::mpsc::Receiver<Outcome>) {
+    let kind = script.kind();
+    let (run, rx) = rt(i).engine.run_notify(script, context);
+    i.emit_event(json!({"type": "js_run", "run": run, "kind": kind, "hook": true}));
+    (run, rx)
+}
+
 fn start(i: &Arc<Inner>, script: Script, context: Value) {
     let kind = script.kind();
     let run = rt(i).engine.run(script, context);
@@ -208,6 +217,14 @@ impl Host for UiHost {
                 Ok(Value::Null)
             }
             HostCall::State => Ok(snapshot(&i.st.lock().unwrap().app)),
+            // docs/hooks.md: the hook sheet and toasts
+            HostCall::UiSheet { .. } => Err(HostError::new(code::INTERNAL, "ui.sheet needs its run")),
+            HostCall::UiSheetOp { id, op, opts } => crate::hooks::ui_sheet_op(&i, id, &op, &opts).map(|_| Value::Null).map_err(|e| HostError::new(code::INVALID, e)),
+            HostCall::UiToast { text, level } => {
+                let lv = if matches!(level.as_str(), "info" | "warn" | "error") { level } else { "info".into() };
+                i.toast_pub(text, &lv);
+                Ok(Value::Null)
+            }
             c => Err(HostError::new(code::INVALID, format!("{} is async", c.name()))),
         }
     }
@@ -260,13 +277,40 @@ impl Host for UiHost {
                 let ph = if placeholder.is_empty() { title.clone() } else { placeholder };
                 i.mutate(move |s| s.open_prompt(&title, &format!("js-answer {op}"), &ph));
             }
+            // docs/hooks.md: the user's login shell (this engine runs only the user's own config)
+            HostCall::ShRun { cmd, timeout_ms, stream } => {
+                let run = reply.run();
+                let progress = stream.then(|| reply.progress_sender());
+                crate::hooks::sh_run(&i, run, cmd, timeout_ms, progress, reply);
+            }
+            HostCall::UiSheetWait { id } => crate::hooks::ui_sheet_wait(&i, id, reply),
             c => reply.send(Err(HostError::new(code::INVALID, format!("{} is not async", c.name())))),
+        }
+    }
+
+    fn sync_of(&self, run: RunId, call: HostCall) -> Result<Value, HostError> {
+        match call {
+            HostCall::UiSheet { opts } => {
+                let i = self.me.upgrade().ok_or_else(gone)?;
+                Ok(json!(crate::hooks::ui_sheet(&i, run, &opts)))
+            }
+            c => self.sync(c),
+        }
+    }
+
+    fn console_of(&self, run: RunId, _level: &str, text: &str) {
+        if let Some(i) = self.me.upgrade() {
+            crate::hooks::console(&i, run, text);
         }
     }
 
     fn finished(&self, run: RunId, outcome: &Outcome) {
         let Some(i) = self.me.upgrade() else { return };
         i.emit_event(json!({"type": "js_done", "run": run, "outcome": outcome.kind()}));
+        crate::hooks::js_finished(&i, run); // its mmux.sh.run processes stop, its sheets close
+        if crate::hooks::is_hook_run(&i, run) {
+            return; // the hook reports it (sheet / toast)
+        }
         match outcome {
             Outcome::Ok(_) => {}
             Outcome::Cancelled => i.toast_pub("JS snippet cancelled".into(), "info"),

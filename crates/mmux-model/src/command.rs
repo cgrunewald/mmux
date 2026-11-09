@@ -280,6 +280,18 @@ pub enum ConsentCmd {
     Toggle(String),
 }
 
+/// `hooks run <name>` · `hooks press <button>` · `hooks show <name>`: lifecycle hooks (docs/hooks.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HooksCmd {
+    /// Run a `[[hook]]` now (its sheet / toast as configured).
+    Run(String),
+    /// A hook sheet button (`sheet.hook.button:<key>`): cancel | retry | skip | done | a JS sheet's own.
+    Press(String),
+    /// Open the sheet of a hook running or just finished as a toast / with no UI (its output).
+    Show(String),
+}
+
 /// `plugin action <n> [--values <json>]` · `plugin reload`: the active plugin view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -380,6 +392,8 @@ pub enum Command {
     Run { name: String, args: Vec<String> },
     /// `js '<snippet>'` · `js-file <path>` · `js-cancel` · `js-answer <op> <text>` (f64, CONTRACTS §19.5).
     Js(JsCmd), // f64
+    /// `hooks run|press|show …`: lifecycle hooks (docs/hooks.md).
+    Hooks(HooksCmd),
 }
 
 /// f64: the JS commands. The snippet / path is run by the UI process's Boa context (mmux-js).
@@ -944,8 +958,11 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             _ => return cerr("usage: herdr layout <name>|off | herdr theme <name> | herdr reload"),
         },
         "system" => match rest.first().map(|s| s.as_str()) {
-            Some(e @ ("wake" | "network")) if rest.len() == 1 => Command::System(e.into()),
-            _ => return cerr("usage: system wake|network"),
+            Some(e @ ("wake" | "network" | "lock")) if rest.len() == 1 => Command::System(e.into()),
+            // hooks (docs/hooks.md): how long the Mac slept / was locked / sat idle, in seconds
+            Some(e @ ("wake" | "unlock" | "active")) if rest.len() == 2 && rest[1].parse::<f64>().is_ok_and(|n| n >= 0.0) => Command::System(format!("{e} {}", rest[1])),
+            Some("unlock") if rest.len() == 1 => Command::System("unlock".into()),
+            _ => return cerr("usage: system wake [<slept s>]|unlock [<locked s>]|lock|active <idle s>|network"),
         },
         "notify" if rest.first().is_some_and(|t| t == "--system") => {
             if rest.len() < 2 {
@@ -1076,6 +1093,12 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["clipboard-bridge", "on"] => Command::Paste(PasteCmd::ClipboardBridge(true)),
             ["clipboard-bridge", "off"] => Command::Paste(PasteCmd::ClipboardBridge(false)),
             _ => return cerr("usage: paste image | paste clipboard-bridge on|off"),
+        },
+        "hooks" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["run", n] => Command::Hooks(HooksCmd::Run(n.to_owned())),
+            ["press", b] => Command::Hooks(HooksCmd::Press(b.to_owned())),
+            ["show", n] => Command::Hooks(HooksCmd::Show(n.to_owned())),
+            _ => return cerr("usage: hooks run <name> | hooks press cancel|retry|skip|done|<button> | hooks show <name>"),
         },
         "repeat" => simple(rest, Command::Repeat)?,
         "talk" if !rest.is_empty() => Command::TalkText(rest.join(" ")),
@@ -1292,6 +1315,9 @@ impl fmt::Display for Command {
             Js(JsCmd::Run(t)) => write!(f, "js {}", quote_any(t)), // f64
             Js(JsCmd::File(p)) => write!(f, "js-file {}", quote_any(p)), // f64
             Js(JsCmd::Cancel) => f.write_str("js-cancel"), // f64
+            Hooks(HooksCmd::Run(n)) => write!(f, "hooks run {}", quote_any(n)),
+            Hooks(HooksCmd::Press(b)) => write!(f, "hooks press {}", quote_any(b)),
+            Hooks(HooksCmd::Show(n)) => write!(f, "hooks show {}", quote_any(n)),
             Js(JsCmd::Answer { op, text }) => write!(f, "js-answer {op} {}", quote_any(text)), // f64
             About => f.write_str("about"),
             Quit => f.write_str("quit"),
@@ -1434,6 +1460,7 @@ impl Command {
             Js(JsCmd::Run(_)) => "js", // f64
             Js(JsCmd::File(_)) => "js-file", // f64
             Js(JsCmd::Cancel) => "js-cancel", // f64
+            Hooks(_) => "hooks",
             Js(JsCmd::Answer { .. }) => "js-answer", // f64
             PanelToggle(_) => "panel toggle",
             Mode(_) => "mode",
@@ -1465,6 +1492,7 @@ impl Command {
             | SayTtl { .. } | NotifySystem(_) | TalkText(_) | About | Quit | Run { .. } => false,
             Session(SessionCmd::Open(_)) | Inspector(InspectorCmd::Tab(_)) | Agents(AgentsCmd::Focus(_) | AgentsCmd::Filter(_)) => false,
             Apps(AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_) | AppsCmd::RmUndoable(_)) => false, // fu-ui: + RmUndoable (the confirm's)
+            Hooks(HooksCmd::Press(_) | HooksCmd::Show(_)) => false,
             _ => registry().iter().find(|s| s.name == self.spec_name()).is_none_or(|s| s.palette),
         }
     }
@@ -1478,6 +1506,7 @@ impl Command {
             Repeat | Mode(_) | Palette | Cancel | PaletteOp(_) | Picker(_) | Connect(_) | ToastDismiss(_) | Press(_) | Copy(_) | About | Quit | Apps(AppsCmd::Consent(_))
                 | SayTtl { .. } | NotifySystem(_) | TalkText(_) | SendKeysTo { .. } | Open { .. } | HostReconnect(_) | Session(SessionCmd::Open(_))
                 | Js(JsCmd::Answer { .. } | JsCmd::Cancel) // f64: a prompt answer / Esc
+                | Hooks(HooksCmd::Press(_) | HooksCmd::Show(_)) | System(_) // a sheet button; the Mac's own reports
         )
     }
 
@@ -1567,6 +1596,9 @@ impl Command {
             Js(JsCmd::Run(_)) => "Run JS snippet".into(), // f64
             Js(JsCmd::File(p)) => format!("Run JS file {p}"), // f64
             Js(JsCmd::Cancel) => "Cancel the running JS snippet".into(), // f64
+            Hooks(HooksCmd::Run(n)) => format!("Run hook {n}"),
+            Hooks(HooksCmd::Press(b)) => format!("Hook sheet: {b}"),
+            Hooks(HooksCmd::Show(n)) => format!("Show hook {n}"),
             Js(JsCmd::Answer { .. }) => "Answer the JS prompt".into(), // f64
             About => "About mmux".into(),
             Quit => "Quit mmux".into(),
@@ -1802,6 +1834,7 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("js-file", "js-file <path>", Other, "Run a JS file under the config dir with the mmux SDK (docs/js.md)", ["js-file js/layout.js"], [arg!("path", String)], hidden), // f64
     spec!("js-cancel", "js-cancel", Other, "Cancel the running JS snippet (Esc while one runs)", ["js-cancel"], []), // f64
     spec!("js-answer", "js-answer <op> <text>", Other, "Answer a JS snippet's mmux.prompt (the palette runs it)", ["js-answer 1 main"], [arg!("op", Int), arg!("text", String, rest)], hidden), // f64
+    spec!("hooks", "hooks run <name> · hooks press cancel|retry|skip|done|<button> · hooks show <name>", Other, "Lifecycle hooks ([[hook]], docs/hooks.md): run one now; the hook sheet's buttons", ["hooks run security-key"], [arg!("op", ["run", "press", "show"]), arg!("name", String)]),
     spec!("about", "about", Other, "Show the About panel", ["about"], [], hidden),
     spec!("quit", "quit", Other, "Quit mmux", ["quit"], [], hidden),
     spec!("run", "<source>.<name> [args]", Other, "A command an app, plugin or the user registered (`mmux commands --source …`)", ["gh-prs.refresh"], [arg!("name", String), arg!("args", String, optrest)], hidden),

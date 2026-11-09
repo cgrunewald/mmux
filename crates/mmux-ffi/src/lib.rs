@@ -27,6 +27,7 @@ pub mod ctl_cli;
 pub mod ctl_client;
 pub mod fixture;
 pub mod herdr;
+pub mod hooks; // lifecycle hooks: [[hook]] events, runner, sheet, connect gate (docs/hooks.md)
 pub mod hosts;
 pub mod install;
 pub mod journal;

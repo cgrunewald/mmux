@@ -490,6 +490,8 @@ public struct ViewModelUI: Codable, Equatable, Sendable {
     public var terminal: TerminalSettingsModel?
     /// Apps consent sheet (ConsentSheet.swift); nil = none.
     public var consent: ConsentSheetModel? = nil
+    /// The hook sheet (HookSheet.swift; docs/hooks.md); nil = none.
+    public var hook: HookSheetModel? = nil
 
     public static func decode(_ data: Data) throws -> ViewModelUI {
         try JSONDecoder().decode(ViewModelUI.self, from: data)

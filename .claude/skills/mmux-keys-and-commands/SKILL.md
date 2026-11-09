@@ -1,6 +1,6 @@
 ---
 name: mmux-keys-and-commands
-description: Bind keys and script mmux. Covers the command registry (`mmux commands`, `mmux keys`, `mmux app <command>`), config.toml key bindings (prefix, which-key, herdr-style action names, `[mode.*.binding]`, `[[keys.command]]`, `[[keys.when]]` with when-expressions, passthrough, unbinding, `[hooks]`), the palette, JS bindings (`js '<snippet>'`, `js-file`, `type = "js"`), headless `mmux js`, the `mmux` JS API (commands, machines, agents, panes, apps, prompt, notify), its CPU budget and Esc cancel, and app/plugin commands (`gh-prs.refresh`). Use when someone says "bind a key to…", "change the prefix", "make ⌃S x do Y", "a macro that splits and starts…", "run JS in mmux", "what commands exist", "add a palette command", or "keys don't reach tmux/vim".
+description: Bind keys and script mmux. Covers the command registry (`mmux commands`, `mmux keys`, `mmux app <command>`), config.toml key bindings (prefix, which-key, herdr-style action names, `[mode.*.binding]`, `[[keys.command]]`, `[[keys.when]]` with when-expressions, passthrough, unbinding, `[hooks]`, lifecycle `[[hook]]` with sheets / `mmux hooks`), the palette, JS bindings (`js '<snippet>'`, `js-file`, `type = "js"`), headless `mmux js`, the `mmux` JS API (commands, machines, agents, panes, apps, prompt, notify), its CPU budget and Esc cancel, and app/plugin commands (`gh-prs.refresh`). Use when someone says "bind a key to…", "change the prefix", "make ⌃S x do Y", "a macro that splits and starts…", "run JS in mmux", "what commands exist", "add a palette command", "run ssh-add when I come back", "touch my security key at startup", or "keys don't reach tmux/vim".
 ---
 
 # mmux keys, commands and JS
@@ -71,6 +71,8 @@ esc = "mode main"
 after-startup = ["workspace 1", "say ready"]
 ```
 
+- `[hooks]` = mmux command lists only. Shell / JS work, sheets, sleep / lock / idle, machine events: `[[hook]]` (§G).
+
 - when-expressions: `== != =~ !~ in < <= > >= && || !`, strings `'x'`, regex `/x/i`, lists `['a','b']`. Fields: `focus`, `pane.kind|program|title|host|worktree|alt_screen|cwd|branch`, `mode`, `workspace`, `js.running`.
 - Built-in rule `nested-mux`: in `herdr|tmux|zellij|screen` panes every non-⌘ key passes through.
 - Palette/picker/sheet/Apps-tab keys are modes too: `[mode.palette.binding]`, `[mode.picker.binding]`, `[mode.sheet.binding]`, `[mode.consent.binding]`, `[mode.apps.binding]`.
@@ -94,7 +96,7 @@ command = 'const s = mmux.state(); mmux.notify("pane", s.pane ? s.pane.cwd : "no
 - Snippet runs as `(async () => { <snippet> })()`: top-level `await` and `return` work.
 - One warm context: `globalThis.x` survives runs; rebuilt on config reload, over-budget, Esc.
 - One run at a time; ≤ 16 keypresses queue. **Esc** = `js-cancel` while `js.running`.
-- Sandbox: no files, processes, network, timers, `import`; only `mmux`. Acts as you (= the `mmux` CLI's authority); bus requests to apps still obey their `[talk]`.
+- Sandbox: no files, network, timers, `import`; only `mmux`. Processes only via `mmux.sh.run` (your config in the app only: never apps / plugins / herdr mods / headless `mmux js`). Acts as you (= the `mmux` CLI's authority); bus requests to apps still obey their `[talk]`.
 
 Macro: split, then start Claude in the new pane's cwd tagged with the branch:
 
@@ -133,6 +135,27 @@ Headless: `mmux.state()`/`mmux.prompt()` throw `ui_only`; `mmux.commands.run` th
 - Bind like any command; arguments follow the name: `gh-prs.refresh a b`.
 - Unknown names toast an error. `source = user` exists in the registry but nothing registers user commands yet: use `[[keys.command]]` (+ `description`) for your own.
 
+## G. Lifecycle hooks (`[[hook]]`, docs/hooks.md)
+
+```toml
+[[hook]]
+name = "security-key"
+on = ["startup", "resume"]     # + wake | unlock | host-connect | host-disconnect
+idle_after = "2h"              # resume: away at least this long (idle, sleep or lock; one return fires once)
+title = "Touch your security key"
+message = "Tap the key when it blinks"
+run = "ssh-add -K"             # $SHELL -lc, cwd $HOME; live output in a sheet (or js = '…' / js_file = "x.js")
+timeout = "90s"                # kills the process group; 0 = none (default 120s)
+blocks = "connect"             # remote auto-connects wait; failure → connect anyway + Retry toast
+then = ["say key loaded"]      # on_fail = [...]; ui = sheet|toast|none; dismiss = on-success|on-exit|manual
+# when = "host =~ /^prod-/"    # host-connect + blocks: runs before each matching machine connects
+```
+
+- Sheet: ✓ auto-closes; ✕ → Skip / **Retry** (Return = Retry, Esc = Skip / Cancel). One sheet at a time, config order, a running hook is coalesced.
+- JS: `await mmux.sh.run(cmd, {onOutput, timeout})` → `{code, stdout, stderr}`; `mmux.ui.sheet({title, message, buttons})` → `{update, output, close, wait}`; `mmux.ui.toast(text, {level})`. `return false` fails the hook.
+- Commands: `hooks run <name>`; CLI `mmux hooks [list|log|run <name>]` (`--json`, `--headless`). Output is never logged.
+- Try one: `mmux app 'system unlock 7200'` (= back after 2 h locked) or `mmux hooks run security-key`.
+
 ## Verify
 
 1. `mmux keys | grep -A3 '^js '` (or your command) shows `ctrl+s g → js '…'` under the right command.
@@ -154,4 +177,7 @@ Headless: `mmux.state()`/`mmux.prompt()` throw `ui_only`; `mmux.commands.run` th
 | `mmux: no running mmux app at … (is the app open? set $MMUX_CTL)` | `mmux app …` needs the app; outside mmux panes it uses `~/Library/Application Support/mmux/ctl.sock` |
 | `mmux: unknown command \`…\`` from `mmux app` | pass words separately (`mmux app herdr layout x`), not one quoted string |
 | key does nothing inside tmux/vim/herdr | nested-mux passthrough: use a ⌘ chord or a `[[keys.when]]` binding |
+| `unknown hook event` / `hook: run, js and js_file are mutually exclusive` / `duplicate hook name` | fix the `[[hook]]` at the reported line (that hook is skipped, others load) |
+| hook sheet never shows on resume | `idle_after` not reached (default 1h); `mmux hooks log`; `ui = "none"` hides it |
+| `mmux.sh` missing / `hooks` refused in an app | by design: only your config runs shell (apps, plugins, herdr mods never) |
 | `js-file` refused | path must be under the config dir, relative, no symlink escape |

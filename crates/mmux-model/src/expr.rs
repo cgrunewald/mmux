@@ -634,6 +634,13 @@ impl Schema {
         s
     }
 
+    /// `[[hook]] when` (docs/hooks.md): the `wait` fields + the event's `host`, `event` and `away` (seconds).
+    pub fn hook() -> Schema {
+        let mut s = Schema::wait();
+        s.paths.extend(["host", "event", "away"]);
+        s
+    }
+
     fn allows(&self, p: &Path) -> bool {
         let mut segs: Vec<String> = vec![if p.args.is_some() { format!("{}()", p.root) } else { p.root.clone() }];
         segs.extend(p.fields.iter().cloned());

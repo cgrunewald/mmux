@@ -26,6 +26,7 @@ public final class RootView: NSView {
     public let whichKey = WhichKeyOverlay()
     public let connect = ConnectOverlay()
     public let consent = ConsentOverlay()   // f37: the apps consent sheet (ConsentSheet.swift)
+    public let hook = HookOverlay()   // the hook sheet (HookSheet.swift; docs/hooks.md)
     public let toasts = ToastOverlay()
     public let ghost = GhostOverlay()
     /// h14: the herdr layout canvas (HerdrCanvasView.install); covers the chrome while a herdr layout is active.
@@ -48,6 +49,7 @@ public final class RootView: NSView {
         layer?.backgroundColor = theme["term"].cgColor
         for v: NSView in [paneArea, sidebar, inspector, tabbar, status, whichKey, toasts, picker, palette, connect, ghost] { addSubview(v) }
         addSubview(consent, positioned: .below, relativeTo: ghost)   // f37
+        addSubview(hook, positioned: .below, relativeTo: ghost)   // hooks: above the consent sheet
         updateTrackingAreas()
         // a scrolled inspector moves its rows: core's element frames (ctl find / click --el) must follow
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: inspector.scroll.contentView,
@@ -88,6 +90,7 @@ public final class RootView: NSView {
         whichKey.model = vm.which_key
         connect.model = vm.connect
         if consent.model == nil && vm.consent != nil { popoverJustOpened = true }; consent.model = vm.consent   // f37
+        if hook.model == nil && vm.hook != nil { popoverJustOpened = true }; hook.model = vm.hook   // hooks
         toasts.model = vm.toasts
         ghost.model = vm.driving
         syncPanes()
@@ -134,7 +137,7 @@ public final class RootView: NSView {
         v.bgOpacity = CGFloat(min(1, max(0, ts?.background_opacity ?? 1)))
     }
 
-    var allChrome: [ChromeView] { [sidebar, inspector, status, tabbar, paneArea, palette, picker, whichKey, connect, consent, toasts, ghost] }   // f37: + consent
+    var allChrome: [ChromeView] { [sidebar, inspector, status, tabbar, paneArea, palette, picker, whichKey, connect, consent, hook, toasts, ghost] }   // f37: + consent; + hook
 
     var win: WindowModel? { model?.windows.first { $0.id == windowId } ?? model?.windows.first }
 
@@ -188,6 +191,7 @@ public final class RootView: NSView {
         whichKey.isHidden = whichKey.model == nil
         connect.isHidden = connect.model == nil
         consent.frame = bounds; consent.isHidden = consent.model == nil   // f37
+        hook.frame = bounds; hook.isHidden = hook.model == nil   // hooks
         toasts.isHidden = toasts.model.isEmpty
         ghost.isHidden = ghost.model == nil
         if popoverJustOpened {
@@ -268,7 +272,7 @@ public final class RootView: NSView {
     public func element(at p: CGPoint) -> String? {
         // QA-r2 N1: an open popover owns every point inside it. Smallest-rect-wins across layers let a pane header
         // element under the palette beat the palette row, so a row click ran on the pane and left the palette open.
-        for v in [consent, connect, palette, picker, whichKey] as [ChromeView] where !v.isHidden {   // f37: + consent
+        for v in [hook, consent, connect, palette, picker, whichKey] as [ChromeView] where !v.isHidden {   // f37: + consent; + hook
             if v.needsDisplay || v.elements.isEmpty { v.display() }   // element rects come from draw: never hit-test a stale layout
             let q = convert(p, to: v)
             guard let panel = v.elements.first, panel.1.contains(q) else { continue }
@@ -527,6 +531,7 @@ public final class RootView: NSView {
     }
 
     public override func keyDown(with e: NSEvent) {
+        if HookSheet.key(e, overlay: hook, sink: sink) { return }   // hooks: modal (Esc / Return → `hooks press`)
         if ConsentSheet.key(e, overlay: consent, sink: sink) { return }   // f37: the consent sheet is modal (Esc = Cancel)
         if editText(e) { return }
         if activeField == nil, herdrCanvas?.key(e) == true { return }   // a focused herdr input
@@ -557,7 +562,7 @@ public final class RootView: NSView {
         sink.paste(t)
         return true
     }
-    public override func keyUp(with e: NSEvent) { if !consent.isHidden { return }; sendKey(e, release: true) }   // f37: modal sheet
+    public override func keyUp(with e: NSEvent) { if !consent.isHidden || !hook.isHidden { return }; sendKey(e, release: true) }   // f37: modal sheet
     /// A real wheel / trackpad scroll. Every child view is hit-transparent, so without this the event fell off the
     /// responder chain: the inspector (a long Agents list) and the panes' scrollback never scrolled.
     public override func scrollWheel(with e: NSEvent) { scrollWheelSynth(e, at: point(e), synthetic: RootView.synthesizing) }
@@ -569,6 +574,7 @@ public final class RootView: NSView {
     /// Every key goes to core first — including ⌘-keys (§13 "nothing is hardcoded in Swift").
     public override func performKeyEquivalent(with e: NSEvent) -> Bool {
         guard window?.firstResponder === self, e.type == .keyDown else { return false }
+        if HookSheet.key(e, overlay: hook, sink: sink) { return true }   // hooks
         if ConsentSheet.key(e, overlay: consent, sink: sink) { return true }   // f37
         if activeField == nil, herdrCanvas?.key(e) == true { return true }
         if activeField == nil, editFormCommand(e) { return true }
@@ -630,6 +636,7 @@ public final class RootView: NSView {
     public override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
         let p = point(e)
+        if !hook.isHidden, !hook.allows(element(at: p)) { return }   // hooks: modal; only its buttons
         if !consent.isHidden, !consent.allows(element(at: p)) { return }   // f37: modal; a disabled Approve does nothing
         // connect-sheet buttons are Swift controls
         if ProcessInfo.processInfo.environment["MMUX_DEBUG_INPUT"] != nil { fputs("mouseDown \(p) el=\(element(at: p) ?? "-")\n", stderr) }
@@ -670,7 +677,7 @@ public final class RootView: NSView {
         hoverTracking = a
     }
     public override func mouseMoved(with e: NSEvent) {
-        guard let w = win, model?.palette == nil, model?.picker == nil, model?.connect == nil, consent.isHidden else { return }   // f37: + consent
+        guard let w = win, model?.palette == nil, model?.picker == nil, model?.connect == nil, consent.isHidden, hook.isHidden else { return }   // f37: + consent; + hook
         let p = point(e)
         let over = w.panes.first { $0.rect.cg.contains(p) }
         guard over?.id != hoverPane else { return }
@@ -682,7 +689,7 @@ public final class RootView: NSView {
     // MARK: pulse (running sessions, active connect step). Respects reduced motion.
 
     func updatePulse() {
-        let wants = !offscreen && !reduceMotion && ((model?.sidebar.sessions.contains { $0.pulse || ($0.agents?.working ?? 0) > 0 } ?? false) || model?.connect != nil)
+        let wants = !offscreen && !reduceMotion && ((model?.sidebar.sessions.contains { $0.pulse || ($0.agents?.working ?? 0) > 0 } ?? false) || model?.connect != nil || model?.hook?.state == "running")
         if wants && pulseTimer == nil {
             pulseStart = Date()
             pulseTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
@@ -691,6 +698,7 @@ public final class RootView: NSView {
                 let v = CGFloat(0.5 - 0.5 * cos(ph * 2 * .pi))   // 0 → 1 → 0 (mocks: 50% { opacity: .35 })
                 self.sidebar.pulse = v
                 self.connect.pulse = v
+                self.hook.pulse = v
             }
         } else if !wants {
             pulseTimer?.invalidate(); pulseTimer = nil

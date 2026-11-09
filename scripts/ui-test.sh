@@ -69,6 +69,7 @@ paste_env() {
   case "$1" in
     *paste-progress) echo "MMUX_FAKE_PUT_DELAY_MS=1500" ;;
     *paste-old-daemon) echo "MMUX_FAKE_FILES=0" ;;
+    hook-*) echo "MMUX_HOOK_SHELL=/bin/sh" ;;   # hooks: the fake key flow runs in /bin/sh, never the VM user's login shell
   esac
 }
 # Relay states run on the fixture with a scripted relay; everything else on three-hosts (relay-free on purpose).
@@ -161,6 +162,10 @@ check_for() {
     js-error)   # fu-ui: a runaway snippet's toast is plain words (no engine names)
       grep -q '"label":"Script stopped: [a-z0-9 ]*"' "$2" || { echo "no plain-words 'Script stopped' toast: $(grep -o '"id":"toast:[^}]*' "$2" | head -3)"; return 1; }   # fu-ui
       ! grep -o '"id":"toast:[^}]*' "$2" | grep -q 'Error' || { echo "engine jargon in a toast"; return 1; } ;;   # fu-ui
+    hook-running)   # hooks (docs/hooks.md): the sheet with live output and a drawn Cancel
+      grep -q '"id":"sheet.hook.button:cancel","label":"Cancel","rect":{' "$2" || { echo "no drawn Cancel (sheet.hook.button:cancel): $(grep -o '"id":"sheet.hook[^}]*' "$2" | head -4)"; return 1; } ;;
+    hook-failed)   # hooks: a failed run keeps the sheet with Skip and Retry
+      for b in retry skip; do grep -q "\"id\":\"sheet.hook.button:$b\",\"label\":\"[^\"]*\",\"rect\":{" "$2" || { echo "no drawn sheet.hook.button:$b: $(grep -o '"id":"sheet.hook[^}]*' "$2" | head -4)"; return 1; }; done ;;
     js-cancel)   # f43: Esc while a snippet runs cancels it (toast)
       grep -q '"label":"JS snippet cancelled"' "$2" || { echo "no 'JS snippet cancelled' toast: $(grep -o '"id":"toast:[^}]*' "$2" | head -3)"; return 1; } ;;   # f43
     paste-old-daemon)
@@ -369,6 +374,9 @@ steps_for() {
     apps-confirm)     echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.8"; j click '{"el":"insp.apps.action:rm:fleet-health"}'; echo "SLEEP 0.5"; j find '{"query":"id:insp.apps.confirm:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
     # f43 (f64 gap): JS bindings: a prompt in the palette, and Esc cancelling a running snippet
     js-prompt) echo "$CANCEL_SHEET"; echo "$JS_PROMPT"; echo "SLEEP 1"; j find '{"query":"id:palette*"}' ;;   # f43
+    # hooks (docs/hooks.md): a security-key hook waiting for the touch (live output), and one that failed (Retry / Skip)
+    hook-running) echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"hooks run security-key"}'; echo "SLEEP 1.2"; j find '{"query":"id:sheet.hook*"}' ;;
+    hook-failed)  echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"hooks run security-key-fail"}'; echo "SLEEP 1.2"; j find '{"query":"id:sheet.hook*"}' ;;
     # fu-ui: Remove confirmed: the 6 s undo toast (shot inside the window)
     apps-undo)        echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.8"; j click '{"el":"insp.apps.action:rm:fleet-health"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.8"; j find '{"query":"id:insp.apps.confirm:*"}'; j click '{"el":"insp.apps.confirm:rm:fleet-health"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.8"; j find '{"query":"id:toast*"}' ;;   # fu-ui
     # fu-ui: a spinning snippet stopped by the 2 s budget: the toast in plain words
@@ -513,6 +521,23 @@ run_one() {
     theme-*) printf '[theme]\nname = "%s"\n' "${name#theme-}" > "$cfg/config.toml" ;;
     paper-*|dracula-*|nightfall-*) printf '[theme]\nname = "%s"\n' "${name%%-*}" > "$cfg/config.toml" ;;
     agents-alert) printf '[agents.alerts]\ndock_badge = "needs+done"\n' > "$cfg/config.toml" ;;   # a done row's click drops it
+    hook-*) cat > "$cfg/config.toml" <<'TOML'
+[[hook]]
+name = "security-key"
+on = "resume"
+title = "Touch your security key"
+message = "Tap the key when it blinks"
+run = "printf 'Confirm user presence for key ED25519-SK SHA256:Qm3x0VrB4bzBw0kq\\n'; sleep 30"
+timeout = "90s"
+
+[[hook]]
+name = "security-key-fail"
+on = "resume"
+title = "Touch your security key"
+message = "Tap the key when it blinks"
+run = "printf 'Confirm user presence for key ED25519-SK SHA256:Qm3x0VrB4bzBw0kq\\n'; echo 'sign_and_send_pubkey: signing failed for ED25519-SK: device not found' >&2; exit 1"
+TOML
+      ;;   # hooks: fake commands only (no real key, agent or ~/.ssh)
   esac
   local png="$OUT/$name.png"; rm -f "$png" "$WORK/$name.alerts"   # fresh MMUX_ALERT_LOG per run
   local hh="$cfg/herdr" hclock="" fix="$(fix_for "$name")" hdbg="${MMUX_DEBUG_HERDR:-}"
@@ -567,7 +592,9 @@ APPS="$APPS apps-consent-commands apps-real apps-confirm apps-board paper-apps-b
 APPS="$APPS apps-undo paper-apps-undo js-error"   # fu-ui
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
-[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $APPS $HERDR $HERDR_EX"
+# hooks (docs/hooks.md): the hook sheet running and failed
+HOOKS="hook-running hook-failed"
+[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $APPS $HERDR $HERDR_EX $HOOKS"
 fail=0; n=0
 for s in ${ONLY:-$ALL}; do n=$((n+1)); run_one "$s" || fail=$((fail+1)); done
 echo "ui-test: $((n-fail))/$n passed"

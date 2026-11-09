@@ -28,11 +28,12 @@ pub const CTL_COMMANDS: &[(&str, &str)] = &[
     ("say", "say --text T: one line in the status bar"),
     ("notify", "notify --text T: a notification"),
     ("commands", "commands [--source builtin|app:<name>|plugin:<id>|user]: the command registry with typed args"), // f62
+    ("hooks", "hooks [--op list|log|run] [--name N]: lifecycle hooks ([[hook]], docs/hooks.md): list with the last result, the run log (no output), run one now (waits for it)"),
     ("help", "help: this list"),
 ];
 
 /// `[ctl] require_approval` groups for the skill text (see config::APPROVAL_GROUPS).
-const APPROVAL: &str = "pointer (click hover move drag scroll), keys, type, send-keys, run, shot, notify (say notify message), read (state tree find panes read-pane events wait wait-message help), act (all but read)";
+const APPROVAL: &str = "pointer (click hover move drag scroll), keys, type, send-keys, run (run hooks), shot, notify (say notify message), read (state tree find panes read-pane events wait wait-message help), act (all but read)";
 
 /// The SKILL.md text for app `version`.
 pub fn skill_md(version: &str) -> String {

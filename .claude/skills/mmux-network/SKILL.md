@@ -1,6 +1,6 @@
 ---
 name: mmux-network
-description: Add and connect machines in mmux. Covers config.toml host entries (`[hosts.X]`, ssh config, password ssh, OTP/VPN/Kerberos connectors, QUIC, auto_connect), the remote mmuxd bootstrap and its embedded binary hashes, the fleet (`mmux fleet enroll/label/network/docs`, `mmux net status/path`, hubs), the Mac relay (`relay.toml`, `mmux relay run` headless, bridges, push), and troubleshooting with `mmux host test`. Use when someone says "add my server", "connect to <host>", "it asks for a password/OTP", "host is offline/reconnecting/failed", "update mmuxd on a host", "label a machine", "set up a hub", "relay/bridge a port", or "why can't machine A reach B".
+description: Add and connect machines in mmux. Covers config.toml host entries (`[hosts.X]`, ssh config, password ssh, OTP/VPN/Kerberos connectors, QUIC, auto_connect, `[[hook]] blocks = "connect"` gates), the remote mmuxd bootstrap and its embedded binary hashes, the fleet (`mmux fleet enroll/label/network/docs`, `mmux net status/path`, hubs), the Mac relay (`relay.toml`, `mmux relay run` headless, bridges, push), and troubleshooting with `mmux host test`. Use when someone says "add my server", "connect to <host>", "it asks for a password/OTP", "host is offline/reconnecting/failed", "update mmuxd on a host", "label a machine", "set up a hub", "relay/bridge a port", "touch my key before connecting", or "why can't machine A reach B".
 ---
 
 # mmux network: machines, connectors, fleet, relay
@@ -74,6 +74,29 @@ auto_connect_max   = "15m"     # retry cap
 - States: `connecting → connected`, `reconnecting` (live drop; sessions resume with snapshot + missed output), `disconnected`, `failed`.
 - Retry now: `mmux app host reconnect atlas` (palette: `host reconnect atlas`).
 
+### Hooks that gate connects (security key, Kerberos; docs/hooks.md)
+
+```toml
+[[hook]]                       # at launch and after 2 h away: remote auto-connects wait for it
+name = "security-key"
+on = ["startup", "resume"]
+idle_after = "2h"
+title = "Touch your security key"
+run = "ssh-add -K"
+blocks = "connect"
+
+[[hook]]                       # before each matching machine connects (clicks too), once per launch / return
+name = "prod-ticket"
+on = "host-connect"
+when = "host =~ /^prod-/"
+run = "kinit --renewable"
+blocks = "connect"
+```
+
+- Held: remote machines' automatic connects (startup / resume / wake / unlock hooks) or every connect of a `when`-matched machine (host-connect hooks). Local is never held.
+- Failure / timeout / Skip / Cancel: the gate opens, machines connect anyway, toast "… didn't finish: connecting anyway" + Retry. A failed sheet awaiting Retry / Skip keeps it shut.
+- `mmux hooks list` (blocks shown), `mmux hooks log` (results); `host-connect` / `host-disconnect` hooks without `blocks` just run after the change.
+
 ## D. The remote daemon (bootstrap, hashes, upgrades)
 
 1. First connect probes `uname -sm; ~/.local/bin/mmuxd --version` + its sha256.
@@ -117,6 +140,7 @@ auto_connect_max   = "15m"     # retry cap
 | exit 4 (exec/probe) | ssh can't reach/auth: `ssh -T <target> true`, check `ssh_args` |
 | exit 5 `refusing to install …: no sha256 for <triple> embedded` / `does not match the embedded` | build mismatch: run `scripts/dist.sh`, rebuild the app/CLI; or install a released app |
 | exit 6 (stream/handshake) | `~/.local/bin/mmuxd bridge` fails on the host; check `remote_mmuxd`, fish/odd shells are wrapped in `sh -c` |
+| Hosts sit at `connecting…` at launch / after a break | a `blocks = "connect"` hook is waiting (its sheet is up): touch the key, or Skip → they connect anyway |
 | Host keeps `reconnecting` | network/VPN: `host reconnect <name>`; `reauth_on` rules decide Retry vs Reauth |
 | `mmux signal` exit 3 / 4 / 5 / 6 | no rule (run the printed `mmux relay allow …`) / no relay attached / handler timeout / nobody serves the topic |
 | Bridge `denied: …` | add the `port:` rule; `topic:` rules never grant ports |

@@ -47,6 +47,7 @@ pub const FORBIDDEN: &[(&str, &str)] = &[
     ("exec-and-forget", "runs a shell command"),
     ("js", "runs code"),
     ("js-file", "runs code"),
+    ("hooks", "runs the user's lifecycle hooks (shell commands)"),
     ("plugin", "runs a plugin's code"),
     ("herdr", "drives the herdr CLI"),
     ("apps", "changes apps and their consent (an app never approves its own grants)"),

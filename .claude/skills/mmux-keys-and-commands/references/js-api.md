@@ -14,6 +14,9 @@ Sources: `docs/js.md`, `harness/apps/CONTRACTS.md` §18–19.5, `crates/mmux-js`
 | `mmux.state()` | `{focus, mode, workspace, tab, pane, hosts}` | app only (`ui_only`) |
 | `mmux.prompt(title, placeholder?)` | `Promise<string \| null>` | palette input; Esc → null; app only |
 | `mmux.sleep(ms \| "2s")` | `Promise` | waiting costs no budget |
+| `mmux.sh.run(cmd, {onOutput, timeout})` | `Promise<{code, stdout, stderr}>` | `$SHELL -lc`, cwd `$HOME`; `onOutput(text)` live; Esc / run end kills it; waiting is free. Your config only (keys, `js`, hooks): never apps, plugins, herdr mods, headless `mmux js` (`ui_only`) |
+| `mmux.ui.sheet({title, message, buttons})` | `{id, update(opts), output(text), close(), wait()}` | `buttons: ["Yes", {id, label, primary}]`; `await wait()` → pressed id; closes when the run ends; app only |
+| `mmux.ui.toast(text, {level})` | — | `info` \| `warn` \| `error`; app only |
 | `mmux.context` | `{host, pane, worktree, cwd}` (+ `args` for registered commands) | focused pane at keypress |
 | `console.log/info/warn/error/debug` | — | debug log (length only above trace); headless: stderr |
 
