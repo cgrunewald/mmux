@@ -1,4 +1,4 @@
-// Tests for the built SDK (dist/). Run: node --test test/
+// Tests for the built SDK (dist/). Run: node --test test/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";

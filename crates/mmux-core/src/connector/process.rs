@@ -413,6 +413,17 @@ mod tests {
     /// concurrently) while long-lived bridges keep running: no spawn blocks and no short command
     /// waits on a pipe end a bridge inherited. Without [`spawn_guard`] this hung within seconds
     /// on macOS (`spawn()` blocked in `read()` on its exec-error pipe).
+    /// The FD column of an lsof line (`143`, `143r`, `5u` → the number).
+    fn lsof_fd(line: &str) -> Option<u32> {
+        line.split_whitespace().nth(3)?.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()
+    }
+
+    /// Pipe fds (> 2) open in `pids` (comma-separated), per lsof.
+    fn pipe_fds(pids: &str) -> std::collections::HashSet<u32> {
+        let out = std::process::Command::new("lsof").args(["-n", "-P", "-a", "-d", "3-9999", "-p", pids]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains("PIPE")).filter_map(lsof_fd).collect()
+    }
+
     #[test]
     fn concurrent_spawns_never_hand_a_pipe_to_a_long_lived_child() {
         let tag = format!("{}", 8_000_000 + std::process::id() % 100_000);
@@ -436,6 +447,10 @@ mod tests {
                 })
             })
             .collect();
+        // pipe fds this test process already holds without FD_CLOEXEC (CI runners hand some down
+        // to every descendant): children inherit them at the same number, but they are not leaks
+        // from our spawns, so they are left out below
+        let inherited = pipe_fds(&std::process::id().to_string());
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(16).enable_all().build().unwrap();
             let done = rt.block_on(async move {
@@ -466,7 +481,11 @@ mod tests {
                 // from a concurrent spawn
                 let pids: Vec<String> = String::from_utf8_lossy(&std::process::Command::new("pgrep").args(["-f", &format!("sleep {tag}")]).output().unwrap().stdout).split_whitespace().map(str::to_owned).collect();
                 let out = std::process::Command::new("lsof").args(["-n", "-P", "-a", "-d", "3-9999", "-p", &pids.join(",")]).output().unwrap();
-                let leaked: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains("PIPE")).map(str::to_owned).collect();
+                let leaked: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|l| l.contains("PIPE") && !lsof_fd(l).is_some_and(|fd| inherited.contains(&fd)))
+                    .map(str::to_owned)
+                    .collect();
                 drop(bridges);
                 (n, pids.len(), leaked)
             });

@@ -1,5 +1,5 @@
 // {{name}} lib.mjs against a fake tool on PATH (a sh script in a temp dir): never the real tool.
-//   node --test test/
+//   node --test test/*.test.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
