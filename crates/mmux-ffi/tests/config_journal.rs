@@ -154,3 +154,68 @@ fn fixture_layout_is_journaled() {
             .is_some_and(|j| j.contains("\"leaf\"") && j.contains("\"workspace\":\"2\""))
     });
 }
+
+/// fu bug 3: `[theme] name = "<file or name>"` and `ghostty = "<file or name>"` load the file (paths relative
+/// to the config's folder, `~` = $HOME), apply it, reload when the theme file changes, and a broken theme file
+/// is a config error (toast with the file and line; the last good theme stays).
+#[test]
+fn theme_files_named_in_config_load_and_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".config/ghostty/themes")).unwrap();
+    // nextest runs each test in its own process: HOME / XDG only for this core (never the real home)
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+    std::env::remove_var("MMUX_CONFIG");
+    std::env::set_var("MMUX_HERDR_HOME", dir.path().join("herdr"));
+    let cfg = dir.path().join("cfg");
+    std::fs::create_dir_all(cfg.join("themes")).unwrap();
+    let sunset = cfg.join("themes/sunset.toml");
+    std::fs::write(&sunset, "name = \"sunset\"\ninherits = \"paper\"\nbackground = \"#1d1a2b\"\n").unwrap();
+    std::fs::write(cfg.join("config.toml"), "[theme]\nname = \"themes/sunset.toml\"\n").unwrap();
+    let s = sock_path(&dir);
+    let h = start(
+        CoreMode::fixture(fixture_path().display().to_string()).with_ctl(Some(s), false),
+        dir,
+    );
+    let bg = |h: &H| view(h)["theme"]["background"].as_str().unwrap_or("").to_string();
+    until("sunset.toml applied", Duration::from_secs(5), || theme(&h) == "sunset");
+    assert_eq!(bg(&h), "#1d1a2b");
+
+    // the theme file changes → reload (the config itself is unchanged)
+    std::fs::write(&sunset, "name = \"sunset\"\ninherits = \"paper\"\nbackground = \"#2a2438\"\n").unwrap();
+    until("theme file reload", Duration::from_secs(5), || bg(&h) == "#2a2438");
+
+    // a broken theme file: error toast naming it and its line, the last good theme stays
+    let toasts0 = h.obs.rec.lock().unwrap().toasts.len();
+    std::fs::write(&sunset, "name = \"sunset\"\n\nbackground = \"nope\"\n").unwrap();
+    until("theme error toast", Duration::from_secs(5), || {
+        h.obs.rec.lock().unwrap().toasts[toasts0..]
+            .iter()
+            .any(|t| t["level"] == "error" && t["text"].as_str().is_some_and(|s| s.contains("sunset.toml") && s.contains("3:")))
+    });
+    assert_eq!(bg(&h), "#2a2438", "a bad theme file keeps the last good theme");
+
+    // a herdr theme file under ~ (JSON)
+    std::fs::write(
+        home.join("px.json"),
+        r##"{"background": "#1e1e2e", "foreground": "#cdd6f4", "selection": "#585b70",
+            "ansi": ["#45475a","#f38ba8","#a6e3a1","#f9e2af","#89b4fa","#f5c2e7","#94e2d5","#bac2de",
+                     "#585b70","#f38ba8","#a6e3a1","#f9e2af","#89b4fa","#f5c2e7","#94e2d5","#a6adc8"]}"##,
+    )
+    .unwrap();
+    std::fs::write(h.dir.path().join("cfg/config.toml"), "[theme]\nname = \"~/px.json\"\n").unwrap();
+    until("~/px.json applied", Duration::from_secs(5), || theme(&h) == "px" && bg(&h) == "#1e1e2e");
+
+    // a Ghostty theme by name (~/.config/ghostty/themes/<Name>) and by path (relative to the config folder)
+    std::fs::write(home.join(".config/ghostty/themes/Night Owl"), "background = #011627\nforeground = #d6deeb\npalette = 1=#ef5350\n").unwrap();
+    std::fs::write(h.dir.path().join("cfg/config.toml"), "[theme]\nghostty = \"Night Owl\"\n").unwrap();
+    until("ghostty by name", Duration::from_secs(5), || bg(&h) == "#011627");
+    std::fs::write(h.dir.path().join("cfg/mine.ghostty"), "background = #102030\nforeground = #eeeeee\n").unwrap();
+    std::fs::write(h.dir.path().join("cfg/config.toml"), "[theme]\nghostty = \"./mine.ghostty\"\n").unwrap();
+    until("ghostty by path", Duration::from_secs(5), || bg(&h) == "#102030");
+
+    // a herdr theme name works in mmux's own UI too: an engine preset and an installed themes/<name>.json
+    std::fs::write(h.dir.path().join("cfg/config.toml"), "[theme]\nname = \"ink\"\n").unwrap();
+    until("herdr preset ink", Duration::from_secs(5), || theme(&h) == "ink" && bg(&h) == "#0e1320");
+}

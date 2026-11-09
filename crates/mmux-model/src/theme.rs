@@ -760,6 +760,28 @@ pub struct ThemeSettings {
     pub colors: BTreeMap<String, Color>,
 }
 
+/// `~/themes/px.json` → `px`; a plain name stays.
+fn theme_file_stem(n: &str) -> String {
+    let base = n.rsplit(['/', '\\']).next().unwrap_or(n);
+    base.rsplit_once('.').map_or(base, |(s, _)| s).to_string()
+}
+
+/// What [`resolve_theme`]'s `load` will be asked for under `s`: every theme name that is not a built-in
+/// (`name`, both `auto` names) and `ghostty:<g>`. The app reads these (files, herdr themes) before resolving.
+pub fn theme_refs(s: &ThemeSettings) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let names = s.name.iter().chain(s.auto.iter().flat_map(|(l, d)| [l, d]));
+    for n in names {
+        if builtin(n).is_none() && !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    if let Some(g) = &s.ghostty {
+        out.push(format!("ghostty:{g}"));
+    }
+    out
+}
+
 /// Resolve the active theme. `load(name)` returns a theme file's text, and
 /// `load("ghostty:<Name>")` a Ghostty theme's text (None = not found).
 pub fn resolve_theme(
@@ -779,9 +801,16 @@ pub fn resolve_theme(
             Some(t) => t,
             None => {
                 let text = load(n).ok_or_else(|| format!("theme {n:?} not found (not a built-in or a readable theme file)"))?;
-                parse_theme_file(&text).map_err(|e| {
+                let errs = |e: Vec<ThemeDiag>| {
                     format!("theme {n:?}: {}", e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("; "))
-                })?
+                };
+                if text.trim_start().starts_with('{') {
+                    // a herdr theme (`themes/<name>.json`), named after its file
+                    let h = crate::theme_herdr::parse_herdr_theme(&text).map_err(errs)?;
+                    crate::theme_herdr::theme_from_herdr(&theme_file_stem(n), &h)
+                } else {
+                    parse_theme_file(&text).map_err(errs)?
+                }
             }
         }),
         None => None,
