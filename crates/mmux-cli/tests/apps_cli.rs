@@ -430,6 +430,12 @@ fn usage_help_and_scaffold_rules() {
     assert_eq!(c, 0);
     assert!(out.contains("install <dir|git+…#sha> [--yes]") && out.contains("7 consent declined"), "{out}");
     assert_eq!(home.run(&["net", "--help"]).0, 0);
+    // net wait: a node is required, the timeout must parse; an unknown node is unreachable (4)
+    assert_eq!(home.run(&["net", "wait"]).0, 2);
+    assert_eq!(home.run(&["net", "wait", "devbox-7", "--timeout", "soon"]).0, 2);
+    let (c, _, err) = home.run(&["net", "wait", "ghost", "--timeout", "200ms"]);
+    assert_eq!(c, 4, "{err}");
+    assert!(err.contains("ghost"), "{err}");
     assert_eq!(home.run(&["fleet", "--help"]).0, 0);
     assert_eq!(home.run(&["apps", "frobnicate"]).0, 2);
     assert_eq!(home.run(&["apps", "install"]).0, 2);

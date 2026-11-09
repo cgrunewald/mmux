@@ -8,8 +8,10 @@
 //!               signer = machine key, token = $<auth.env> from the daemon's environment
 //!               each SessionStream ─► server::handle_conn (the hub drives it: relay.attach{fabric})
 //!     plans gone / changed ─► SessionHandle::close (bye) ─► the stream ends ─► the attachment goes
-//!  net.status ─► NetStatus (per fabric: session state | relay attachment, rtt, queued durable)
-//!  topic net.link on every change      net.path ─► Topology::path + mmux.net.ping (≤ 5 s)
+//!  net.status ─► NetStatus (per fabric: session state | relay attachment, rtt, queued durable,
+//!               attached = in the router's up set)
+//!  topic net.link on every change (Bus::relay_changes: at once on attach / detach; else the tick)
+//!  net.path ─► Topology::path + mmux.net.ping (≤ 5 s)      wait_routable ─► `mmux net wait`
 //! ```
 //!
 //! Routing (§6.5): a fabric is *up* when the bus holds its relay attachment
@@ -19,6 +21,12 @@
 //! one (the session layer buffers and replays; durable messages also wait in
 //! the bus queue). Without a network doc the router is the legacy one:
 //! `default` if attached, else the only attachment.
+//!
+//! *Attached* (`FabricStatus::attached`) is exactly that up set. A dialed link reads `up` as
+//! soon as its session is, but the hub drives the node over the session: its HostConn moves
+//! onto a new session after its reconnect backoff (20 ms ± 20 %) and sends `relay.attach`, and
+//! only then does the fabric route. An attachment made over an earlier session of the link
+//! (closed plan, resume lost) is *superseded*: it counts for nothing until the hub re-attaches.
 
 pub mod dial;
 
@@ -136,6 +144,10 @@ struct Shared {
     opts: RwLock<SessionOpts>,
     ticker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     net_cfg: RwLock<crate::config::NetSection>, // f57: [net] redial / stale timers
+    /// Per dialed fabric: the relay conn attached over an earlier session of its link (the plan
+    /// was replaced, or resume was lost and the session yielded a new stream). It does not count
+    /// as attached; dropped once the bus holds another conn for the fabric (or none).
+    superseded: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Drop for Shared {
@@ -180,6 +192,7 @@ impl Net {
             opts: RwLock::new(SessionOpts { backoff_max: REDIAL_MAX, ..SessionOpts::default() }), // f57: redial cap
             ticker: Mutex::new(None),
             net_cfg: RwLock::new(crate::config::NetSection::default()), // f57
+            superseded: Mutex::new(BTreeMap::new()),
         });
         bus.set_router(Arc::new(NetRouter(Arc::downgrade(&sh))));
         Arc::new(Net { sh })
@@ -202,9 +215,14 @@ impl Net {
         d.bus.set_sinks(SINK_SOURCE, vec![Arc::new(PingSink(Arc::downgrade(&d.bus))) as Arc<dyn BusSink>]);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(&self.sh);
+            let mut relays = d.bus.relay_changes();
             let t = rt.spawn(async move {
                 loop {
-                    tokio::time::sleep(TICK).await;
+                    // an attach / detach is seen at once (net.link `attached`); the rest on the tick
+                    tokio::select! {
+                        _ = tokio::time::sleep(TICK) => {}
+                        r = relays.changed() => if r.is_err() { return },
+                    }
                     let Some(sh) = weak.upgrade() else { return };
                     sh.refresh();
                 }
@@ -318,6 +336,7 @@ impl Net {
             }
             for l in &gone {
                 tracing::info!(fabric = %l.plan.fabric, "net: link plan gone or changed; closing the session");
+                sh.supersede(&l.plan.fabric);
             }
             drop(gone); // Link::drop: close (bye), stop redialing
         }
@@ -334,6 +353,9 @@ impl Net {
     fn clear(&self) {
         *self.sh.view.write().unwrap() = None;
         let gone: Vec<Link> = std::mem::take(&mut *self.sh.links.lock().unwrap()).into_values().collect();
+        for l in &gone {
+            self.sh.supersede(&l.plan.fabric);
+        }
         drop(gone);
         if let Some(bus) = self.sh.bus.upgrade() {
             bus.set_gateway(Arc::new(NotAGateway));
@@ -414,8 +436,23 @@ fn machine_key(d: &Arc<Daemon>) -> Option<Arc<MachineKey>> {
 impl Shared {
     fn daemon(&self) -> Option<Arc<Daemon>> { self.daemon.get().and_then(Weak::upgrade) }
 
-    /// Fabrics the bus holds a relay attachment for.
-    fn attached(&self) -> BTreeSet<String> { self.bus.upgrade().map(|b| b.relay_conns().into_iter().map(|(f, _)| f).collect()).unwrap_or_default() }
+    /// Fabrics the bus holds a relay attachment for (not one made over an earlier session of the link).
+    fn attached(&self) -> BTreeSet<String> {
+        let Some(bus) = self.bus.upgrade() else { return BTreeSet::new() };
+        let conns = bus.relay_conns();
+        let mut old = self.superseded.lock().unwrap();
+        old.retain(|f, id| conns.iter().any(|(g, c)| g == f && c == id)); // re-attached or detached: forget it
+        conns.into_iter().filter(|(f, id)| old.get(f) != Some(id)).map(|(f, _)| f).collect()
+    }
+
+    /// The link of `fabric` is leaving its session (plan closed, or a new session replaced it):
+    /// the attachment the bus holds for it now was made over that session.
+    fn supersede(&self, fabric: &str) {
+        if let Some(id) = self.bus.upgrade().and_then(|b| b.relay_of(fabric)) {
+            tracing::debug!(%fabric, conn = id, "net: the attachment belongs to an earlier link session");
+            self.superseded.lock().unwrap().insert(fabric.to_owned(), id);
+        }
+    }
 
     /// Whether a dialed fabric's session is up and the hub answers its pings (`true` for fabrics not dialed).
     fn link_up(&self, fabric: &str) -> bool {
@@ -491,7 +528,11 @@ impl Shared {
                 tokio::select! {
                     s = streams.recv() => {
                         let Some(stream) = s else { break };
-                        let Some(d) = sh.upgrade().and_then(|s| s.daemon()) else { break };
+                        let Some(s) = sh.upgrade() else { break };
+                        // a new session (first, or resume lost): an attachment held now came over an earlier one
+                        s.supersede(&plan.fabric);
+                        s.refresh();
+                        let Some(d) = s.daemon() else { break };
                         tracing::info!(fabric = %plan.fabric, session = %stream.session(), "net: link session stream; serving the hub");
                         tokio::spawn(crate::server::handle_conn(d, stream));
                     }
@@ -540,7 +581,8 @@ impl Shared {
             // legacy: one entry per relay attachment
             return attached
                 .into_iter()
-                .map(|f| FabricStatus { link: if f == DEFAULT_FABRIC { LINK_RELAY_MAC.into() } else { String::new() }, hub: if f == DEFAULT_FABRIC { MAC.into() } else { String::new() }, fabric: f, state: "up".into(), ..Default::default() })
+                .map(|f| FabricStatus { link: if f == DEFAULT_FABRIC { LINK_RELAY_MAC.into() } else { String::new() }, hub: if f == DEFAULT_FABRIC { MAC.into() } else { String::new() }, fabric: f, state: "up".into(), attached: Some(true), ..Default::default() }) // legacy routing: any attachment
+                .map(|s| self.since(s))
                 .collect();
         };
         let up = self.up_set(&attached);
@@ -563,7 +605,7 @@ impl Shared {
         let links = self.links.lock().unwrap();
         let mut out = Vec::new();
         for f in view.table.fabrics() {
-            let mut s = FabricStatus { fabric: f.clone(), queued: queued.get(f).copied().unwrap_or(0), ..Default::default() };
+            let mut s = FabricStatus { fabric: f.clone(), queued: queued.get(f).copied().unwrap_or(0), attached: Some(up.contains(f)), ..Default::default() };
             match links.get(f) {
                 Some(l) => {
                     s.link = l.plan.link.clone();
@@ -600,19 +642,28 @@ impl Shared {
             out.push(s);
         }
         drop(links);
-        // since: when the state last changed (Up carries the session's own)
+        out.into_iter().map(|s| self.since(s)).collect()
+    }
+
+    /// `since_ms`: when the state last changed (Up carries the session's own);
+    /// `attached_since_ms`: when the fabric last became attached (0 while not).
+    fn since(&self, mut s: FabricStatus) -> FabricStatus {
         let tracked = self.tracked.lock().unwrap();
+        let prev = tracked.get(&s.fabric).map(|p| &p.status);
         let now = now_ms();
-        for s in &mut out {
-            let prev = tracked.get(&s.fabric);
-            if s.since_ms == 0 {
-                s.since_ms = match prev {
-                    Some(p) if p.status.state == s.state => p.status.since_ms,
-                    _ => now,
-                };
-            }
+        if s.since_ms == 0 {
+            s.since_ms = match prev {
+                Some(p) if p.state == s.state => p.since_ms,
+                _ => now,
+            };
         }
-        out
+        if s.attached == Some(true) {
+            s.attached_since_ms = match prev {
+                Some(p) if p.attached == Some(true) && p.attached_since_ms > 0 => p.attached_since_ms,
+                _ => now,
+            };
+        }
+        s
     }
 
     /// Recompute; `net.link` for every fabric whose state, error or queue changed.
@@ -624,7 +675,7 @@ impl Shared {
             let names: BTreeSet<String> = out.iter().map(|s| s.fabric.clone()).collect();
             tracked.retain(|f, _| names.contains(f));
             for s in &out {
-                let differs = tracked.get(&s.fabric).is_none_or(|p| p.status.state != s.state || p.status.last_error != s.last_error || p.status.queued != s.queued || p.status.link != s.link);
+                let differs = tracked.get(&s.fabric).is_none_or(|p| p.status.state != s.state || p.status.attached != s.attached || p.status.last_error != s.last_error || p.status.queued != s.queued || p.status.link != s.link);
                 if differs {
                     changed.push(s.clone());
                 }
@@ -636,7 +687,7 @@ impl Shared {
         }
         let Some(d) = self.daemon() else { return };
         for s in changed {
-            tracing::debug!(fabric = %s.fabric, state = %s.state, queued = s.queued, "net.link");
+            tracing::debug!(fabric = %s.fabric, state = %s.state, attached = ?s.attached, queued = s.queued, "net.link");
             if let Ok(ev) = Event::typed::<ft::NetLink>(&s) {
                 let _ = d.events.send(ev);
             }
@@ -673,7 +724,8 @@ impl BusRouter for NetRouter {
         let mut t = view.table.clone();
         t.reachable_fabrics(&up);
         match route::next(&t, &to, &msg.app) {
-            Ok(h) => Ok(Shared::attachment(&view, &attached, &h.fabric).unwrap_or(h.fabric)),
+            // not attached (no attachment, or one over an earlier session of the link): no route
+            Ok(h) => Shared::attachment(&view, &attached, &h.fabric).ok_or_else(|| fleet_error(ErrorCode::RelayDown, reason::NO_ROUTE, format!("no relay attached for fabric {} (to {to})", h.fabric))),
             // no placement held here: let the hub resolve the role
             Err(reason::NO_INSTANCE) if !view.placed => Ok(first_up().unwrap_or_else(|| Self::legacy(&attached))),
             // a node the network doc does not know: the legacy relay may still reach it
@@ -762,7 +814,9 @@ pub fn status_text(s: &NetStatus, now_ms: u64) -> String {
         let age = human(now_ms.saturating_sub(f.since_ms));
         let mut line = match f.state.as_str() {
             "up" => {
-                let mut l = format!("{}: hub {} up {age}", f.fabric, f.hub);
+                // the link is up but the hub has not attached over it yet: sends get no_route
+                let attaching = if f.attached == Some(false) { " (attaching)" } else { "" };
+                let mut l = format!("{}: hub {} up{attaching} {age}", f.fabric, f.hub);
                 if let Some(r) = f.rtt_ms {
                     l.push_str(&format!(" · rtt {r} ms"));
                 }
@@ -783,6 +837,67 @@ pub fn status_text(s: &NetStatus, now_ms: u64) -> String {
         lines.push(line);
     }
     lines.join("\n")
+}
+
+// ------------------------------------------------------------------ net wait
+
+/// Whether fabric `f` routes now: `attached`, or for a daemon from before that field, `up`.
+pub fn fabric_routable(f: &FabricStatus) -> bool { f.attached.unwrap_or(f.state == "up") }
+
+/// `Ok` when every fabric in `want` (none named: every fabric of the node, at least one) is in
+/// `s` and routable; else what is missing, e.g. `devboxes up (attaching)`.
+pub fn routable(s: &NetStatus, want: &[String]) -> Result<(), String> {
+    let mut missing = Vec::new();
+    if want.is_empty() {
+        if s.fabrics.is_empty() {
+            missing.push("no fabric attached".to_owned());
+        }
+        missing.extend(s.fabrics.iter().filter(|f| !fabric_routable(f)).map(fabric_word));
+    } else {
+        for w in want {
+            match s.fabrics.iter().find(|f| f.fabric == *w) {
+                Some(f) if fabric_routable(f) => {}
+                Some(f) => missing.push(fabric_word(f)),
+                None => missing.push(format!("{w} not a fabric of {}", s.node)),
+            }
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing.join(", "))
+    }
+}
+
+fn fabric_word(f: &FabricStatus) -> String {
+    match (f.state.as_str(), f.attached) {
+        ("up", Some(false)) => format!("{} up (attaching)", f.fabric),
+        (st, _) => format!("{} {st}", f.fabric),
+    }
+}
+
+/// `mmux net wait`: poll `fetch` (one node's `net.status`) every `poll` until [`routable`] for
+/// `want`, or `timeout`. `Ok`: the status that was routable (a send right after it routes).
+/// `Err`: what was still missing (or the last fetch error) when the time ran out.
+pub async fn wait_routable<F, Fut>(mut fetch: F, want: &[String], timeout: Duration, poll: Duration) -> Result<NetStatus, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<NetStatus, String>>,
+{
+    let end = tokio::time::Instant::now() + timeout;
+    loop {
+        let why = match fetch().await {
+            Ok(s) => match routable(&s, want) {
+                Ok(()) => return Ok(s),
+                Err(m) => m,
+            },
+            Err(e) => e,
+        };
+        if tokio::time::Instant::now() >= end {
+            return Err(why);
+        }
+        tokio::time::sleep(poll.min(end.saturating_duration_since(tokio::time::Instant::now())).max(Duration::from_millis(1))).await;
+    }
 }
 
 /// `14m`, `3s`, `2h`, `1d`.
@@ -822,6 +937,30 @@ mod tests {
         assert_eq!(REDIAL_MAX, Duration::from_secs(3));
         assert_eq!(crate::config::NetSection::default().redial_max_ms, 3_000);
         assert!(REDIAL_MAX.mul_f64(1.2) < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn up_but_not_attached_reads_as_attaching() {
+        let f = |attached| FabricStatus { fabric: "devboxes".into(), hub: "beads-hub".into(), state: "up".into(), since_ms: 1_000, rtt_ms: Some(3), attached, ..Default::default() };
+        let s = |a| NetStatus { node: "devbox-7".into(), fabrics: vec![f(a)], ..Default::default() };
+        assert_eq!(status_text(&s(Some(false)), 4_000), "devboxes: hub beads-hub up (attaching) 3s · rtt 3 ms");
+        assert_eq!(status_text(&s(Some(true)), 4_000), "devboxes: hub beads-hub up 3s · rtt 3 ms");
+        assert_eq!(status_text(&s(None), 4_000), "devboxes: hub beads-hub up 3s · rtt 3 ms", "an older daemon: as before");
+    }
+
+    #[test]
+    fn routable_needs_every_wanted_fabric_attached() {
+        let f = |name: &str, state: &str, attached| FabricStatus { fabric: name.into(), state: state.into(), attached, ..Default::default() };
+        let s = |fabrics| NetStatus { node: "mac".into(), fabrics, ..Default::default() };
+        let both = s(vec![f("home", "up", Some(true)), f("devboxes", "up", Some(false))]);
+        assert_eq!(routable(&both, &[]), Err("devboxes up (attaching)".into()));
+        assert_eq!(routable(&both, &["home".into()]), Ok(()));
+        assert_eq!(routable(&both, &["devboxes".into()]), Err("devboxes up (attaching)".into()));
+        assert_eq!(routable(&both, &["corp".into()]), Err("corp not a fabric of mac".into()));
+        assert_eq!(routable(&s(vec![]), &[]), Err("no fabric attached".into()));
+        assert_eq!(routable(&s(vec![f("home", "down", Some(false))]), &[]), Err("home down".into()));
+        // a daemon from before `attached`: `up` is all it can say
+        assert_eq!(routable(&s(vec![f("home", "up", None)]), &[]), Ok(()));
     }
 
     #[test]

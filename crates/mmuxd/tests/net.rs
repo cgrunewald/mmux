@@ -255,6 +255,8 @@ struct World {
     hub: Option<HubRt>,
     mac: Option<Relay>,
     version: u64,
+    /// `true`: the hub holds every node's re-attach (HubOpts::hold_attach).
+    hold: watch::Sender<bool>,
 }
 
 fn network_toml(url: &str, pin: &str, devboxes: &[&str]) -> String {
@@ -324,7 +326,7 @@ impl World {
             pubs.insert(n.to_string(), id.sign_pub);
             nodes.insert(n.to_string(), d);
         }
-        let mut w = World { fleet, nodes, pubs, url, pin, tls, tokens, _tokdir: tokdir, hub: None, mac: None, version: 0 };
+        let mut w = World { fleet, nodes, pubs, url, pin, tls, tokens, _tokdir: tokdir, hub: None, mac: None, version: 0, hold: watch::channel(false).0 };
         w.push(&["devbox"]).await;
         if mac_relay {
             w.mac_relay().await;
@@ -376,7 +378,7 @@ impl World {
             node: String::new(),
             tokens_file: Some(self.tokens.clone()),
         };
-        let opts = HubOpts { session: fast(), relay: allow_all(), ..Default::default() };
+        let opts = HubOpts { session: fast(), relay: allow_all(), hold_attach: Some(self.hold.subscribe()), ..Default::default() };
         // the port was free a moment ago: retry while the probe listener lets go of it
         let mut hub = None;
         for _ in 0..100 {
@@ -526,6 +528,69 @@ async fn ws_cut_shows_down_then_up_and_loses_nothing() {
     // topic net.link: down, then up
     let states = |c: &TestClient| c.events.iter().filter_map(|e| e.decode::<ft::NetLink>().ok()).filter(|s| s.fabric == "devboxes").map(|s| s.state).collect::<Vec<_>>();
     assert!(ev.wait_until(T, |c| { let s = states(c); s.iter().position(|x| x == "down").is_some_and(|i| s[i..].iter().any(|x| x == "up")) }).await, "net.link: {:?}", states(&ev));
+}
+
+/// Link `up` is not bus `attached`. devbox gets a new session (its plan replaced, as
+/// ws_drops_mid_claim does) while the hub holds the re-attach: the link reads `up`, but
+/// `attached: false` (`up (attaching)`), sends get `no_route` and `net wait` keeps waiting.
+/// Released, the hub attaches over the new session: `attached` (net.link says so), `net wait`
+/// returns, and a send right after it routes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn up_is_not_attached_until_the_hub_reattaches() {
+    let w = World::start(&["beads-hub", "devbox"], false).await;
+    w.joined("devbox").await;
+    let dev = w.d("devbox");
+    let devboxes = |d: &D| fabric(&d.status(), "devboxes").cloned().unwrap_or_default();
+    assert!(wait_for(T, || devboxes(dev).attached == Some(true)).await, "{:?}", dev.status());
+    assert!(devboxes(dev).attached_since_ms > 0);
+    let mut ev = dev.client().await;
+    subscribe(&mut ev, &["net.link"]).await;
+    let mut on_hub = w.d("beads-hub").listener(&["f22.**"]).await;
+
+    // hold the hub's re-attach; a new session for devbox
+    w.hold.send_replace(true);
+    dev.daemon.net.apply(&mmux_fleet::Topology::build(&Default::default(), &Default::default()), "devbox");
+    dev.daemon.net.reload();
+    assert!(wait_for(T, || devboxes(dev).state == "up").await, "devbox never redialed: {:?}", dev.status());
+    let st = devboxes(dev);
+    assert_eq!((st.attached, st.attached_since_ms), (Some(false), 0), "link up, the hub has not re-attached: {st:?} {:?}", dev.daemon.bus.relay_conns());
+    let text = status_text(&dev.status(), now_ms_after(&dev.status()));
+    assert!(text.starts_with("devboxes: hub beads-hub up (attaching) "), "{text}");
+    let mut c = dev.client().await;
+    let e = c.call::<m::BusPublish>(&signal("f22.early", "beads-hub", false)).await.unwrap().unwrap_err();
+    assert_eq!(mmux_proto::fleet::reason_of(&e), Some("no_route"), "not attached must not route: {e:?}");
+
+    // net wait: asks again and again, and does not return while the attach is held
+    let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (d, n) = (dev.daemon.clone(), polls.clone());
+    let waiter = tokio::spawn(async move {
+        let fetch = || {
+            n.fetch_add(1, Ordering::SeqCst);
+            let s = d.net.status(&d.bus.node());
+            async move { Ok(s) }
+        };
+        mmuxd::net::wait_routable(fetch, &["devboxes".to_owned()], T, Duration::from_millis(20)).await
+    });
+    assert!(wait_for(T, || polls.load(Ordering::SeqCst) >= 5 || waiter.is_finished()).await);
+    assert!(!waiter.is_finished(), "net wait returned while the hub had not re-attached");
+    assert_eq!(devboxes(dev).attached, Some(false));
+
+    // released: the hub attaches over the new session
+    w.hold.send_replace(false);
+    let got = tokio::time::timeout(T, waiter).await.expect("net wait never returned").unwrap();
+    let st = got.expect("routable");
+    assert!(fabric(&st, "devboxes").is_some_and(|f| f.attached == Some(true) && f.attached_since_ms > 0), "{st:?}");
+    // a send right after `net wait` routes (no retry)
+    let r = c.ok::<m::BusPublish>(&signal("f22.attached", "beads-hub", false)).await;
+    assert!(on_hub.wait_until(T, |c| inbound(c).iter().any(|m| m.id == r.id)).await, "the send after net wait never arrived");
+    assert!(!status_text(&dev.status(), now_ms_after(&dev.status())).contains("attaching"));
+    // topic net.link: up without attached, then attached
+    let seen = |c: &TestClient| c.events.iter().filter_map(|e| e.decode::<ft::NetLink>().ok()).filter(|s| s.fabric == "devboxes").map(|s| (s.state, s.attached)).collect::<Vec<_>>();
+    let up_then_attached = |c: &TestClient| {
+        let s = seen(c);
+        s.iter().position(|x| *x == ("up".to_owned(), Some(false))).is_some_and(|i| s[i..].contains(&("up".to_owned(), Some(true))))
+    };
+    assert!(ev.wait_until(T, up_then_attached).await, "net.link: {:?}", seen(&ev));
 }
 
 /// The hub goes away: a durable message waits in the queue and net.status
