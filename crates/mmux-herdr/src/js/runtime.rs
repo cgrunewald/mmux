@@ -154,6 +154,16 @@ struct CopyRec {
     view: Option<JsObject>,
 }
 
+/// The engine's view of turned-off skins (context data, so the `herdr` module's `layouts()` filters too).
+pub type SkinsRef = Rc<RefCell<crate::skins::Watch>>;
+
+/// What turned-off skins hide (empty without a runtime's watch, e.g. a bare check context).
+pub fn skins_hidden(ctx: &Context) -> crate::skins::Hidden {
+    ctx.get_data::<SkinsRef>()
+        .map(|s| s.borrow_mut().hidden().clone())
+        .unwrap_or_default()
+}
+
 /// The JS host. `!Send`; one per engine thread. See the module docs and `register_native_module`.
 pub struct Runtime {
     host: HostRef,
@@ -165,6 +175,8 @@ pub struct Runtime {
     next_copy: CopyId,
     watch_interval_ms: u64,
     last_watch_ms: u64,
+    /// Skins turned off (`.state/skins.json`): their mods do not open ([`Self::open`]).
+    skins: SkinsRef,
     // Last: dropped after every rooted JS value above.
     ctx: Context,
 }
@@ -194,6 +206,8 @@ impl Runtime {
             .map_err(|e| Diag::error("herdr", format!("boa context: {e}")))?;
         let host: HostRef = Rc::new(RefCell::new(HostState::new(&root)));
         ctx.insert_data(host.clone());
+        let skins: SkinsRef = Rc::new(RefCell::new(crate::skins::Watch::new(&root)));
+        ctx.insert_data(skins.clone());
         let hobj = host::host_object(&mut ctx);
         let rt = (|| -> JsResult<JsObject> {
             let f = ctx.eval(
@@ -255,6 +269,7 @@ impl Runtime {
             next_copy: 0,
             watch_interval_ms: WATCH_INTERVAL_MS,
             last_watch_ms: 0,
+            skins,
             ctx,
         })
     }
@@ -450,6 +465,11 @@ impl Runtime {
         self.mods.get(name).and_then(|m| m.default.clone())
     }
 
+    /// What turned-off skins hide right now (re-read when `.state/skins.json` or the approvals changed).
+    pub fn skins_hidden(&self) -> crate::skins::Hidden {
+        self.skins.borrow_mut().hidden().clone()
+    }
+
     pub fn loaded_mods(&self) -> Vec<String> {
         self.mods.keys().cloned().collect()
     }
@@ -459,6 +479,12 @@ impl Runtime {
     /// Opens one copy of `mod_name` with `props`: loads the mod if needed, `new Default(props)`, then
     /// `init(props, asyncCx)`. The new copy starts dirty (needs a first render).
     pub fn open(&mut self, mod_name: &str, props: serde_json::Value) -> Result<CopyId, Diag> {
+        if let Some(skin) = self.skins.borrow_mut().hidden().module(mod_name) {
+            return Err(Diag::info(
+                format!("mods/{mod_name}"),
+                crate::skins::off_message(&format!("mod {mod_name}"), skin),
+            ));
+        }
         self.load_mod(mod_name)?;
         self.next_copy += 1;
         let copy = self.next_copy;

@@ -31,6 +31,7 @@ pub mod kit;
 pub mod layout;
 pub mod overlay;
 pub mod render;
+pub mod skins; // skins on/off, rm/restore
 pub mod types;
 
 use std::collections::{BTreeMap, HashSet};
@@ -339,6 +340,13 @@ impl Engine {
             self.api.set_layout(None, Value::Null);
             return Ok(());
         };
+        // a turned-off skin's layout does not load (skins)
+        if let Some(skin) = self.rt.skins_hidden().layout(name) {
+            return Err(vec![Diag::error(
+                format!("layouts/{name}.json"),
+                skins::off_message(&format!("layout {name}"), skin),
+            )]);
+        }
         let parsed = match self.home.load_layout(name) {
             Ok(p) => p,
             Err(ds) => {
@@ -475,6 +483,13 @@ impl Engine {
 
     /// `herdr theme <name>`: overrides the layout's/settings' theme until the next call.
     pub fn set_theme(&mut self, name: &str) -> Result<(), Vec<Diag>> {
+        // a turned-off skin's theme is not offered (skins)
+        if let Some(skin) = self.rt.skins_hidden().theme(name) {
+            return Err(vec![Diag::error(
+                format!("themes/{name}.json"),
+                skins::off_message(&format!("theme {name}"), skin),
+            )]);
+        }
         let prev = self.theme_override.replace(name.to_string());
         match self.apply_theme() {
             Ok(()) => Ok(()),
@@ -484,6 +499,20 @@ impl Engine {
                 Err(ds)
             }
         }
+    }
+
+    /// The picked theme (`set_theme`) when a turned-off skin hides it: dropped, so the layout's own theme (then
+    /// settings, then graphite) applies again. Returns whether it was dropped.
+    pub fn drop_hidden_theme(&mut self) -> bool {
+        let hidden = self.rt.skins_hidden();
+        if self.theme_override.as_deref().is_none_or(|t| hidden.theme(t).is_none()) {
+            return false;
+        }
+        self.theme_override = None;
+        if let Err(ds) = self.apply_theme() {
+            self.note_all(ds);
+        }
+        true
     }
 
     /// `herdr reload`: re-reads mods (every copy re-inits), the layout, settings, keys and theme.

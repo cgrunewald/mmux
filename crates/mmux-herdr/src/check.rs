@@ -1,7 +1,8 @@
 //! `mmux herdr check`'s real load, like `herdr-app check`: mods are loaded, `init()` runs (with `checking()`
 //! true) and their views render over fake live data, headless.
 //!
-//! 1. The home is copied to a temp folder first (no `.state/`, no `shared.json`: shared state starts empty), so
+//! 1. The home is copied to a temp folder first (no `.state/`, no `shared.json`: shared state starts empty; no
+//!    `.trash/`; every skin is checked, on or off), so
 //!    nothing a mod writes during the check reaches the real home. The temp copy is removed afterwards.
 //! 2. A fresh [`Engine`] (and Boa context) per layout, over its own copy, fed by [`CheckData`]: two spaces,
 //!    three panes, one agent, an active window. `exec` and `hc` are never run (they answer exit 127), `run`
@@ -222,7 +223,7 @@ fn copy_home(from: &Path, to: &Path, top: bool) -> std::io::Result<()> {
         let e = e?;
         let name = e.file_name();
         let n = name.to_string_lossy();
-        if n == ".git" || n == ".DS_Store" || (top && (n == ".state" || n == "shared.json")) {
+        if n == ".git" || n == ".DS_Store" || (top && (n == ".state" || n == "shared.json" || n == crate::skins::TRASH)) {
             continue;
         }
         let ty = e.file_type()?;

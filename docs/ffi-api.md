@@ -406,6 +406,7 @@ One herdr engine per core (`crates/mmux-ffi/src/herdr.rs`, thread "herdr"). Swif
 | `mmux_herdr_stop` | `herdrStop()` | joins the engine thread |
 | `mmux_herdr_set_layout(core, name\|NULL\|"off", &err)` | `herdrSetLayout(_:)` | also the palette command `herdr layout <name>\|off` |
 | `mmux_herdr_set_theme`, `mmux_herdr_reload` | `herdrSetTheme(_:)`, `herdrReload()` | `herdr theme <name>`, `herdr reload` |
+| (command only) | `herdr enable\|disable\|toggle <skin>`, `herdr skins` | skins on/off (`<home>/.state/skins.json`); the model gets `Intent::HerdrSkins` for the palette rows (docs/herdr.md §9) |
 | `mmux_herdr_input(core, json) → effects` | `herdrInput(_:)` | blocks until the engine ran it: call off main |
 | `mmux_herdr_frame(core, now_ms) → frame` | `herdrFrame(nowMs:)` | ≤ 50 ms wait, NULL = missed (late frame's effects/diags come next call) |
 | `mmux_herdr_state` | `herdrState()` | `{running, home, layout, theme, diags}` |
