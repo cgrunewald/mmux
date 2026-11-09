@@ -1,0 +1,12 @@
+Fixtures for tests/compat.rs: minimal herdr layouts and mods written for mmux (mmux's own license), each
+modelled on how a third-party herdr-app layout uses an API mmux lacked. No third-party code.
+
+layouts/chrome.json  herdr-app's built-in chrome mods (workspace-chrome, spaces, tabs, workspace-status),
+                     as e.g. herdr-office places them; the mods come from the seeded defaults.
+mods/c-node          `buffer` + `crypto` (the subset in gpui-kit.d.ts), checked in init.
+mods/c-fs            `fs/promises` writes under appHome() and the refusals outside it.
+mods/c-nested        `cx.new(View, props)`: a retained nested view with its own timer.
+mods/c-viewport      `globalThis.window.viewport_size()` during render.
+mods/c-base          gpui-base `Popup` and `Textarea`/`TextareaState`.
+mods/c-surfaces      `Popover` + `on_open_change`, `HoverCard` with `anchor`/`open_delay`/`close_delay`,
+                     `.border_3()`, `.shadow_xs()`.

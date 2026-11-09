@@ -23,8 +23,8 @@ use boa_engine::{
 use crate::js::runtime::{check_cx, current_copy, current_mod, Runtime};
 use crate::js::{host, CopyId};
 use crate::kit::element::{
-    take_children, ElemData, Element, ElementKind, EventKind, Handler, InputHandler,
-    InputStateData, Motion, MotionProp, VirtualList,
+    is_surface, take_children, ElemData, Element, ElementKind, EventKind, Handler, InputHandler,
+    InputStateData, Motion, MotionProp, VirtualList, ANCHORS, SLOT_ATTR,
 };
 use crate::kit::parse::{self, Easing, LenKind, Length, MouseButton, ParseError};
 use crate::kit::style::{
@@ -205,6 +205,9 @@ fn natives_object(ctx: &mut Context, protos: &Protos, cx_proto: &JsObject) -> Js
         ("scrollbar", f_scrollbar),
         ("text_view", f_text_view),
         ("component", f_component),
+        ("popup", f_popup),
+        ("textarea_state", f_textarea_state),
+        ("textarea", f_textarea),
         ("vlist", f_vlist),
         ("paint", f_paint),
     ];
@@ -213,6 +216,7 @@ fn natives_object(ctx: &mut Context, protos: &Protos, cx_proto: &JsObject) -> Js
         ("unknown", n_unknown),
         ("clipboard", n_clipboard),
         ("bind_keys", n_bind_keys),
+        ("viewport", n_viewport),
     ];
     let mut init = ObjectInitializer::new(ctx);
     for (name, f) in factories {
@@ -345,6 +349,7 @@ pub const METHODS: &[&str] = &[
     "on_size_change",
     "on_drop",
     "on_action",
+    "on_open_change",
     // attributes
     "key_context",
     "accessibility_label",
@@ -358,6 +363,9 @@ pub const METHODS: &[&str] = &[
     "value",
     "open",
     "default_open",
+    "anchor",
+    "open_delay",
+    "close_delay",
     "start",
     "href",
     "tab_index",
@@ -504,6 +512,7 @@ pub const METHODS: &[&str] = &[
     "border_0",
     "border_1",
     "border_2",
+    "border_3",
     "border_4",
     "border_8",
     "border_t_1",
@@ -553,6 +562,7 @@ pub const METHODS: &[&str] = &[
     "text_lg",
     "text_xl",
     "shadow_none",
+    "shadow_xs",
     "shadow_sm",
     "shadow",
     "shadow_md",
@@ -664,6 +674,7 @@ pub fn zero_arg_ops(name: &str) -> Option<Vec<StyleOp>> {
         "border_0" => vec![S::BorderWidth(Sides::ALL, 0.0)],
         "border_1" => vec![S::BorderWidth(Sides::ALL, 1.0)],
         "border_2" => vec![S::BorderWidth(Sides::ALL, 2.0)],
+        "border_3" => vec![S::BorderWidth(Sides::ALL, 3.0)],
         "border_4" => vec![S::BorderWidth(Sides::ALL, 4.0)],
         "border_8" => vec![S::BorderWidth(Sides::ALL, 8.0)],
         "border_t_1" => vec![S::BorderWidth(Sides::T, 1.0)],
@@ -711,6 +722,8 @@ pub fn zero_arg_ops(name: &str) -> Option<Vec<StyleOp>> {
         "text_lg" => vec![S::TextSize(18.0)],
         "text_xl" => vec![S::TextSize(20.0)],
         "shadow_none" => vec![S::Shadows(Vec::new())],
+        // Tailwind's shadow-xs (GK:18473 links its docs): 0 1px 2px 0 rgb(0 0 0 / 0.05).
+        "shadow_xs" => vec![shadow(&[(1.0, 2.0, 0.0, 0.0, 13)])],
         "shadow_sm" => vec![shadow(&[(1.0, 2.0, 0.0, 0.0, 13)])],
         "shadow" => vec![shadow(&[
             (1.0, 3.0, 0.0, 0.0, 26),
@@ -908,6 +921,7 @@ fn event_kind(name: &str) -> Option<EventKind> {
         "on_size_change" => EventKind::SizeChange,
         "on_drop" => EventKind::Drop,
         "on_action" => EventKind::Action,
+        "on_open_change" => EventKind::OpenChange,
         _ => return None,
     })
 }
@@ -944,6 +958,36 @@ fn special(
         return Ok(this.clone());
     }
     match name {
+        "content" if with_el(obj, |e| is_surface(e))? => {
+            // A slot, not a child (GK:624): one wrapper, placed when the surface is consumed (`finish_slots`).
+            let mut kids = Vec::new();
+            take_children(&arg(args, 0), copy, &mut kids, ctx)?;
+            let mut slot = Element::new(ElementKind::Div, copy);
+            slot.attrs.insert(SLOT_ATTR.into(), "content".into());
+            slot.children = kids;
+            with_el(obj, |e| {
+                e.children.retain(|c| c.attr(SLOT_ATTR) != Some("content"));
+                e.children.push(slot);
+            })?;
+        }
+        "anchor" => {
+            let a = arg_string(args, 0, ctx)?;
+            if !ANCHORS.contains(&a.as_str()) {
+                return Err(
+                    js_error!(TypeError: ".anchor(): unknown anchor {:?} (one of {})", a, ANCHORS.join(", ")),
+                );
+            }
+            with_el(obj, |e| e.attrs.insert(name.to_string(), a))?;
+        }
+        "open_delay" | "close_delay" => {
+            let ms = arg(args, 0).to_number(ctx)?;
+            if !ms.is_finite() || ms < 0.0 {
+                return Err(
+                    js_error!(TypeError: ".{}(): expected milliseconds ≥ 0, got {}", name, ms),
+                );
+            }
+            with_el(obj, |e| e.attrs.insert(name.to_string(), ms.to_string()))?;
+        }
         "child" | "content" | "footer" | "header" | "panel" | "trigger" | "input" => {
             let mut kids = Vec::new();
             take_children(&arg(args, 0), copy, &mut kids, ctx)?;
@@ -1315,6 +1359,62 @@ fn f_component(_: &JsValue, args: &[JsValue], p: &Protos, ctx: &mut Context) -> 
     Ok(new_element(&p.elem, el))
 }
 
+/// `Popup.new(id, trigger)` (GK:21106): the bare anchored surface. The trigger is a constructor argument (its
+/// bounds anchor the content); the `content(...)` slot shows while filled.
+fn f_popup(_: &JsValue, args: &[JsValue], p: &Protos, ctx: &mut Context) -> JsResult<JsValue> {
+    let id = arg_string(args, 0, ctx)?;
+    let mut el = div_with_id(id, ctx);
+    el.attrs.insert("component".into(), "Popup".into());
+    let t = arg(args, 1);
+    if !t.as_object().is_some_and(|o| o.is::<ElemData>()) {
+        return Err(js_error!(TypeError: "Popup.new(id, trigger): the trigger must be an element"));
+    }
+    take_children(&t, el.copy, &mut el.children, ctx)?;
+    Ok(new_element(&p.elem, el))
+}
+
+/// `TextareaState.new({placeholder, value, rows})` (GK:21422): retained multi-line text (Enter inserts a line;
+/// Cmd/Ctrl+Enter submits), drawn as plain text, at least `rows` lines tall.
+fn f_textarea_state(
+    _: &JsValue,
+    args: &[JsValue],
+    p: &Protos,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let v = new_state(args, true, p, ctx)?;
+    if let Some(o) = v.as_object() {
+        if let Some(mut d) = o.downcast_mut::<InputStateData>() {
+            d.options
+                .insert("textarea".into(), serde_json::Value::Bool(true));
+        }
+    }
+    Ok(v)
+}
+
+/// `Textarea.new(state)` (GK:21427): the frame around a `TextareaState`.
+fn f_textarea(_: &JsValue, args: &[JsValue], p: &Protos, ctx: &mut Context) -> JsResult<JsValue> {
+    let state = arg(args, 0)
+        .as_object()
+        .filter(|o| {
+            o.downcast_ref::<InputStateData>()
+                .is_some_and(|d| d.options.contains_key("textarea"))
+        })
+        .ok_or_else(|| js_error!(TypeError: "Textarea.new(state): expected a state from TextareaState.new()"))?;
+    let mut el = Element::new(ElementKind::Input, copy_of(ctx));
+    el.input = Some(state);
+    Ok(new_element(&p.elem, el))
+}
+
+/// `window.viewport_size()` (GK:20494): the drawable area in logical pixels (the engine's last resize).
+fn n_viewport(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (w, h) = host::host(ctx).borrow().viewport;
+    let o = ObjectInitializer::new(ctx)
+        .property(js_string!("width"), f64::from(w), Attribute::all())
+        .property(js_string!("height"), f64::from(h), Attribute::all())
+        .build();
+    Ok(o.into())
+}
+
 /// `vlist(id, count, sizes, get_key, render, horizontal)`
 fn f_vlist(_: &JsValue, args: &[JsValue], p: &Protos, ctx: &mut Context) -> JsResult<JsValue> {
     let id = arg_string(args, 0, ctx)?;
@@ -1492,6 +1592,8 @@ pub const INPUT_METHODS: &[&str] = &[
     "set_loading",
     "set_tab_size",
     "set_soft_wrap",
+    "set_rows",
+    "set_auto_grow",
 ];
 
 const INPUT_EVENTS: &[&str] = &["change", "submit", "focus", "blur", "paste_other"];

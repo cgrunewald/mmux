@@ -208,18 +208,42 @@ impl Runtime {
         })()
         .map_err(|e| Diag::error("mmux:prelude.js", e.to_string()))?;
 
-        let fs = get(&rt, "fs", &mut ctx)
-            .ok()
-            .and_then(|v| v.as_object())
-            .ok_or_else(|| Diag::error("mmux:prelude.js", "no fs object"))?;
-        let fs_builder: NativeModuleBuilder = Rc::new(move |ctx: &mut Context| {
-            let mut out = vec![("default".to_string(), JsValue::from(fs.clone()))];
-            for k in ["readdir", "readFile", "exists", "stat"] {
-                out.push((k.to_string(), get(&fs, k, ctx)?));
-            }
-            Ok(out)
-        });
-        loader.register("fs/promises", fs_builder);
+        // Node-style built-ins herdr-app provides (GK:22057-22138): each exports its names plus a default object.
+        for (module, key, names) in [
+            (
+                "fs/promises",
+                "fs",
+                &[
+                    "readdir",
+                    "readFile",
+                    "exists",
+                    "stat",
+                    "writeFile",
+                    "mkdir",
+                    "unlink",
+                    "rmdir",
+                ][..],
+            ),
+            ("buffer", "buffer", &["Buffer"][..]),
+            (
+                "crypto",
+                "crypto",
+                &["createHash", "randomBytes", "randomUUID", "webcrypto"][..],
+            ),
+        ] {
+            let obj = get(&rt, key, &mut ctx)
+                .ok()
+                .and_then(|v| v.as_object())
+                .ok_or_else(|| Diag::error("mmux:prelude.js", format!("no {key} object")))?;
+            let builder: NativeModuleBuilder = Rc::new(move |ctx: &mut Context| {
+                let mut out = vec![("default".to_string(), JsValue::from(obj.clone()))];
+                for k in names {
+                    out.push((k.to_string(), get(&obj, k, ctx)?));
+                }
+                Ok(out)
+            });
+            loader.register(module, builder);
+        }
 
         Ok(Runtime {
             host,
@@ -286,6 +310,11 @@ impl Runtime {
     /// Hot-reload poll interval in host ms; `0` disables the watcher (explicit [`Self::reload`] still works).
     pub fn set_watch_interval(&mut self, ms: u64) {
         self.watch_interval_ms = ms;
+    }
+
+    /// The window's drawable size `window.viewport_size()` reports (logical px).
+    pub fn set_viewport(&mut self, w: f32, h: f32) {
+        self.host.borrow_mut().viewport = (w, h);
     }
 
     /// `fetch` fails at once instead of reaching the network (tests; the app reads `MMUX_HERDR_OFFLINE`).

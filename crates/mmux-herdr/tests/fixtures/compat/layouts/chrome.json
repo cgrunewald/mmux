@@ -1,0 +1,26 @@
+{
+  "id": "root",
+  "type": "row",
+  "children": [
+    {
+      "id": "sidebar",
+      "type": "column",
+      "size": { "px": 260 },
+      "children": [
+        { "id": "brand", "type": "block", "content": { "mod": "workspace-chrome" }, "size": { "px": 46 } },
+        { "id": "spaces", "type": "block", "content": { "mod": "spaces" }, "size": { "weight": 1 } },
+        { "id": "footer", "type": "block", "content": { "mod": "workspace-chrome", "props": { "footer": true } }, "size": { "px": 69 } }
+      ]
+    },
+    {
+      "id": "work",
+      "type": "column",
+      "size": { "weight": 1 },
+      "children": [
+        { "id": "tabs", "type": "block", "content": { "mod": "tabs" }, "size": { "px": 42 } },
+        { "id": "panes", "type": "block", "content": { "tab": "active" }, "size": { "weight": 1 } },
+        { "id": "status", "type": "block", "content": { "mod": "workspace-status" }, "size": { "px": 28 } }
+      ]
+    }
+  ]
+}

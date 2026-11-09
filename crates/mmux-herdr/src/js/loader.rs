@@ -207,7 +207,7 @@ impl ModLoader {
             super::fs::normalize(Path::new(spec))
         } else {
             return Err(
-                js_error!(TypeError: "unknown module {:?} (mods can import herdr, gpui-kit, gpui-base, fs/promises and relative ./files)", spec),
+                js_error!(TypeError: "unknown module {:?} (mods can import herdr, gpui-kit, gpui-base, fs/promises, buffer, crypto and relative ./files)", spec),
             );
         };
         if !path.starts_with(&self.home) {

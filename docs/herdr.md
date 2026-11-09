@@ -99,7 +99,32 @@ hosted pane take the same path for images and files; text stays a text paste.
 - `mmux herdr check` prints all of them.
 - `MMUX_DEBUG_HERDR=1` logs input, focus and hosted panes to stderr.
 
-## 7. Limits
+## 7. What mods can use
+
+mmux follows herdr-app's `gpui-kit.d.ts` (gpui-shell 0.7.1). Beyond the elements and the `herdr` module:
+
+1. Built-in mods seeded into the home: herdr-app's `workspace-chrome`, `spaces`, `tabs`, `workspace-status`,
+   `pane`, `files`, `changes`, `menu`, `new-menu`, `picker`, `prompt`, `confirm`, `toast`, `machine-add`,
+   `worktree`. A mod folder you already have under one of these names stays yours (nothing is added to it).
+2. Modules: `fs/promises`, `buffer` (`Buffer.from/alloc`, `toString` utf8/hex/base64/latin1), `crypto`
+   (`createHash` sha224/256/384/512, `randomBytes`, `randomUUID`, `webcrypto.getRandomValues`).
+3. `fs/promises` reads and writes (`writeFile`, `mkdir`, `unlink`, `rmdir`) only inside the herdr home
+   (`appHome()`), like herdr-app. `..`, absolute paths elsewhere and symlinks that lead out are refused (`EACCES`).
+4. Nested views: `cx.new(View, props)` from `init`, a handler or a task (not `render`); mount with
+   `.child(entity)`; `entity.set_props(p)` runs the child's `update(p)`; `entity.release()`. The child shares
+   its parent view's timers and re-renders with it.
+5. `globalThis.window.viewport_size()`: the window's size in points.
+6. gpui-base `Popup.new(id, trigger)`, `TextareaState`/`Textarea` (Enter adds a line, Cmd/Ctrl+Enter submits).
+7. Anchored surfaces (`Popup`, `Popover`, `HoverCard`): `.content(...)` hangs off the trigger at `.anchor(...)`
+   (`top_left` default; `HoverCard` `top_center`) without taking room in the layout.
+   - `Popover` with `.open(...)` + `.on_open_change(...)`: a press on the trigger asks to toggle; a press outside
+     or Escape asks to close. `Select`/`Combobox` the same.
+   - `HoverCard`: the content shows while the trigger or card is hovered; `open_delay`/`close_delay` are
+     accepted but mmux shows and hides at once. Its `on_open_change` never fires (herdr-app's doesn't either).
+   - Limits: the content is painted in its parent's order (a later sibling can cover it) and is not kept
+     inside the window.
+
+## 8. Limits
 
 1. One tab per space: herdr tab moves/settling have no mmux model.
 2. Pane pins aren't in mmux. Image paste is (`terminal paste-image`, Ctrl+V, ⌘V, drop: [paste.md](paste.md)).

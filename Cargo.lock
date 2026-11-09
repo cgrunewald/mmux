@@ -3015,6 +3015,7 @@ dependencies = [
  "mmuxd",
  "serde",
  "serde_json",
+ "sha2",
  "taffy",
  "tempfile",
  "thiserror",

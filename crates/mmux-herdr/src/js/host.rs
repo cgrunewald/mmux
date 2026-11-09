@@ -64,6 +64,8 @@ pub struct HostState {
     pub focused: Option<u64>,
     pub stop_propagation: bool,
     pub env: Vec<(String, String)>,
+    /// The window's drawable size in logical px (`window.viewport_size()`), set by the engine on resize.
+    pub viewport: (f32, f32),
 }
 
 pub type HostRef = Rc<RefCell<HostState>>;
@@ -89,6 +91,7 @@ impl HostState {
             focused: None,
             stop_propagation: false,
             env: std::env::vars().collect(),
+            viewport: (0.0, 0.0),
         }
     }
 
@@ -496,6 +499,81 @@ fn h_fs_stat(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
         ctx,
     )
 }
+/// Bytes from a JS string (UTF-8) or an array of byte values (the prelude passes `Array.from(uint8array)`).
+fn arg_bytes(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<Vec<u8>> {
+    let v = arg(args, i);
+    if let Some(s) = v.as_string() {
+        return Ok(s.to_std_string_escaped().into_bytes());
+    }
+    match v.to_json(ctx)? {
+        Some(serde_json::Value::Array(a)) => Ok(a
+            .iter()
+            .map(|b| b.as_f64().unwrap_or(0.0) as i64 as u8)
+            .collect()),
+        _ => Err(js_error!(TypeError: "expected a string or bytes")),
+    }
+}
+fn bytes_value(bytes: &[u8], ctx: &mut Context) -> JsResult<JsValue> {
+    let arr: Vec<serde_json::Value> = bytes.iter().map(|b| serde_json::Value::from(*b)).collect();
+    JsValue::from_json(&serde_json::Value::from(arr), ctx)
+}
+fn h_fs_write(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let p = arg_str(args, 0, ctx)?;
+    let bytes = arg_bytes(args, 1, ctx)?;
+    let home = host(ctx).borrow().home.clone();
+    jsfs::write_file(&home, &p, &bytes).map_err(|e| js_error!(Error: "{}", e))?;
+    Ok(JsValue::undefined())
+}
+fn h_fs_mkdir(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let p = arg_str(args, 0, ctx)?;
+    let recursive = arg(args, 1).to_boolean();
+    let home = host(ctx).borrow().home.clone();
+    jsfs::mkdir(&home, &p, recursive).map_err(|e| js_error!(Error: "{}", e))?;
+    Ok(JsValue::undefined())
+}
+fn h_fs_unlink(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let p = arg_str(args, 0, ctx)?;
+    let home = host(ctx).borrow().home.clone();
+    jsfs::unlink(&home, &p).map_err(|e| js_error!(Error: "{}", e))?;
+    Ok(JsValue::undefined())
+}
+fn h_fs_rmdir(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let p = arg_str(args, 0, ctx)?;
+    let home = host(ctx).borrow().home.clone();
+    jsfs::rmdir(&home, &p).map_err(|e| js_error!(Error: "{}", e))?;
+    Ok(JsValue::undefined())
+}
+/// `crypto.createHash(alg)…digest()`: the digest of `bytes` (sha224/256/384/512).
+fn h_hash(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use sha2::Digest;
+    let alg = arg_str(args, 0, ctx)?.to_ascii_lowercase().replace('-', "");
+    let bytes = arg_bytes(args, 1, ctx)?;
+    let out: Vec<u8> = match alg.as_str() {
+        "sha224" => sha2::Sha224::digest(&bytes).to_vec(),
+        "sha256" => sha2::Sha256::digest(&bytes).to_vec(),
+        "sha384" => sha2::Sha384::digest(&bytes).to_vec(),
+        "sha512" => sha2::Sha512::digest(&bytes).to_vec(),
+        _ => {
+            return Err(
+                js_error!(Error: "crypto: digest method not supported: {:?} (sha224, sha256, sha384, sha512)", alg),
+            )
+        }
+    };
+    bytes_value(&out, ctx)
+}
+/// `n` bytes from the OS random source (`/dev/urandom`).
+fn h_random(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    use std::io::Read as _;
+    let n = arg(args, 0).to_number(ctx)?;
+    if !n.is_finite() || !(0.0..=65536.0).contains(&n) {
+        return Err(js_error!(RangeError: "crypto: size must be 0..65536, got {}", n));
+    }
+    let mut buf = vec![0u8; n as usize];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .map_err(|e| js_error!(Error: "crypto: no random source: {}", e))?;
+    bytes_value(&buf, ctx)
+}
 fn h_env(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let env: serde_json::Map<String, serde_json::Value> = host(ctx)
         .borrow()
@@ -536,6 +614,12 @@ pub fn host_object(ctx: &mut Context) -> JsObject {
         ("fs_read", h_fs_read, 2),
         ("fs_exists", h_fs_exists, 1),
         ("fs_stat", h_fs_stat, 1),
+        ("fs_write", h_fs_write, 2),
+        ("fs_mkdir", h_fs_mkdir, 2),
+        ("fs_unlink", h_fs_unlink, 1),
+        ("fs_rmdir", h_fs_rmdir, 1),
+        ("hash", h_hash, 2),
+        ("random", h_random, 1),
         ("env", h_env, 0),
     ];
     let mut init = ObjectInitializer::new(ctx);

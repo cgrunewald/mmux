@@ -109,7 +109,7 @@ fn seeded_path(rel: &Path) -> PathBuf {
 fn seed_writes_every_default_byte_exact() {
     let t = T::new();
     let out = t.ok(&["seed"], 0);
-    assert!(out.contains("seeded 198 default file(s)"), "{out}");
+    assert!(out.contains("seeded 210 default file(s)"), "{out}");
     let defaults = herdr_crate().join("defaults");
     let mut expected: Vec<PathBuf> = tree(&defaults)
         .into_iter()
@@ -177,7 +177,7 @@ fn seed_never_overwrites_and_never_resurrects() {
 fn list_use_and_theme() {
     let t = T::new();
     let out = t.ok(&["list"], 0);
-    assert!(out.contains("seeded 198"), "first command seeds: {out}");
+    assert!(out.contains("seeded 210"), "first command seeds: {out}");
     assert!(out.contains("    mmux\n"), "{out}");
     assert!(out.contains("(none in use"), "{out}");
     assert!(out.contains("graphite (built-in)"), "{out}");
@@ -425,7 +425,7 @@ fn check_passes_on_the_px_fixture() {
     let before = tree(&t.home());
     let out = t.ok(&["check"], 0);
     assert!(
-        out.contains("check: 0 error(s), 0 warning(s) (2 layouts, 1 themes, 21 mods, 30 JS files; loaded 21 mods"),
+        out.contains("check: 0 error(s), 0 warning(s) (2 layouts, 1 themes, 25 mods, 34 JS files; loaded 25 mods"),
         "{out}"
     );
     assert_eq!(tree(&t.home()), before, "check writes nothing");
@@ -789,7 +789,7 @@ fn check_passes_on_every_layout_example() {
     );
     let out = t.ok(&["check"], 0);
     assert!(
-        out.contains("check: 0 error(s), 0 warning(s) (8 layouts, 0 themes, 26 mods"),
+        out.contains("check: 0 error(s), 0 warning(s) (8 layouts, 0 themes, 30 mods"),
         "{out}"
     );
     for l in [

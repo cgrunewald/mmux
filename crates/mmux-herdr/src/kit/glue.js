@@ -113,6 +113,7 @@
     def(w, "rem_size", () => 16);
     def(w, "refresh", () => {});
     def(w, "dispatch_action", () => {});
+    def(w, "viewport_size", () => k.viewport());
   }
 
   const component = (name) => Object.freeze({ new: (id) => k.component(name, id) });
@@ -129,6 +130,9 @@
     h_flex: k.h_flex,
     v_flex: k.v_flex,
     InputState: Object.freeze({ new: k.input_state }),
+    TextareaState: Object.freeze({ new: k.textarea_state }),
+    Textarea: Object.freeze({ new: k.textarea }),
+    Popup: Object.freeze({ new: (id, trigger) => k.popup(id, trigger) }),
     Input: Object.freeze({ new: k.input }),
     NumberInput: Object.freeze({ new: k.input }),
     EditorState: Object.freeze({ new: k.editor_state }),

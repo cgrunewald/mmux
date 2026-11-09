@@ -159,6 +159,14 @@ mods/picker/main.js
 mods/picker/mod.json
 mods/prompt/main.js
 mods/prompt/mod.json
+mods/spaces/main.js
+mods/spaces/mod.json
+mods/tabs/main.js
+mods/tabs/mod.json
+mods/tabs/win-close.svg
+mods/tabs/win-max.svg
+mods/tabs/win-min.svg
+mods/tabs/win-restore.svg
 mods/toast/main.js
 mods/toast/mod.json
 mods/workspace-chrome/archive.svg
@@ -176,7 +184,9 @@ mods/workspace-chrome/folder.svg
 mods/workspace-chrome/git-branch.svg
 mods/workspace-chrome/git-compare.svg
 mods/workspace-chrome/layers.svg
+mods/workspace-chrome/main.js
 mods/workspace-chrome/minus.svg
+mods/workspace-chrome/mod.json
 mods/workspace-chrome/monitor.svg
 mods/workspace-chrome/panel-bottom.svg
 mods/workspace-chrome/panel-left.svg
@@ -193,6 +203,8 @@ mods/workspace-chrome/square-pen.svg
 mods/workspace-chrome/square.svg
 mods/workspace-chrome/terminal.svg
 mods/workspace-chrome/x.svg
+mods/workspace-status/main.js
+mods/workspace-status/mod.json
 mods/worktree/main.js
 mods/worktree/mod.json
 programs.json

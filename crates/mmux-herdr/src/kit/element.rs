@@ -18,8 +18,10 @@ use boa_engine::{
 };
 
 use crate::js::CopyId;
-use crate::kit::parse::{Easing, MouseButton};
-use crate::kit::style::{Refinement, Style, StyleOp};
+use crate::kit::parse::{Easing, Length, MouseButton};
+use crate::kit::style::{
+    Align, Display, FlexDirection, Justify, Position, Refinement, Sides, Style, StyleOp,
+};
 
 /// What an element is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +56,8 @@ pub enum EventKind {
     SizeChange,
     Drop,
     Action,
+    /// `on_open_change((open, cx) => …)` on a `Popover`, `Select` or `Combobox` (GK:909).
+    OpenChange,
 }
 
 impl EventKind {
@@ -75,6 +79,7 @@ impl EventKind {
             EventKind::SizeChange => "on_size_change",
             EventKind::Drop => "on_drop",
             EventKind::Action => "on_action",
+            EventKind::OpenChange => "on_open_change",
         }
     }
 }
@@ -364,8 +369,137 @@ pub fn take_from_object(obj: &JsObject) -> JsResult<Option<Element>> {
         return Ok(None);
     };
     match d.el.take() {
-        Some(e) => Ok(Some(e)),
+        Some(mut e) => {
+            finish_slots(&mut e);
+            Ok(Some(e))
+        }
         None => Err(consumed()),
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ anchored surfaces
+
+/// Attr marking the wrapper that holds a surface's `content(...)` slot (GK:624).
+pub const SLOT_ATTR: &str = "slot";
+/// Attr on a `HoverCard`'s content wrapper: the key whose hover shows it (the card's own).
+pub const HOVER_KEY_ATTR: &str = "hover_key";
+
+/// The anchored surfaces whose `content(...)` is a slot drawn beside the trigger, not a child (GK:624-650).
+pub fn is_surface(el: &Element) -> bool {
+    matches!(
+        el.attr("component"),
+        Some("Popup" | "Popover" | "HoverCard")
+    )
+}
+
+/// The `Anchor` values (GK:265), mirroring `gpui::Anchor`.
+pub const ANCHORS: &[&str] = &[
+    "top_left",
+    "top_right",
+    "bottom_left",
+    "bottom_right",
+    "top_center",
+    "bottom_center",
+    "left_center",
+    "right_center",
+];
+
+/// Whether a `Popover` is showing: `open(...)` when the script controls it, else `default_open(...)` (GK:1155).
+pub fn popover_open(el: &Element) -> bool {
+    match el.attr("open") {
+        Some(v) => v == "true",
+        None => el.attr("default_open") == Some("true"),
+    }
+}
+
+/// Places a surface's content slot when the surface is consumed (its builder calls are all in by then):
+/// the content wrapper is pinned by the surface's `anchor` corner to the trigger (`Popover`/`Popup` default
+/// `top_left`, `HoverCard` `top_center`, GK:1177) and taken out of the flow. A closed `Popover` drops it (content
+/// is only materialized while open); a `HoverCard` shows it only while the card is hovered. mmux draws the
+/// surface in its parent's paint order (no separate layer) and does not clamp it into the window.
+fn finish_slots(el: &mut Element) {
+    if !is_surface(el) {
+        return;
+    }
+    let Some(i) = el
+        .children
+        .iter()
+        .position(|c| c.attr(SLOT_ATTR) == Some("content"))
+    else {
+        return;
+    };
+    let component = el.attr("component").unwrap_or_default().to_string();
+    if component == "Popover" && !popover_open(el) {
+        el.children.remove(i);
+        return;
+    }
+    let default = if component == "HoverCard" {
+        "top_center"
+    } else {
+        "top_left"
+    };
+    let anchor = el.attr("anchor").unwrap_or(default).to_string();
+    let hover_key = el.id.clone();
+    // The surface is the positioning parent of its content.
+    if el.style.position != Position::Absolute {
+        el.style.apply(&StyleOp::Position(Position::Relative));
+    }
+    let w = &mut el.children[i];
+    let full = Length::Percent(100.0);
+    let mut ops = vec![
+        StyleOp::Position(Position::Absolute),
+        StyleOp::Display(Display::Flex),
+    ];
+    let (v, h) = anchor.split_once('_').unwrap_or(("top", "left"));
+    match v {
+        "top" | "bottom" => {
+            ops.push(StyleOp::Inset(
+                if v == "top" { Sides::T } else { Sides::B },
+                full,
+            ));
+            ops.push(StyleOp::FlexDirection(FlexDirection::Row));
+            ops.push(StyleOp::AlignItems(if v == "top" {
+                Align::Start
+            } else {
+                Align::End
+            }));
+            match h {
+                "right" => ops.push(StyleOp::Inset(Sides::R, Length::ZERO)),
+                "center" => {
+                    ops.push(StyleOp::Inset(Sides::X, Length::ZERO));
+                    ops.push(StyleOp::Justify(Justify::Center));
+                }
+                _ => ops.push(StyleOp::Inset(Sides::L, Length::ZERO)),
+            }
+        }
+        // left_center: the content's left edge on the trigger's right edge; right_center: the mirror.
+        side => {
+            ops.push(StyleOp::Inset(
+                if side == "left" { Sides::L } else { Sides::R },
+                full,
+            ));
+            ops.push(StyleOp::Inset(Sides::Y, Length::ZERO));
+            ops.push(StyleOp::FlexDirection(FlexDirection::Column));
+            ops.push(StyleOp::Justify(Justify::Center));
+            ops.push(StyleOp::AlignItems(if side == "left" {
+                Align::Start
+            } else {
+                Align::End
+            }));
+        }
+    }
+    if component == "HoverCard" {
+        ops.push(StyleOp::Display(Display::None));
+        w.hover
+            .get_or_insert_with(|| Box::new(Refinement::default()))
+            .ops
+            .push(StyleOp::Display(Display::Flex));
+        if let Some(k) = hover_key {
+            w.attrs.insert(HOVER_KEY_ATTR.into(), k);
+        }
+    }
+    for op in &ops {
+        w.style.apply(op);
     }
 }
 
@@ -399,6 +533,12 @@ pub fn take_children(
     }
     if obj.downcast_ref::<InputStateData>().is_some() {
         return Err(js_error!(TypeError: "an InputState is not an element: use Input.new(state)"));
+    }
+    // An entity from `cx.new(...)` (GK:375, 616): its view renders here, as part of this render.
+    let render = obj.get(js_string!("__mmux_render"), ctx)?;
+    if let Some(f) = render.as_callable() {
+        let v = f.call(&JsValue::from(obj.clone()), &[], ctx)?;
+        return take_children(&v, copy, out, ctx);
     }
     let arr = if obj.is_array() {
         JsArray::from_object(obj.clone())?
@@ -438,6 +578,12 @@ pub fn take_root(v: &JsValue, copy: CopyId, ctx: &mut Context) -> JsResult<Eleme
     if let Some(obj) = v.as_object() {
         if let Some(e) = take_from_object(&obj)? {
             return Ok(e);
+        }
+        // A render may return an entity (GK:368).
+        let render = obj.get(js_string!("__mmux_render"), ctx)?;
+        if let Some(f) = render.as_callable() {
+            let r = f.call(&JsValue::from(obj.clone()), &[], ctx)?;
+            return take_root(&r, copy, ctx);
         }
     }
     let what = crate::kit::parse::describe(v, ctx)?;
