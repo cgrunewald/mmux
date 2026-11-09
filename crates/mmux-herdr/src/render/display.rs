@@ -617,7 +617,11 @@ impl Scene {
         // ---- effective style
         if dynamic {
             let n = self.n(id);
-            let hovered = cx.ui.hovered.contains(&key);
+            // A HoverCard's content shows while the card (its trigger or the content itself) is hovered.
+            let hover_key =
+                n.el.attr(crate::kit::element::HOVER_KEY_ATTR)
+                    .unwrap_or(&key);
+            let hovered = cx.ui.hovered.contains(hover_key);
             let active = cx.ui.active.as_deref() == Some(key.as_str());
             let focused = n.el.focus_handle.is_some() && n.el.focus_handle == cx.ui.focused;
             let mut s = n.el.effective_style(hovered, active, focused);
@@ -1288,13 +1292,14 @@ impl Scene {
                     return;
                 };
                 if n.el.attr("editor") == Some("true") {
-                    let data = n
-                        .el
-                        .input
-                        .as_ref()
-                        .and_then(|o| o.downcast_ref::<InputStateData>().map(|d| (d.value.clone(), d.options.clone())));
+                    let data = n.el.input.as_ref().and_then(|o| {
+                        o.downcast_ref::<InputStateData>()
+                            .map(|d| (d.value.clone(), d.options.clone()))
+                    });
                     if let Some((value, options)) = data {
-                        super::code::editor_items(out, cx.measure, rect, &value, &ts.font, ts.color, &options, opacity);
+                        super::code::editor_items(
+                            out, cx.measure, rect, &value, &ts.font, ts.color, &options, opacity,
+                        );
                         return;
                     }
                 }
@@ -1529,13 +1534,27 @@ fn input_display(el: &Element) -> (String, bool) {
     let Some(d) = obj.downcast_ref::<InputStateData>() else {
         return (String::new(), false);
     };
-    if d.value.is_empty() {
+    let (mut text, ph) = if d.value.is_empty() {
         (d.placeholder.clone(), true)
     } else if d.masked {
         ("•".repeat(d.value.chars().count()), false)
     } else {
         (d.value.clone(), false)
+    };
+    // A textarea is at least `rows` lines tall (`set_rows`, `rows`, `set_auto_grow`'s minimum, GK:21412): pad the
+    // measured text with empty lines.
+    if d.options.contains_key("textarea") {
+        let rows = ["set_auto_grow", "set_rows", "rows"]
+            .iter()
+            .find_map(|k| d.options.get(*k).and_then(serde_json::Value::as_f64))
+            .unwrap_or(1.0)
+            .clamp(1.0, 200.0) as usize;
+        let lines = text.split('\n').count();
+        if lines < rows {
+            text.push_str(&"\n".repeat(rows - lines));
+        }
     }
+    (text, ph)
 }
 
 /// Text item (+ text background and underline rects) for a text leaf.

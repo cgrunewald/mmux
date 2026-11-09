@@ -177,7 +177,72 @@
       check(this);
       host.stop(false);
     },
+    // GK:375 `cx.new(Class, props)`: a retained nested view. It lives inside the copy that made it (its timers,
+    // tasks and `cx.notify()` belong to that copy, so a notify re-renders the copy and with it the child) and
+    // renders wherever it is a child (`.child(entity)`), once per render.
+    new(Class, props) {
+      const s = check(this);
+      if (host.in_render()) throw new Error("cx.new() during render: create nested views in init, an event handler or a task");
+      if (typeof Class !== "function") throw new TypeError("cx.new(Class, props): Class must be a View class");
+      return makeEntity(Class, props === undefined ? {} : props, s.owner);
+    },
   };
+
+  // ---------------- nested views (cx.new) ----------------
+  // A cx whose timers and tasks are remembered, so releasing the entity stops them.
+  function trackingCx(cx, tasks) {
+    const t = Object.create(cx);
+    const keep = (task) => (tasks.push(task), task);
+    Object.defineProperty(t, "timer", {
+      get() {
+        const tm = cx.timer;
+        return { after: (...a) => keep(tm.after(...a)), every: (...a) => keep(tm.every(...a)) };
+      },
+    });
+    Object.defineProperty(t, "spawn", { value: (body, opts) => keep(cx.spawn(body, opts)) });
+    return t;
+  }
+  function makeEntity(Class, props, owner) {
+    const view = new Class(props);
+    viewCopy.set(view, owner);
+    const tasks = [];
+    let released = false;
+    let mounted = -1;
+    if (typeof view.init === "function") settle(view.init(props, trackingCx(makeAsync(owner, null), tasks)));
+    const live = (what) => {
+      if (released) throw new Error(`entity.${what}: the nested view was released`);
+    };
+    const entity = {
+      set_props(next) {
+        live("set_props()");
+        if (host.in_render()) throw new Error("entity.set_props() during render");
+        const p = next === undefined ? {} : next;
+        if (typeof view.update === "function") settle(view.update(p, trackingCx(makeAsync(owner, null), tasks)));
+        host.notify(owner);
+      },
+      release() {
+        if (released) return false;
+        released = true;
+        for (const t of tasks) t.cancel();
+        if (typeof view.close === "function") settle(view.close(makeAsync(owner, null)));
+        host.notify(owner);
+        return true;
+      },
+    };
+    // Read by the kit when the entity is a child (kit/element.rs take_children).
+    Object.defineProperty(entity, "__mmux_render", {
+      value() {
+        live("render");
+        if (typeof view.render !== "function") throw new TypeError("a nested view has no render()");
+        const call = host.call();
+        if (mounted === call)
+          throw new Error("an entity may be mounted once per render (it is already a child elsewhere in this one)");
+        mounted = call;
+        return view.render(makeSync(owner, call));
+      },
+    });
+    return Object.freeze(entity);
+  }
 
   // ---------------- console ----------------
   function fmt(v) {
@@ -285,7 +350,175 @@
         return { size: s.size, mtimeMs: s.mtimeMs, isFile: () => s.file, isDirectory: () => s.dir };
       });
     },
+    writeFile(p, contents) {
+      return wrap(() => host.fs_write(String(p), bytesArg(contents)));
+    },
+    mkdir(p, o) {
+      return wrap(() => host.fs_mkdir(String(p), !!(o && o.recursive)));
+    },
+    unlink(p) {
+      return wrap(() => host.fs_unlink(String(p)));
+    },
+    rmdir(p) {
+      return wrap(() => host.fs_rmdir(String(p)));
+    },
   };
+  // A string stays a string (UTF-8 on the Rust side); bytes go over as a plain array.
+  function bytesArg(v) {
+    if (typeof v === "string") return v;
+    if (v instanceof ArrayBuffer) return Array.from(new Uint8Array(v));
+    if (ArrayBuffer.isView(v)) return Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+    if (v != null && typeof v.length === "number") return Array.from(v, (b) => Number(b) & 255);
+    return String(v);
+  }
+
+  // ---------------- buffer (GK:22057) ----------------
+  const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  function utf8Bytes(str) {
+    const out = [];
+    for (const ch of str) {
+      let c = ch.codePointAt(0);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return out;
+  }
+  function utf8String(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; ) {
+      const b = bytes[i];
+      let c, n;
+      if (b < 0x80) (c = b), (n = 1);
+      else if (b >= 0xf0) (c = b & 7), (n = 4);
+      else if (b >= 0xe0) (c = b & 15), (n = 3);
+      else if (b >= 0xc0) (c = b & 31), (n = 2);
+      else (c = 0xfffd), (n = 1);
+      for (let k = 1; k < n; k++) {
+        const x = bytes[i + k];
+        if (x === undefined || (x & 0xc0) !== 0x80) {
+          c = 0xfffd;
+          n = k;
+          break;
+        }
+        c = (c << 6) | (x & 63);
+      }
+      s += String.fromCodePoint(c > 0x10ffff ? 0xfffd : c);
+      i += n;
+    }
+    return s;
+  }
+  function b64Bytes(str) {
+    const clean = String(str).replace(/[^A-Za-z0-9+/\-_]/g, "").replace(/-/g, "+").replace(/_/g, "/");
+    const out = [];
+    let acc = 0, bits = 0;
+    for (const ch of clean) {
+      acc = (acc << 6) | B64.indexOf(ch);
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out.push((acc >> bits) & 255);
+      }
+    }
+    return out;
+  }
+  function b64String(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+      const [a, b, c] = [bytes[i], bytes[i + 1], bytes[i + 2]];
+      s += B64[a >> 2] + B64[((a & 3) << 4) | ((b ?? 0) >> 4)];
+      s += b === undefined ? "=" : B64[((b & 15) << 2) | ((c ?? 0) >> 6)];
+      s += c === undefined ? "=" : B64[c & 63];
+    }
+    return s;
+  }
+  const hexString = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  function hexBytes(str) {
+    const out = [];
+    for (let i = 0; i + 1 < str.length; i += 2) {
+      const b = parseInt(str.slice(i, i + 2), 16);
+      if (Number.isNaN(b)) break;
+      out.push(b);
+    }
+    return out;
+  }
+  function encodingOf(e) {
+    const n = String(e ?? "utf8").toLowerCase();
+    if (n === "utf-8") return "utf8";
+    if (n === "base64url") return "base64";
+    if (n === "binary") return "latin1";
+    if (["utf8", "base64", "hex", "latin1", "ascii"].includes(n)) return n;
+    throw new TypeError(`Unknown encoding: ${e}`);
+  }
+  class Buffer extends Uint8Array {
+    static from(value, encoding) {
+      if (typeof value === "string") {
+        const enc = encodingOf(encoding);
+        const bytes =
+          enc === "base64" ? b64Bytes(value)
+          : enc === "hex" ? hexBytes(value)
+          : enc === "latin1" || enc === "ascii" ? Array.from(value, (c) => c.charCodeAt(0) & 255)
+          : utf8Bytes(value);
+        return new Buffer(bytes);
+      }
+      if (value instanceof ArrayBuffer) return new Buffer(new Uint8Array(value));
+      if (ArrayBuffer.isView(value)) return new Buffer(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      if (value != null && typeof value.length === "number") return new Buffer(Array.from(value, (b) => Number(b) & 255));
+      throw new TypeError("Buffer.from: expected a string, an ArrayBuffer or an array-like of bytes");
+    }
+    static alloc(size) {
+      return new Buffer(Number(size) || 0);
+    }
+    static isBuffer(v) {
+      return v instanceof Buffer;
+    }
+    toString(encoding) {
+      const enc = encodingOf(encoding);
+      if (enc === "base64") return b64String(this);
+      if (enc === "hex") return hexString(this);
+      if (enc === "latin1" || enc === "ascii") return Array.from(this, (b) => String.fromCharCode(b)).join("");
+      return utf8String(this);
+    }
+  }
+  const buffer = Object.freeze({ Buffer });
+
+  // ---------------- crypto (GK:22076) ----------------
+  function createHash(algorithm) {
+    const alg = String(algorithm);
+    const parts = [];
+    const hash = {
+      update(data) {
+        for (const b of typeof data === "string" ? utf8Bytes(data) : bytesArg(data)) parts.push(b);
+        return hash;
+      },
+      digest(encoding) {
+        const out = Buffer.from(host.hash(alg, parts));
+        return encoding === undefined ? out : out.toString(encoding);
+      },
+    };
+    host.hash(alg, []); // an unknown algorithm throws here, as node's does
+    return hash;
+  }
+  const randomBytes = (size) => Buffer.from(host.random(size));
+  function randomUUID() {
+    const b = host.random(16);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const h = hexString(b);
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+  const webcrypto = Object.freeze({
+    getRandomValues(arr) {
+      if (!ArrayBuffer.isView(arr) || arr instanceof Float32Array || arr instanceof Float64Array)
+        throw new TypeError("getRandomValues: expected an integer typed array");
+      const bytes = host.random(arr.byteLength);
+      new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).set(bytes);
+      return arr;
+    },
+    randomUUID,
+  });
+  const crypto = Object.freeze({ createHash, randomBytes, randomUUID, webcrypto });
 
   // ---------------- globals ----------------
   const env = host.env();
@@ -306,6 +539,8 @@
     View,
     CxProto,
     fs,
+    buffer,
+    crypto,
     construct(Class, props, copy) {
       if (typeof Class !== "function") throw new TypeError("main.js must default-export a class extending View");
       const v = new Class(props);

@@ -6,7 +6,8 @@
 //
 // Rule: seeding never overwrites. A file is written only when it is missing AND was never seeded before
 // (`.state/seeded` lists every path ever offered), so a default the person deleted stays deleted, and a new
-// default added in a later mmux version still arrives.
+// default added in a later mmux version still arrives. A default mod whose folder the person already has (and
+// that holds nothing seeded before) is theirs: none of its files are written (`kept`).
 
 /// Home-relative path → bytes. `licenses/herdr-app/*` carries the Apache-2.0 LICENSE + NOTICE with the files.
 pub const FILES: &[(&str, &[u8])] = &[
@@ -171,6 +172,14 @@ pub const FILES: &[(&str, &[u8])] = &[
     ("mods/picker/mod.json", include_bytes!("mods/picker/mod.json")),
     ("mods/prompt/main.js", include_bytes!("mods/prompt/main.js")),
     ("mods/prompt/mod.json", include_bytes!("mods/prompt/mod.json")),
+    ("mods/spaces/main.js", include_bytes!("mods/spaces/main.js")),
+    ("mods/spaces/mod.json", include_bytes!("mods/spaces/mod.json")),
+    ("mods/tabs/main.js", include_bytes!("mods/tabs/main.js")),
+    ("mods/tabs/mod.json", include_bytes!("mods/tabs/mod.json")),
+    ("mods/tabs/win-close.svg", include_bytes!("mods/tabs/win-close.svg")),
+    ("mods/tabs/win-max.svg", include_bytes!("mods/tabs/win-max.svg")),
+    ("mods/tabs/win-min.svg", include_bytes!("mods/tabs/win-min.svg")),
+    ("mods/tabs/win-restore.svg", include_bytes!("mods/tabs/win-restore.svg")),
     ("mods/toast/main.js", include_bytes!("mods/toast/main.js")),
     ("mods/toast/mod.json", include_bytes!("mods/toast/mod.json")),
     ("mods/workspace-chrome/archive.svg", include_bytes!("mods/workspace-chrome/archive.svg")),
@@ -188,7 +197,9 @@ pub const FILES: &[(&str, &[u8])] = &[
     ("mods/workspace-chrome/git-branch.svg", include_bytes!("mods/workspace-chrome/git-branch.svg")),
     ("mods/workspace-chrome/git-compare.svg", include_bytes!("mods/workspace-chrome/git-compare.svg")),
     ("mods/workspace-chrome/layers.svg", include_bytes!("mods/workspace-chrome/layers.svg")),
+    ("mods/workspace-chrome/main.js", include_bytes!("mods/workspace-chrome/main.js")),
     ("mods/workspace-chrome/minus.svg", include_bytes!("mods/workspace-chrome/minus.svg")),
+    ("mods/workspace-chrome/mod.json", include_bytes!("mods/workspace-chrome/mod.json")),
     ("mods/workspace-chrome/monitor.svg", include_bytes!("mods/workspace-chrome/monitor.svg")),
     ("mods/workspace-chrome/panel-bottom.svg", include_bytes!("mods/workspace-chrome/panel-bottom.svg")),
     ("mods/workspace-chrome/panel-left.svg", include_bytes!("mods/workspace-chrome/panel-left.svg")),
@@ -205,6 +216,8 @@ pub const FILES: &[(&str, &[u8])] = &[
     ("mods/workspace-chrome/square.svg", include_bytes!("mods/workspace-chrome/square.svg")),
     ("mods/workspace-chrome/terminal.svg", include_bytes!("mods/workspace-chrome/terminal.svg")),
     ("mods/workspace-chrome/x.svg", include_bytes!("mods/workspace-chrome/x.svg")),
+    ("mods/workspace-status/main.js", include_bytes!("mods/workspace-status/main.js")),
+    ("mods/workspace-status/mod.json", include_bytes!("mods/workspace-status/mod.json")),
     ("mods/worktree/main.js", include_bytes!("mods/worktree/main.js")),
     ("mods/worktree/mod.json", include_bytes!("mods/worktree/mod.json")),
     ("programs.json", include_bytes!("programs.json")),
@@ -218,7 +231,7 @@ pub const SEED_STATE: &str = ".state/seeded";
 pub struct SeedReport {
     /// Defaults written now.
     pub written: Vec<String>,
-    /// Defaults offered for the first time but left alone: the person already has that file.
+    /// Defaults offered for the first time but left alone: the person already has that file (or that mod).
     pub kept: Vec<String>,
 }
 
@@ -231,6 +244,20 @@ pub fn seed(root: &std::path::Path) -> std::io::Result<SeedReport> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
         Err(e) => return Err(e),
     };
+    // A mod folder that is already there and holds nothing we ever seeded is the person's own mod (one they
+    // installed under a default's name): never mix default files into it.
+    let mod_of = |rel: &str| -> Option<String> {
+        let rest = rel.strip_prefix("mods/")?;
+        let (m, _) = rest.split_once('/')?;
+        Some(format!("mods/{m}/"))
+    };
+    let foreign: std::collections::HashSet<String> = FILES
+        .iter()
+        .filter_map(|(rel, _)| mod_of(rel))
+        .filter(|dir| {
+            std::fs::symlink_metadata(root.join(dir)).is_ok() && !done.iter().any(|d| d.starts_with(dir.as_str()))
+        })
+        .collect();
     let mut report = SeedReport::default();
     let mut offered = Vec::new();
     for (rel, bytes) in FILES {
@@ -238,7 +265,7 @@ pub fn seed(root: &std::path::Path) -> std::io::Result<SeedReport> {
             continue;
         }
         let path = root.join(rel);
-        if std::fs::symlink_metadata(&path).is_ok() {
+        if std::fs::symlink_metadata(&path).is_ok() || mod_of(rel).is_some_and(|d| foreign.contains(&d)) {
             report.kept.push(rel.to_string());
         } else {
             let dir = path.parent().expect("FILES paths have a parent");

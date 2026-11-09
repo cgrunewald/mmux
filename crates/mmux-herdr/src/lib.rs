@@ -925,6 +925,7 @@ impl Engine {
             Input::Resize { w, h, scale } => {
                 self.window = (*w, *h, *scale);
                 self.overlays.set_window(*w, *h);
+                self.rt.set_viewport(*w, *h);
                 return fx;
             }
             Input::Tick { now_ms } => {

@@ -36,6 +36,10 @@
 //!   enter = `submit {secondary, shift}` (Editor: enter inserts a newline, cmd/ctrl-enter submits), and the
 //!   synthetic key `"paste"` whose `chars` is the pasted text (empty → `paste_other`). Other keys (escape,
 //!   tab, up/down, …) are not consumed.
+//! - Open state (GK:909, 1155): a controlled `Popover` (one given `open(...)`), `Select` or `Combobox` with
+//!   `on_open_change` is told `!open` on a press on it outside its content slot (its `mouse_button`, default
+//!   left), `false` on a press outside it while open, and `false` on Escape while open (Escape is then
+//!   consumed). A `HoverCard` accepts the handler and never calls it, as in herdr-app.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,7 +48,9 @@ use serde_json::{json, Value};
 
 use crate::js::Runtime;
 use crate::kit::builders::{kit_state, splice_utf16};
-use crate::kit::element::{ElementKind, EventKind, Handler, InputStateData};
+use crate::kit::element::{
+    popover_open, ElementKind, EventKind, Handler, InputStateData, SLOT_ATTR,
+};
 use crate::kit::parse::MouseButton;
 use crate::render::{Node, NodeId, Scene, UiState};
 use crate::types::{CursorKind, Rect};
@@ -259,6 +265,39 @@ fn handlers_of(
         .filter(|h| action.is_none() || h.action.as_deref() == action)
         .cloned()
         .collect()
+}
+
+/// A root whose open state the script controls through `on_open_change`, and whether it is open now.
+fn open_root(n: &Node) -> Option<bool> {
+    if !n.el.handlers.has(EventKind::OpenChange) {
+        return None;
+    }
+    match n.el.attr("component") {
+        Some("Popover") if n.el.attr("open").is_some() => Some(popover_open(&n.el)),
+        Some("Select" | "Combobox") => Some(n.el.attr("open") == Some("true")),
+        _ => None,
+    }
+}
+
+/// Every drawn open-state root: (layer, node, open).
+fn open_roots(layers: &[Layer]) -> Vec<(usize, NodeId, bool)> {
+    let mut out = Vec::new();
+    for (li, l) in layers.iter().enumerate().rev() {
+        for id in l.scene.drawn() {
+            if let Some(open) = l.scene.node(id).and_then(open_root) {
+                out.push((li, id, open));
+            }
+        }
+    }
+    out
+}
+
+/// Calls a root's `on_open_change(open, cx)` handlers.
+fn open_change(rt: &mut Runtime, n: &Node, open: bool) {
+    for h in handlers_of(n, EventKind::OpenChange, None, None) {
+        call(rt, n.el.copy, &h, JsValue::from(open));
+    }
+    rt.take_stop_propagation();
 }
 
 /// Calls `f(arg, cx)` for `copy`. Returns whether the handler stopped propagation.
@@ -567,6 +606,31 @@ impl Events {
             .as_ref()
             .map(|(li, c)| c.iter().map(|id| (*li, *id)).collect())
             .unwrap_or_default();
+        // Open-state roots: a press on one (not in its content) toggles it; a press outside an open one closes it.
+        for (li, id, open) in open_roots(layers) {
+            let scene = &*layers[li].scene;
+            let Some(n) = scene.node(id) else { continue };
+            let next = if inside.contains(&(li, id)) {
+                let chain = hit.as_ref().map(|(_, c)| c.as_slice()).unwrap_or_default();
+                let in_content = chain
+                    .iter()
+                    .take_while(|c| **c != id)
+                    .filter_map(|c| scene.node(*c))
+                    .any(|c| c.el.attr(SLOT_ATTR) == Some("content"));
+                let opens_with = MouseButton::parse(n.el.attr("mouse_button").unwrap_or("left"));
+                if in_content || opens_with != Some(button_of(button)) {
+                    continue;
+                }
+                !open
+            } else if open {
+                false
+            } else {
+                continue;
+            };
+            out.handled = true;
+            out.redraw = true;
+            open_change(rt, n, next);
+        }
         for (li, l) in layers.iter().enumerate().rev() {
             for id in l.scene.drawn() {
                 if inside.contains(&(li, id)) {
@@ -792,6 +856,20 @@ impl Events {
         out: &mut Outcome,
     ) {
         let key = key.to_lowercase();
+        // Escape closes every open open-state root first.
+        if key == "escape" {
+            let open: Vec<_> = open_roots(layers).into_iter().filter(|r| r.2).collect();
+            if !open.is_empty() {
+                for (li, id, _) in open {
+                    if let Some(n) = layers[li].scene.node(id) {
+                        open_change(rt, n, false);
+                    }
+                }
+                out.handled = true;
+                out.redraw = true;
+                return;
+            }
+        }
         let path = focus_path(rt, layers);
         let mut ev = json!({
             "key": key, "keystroke": keystroke(&key, mods), "modifiers": modifiers_json(mods), "is_held": held,
