@@ -651,17 +651,21 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
     match verb {
         "install" => {
             let src = p(1);
-            if !a.sets.is_empty() { // f43: the app's controller (ctl apps.plan/apps.install) takes no config overrides yet
-                eprintln!("mmux apps: --set is applied by the headless controller: pass --headless (the running app's controller does not take --set yet)"); // f43
-                return exit::USAGE; // f43
-            } // f43
-            let plan = match ctx::ctl(sock, "apps.plan", json!({"source": src})) {
+            // fu-agents: --set goes to the app's controller as `set` (it stages with the values, as the
+            // headless path does): the plan shown and approved below is that bundle, and the install
+            // must be the same tree (the app refuses another)
+            let set: Vec<String> = a.sets.iter().map(|(k, v)| format!("{k}={v}")).collect(); // fu-agents
+            let plan = match ctx::ctl(sock, "apps.plan", json!({"source": src, "set": set})) { // fu-agents: set
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("mmux apps: {e}");
                     return ctx::ctl_exit(&e);
                 }
             };
+            if !set.is_empty() && plan.get("config").is_none() { // fu-agents: an older app ignores `set`: never install without the values
+                eprintln!("mmux apps: this app does not apply --set yet (its plan has no `config`): update the app, or close it and pass --headless. Nothing was changed."); // fu-agents
+                return exit::USAGE; // fu-agents
+            } // fu-agents
             if !a.json {
                 ctx::print_value(&plan, false);
             }
@@ -670,7 +674,8 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
             if let Err(c) = decide(needs, &app, a, || plan.clone()) {
                 return c;
             }
-            ctx::ctl_print(NOUN, sock, "apps.install", json!({"source": src, "approve": true}), a.json)
+            let tree = plan.get("tree").cloned().unwrap_or(Value::Null); // fu-agents: what was approved
+            ctx::ctl_print(NOUN, sock, "apps.install", json!({"source": src, "approve": true, "set": set, "tree": tree}), a.json) // fu-agents: set + tree
         }
         "dev" => {
             eprintln!("mmux apps dev: runs its own controller; close the app or pass --headless");

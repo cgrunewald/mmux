@@ -640,6 +640,7 @@ impl Daemon {
                 })
                 .collect();
             let table = self.agents.engine.lock().unwrap().table().clone();
+            let roots_by: HashMap<PaneId, u32> = roots.iter().copied().collect(); // fu-agents
             let scans: Vec<(PaneId, Option<nested::Found>)> = roots.into_iter().map(|(id, pid)| (id, nested::detect(&table, pid))).collect();
             let fp_any = table.enabled && table.heuristics && fingerprint::KNOWN.iter().any(|a| table.programs.get(*a).is_some_and(|r| fingerprint::on(a, r)));
             let mut rehint = Vec::new();
@@ -698,11 +699,13 @@ impl Daemon {
                     };
                 }
             }
+            // fu-agents: the front program's ancestors (to its pane's root), read outside the locks
+            let mut parents: HashMap<PaneId, Vec<u32>> = scans.iter().filter_map(|(id, f)| Some((*id, procscan::ancestors(f.as_ref()?.fg.pid, roots_by.get(id).copied()?)))).collect();
             let mut eng = self.agents.engine.lock().unwrap();
             for (id, fg) in scans {
                 let obs = match fg {
-                    Some(f) => Obs::Process { app: f.app, pid: Some(f.fg.pid) },
-                    None => Obs::Process { app: None, pid: None },
+                    Some(f) => Obs::Process { app: f.app, pid: Some(f.fg.pid), parents: parents.remove(&id).unwrap_or_default() }, // fu-agents: parents
+                    None => Obs::Process { app: None, pid: None, parents: Vec::new() },
                 };
                 if let Some(c) = eng.observe(id, obs, now_ms) {
                     rehint.retain(|p| *p != id);

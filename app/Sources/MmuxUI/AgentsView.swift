@@ -268,12 +268,12 @@ struct AgentsView {
                 let r = CGRect(x: x, y: y, width: pw, height: AgentsView.pillH)
                 let on = f.active == true
                 if draw {
-                    if on { Draw.fill(r, t["sel"], radius: 11); Draw.stroke(r, t["line2"], radius: 11) }
-                    else { Draw.stroke(r, t["line"], radius: 11) }
+                    if on { Draw.fill(r, t["sel"], radius: 11); Draw.stroke(r, t.input, radius: 11) }
+                    else { Draw.stroke(r, t.input, radius: 11)   /* fu-ui: a filter chip is a control (≥ 3:1) */ }
                     let dimmed = (f.count ?? 1) == 0 && !on
-                    let e = Draw.text(name, x: r.minX + 10, midY: r.midY, font: nf, color: on ? t["fg"] : dimmed ? t["faint"] : t["muted"])
+                    let e = Draw.text(name, x: r.minX + 10, midY: r.midY, font: nf, color: on ? t["fg"] : dimmed ? t["muted"] : t["muted"])
                     if !count.isEmpty {
-                        let cc: NSColor = f.filter == "needs" && (f.count ?? 0) > 0 ? t["warn"] : t["faint"]
+                        let cc: NSColor = f.filter == "needs" && (f.count ?? 0) > 0 ? t["warn"] : t["muted"]
                         Draw.text(count, x: e + 5, midY: r.midY, font: cf, color: cc)
                     }
                 }
@@ -333,8 +333,9 @@ struct AgentsView {
             let blocked = st == "blocked"
             let note = blocked ? (r.note.flatMap { $0.isEmpty ? nil : $0 }) : nil
             let base: CGFloat = 46 + (note == nil ? 0 : 18)
-            let sess = r.agent_session.map { AgentsView.sessionLayout($0, x0: p + 20, right: right, top: top + base - 6) }   // f52
-            let h: CGFloat = base + (sess.map { $0.height } ?? 0)   // f52: + the session lines
+            let sessGap = AgentsView.sessionGap(note: note != nil)
+            let sess = r.agent_session.map { AgentsView.sessionLayout($0, x0: p + 20, right: right, top: top + base + sessGap) }   // f52
+            let h: CGFloat = base + (sess.map { $0.height + sessGap + 6 } ?? 0)   // f52: + the session lines
             let rect = CGRect(x: p - 8, y: top, width: right - p + 16, height: h)
             if draw {
                 if AgentsView.selected == r.id { Draw.fill(rect.insetBy(dx: 0, dy: 2), t["sel"], radius: 6) }
@@ -348,7 +349,7 @@ struct AgentsView {
                 let word = (r.status ?? "").components(separatedBy: " · ").first ?? st
                 let af = UITheme.mono(11)
                 let liveAge = AgentsView.liveAge(r)
-                let ax = Draw.textRight(liveAge, right: right, midY: mid1, font: af, color: t["faint"])
+                let ax = Draw.textRight(liveAge, right: right, midY: mid1, font: af, color: t["muted"])
                 let wf = UITheme.sans(11.5, blocked ? .medium : .regular)
                 let wx = Draw.textRight((heur ? "~" : "") + word + (liveAge.isEmpty ? "" : " · "), right: ax, midY: mid1, font: wf, color: blocked ? t["warn"] : t["muted"])   // f52: no age (session-only row): no dot
                 Draw.text(r.label ?? r.key ?? "", x: p + 20, midY: mid1, font: UITheme.sans(12.5, blocked ? .semibold : .regular),
@@ -360,19 +361,19 @@ struct AgentsView {
                 let lim = right
                 if let s = r.session, !s.isEmpty {
                     x = Draw.text(s, x: x, midY: mid2, font: sf, color: t["muted"], maxWidth: max(0, min(lim - x, 140)))
-                    x = Draw.text(" · ", x: x, midY: mid2, font: sf, color: t["faint"], maxWidth: max(0, lim - x))
+                    x = Draw.text(" · ", x: x, midY: mid2, font: sf, color: t.decor, maxWidth: max(0, lim - x))
                 }
                 if let m = r.machine ?? r.host, !m.isEmpty, x + 20 < lim {
                     Draw.dot(t.color(AgentsView.hostColors[m] ?? "muted"), center: CGPoint(x: x + 3.5, y: mid2), d: 6)
                     x = Draw.text(m, x: x + 11, midY: mid2, font: sf, color: t["muted"], maxWidth: max(0, min(lim - x - 11, 120)))
                 }
                 if let pl = r.place, !pl.isEmpty, x + 30 < lim {
-                    x = Draw.text(" · ", x: x, midY: mid2, font: sf, color: t["faint"], maxWidth: max(0, lim - x))
-                    Draw.text(pl, x: x, midY: mid2, font: UITheme.mono(11), color: t["faint"], maxWidth: max(0, lim - x))
+                    x = Draw.text(" · ", x: x, midY: mid2, font: sf, color: t.decor, maxWidth: max(0, lim - x))
+                    Draw.text(pl, x: x, midY: mid2, font: UITheme.mono(11), color: t["muted"], maxWidth: max(0, lim - x))
                 }
                 // third line: what it is waiting for
                 if let n = note {
-                    Draw.text(n, x: p + 20, midY: top + 51, font: UITheme.mono(11), color: t["warn"], maxWidth: max(0, right - p - 20))
+                    Draw.text(n, x: p + 20, midY: top + AgentsView.noteMid, font: UITheme.mono(11), color: t["warn"], maxWidth: max(0, right - p - 20))
                 }
                 if let s = r.agent_session, let sl = sess { AgentsView.drawSession(s, sl.items, theme: t) }   // f52
                 if i < rows.count - 1 { Draw.hline(top + h - 1, x0: p + 20, x1: right, t["line"]) }
@@ -385,6 +386,12 @@ struct AgentsView {
     }
 
     // MARK: f52 agent session lines
+
+    /// Where a blocked row's third line (`permission: Bash`) is centred, from the row top.
+    static let noteMid: CGFloat = 51
+    /// fu-ui (Diptych P3): the session lines start this far below the row's base height: under a blocked note 8 pt
+    /// clear of it (they touched the note's descenders), else tucked up under the second line as before.
+    static func sessionGap(note: Bool) -> CGFloat { note ? 2 : -6 }
 
     /// Item kinds of `sessionLayout`.
     enum SessionItem { case controller, startedBy, tag, tagRemove, tagAdd, human, release }
@@ -435,18 +442,18 @@ struct AgentsView {
                 Draw.dot(t["fn"], center: CGPoint(x: r.minX + 9, y: r.midY), d: 6)
                 Draw.text(s.controller?.label ?? "", x: r.minX + 16, midY: r.midY, font: cf, color: t["fn"])
             case .startedBy:
-                Draw.text(s.started_by ?? "", x: r.minX, midY: r.midY, font: sf, color: t["faint"])
+                Draw.text(s.started_by ?? "", x: r.minX, midY: r.midY, font: sf, color: t["muted"])
             case .tag:
                 let tg = s.tags?.first { $0.id == id }
                 let on = tg?.active == true
                 let whole = CGRect(x: r.minX, y: r.minY, width: r.width + 16, height: r.height)
                 if on { Draw.fill(whole, t["sel"], radius: 9) }
-                Draw.stroke(whole, on ? t["fn"] : t["line2"], radius: 9)
+                Draw.stroke(whole, on ? t["fn"] : t.input, radius: 9)
                 Draw.text(tg?.label ?? "", x: r.minX + 8, midY: r.midY, font: tf, color: on ? t["fg"] : t["muted"])
             case .tagRemove:
-                Draw.text("×", x: r.minX + 3, midY: r.midY - 0.5, font: UITheme.sans(11.5), color: t["faint"])
+                Draw.text("×", x: r.minX + 3, midY: r.midY - 0.5, font: UITheme.sans(11.5), color: t["muted"])
             case .tagAdd:
-                Draw.text("+ tag", x: r.minX + 6, midY: r.midY, font: sf, color: t["faint"])
+                Draw.text("+ tag", x: r.minX + 6, midY: r.midY, font: sf, color: t["muted"])
             case .human:
                 Draw.fill(r, t["warn"].withAlphaComponent(t.isLight ? 0.10 : 0.10), radius: 7)
                 Draw.stroke(r, t["warn"].withAlphaComponent(0.45), radius: 7)

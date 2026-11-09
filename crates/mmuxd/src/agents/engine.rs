@@ -19,6 +19,8 @@
 //! Interrupt (Esc / Ctrl-C alone) while working or blocked, then a quiet screen with no blocked
 //!   pattern and no report since ─▶ idle (any tier: agents report nothing when interrupted)
 //! Process gone gone_ms (after having matched) │ ended report │ pane died ─▶ gone
+//!   (fu-agents: a program in front whose ancestors hold the agent's pid / anchor is the agent's
+//!   own job, not the agent leaving)
 //! Emission: ≤ 1 change per pane per coalesce_ms (latest wins, tick flushes),
 //!           except into blocked / done and gone: at once.
 //! ```
@@ -53,7 +55,10 @@ const INTERRUPT_SKEW_MS: u64 = 500;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Obs {
     /// The pane's foreground program: its table app (`None` = no match) and pid.
-    Process { app: Option<String>, pid: Option<u32> },
+    /// fu-agents: `parents` = its ancestors, nearest first, up to the pane's root: when the
+    /// agent's process (or its anchor) is one of them, the program in front is the agent's own
+    /// child (a job it gave the terminal to), and the agent has not left.
+    Process { app: Option<String>, pid: Option<u32>, parents: Vec<u32> },
     /// OSC 7501 from the pane's output.
     Osc { state: AgentState, app: Option<String> },
     /// `agent.report` (hooks, `mmux agents report`).
@@ -265,11 +270,12 @@ impl Engine {
         let enabled = self.table.enabled;
         let p = self.panes.entry(pane).or_default();
         match obs {
-            Obs::Process { app, pid } => {
+            Obs::Process { app, pid, parents } => {
                 if !enabled {
                     return None;
                 }
                 p.fg = pid;
+                let behind = |x: Option<u32>| x.is_some_and(|x| parents.contains(&x)); // fu-agents: x is an ancestor of the front
                 match (p.agent.is_some(), app) {
                     (false, None) => p.cand = None,
                     (false, Some(app)) => match &p.cand {
@@ -295,7 +301,9 @@ impl Engine {
                         p.matched = true;
                     }
                     (true, None) => {
-                        let away = p.matched || p.anchor.is_some_and(|a| pid != Some(a));
+                        // fu-agents: the agent's own child in front (a job of the agent): still there
+                        let own_child = behind(p.agent.as_ref().and_then(|a| a.pid)) || behind(p.anchor);
+                        let away = (p.matched || p.anchor.is_some_and(|a| pid != Some(a))) && !own_child;
                         if !away {
                             p.unmatched_since = None;
                         } else {

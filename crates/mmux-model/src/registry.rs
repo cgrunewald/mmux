@@ -519,7 +519,7 @@ fn apps_action(rest: &str) -> Option<Vec<Command>> {
 fn apps_confirm(rest: &str) -> Option<Vec<Command>> { // f43
     use command::AppsCmd; // f43
     let (kind, app) = rest.split_once(':')?; // f43
-    Some(vec![Command::Apps(match kind { "rm" => AppsCmd::Rm(app.to_owned()), "rollback" => AppsCmd::Rollback(app.to_owned()), _ => return None })]) // f43
+    Some(vec![Command::Apps(match kind { "rm" => AppsCmd::RmUndoable(app.to_owned()), "rollback" => AppsCmd::Rollback(app.to_owned()), _ => return None })]) // f43; fu-ui: rm with an undo window
 } // f43
 
 fn agents_click(s: &AppState, id: &str) -> Option<Vec<Command>> {
@@ -709,6 +709,7 @@ pub static ROUTES: &[Route] = &[
     Route { prefix: "insp.apps.action:", exact: false, commands: &["apps"], sample: "insp.apps.action:restart:beads-fleet", history: true, resolve: |_, r, _| apps_action(r) },
     // f43: the Apps tab's rows and inline confirm are core state (were Swift-local): click = a command
     Route { prefix: "insp.apps.confirm:", exact: false, commands: &["apps"], sample: "insp.apps.confirm:rm:beads-fleet", history: true, resolve: |_, r, _| apps_confirm(r) }, // f43
+    Route { prefix: "toast.undo:apps.rm:", exact: false, commands: &["apps"], sample: "toast.undo:apps.rm:beads-fleet", history: false, resolve: |_, a, _| Some(vec![Command::Apps(command::AppsCmd::Undo(a.to_owned()))]) }, // fu-ui: the undo toast's button
     Route { prefix: "insp.apps.cancel:", exact: false, commands: &["apps"], sample: "insp.apps.cancel:rm:beads-fleet", history: false, resolve: |_, _, _| Some(vec![Command::Apps(command::AppsCmd::Cancel)]) }, // f43
     Route { prefix: "insp.apps.row:", exact: false, commands: &["apps"], sample: "insp.apps.row:beads-fleet", history: false, resolve: |_, a, _| Some(vec![Command::Apps(command::AppsCmd::Toggle(a.to_owned()))]) }, // f43
     Route { prefix: "insp.apps.instance:", exact: false, commands: &["apps"], sample: "insp.apps.instance:beads-fleet/server@atlas", history: false, resolve: |_, k, _| Some(vec![Command::Apps(command::AppsCmd::Select(k.to_owned()))]) }, // f43

@@ -43,9 +43,20 @@ public enum AppContrib {
         case "running": return "ok"
         case "degraded", "consent": return "warn"
         case "failed": return "err"
-        default: return "faint"
+        default: return "muted"
         }
     }
+
+    /// fu-ui (Diptych: no colour-only status): the word drawn next to the health dot when an app is not running well.
+    static func healthWord(_ state: String?) -> String? {
+        switch state {
+        case "failed": return "failed"
+        case "degraded": return "degraded"
+        case "consent": return "needs consent"
+        default: return nil
+        }
+    }
+    static let wordFont = UITheme.mono(11, .medium)
 
     static func items(_ items: [AppStatusItemModel]?) -> [AppStatusItemModel] {
         (items ?? []).filter { !($0.label ?? "").isEmpty }
@@ -53,6 +64,7 @@ public enum AppContrib {
 
     static func itemWidth(_ it: AppStatusItemModel, name: Bool) -> CGFloat {
         13 + (name ? Draw.width(it.app ?? "", nameFont) + 6 : 0) + Draw.width(it.label ?? "", font)
+            + (healthWord(it.state).map { Draw.width($0, wordFont) + 6 } ?? 0)   // fu-ui
     }
 
     /// Width the app items want (0 = none).
@@ -62,7 +74,9 @@ public enum AppContrib {
     }
 
     /// Draw the items right-aligned ending at `right`, never left of `minX` (the name goes first, then whole
-    /// items, leftmost first). Each: health dot, app name (faint), status text. Returns the element frames
+    /// items, leftmost first). Each: health dot, app name, the health word when it isn't running well (fu-ui: `failed`,
+    /// `degraded`, `needs consent` in the state colour, so it never rests on the dot's colour alone), status text.
+    /// Returns the element frames
     /// (full bar height) and where the drawing starts.
     public static func drawStatus(_ its: [AppStatusItemModel]?, right: CGFloat, minX: CGFloat, height: CGFloat, midY: CGFloat,
                                   theme t: UITheme) -> (els: [(String, CGRect)], start: CGFloat) {
@@ -77,6 +91,7 @@ public enum AppContrib {
         for (i, it) in v.enumerated().reversed() {
             let end = r
             r = Draw.textRight(it.label ?? "", right: r, midY: midY, font: font, color: t["muted"])
+            if let w = healthWord(it.state) { r = Draw.textRight(w, right: r - 6, midY: midY, font: wordFont, color: t[token(state: it.state)]) }   // fu-ui
             if names { r = Draw.textRight(it.app ?? "", right: r - 6, midY: midY, font: nameFont, color: t["muted"]) }
             Draw.dot(t[token(state: it.state)], center: CGPoint(x: r - 6 - 3, y: midY), d: 6)
             r -= 13
@@ -87,6 +102,8 @@ public enum AppContrib {
     }
 
     // MARK: pane badges
+
+    static let badgeFont = UITheme.sans(11, .medium)   // fu-ui: sans (the agent chip is mono)
 
     static func toneToken(_ tone: String?) -> String {
         switch tone {
@@ -99,9 +116,13 @@ public enum AppContrib {
 
     /// Pane header badges, right-aligned at `right` (moved left past what was drawn), skipped when one
     /// would cross `minX`. Returns their element frames.
+    ///
+    /// fu-ui: shaped as a tag (square-ish corners, an outline, sans text), never the agent chip's filled mono pill, and
+    /// core already strips the chip's glyphs (`mmux_model::apps::unreserved_badge_text`): a badge can't pass for
+    /// "◆ needs you".
     public static func drawPaneBadges(_ badges: [AppBadgeModel]?, right: inout CGFloat, minX: CGFloat, midY: CGFloat,
                                       theme t: UITheme) -> [(String, CGRect)] {
-        let f = UITheme.mono(10.5, .medium)
+        let f = AppContrib.badgeFont
         var els: [(String, CGRect)] = []
         for b in (badges ?? []).reversed() {
             guard let label = b.label, !label.isEmpty else { continue }
@@ -109,8 +130,8 @@ public enum AppContrib {
             guard right - w >= minX else { break }
             let r = CGRect(x: right - w, y: (midY - 8).rounded(), width: w, height: 16)
             let c = t[toneToken(b.tone)]
-            Draw.fill(r, c.withAlphaComponent(t.isLight ? 0.13 : 0.15), radius: 8)
-            Draw.text(label, x: r.minX + 7, midY: midY, font: f, color: t.isLight && b.tone != "error" ? t["fg"] : c)
+            Draw.stroke(r, c.withAlphaComponent(0.7), radius: 3)   // fu-ui: outlined tag, not a filled pill
+            Draw.text(label, x: r.minX + 7, midY: midY, font: f, color: t.readable(c, on: t["term"]))
             els.append((b.id, r))
             right = r.minX - 8
         }

@@ -102,10 +102,12 @@ fn apps_tab_keys_and_inline_confirm_run_in_core() {
     assert!(confirm(&h).is_some());
     h.core.click("insp.apps.cancel:rollback:beads-fleet", 1);
     assert!(confirm(&h).is_none());
-    // armed again, the confirm button runs the real remove
+    // armed again, the confirm button runs the real remove — fu-ui: after its 6 s undo window (an undo toast first)
     h.core.click(&format!("insp.apps.action:rm:{BF}"), 1);
     h.core.click("insp.apps.confirm:rm:beads-fleet", 1);
-    until("rm toast", Duration::from_secs(5), || toast_has(&h, "beads-fleet rm (fixture)"));
+    until("undo toast", Duration::from_secs(5), || toast_has(&h, "Removing beads-fleet from all machines in 6 s")); // fu-ui
+    assert!(!toast_has(&h, "beads-fleet rm (fixture)"), "removed inside the undo window"); // fu-ui
+    until("rm toast", Duration::from_secs(15), || toast_has(&h, "beads-fleet rm (fixture)")); // fu-ui: 5 → 15 s
     assert!(confirm(&h).is_none());
     // Esc with nothing armed: back to the pane (the tab no longer has the keys)
     key(&h, 53, "\u{1b}");

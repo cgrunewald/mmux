@@ -1189,20 +1189,24 @@ pub async fn ctl_apps(i: &Arc<Inner>, a: &Value) -> Result<Value, String> {
     let w = words(a);
     let yes = truthy(a.get("yes")) || w.iter().any(|x| x == "--yes" || x == "-y");
     let w: Vec<String> = w.into_iter().filter(|x| x != "--yes" && x != "-y" && x != "--json").collect();
+    let (w, sets) = split_sets(w)?; // fu-agents: `--set k=v` (install)
     let word = |n: usize| w.get(n).cloned().unwrap_or_default();
+    if !sets.is_empty() && word(0) != "install" { // fu-agents
+        return Err("--set applies to `apps install` only".into()); // fu-agents
+    } // fu-agents
     match word(0).as_str() {
         "" | "list" | "status" => Ok(list(i, &r)),
         "install" => {
             let src = word(1);
             if src.is_empty() {
-                return Err("apps install <dir | git+https://…#<sha>> [--yes]".into());
+                return Err("apps install <dir | git+https://…#<sha>> [--yes] [--set k=v]…".into()); // fu-agents: --set
             }
             let live = r.live(i).ok_or("apps install needs the live fleet controller (not in fixture mode)")?;
             let src = match Path::new(&src).canonicalize() {
                 Ok(p) if !src.starts_with("git+") => p.display().to_string(),
                 _ => src,
             };
-            let staged = live.ctl.stage(&src).await.map_err(|e| e.to_string())?;
+            let staged = live.ctl.stage_with(&src, &sets).await.map_err(|e| e.to_string())?; // fu-agents: the sheet's plan carries the --set values
             let plan = live.ctl.plan(&staged).await.map_err(|e| e.to_string())?;
             let app = plan.consent.app.clone();
             if yes || !plan.consent.needs_prompt {
@@ -1277,6 +1281,27 @@ fn cerr(e: CtlError) -> String {
     }
 }
 
+/// fu-agents: `(key, value)` pairs of `--set`.
+type Sets = Vec<(String, String)>;
+
+/// fu-agents: `--set k=v` / `--set=k=v` pairs out of ctl words → (the other words, the sets).
+fn split_sets(w: Vec<String>) -> Result<(Vec<String>, Sets), String> {
+    let (mut rest, mut sets) = (Vec::new(), Vec::new());
+    let mut it = w.into_iter();
+    while let Some(x) = it.next() {
+        let kv = match x.strip_prefix("--set=") {
+            Some(kv) => kv.to_owned(),
+            None if x == "--set" => it.next().ok_or("--set needs key=value")?,
+            None => {
+                rest.push(x);
+                continue;
+            }
+        };
+        sets.push(mmux_fleetctl::stage::parse_set(&kv)?);
+    }
+    Ok((rest, sets))
+}
+
 fn arg_str(a: &Value, k: &str) -> Option<String> {
     a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
 }
@@ -1294,6 +1319,8 @@ fn arg_list(a: &Value, k: &str) -> Vec<String> {
 fn consent_json(plan: &InstallPlan) -> Value {
     let mut v = serde_json::to_value(&plan.consent).unwrap_or_default();
     v["source"] = json!(plan.staged.source);
+    v["tree"] = json!(plan.staged.tree); // fu-agents: the bundle this consent installs
+    v["config"] = plan_config(plan); // fu-agents: its config values (after `--set`)
     v["commands"] = json!(mmux_fleet::commands::declared(&plan.staged.manifest).iter().map(|c| format!("{} — {}", c.name, c.title)).collect::<Vec<_>>()); // f63
     if let Some(ms) = v.get_mut("machines").and_then(Value::as_object_mut) {
         for (node, m) in ms.iter_mut() {
@@ -1309,13 +1336,31 @@ fn consent_json(plan: &InstallPlan) -> Value {
     v
 }
 
-async fn stage_plan(live: &Live, source: &str) -> Result<InstallPlan, String> {
+/// `source` staged with `sets` (fu-agents: `mmux apps install --set k=v` through the app, the same
+/// `stage_with` as the headless controller: the values are the bundle's `[config]` defaults, so
+/// they are in the tree the plan shows and the consent covers) and planned.
+async fn stage_plan(live: &Live, source: &str, sets: &[(String, String)]) -> Result<InstallPlan, String> {
     let src = match Path::new(source).canonicalize() {
         Ok(p) if !source.starts_with("git+") => p.display().to_string(),
         _ => source.to_owned(),
     };
-    let staged = live.ctl.stage(&src).await.map_err(cerr)?;
+    let staged = live.ctl.stage_with(&src, sets).await.map_err(cerr)?; // fu-agents: sets
     live.ctl.plan(&staged).await.map_err(cerr)
+}
+
+/// fu-agents: `set` of a ctl verb: `["k=v", …]` (the CLI's `--set` words, in order) → `(k, v)`.
+fn arg_sets(a: &Value) -> Result<Sets, String> {
+    match a.get("set") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(v)) => v.iter().map(|x| x.as_str().ok_or_else(|| format!("`set`: want [\"key=value\", …], got {x}")).and_then(mmux_fleetctl::stage::parse_set)).collect(),
+        Some(other) => Err(format!("`set`: want [\"key=value\", …], got {other}")),
+    }
+}
+
+/// fu-agents: the config values the services get (`[config]` defaults after `--set`), as the
+/// headless `apps install --json` plan shows them (mmux-cli `plan_json`).
+fn plan_config(plan: &InstallPlan) -> Value {
+    Value::Object(plan.staged.manifest.config.iter().filter_map(|(k, f)| Some((k.clone(), f.default.clone()?))).collect())
 }
 
 fn install_record(ctl: &Controller, app: &str) -> mmux_fleetctl::stage::InstallRecord {
@@ -1357,7 +1402,7 @@ pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, Str
     let need = |k: &str| arg_str(a, k).ok_or_else(|| format!("{cmd}: missing `{k}`"));
     let out = match cmd {
         "apps.plan" => {
-            let plan = stage_plan(&live, &need("source")?).await?;
+            let plan = stage_plan(&live, &need("source")?, &arg_sets(a)?).await?; // fu-agents: `set`
             return Ok(json!({
                 "app": plan.consent.app,
                 "version": plan.staged.manifest.version,
@@ -1365,6 +1410,7 @@ pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, Str
                 "nodes": plan.nodes,
                 "consent": serde_json::to_value(&plan.consent).unwrap_or_default(),
                 "warnings": plan.warnings.iter().map(|w| format!("{w:?}")).collect::<Vec<_>>(),
+                "config": plan_config(&plan), // fu-agents: the values the services get (after `set`)
             }));
         }
         "apps.install" => {
@@ -1372,7 +1418,12 @@ pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, Str
             if !truthy(a.get("approve")) {
                 return Err(format!("{source}: consent required ({}): nothing was installed; the CLI approves the plan with --yes or a y on a tty", rs::CONSENT_REQUIRED));
             }
-            let plan = stage_plan(&live, &source).await?;
+            let plan = stage_plan(&live, &source, &arg_sets(a)?).await?; // fu-agents: `set`
+            // fu-agents: the approval was for the plan the CLI showed (`tree`): another bundle (the
+            // source changed, other `set` values) is not what was consented to
+            if let Some(want) = arg_str(a, "tree").filter(|t| *t != plan.staged.tree) {
+                return Err(format!("{source}: the bundle is now tree {} but the approved plan was tree {want} ({}): nothing was installed; plan again", plan.staged.tree, rs::CONSENT_REQUIRED));
+            }
             let consent = serde_json::to_value(&plan.consent).unwrap_or_default();
             let rep = ctl.apply(&plan, Approval { approved: true, deselected: Vec::new() }).await.map_err(cerr)?;
             json!({"plan": consent, "approved": true, "report": serde_json::to_value(rep).unwrap_or_default()})
@@ -1673,6 +1724,19 @@ mod tests {
         assert_eq!(v["source"], plan.staged.source.as_str());
         assert_eq!(v["machines"]["atlas"]["exposes"], json!(["server ui :8080"]));
         assert_eq!(v["machines"]["forge"]["exposes"], json!([]));
+    }
+
+    #[test]
+    fn fu_agents_set_words_and_args() {
+        let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (rest, sets) = split_sets(w(&["install", "/x", "--set", "workers=5", "--set=loud=true"])).unwrap();
+        assert_eq!(rest, ["install", "/x"]);
+        assert_eq!(sets, [("workers".to_owned(), "5".to_owned()), ("loud".to_owned(), "true".to_owned())]);
+        assert!(split_sets(w(&["install", "/x", "--set"])).is_err());
+        assert!(split_sets(w(&["install", "/x", "--set", "novalue"])).is_err());
+        assert_eq!(arg_sets(&json!({"set": ["a=1", "b=x=y"]})).unwrap(), [("a".to_owned(), "1".to_owned()), ("b".to_owned(), "x=y".to_owned())]);
+        assert!(arg_sets(&json!({})).unwrap().is_empty());
+        assert!(arg_sets(&json!({"set": "a=1"})).is_err() && arg_sets(&json!({"set": [1]})).is_err());
     }
 
     #[test]

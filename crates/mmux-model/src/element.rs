@@ -294,6 +294,11 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
             let btn = |x: &crate::apps::ActionView| Element::new(&x.id, "button", x.label.clone()).at(f(&x.id, None));
             for r in &a.rows {
                 let mut rk: Vec<Element> = r.actions.iter().map(btn).collect();
+                if let Some(c) = &r.confirm {
+                    // fu-ui: the inline confirm's buttons are elements too (ctl can click Remove / Cancel)
+                    rk.push(Element::new(&c.confirm_id, "button", c.label.clone()).at(f(&c.confirm_id, None)));
+                    rk.push(Element::new(&c.cancel_id, "button", "Cancel").at(f(&c.cancel_id, None)));
+                }
                 for inst in &r.instances {
                     let mut ik: Vec<Element> = inst.actions.iter().map(btn).collect();
                     if let Some(l) = &inst.logs {
@@ -416,7 +421,11 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
     }
     for t in &vm.toasts {
         let id = t.key.as_deref().and_then(crate::paste::toast_element_id).unwrap_or_else(|| format!("toast:{}", t.id));
-        kids.push(Element::new(&id, "toast", t.text.clone()).at(f(&id, None)).st(true, &t.level));
+        let mut el = Element::new(&id, "toast", t.text.clone()).at(f(&id, None)).st(true, &t.level);
+        if let Some(a) = &t.action {
+            el = el.kids(vec![Element::new(&a.id, "button", a.label.clone()).at(f(&a.id, None))]); // fu-ui: Undo
+        }
+        kids.push(el);
     }
     root.rect = frames.get(&root.id).copied().or(Some(RectF { x: 0.0, y: 0.0, w: w.status_rect.w, h: w.status_rect.y + w.status_rect.h }));
     root.children = kids;

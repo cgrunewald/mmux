@@ -44,6 +44,8 @@ pub const APP_PANEL_KIND: &str = "app-panel";
 pub const STATUS_TEXT_MAX: usize = 64;
 /// Pane badge text limit (chars).
 pub const BADGE_TEXT_MAX: usize = 16;
+/// fu-ui: how long a confirmed Remove waits (its undo toast) before `apps rm` is sent.
+pub const RM_UNDO_MS: u64 = 6_000;
 /// A badge not refreshed for this long is gone.
 pub const BADGE_TTL_MS: u64 = 10 * 60_000;
 /// `[ui] status` poll floor and default.
@@ -80,6 +82,23 @@ pub fn instance_key(app: &str, role: &str, node: &str) -> String {
 fn split_key(key: &str) -> Option<(&str, &str)> {
     let (app, rest) = key.split_once('/')?;
     (!app.is_empty() && rest.contains('@')).then_some((app, rest))
+}
+
+/// fu-ui (Diptych): the agent chip's glyphs (`◆` needs you, `●` working, `✓` done, `○` idle, `~` a guess) are
+/// reserved for agents; an app's pane badge can't wear them.
+pub const AGENT_GLYPHS: [char; 5] = ['◆', '◇', '●', '✓', '○'];
+
+/// fu-ui: an app badge's text with the agent glyphs removed and, when it claims an agent state (`needs you`), the
+/// app's name first (`gh-prs: needs you`), so a badge can never pass for the agent chip next to it.
+pub fn unreserved_badge_text(app: &str, text: &str) -> String {
+    let t: String = text.chars().filter(|c| !AGENT_GLYPHS.contains(c)).collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = t.trim_start_matches('~').trim_start().to_owned(); // a leading `~` marks the chip's guessed state
+    let l = t.to_lowercase();
+    if ["needs you", "needs input", "waiting for you"].iter().any(|w| l.contains(w)) && !l.starts_with(&app.to_lowercase()) {
+        return format!("{app}: {t}");
+    }
+    t
 }
 
 /// One line, control characters as spaces, runs of whitespace collapsed, at most `max`
@@ -257,6 +276,10 @@ pub struct AppsModel {
     pub collapsed: BTreeSet<String>, // f43
     #[serde(skip)] // f43
     pub confirming: Option<String>, // f43
+    /// fu-ui: confirmed Removes in their undo window: app → when `apps rm` is sent (None until the first tick after
+    /// the confirm puts it on the real clock). In memory only: a quit drops (cancels) them.
+    #[serde(skip)]
+    pub pending_rm: BTreeMap<String, Option<u64>>,
     /// (app, host, pane) → badge.
     #[serde(skip)]
     badges: BTreeMap<(String, String, String), BadgeEntry>,
@@ -442,7 +465,7 @@ impl AppsModel {
         if host.is_empty() || pane.is_empty() {
             return;
         }
-        let text = clip(data.get("text").and_then(Value::as_str).unwrap_or_default(), BADGE_TEXT_MAX);
+        let text = clip(&unreserved_badge_text(app, data.get("text").and_then(Value::as_str).unwrap_or_default()), BADGE_TEXT_MAX);
         let k = (app.to_owned(), host, pane);
         if text.is_empty() {
             self.badges.remove(&k);
@@ -504,7 +527,21 @@ impl AppsModel {
 
     /// When the next [`Self::tick`] has work (a notification window with held messages ends).
     pub fn next_deadline(&self) -> Option<u64> {
-        self.notify.values().filter(|w| !w.held.is_empty()).map(|w| w.start + NOTIFY_WINDOW_MS).min()
+        let rm = self.pending_rm.values().map(|d| d.unwrap_or(0)).min(); // fu-ui: unanchored = tick now
+        self.notify.values().filter(|w| !w.held.is_empty()).map(|w| w.start + NOTIFY_WINDOW_MS).chain(rm).min()
+    }
+
+    /// fu-ui: Removes whose undo window has ended at `now` (taken off the pending list); a window not yet started
+    /// starts now (the first tick after the confirm carries the real clock).
+    pub fn due_removals(&mut self, now: u64) -> Vec<String> {
+        for d in self.pending_rm.values_mut() {
+            d.get_or_insert(now + RM_UNDO_MS);
+        }
+        let due: Vec<String> = self.pending_rm.iter().filter(|(_, d)| d.is_some_and(|d| d <= now)).map(|(a, _)| a.clone()).collect();
+        for a in &due {
+            self.pending_rm.remove(a);
+        }
+        due
     }
 
     // ------------------------------------------------------------ consent

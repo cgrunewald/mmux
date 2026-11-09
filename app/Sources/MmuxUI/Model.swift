@@ -334,7 +334,7 @@ public struct InspectorContent: Codable, Equatable, Sendable {
 
 public struct Span: Codable, Equatable, Sendable {
     public var t: String
-    /// ui token name (fg, muted, faint, ok, err, warn, kw, fn, addfg, delfg, text) or a CSS colour.
+    /// ui token name (fg, muted, ok, err, warn, kw, fn, addfg, delfg, text; `faint` reads as muted) or a CSS colour.
     public var c: String?
     public var bold: Bool?
     public init(_ t: String, _ c: String? = nil, bold: Bool? = nil) { self.t = t; self.c = c; self.bold = bold }
@@ -412,6 +412,13 @@ public struct ToastModel: Codable, Equatable, Sendable {
     public var id: UInt64
     public var text: String
     public var level: String
+    /// fu-ui: a button on the toast (`Undo`): label + the element id a click sends to core.
+    public var action: ToastActionModel? = nil
+}
+
+public struct ToastActionModel: Codable, Equatable, Sendable {
+    public var label: String
+    public var id: String
 }
 
 public struct DrivingModel: Codable, Equatable, Sendable {

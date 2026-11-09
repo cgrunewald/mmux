@@ -13,6 +13,7 @@
     --fg: var(--mmux-fg, CanvasText);
     --muted: var(--mmux-muted, GrayText);
     --rule: var(--mmux-border, color-mix(in srgb, CanvasText 16%, transparent));
+    --ctl: var(--mmux-input, color-mix(in srgb, CanvasText 45%, transparent)); /* fu-ui: form-control outlines ≥ 3:1 */
     --row: var(--mmux-surface, color-mix(in srgb, CanvasText 5%, transparent));
     --ok: var(--mmux-ok, #2f9e5b);
     --warn: var(--mmux-warn, #c98a12);
@@ -31,7 +32,7 @@
   #summary.stale { color: var(--fg); }
   #refresh {
     margin-left: auto; font: inherit; font-size: 12px; color: var(--fg);
-    background: transparent; border: 1px solid var(--rule); border-radius: 6px; padding: 3px 10px; cursor: default;
+    background: transparent; border: 1px solid var(--ctl); border-radius: 6px; padding: 3px 10px; cursor: default; /* fu-ui: --ctl */
   }
   #refresh:focus-visible, tbody tr:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
   @media (hover: hover) and (pointer: fine) { #refresh:hover { background: var(--row); } }

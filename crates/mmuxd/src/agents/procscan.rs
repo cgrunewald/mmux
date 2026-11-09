@@ -145,6 +145,23 @@ pub fn env_var(pid: u32, key: &str) -> Option<String> {
     os::environ(pid).into_iter().find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=').map(str::to_owned))
 }
 
+/// fu-agents: `pid`'s ancestors, nearest first, through `root` (included) — empty when `pid` is
+/// `root` or not under it (≤ 32 levels; this user's processes only, as [`parent`]).
+pub fn ancestors(pid: u32, root: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut cur = pid;
+    while cur != root && out.len() < 32 {
+        match parent(cur) {
+            Some(p) => {
+                out.push(p);
+                cur = p;
+            }
+            None => return Vec::new(),
+        }
+    }
+    if cur == root { out } else { Vec::new() }
+}
+
 /// The parent of `pid` (this user's).
 pub fn parent(pid: u32) -> Option<u32> { os::ppid(i32::try_from(pid).ok()?).and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 1) }
 

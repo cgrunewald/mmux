@@ -75,7 +75,7 @@ fn a_spinning_snippet_is_killed_while_the_core_answers() {
     // the engine-level tests hold the +200 ms bound; here the ffi hops and a loaded machine add slack
     assert!(took < Duration::from_millis(1500), "stopped after {took:?}");
     assert!(worst < Duration::from_millis(250), "the core took {worst:?} to answer while JS spun");
-    until("the budget toast", WAIT, || toasts(&h).iter().any(|t| t.contains("over the 300 ms CPU budget")));
+    until("the budget toast", WAIT, || toasts(&h).iter().any(|t| t == "Script stopped: it ran longer than 300 ms") /* fu-ui: plain words */ && toasts(&h).iter().all(|t| !t.contains("Error")));
 }
 
 #[test]

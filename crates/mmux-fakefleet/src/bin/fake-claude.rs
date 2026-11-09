@@ -16,6 +16,7 @@
 //!       FAKE_MCP_CALL=<tool>:<json args>   after tools/list, call one tool
 //!       FAKE_VERSION=<text>   what --version prints
 //!       FAKE_START_DELAY_MS=<ms>  f43: wait this long before SessionStart and drop what was typed meanwhile
+//!  log  fu-agents: `settings-reload` + its `allow <rule>` lines when the --settings file changes
 //!
 //!  keys (raw tty): bracketed paste / typing + Enter = a prompt; in a permission prompt
 //!       claude `1` or Enter = yes, codex `y` or Enter = yes, Esc = no; Esc while working =
@@ -141,6 +142,7 @@ pub fn run(kind: Kind) -> ! {
             }
             Err(e) => log_line(&format!("settings-error {e}")),
         }
+        watch_settings(s.clone()); // fu-agents: Claude Code applies settings file edits live
     }
     let mut servers: Vec<(String, String, Vec<String>)> = Vec::new();
     for c in &o.mcp_configs {
@@ -194,6 +196,29 @@ pub fn run(kind: Kind) -> ! {
     }
     let _ = Command::new("stty").arg("sane").stdin(Stdio::inherit()).status();
     std::process::exit(0);
+}
+
+/// fu-agents: like Claude Code, which applies edits to its settings files while it runs ("settings
+/// file changes take effect immediately"): every 50 ms, when the `--settings` file's bytes changed,
+/// log `settings-reload` then one `allow <rule>` per `permissions.allow` entry (none: no lines).
+fn watch_settings(path: String) {
+    let mut last = std::fs::read(&path).unwrap_or_default();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let Ok(now) = std::fs::read(&path) else { continue }; // mid-rename or gone at exit
+        if now == last {
+            continue;
+        }
+        last = now;
+        let Ok(v) = serde_json::from_slice::<Json>(&last) else { continue };
+        let rules: Vec<String> = v.pointer("/permissions/allow").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(|r| format!("allow {r}")).collect();
+        let mut text = String::from("settings-reload");
+        for r in rules {
+            text.push('\n');
+            text.push_str(&r);
+        }
+        log_line(&text); // one write: the lines stay together
+    });
 }
 
 fn parse_claude(args: &[String]) -> Opts {

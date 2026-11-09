@@ -47,7 +47,7 @@ public final class PaletteOverlay: ChromeView {
         let ir = CGRect(x: r.minX, y: r.minY, width: r.width, height: inputH)
         let qf = UITheme.sans(16)
         if m.query.isEmpty {
-            Draw.text(m.placeholder ?? "Type a command, pane or worktree", x: ir.minX + 18, midY: ir.midY, font: qf, color: t["faint"])
+            Draw.text(m.placeholder ?? "Type a command, pane or worktree", x: ir.minX + 18, midY: ir.midY, font: qf, color: t["muted"])
             Draw.fill(CGRect(x: ir.minX + 18, y: ir.midY - 9, width: 1.5, height: 18), t["fg"])
         } else {
             let e = Draw.text(m.query, x: ir.minX + 18, midY: ir.midY, font: qf, color: t["fg"])
@@ -70,7 +70,7 @@ public final class PaletteOverlay: ChromeView {
         defer { ctx.restoreGState() }
         var y = ir.maxY + 6 - off
         for (title, rows) in groups {
-            Draw.text(title, x: r.minX + 18, midY: y + 13, font: UITheme.sans(11.5), color: t["faint"])
+            Draw.text(title, x: r.minX + 18, midY: y + 13, font: UITheme.sans(11.5), color: t["muted"])
             y += 26
             for (i, row) in rows {
                 let rr = CGRect(x: r.minX + 6, y: y, width: r.width - 12, height: rowH)
@@ -90,7 +90,7 @@ public final class PaletteOverlay: ChromeView {
                 x = drawMatched(row.title, matches: Set(row.matches ?? []), x: x, mid: mid, maxX: maxX)
                 if !row.subtitle.isEmpty {
                     let sm = PaletteOverlay.fuzzyIndices(m.query, in: row.subtitle)
-                    _ = drawMatched(row.subtitle, matches: sm, x: x + 5, mid: mid, maxX: maxX, size: 12, color: t["faint"], boldColor: t["muted"])
+                    _ = drawMatched(row.subtitle, matches: sm, x: x + 5, mid: mid, maxX: maxX, size: 12, color: t["muted"], boldColor: t["muted"])
                 }
                 if let b = row.binding { Draw.textRight(b, right: rr.maxX - 12, midY: mid, font: UITheme.mono(10.5), color: t["muted"]) }
                 if rr.maxY > ir.maxY && rr.minY < r.maxY { els.append((row.id, rr.intersection(CGRect(x: r.minX, y: ir.maxY, width: r.width, height: r.maxY - ir.maxY)))) }
@@ -170,7 +170,7 @@ public final class PickerOverlay: ChromeView {
         let ir = CGRect(x: r.minX, y: r.minY, width: w, height: 44)
         let qf = UITheme.sans(13.5)
         if m.query.isEmpty {
-            Draw.text(m.placeholder ?? "Open a diff, file, page or log…", x: ir.minX + 14, midY: ir.midY, font: qf, color: t["faint"])
+            Draw.text(m.placeholder ?? "Open a diff, file, page or log…", x: ir.minX + 14, midY: ir.midY, font: qf, color: t["muted"])
         } else {
             let e = Draw.text(m.query, x: ir.minX + 14, midY: ir.midY, font: qf, color: t["fg"])
             Draw.fill(CGRect(x: e + 1, y: ir.midY - 8, width: 1.5, height: 16), t["fg"])
@@ -184,7 +184,7 @@ public final class PickerOverlay: ChromeView {
         for hst in m.hosts {
             let cw = 8 + 7 + 6 + Draw.width(hst.name, cf) + 8
             let cr = CGRect(x: x, y: cy - 12, width: cw, height: 24)
-            if hst.active { Draw.fill(cr, t["hover"], radius: 6); Draw.stroke(cr, t["line2"], radius: 6) }
+            if hst.active { Draw.fill(cr, t["hover"], radius: 6); Draw.stroke(cr, t.input, radius: 6) }
             Draw.dot(CSSColor.parse(hst.color), center: CGPoint(x: x + 8 + 3.5, y: cy))
             Draw.text(hst.name, x: x + 8 + 7 + 6, midY: cy, font: cf, color: hst.active ? t["fg"] : t["muted"])
             els.append(("picker.host:\(hst.id)", cr))
@@ -200,8 +200,8 @@ public final class PickerOverlay: ChromeView {
             }
             let kw = Draw.width(it.kind, UITheme.sans(11.5))
             Draw.text(it.title, x: rr.minX + 8 + 18 + 8, midY: rr.minY + 14, font: UITheme.sans(12.5), color: t["fg"], maxWidth: rr.width - 60 - kw)
-            Draw.text(it.path, x: rr.minX + 8 + 18 + 8, midY: rr.minY + 30, font: UITheme.mono(11.5), color: t["faint"], maxWidth: rr.width - 60 - kw)
-            Draw.textRight(it.kind, right: rr.maxX - 8, midY: rr.midY, font: UITheme.sans(11.5), color: t["faint"])
+            Draw.text(it.path, x: rr.minX + 8 + 18 + 8, midY: rr.minY + 30, font: UITheme.mono(11.5), color: t["muted"], maxWidth: rr.width - 60 - kw)
+            Draw.textRight(it.kind, right: rr.maxX - 8, midY: rr.midY, font: UITheme.sans(11.5), color: t["muted"])
             els.append(("picker.item:\(i)", rr))
             y += rowH
         }
@@ -279,7 +279,7 @@ public final class WhichKeyOverlay: ChromeView {
             for gi in l {
                 let c = cols[gi]
                 var y = ly
-                if !c.title.isEmpty, y + 22 <= r.maxY { Draw.text(c.title, x: x, midY: y + 11, font: UITheme.sans(11, .medium), color: t["faint"]) }
+                if !c.title.isEmpty, y + 22 <= r.maxY { Draw.text(c.title, x: x, midY: y + 11, font: UITheme.sans(11, .medium), color: t["muted"]) }
                 y += 22
                 for e in c.entries {
                     let er = CGRect(x: x - 4, y: y, width: colW[gi] + 8, height: entryH)
@@ -328,7 +328,7 @@ public final class ConnectOverlay: ChromeView {
         Draw.dot(host, center: CGPoint(x: r.minX + 20 + 3.5, y: y + 10))
         Draw.text("Connecting to \(m.host)", x: r.minX + 20 + 15, midY: y + 10, font: UITheme.sans(14, .semibold), color: t["fg"])
         y += 22
-        if let via = m.via { Draw.text(via, x: r.minX + 20, midY: y + 8, font: UITheme.sans(12), color: t["faint"]) }
+        if let via = m.via { Draw.text(via, x: r.minX + 20, midY: y + 8, font: UITheme.sans(12), color: t["muted"]) }
         y += 18 + 14
         for (i, s) in m.steps.enumerated() {
             let sr = CGRect(x: r.minX + 20, y: y, width: w - 40, height: stepH)
@@ -337,13 +337,13 @@ public final class ConnectOverlay: ChromeView {
                 case "done": return ("✓", t["ok"], t["muted"])
                 case "active": return ("●", host.withAlphaComponent(1 - 0.65 * pulse), t["fg"])
                 case "failed": return ("✕", t["err"], t["err"])
-                default: return ("○", t["faint"], t["faint"])
+                default: return ("○", t["muted"], t["muted"])
                 }
             }()
             let gw = Draw.width(g, UITheme.sans(12.5))
             Draw.text(g, x: sr.minX + (18 - gw) / 2, midY: sr.midY, font: UITheme.sans(12.5), color: gc)
             Draw.text(s.name, x: sr.minX + 26, midY: sr.midY, font: UITheme.sans(12.5), color: tc, maxWidth: sr.width - 120)
-            if let d = s.detail { Draw.textRight(d, right: sr.maxX, midY: sr.midY, font: UITheme.mono(11), color: t["faint"]) }
+            if let d = s.detail { Draw.textRight(d, right: sr.maxX, midY: sr.midY, font: UITheme.mono(11), color: t["muted"]) }
             els.append(("sheet.connect.step:\(i)", sr))
             y += stepH
             if hasPrompt && i == (activeIdx ?? m.steps.count - 1) {
@@ -357,7 +357,7 @@ public final class ConnectOverlay: ChromeView {
                     for k in 0..<n {
                         let br = CGRect(x: bx, y: y, width: 34, height: 40)
                         Draw.fill(br, t["hover"], radius: 7)
-                        Draw.stroke(br, k == chars.count ? host : t["line2"], radius: 7)
+                        Draw.stroke(br, k == chars.count ? host : t.input, radius: 7)
                         if k < chars.count {
                             let ch = m.secret ? "•" : String(chars[k])
                             let cw = Draw.width(ch, UITheme.mono(17, .semibold))
@@ -373,7 +373,7 @@ public final class ConnectOverlay: ChromeView {
                     Draw.stroke(fr, host, radius: 7)
                     let shownText = m.secret ? String(repeating: "•", count: shown.count) : shown
                     if shownText.isEmpty {
-                        Draw.text(m.prompt ?? "", x: fr.minX + 10, midY: fr.midY, font: UITheme.sans(12.5), color: t["faint"])
+                        Draw.text(m.prompt ?? "", x: fr.minX + 10, midY: fr.midY, font: UITheme.sans(12.5), color: t["muted"])
                     } else {
                         Draw.text(shownText, x: fr.minX + 10, midY: fr.midY, font: UITheme.mono(12.5), color: t["fg"])
                     }
@@ -383,7 +383,7 @@ public final class ConnectOverlay: ChromeView {
                 // R-SSHPASS: store the password in the macOS Keychain ("mmux ssh", user@host)
                 if let on = m.remember {
                     let cb = CGRect(x: r.minX + 46, y: y - 4, width: 14, height: 14)
-                    if on { Draw.fill(cb, host, radius: 3) } else { Draw.stroke(cb, t["line2"], radius: 3) }
+                    if on { Draw.fill(cb, host, radius: 3) } else { Draw.stroke(cb, t.input, radius: 3) }
                     if on {
                         let ck = "✓", cw = Draw.width(ck, UITheme.sans(10.5, .bold))
                         Draw.text(ck, x: cb.midX - cw / 2, midY: cb.midY, font: UITheme.sans(10.5, .bold), color: m.on_color.map(CSSColor.parse) ?? CSSColor.bestInk(on: host))
@@ -421,7 +421,7 @@ public final class ConnectOverlay: ChromeView {
         }
         let cw = Draw.width(cancel, bf) + 28
         let cr = CGRect(x: primary == nil ? r.maxX - 20 - cw : pr.minX - 8 - cw, y: pr.minY, width: cw, height: 28)
-        Draw.stroke(cr, t["line2"], radius: 7)
+        Draw.stroke(cr, t.input, radius: 7)
         Draw.text(cancel, x: cr.minX + 14, midY: cr.midY, font: bf, color: t["muted"])
         els.append(("sheet.connect.cancel", cr))
         if primary != nil { els.append(("sheet.connect.submit", pr)) }
@@ -443,8 +443,11 @@ public final class ToastOverlay: ChromeView {
         let f = UITheme.sans(12.5)
         for toast in model.reversed() {
             // long toasts wrap (p10: the old-daemon toast ends with the fix, `mmux host test <host>`)
-            let lines = ToastOverlay.wrap(toast.text, font: f, width: ToastOverlay.maxText)
-            let w = min(ToastOverlay.maxText + 44, (lines.map { Draw.width($0, f) }.max() ?? 0) + 44)
+            // fu-ui: a toast with a button (`Undo`) keeps room for it on the right
+            let bf = UITheme.sans(12.5, .semibold)
+            let bw = toast.action.map { Draw.width($0.label, bf) + 20 } ?? 0
+            let lines = ToastOverlay.wrap(toast.text, font: f, width: ToastOverlay.maxText - (bw > 0 ? bw + 8 : 0))
+            let w = min(ToastOverlay.maxText + 44, (lines.map { Draw.width($0, f) }.max() ?? 0) + 44 + (bw > 0 ? bw + 8 : 0))
             let h = 34 + CGFloat(lines.count - 1) * ToastOverlay.lineStep
             let r = CGRect(x: statusRect.maxX - 12 - w, y: y - h, width: w, height: h)
             Draw.popover(r, theme: t, radius: 8)
@@ -452,9 +455,16 @@ public final class ToastOverlay: ChromeView {
             let top = r.minY + 17
             Draw.dot(c, center: CGPoint(x: r.minX + 14 + 3.5, y: top))
             for (i, l) in lines.enumerated() {
-                Draw.text(l, x: r.minX + 30, midY: top + CGFloat(i) * ToastOverlay.lineStep, font: f, color: t["fg"], maxWidth: w - 40)
+                Draw.text(l, x: r.minX + 30, midY: top + CGFloat(i) * ToastOverlay.lineStep, font: f, color: t["fg"], maxWidth: w - 40 - (bw > 0 ? bw + 8 : 0))
             }
             els.append(("toast:\(toast.id)", r))
+            if let a = toast.action {
+                // an outlined button, right-aligned on the first line; its element comes after the toast's (wins the hit)
+                let br = CGRect(x: r.maxX - 10 - bw, y: top - 12, width: bw, height: 24)
+                Draw.stroke(br, t.input, radius: 6)
+                Draw.text(a.label, x: br.minX + 10, midY: br.midY, font: bf, color: t["fg"])
+                els.append((a.id, br.insetBy(dx: -4, dy: -4)))
+            }
             y -= h + 8
         }
         elements = els

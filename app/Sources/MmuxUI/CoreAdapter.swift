@@ -100,7 +100,7 @@ public enum CoreAdapter {
         var v = v
         guard let c = v["content"] as? J, let type = c["type"] as? String else { return v }
         let activeTab = (v["tabs"] as? [J])?.first { ($0["active"] as? Bool) == true }
-        let tabColor = activeTab?["color"] as? String ?? "faint"
+        let tabColor = activeTab?["color"] as? String ?? "muted"
         let tabHost = activeTab?["host"] as? String ?? ""
         func sub(_ header: Any?) -> J { ["color": tabColor, "text": header as? String ?? ""] }
         var out: J = [:]
@@ -115,7 +115,7 @@ public enum CoreAdapter {
                 "color": ((c["machine"] as? J)?["color"] as? String) ?? tabColor,
                 "text": c["header"] as? String ?? "",
                 "summary": [
-                    ["t": "\(n) file\(n == 1 ? "" : "s")  ", "c": "faint"],
+                    ["t": "\(n) file\(n == 1 ? "" : "s")  ", "c": "muted"],
                     ["t": "+\(added)", "c": "addfg"],
                     ["t": " −\(deleted)", "c": "delfg"],
                 ],
@@ -126,7 +126,7 @@ public enum CoreAdapter {
                 // clean worktree (QA-r2 m2/N11): core's summary ("No changes"), no live Stage all
                 var sb = out["sub"] as! J
                 let core = (c["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "No changes"
-                sb["summary"] = [["t": core, "c": "faint"]]
+                sb["summary"] = [["t": core, "c": "muted"]]
                 sb["action"] = nil; sb["action_id"] = nil
                 out["sub"] = sb
             }

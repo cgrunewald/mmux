@@ -41,6 +41,8 @@ use mmuxd::{
 use serde_json::{json, Value as Json};
 
 const NODE: &str = "omarchy";
+/// fu-agents: what the `yes` app's sessions pre-allow in Claude (both declared tools).
+const CLAUDE_YES: [&str; 2] = ["mcp__mmux__mmux__yes__bead_done", "mcp__mmux__mmux__yes__bead_note"];
 
 /// `name` with a worker role that declares two tools (or none with `declare = false`).
 fn manifest(name: &str, declare: bool) -> String {
@@ -250,12 +252,14 @@ fn walk(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     out
 }
 
-/// With `agents.approve`: the declared tools the start passes are pre-allowed (claude settings +
-/// codex `-c`), nothing else; without the grant, or with nothing declared: no permissions.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn declared_tools_are_pre_allowed_only_with_agents_approve() {
+/// fu-agents (moved out of the first test): the fakes as `claude` / `codex`, a temp HOME with a
+/// user's ~/.claude / ~/.codex, the fakes' log; → (home, log, the HOME's snapshot).
+/// The fakes read FAKE_LOG & co from the process env: under `cargo test` (one process, many
+/// threads) two tests would point each other's fakes at the wrong log. Each test holds this.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn fake_env(f: &Fleet) -> (PathBuf, PathBuf, Vec<(PathBuf, Vec<u8>)>) {
     let (claude, codex) = fakes().clone();
-    let f = Fleet::start().await;
     let home = f._dir.path().join("home");
     std::fs::create_dir_all(home.join(".claude")).unwrap();
     std::fs::create_dir_all(home.join(".codex")).unwrap();
@@ -272,16 +276,27 @@ async fn declared_tools_are_pre_allowed_only_with_agents_approve() {
     std::env::set_var("CODEX_HOME", home.join(".codex"));
     std::env::remove_var("FAKE_VERSION");
     let before = snapshot(&home);
+    (home, log, before)
+}
+
+/// With `agents.approve`: the tools the starting role declares are pre-allowed (claude settings +
+/// codex `-c`), nothing else; without the grant, or with nothing declared: no permissions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn declared_tools_are_pre_allowed_only_with_agents_approve() {
+    let _serial = SERIAL.lock().await;
+    let f = Fleet::start().await;
+    let (home, log, before) = fake_env(&f); // fu-agents: shared with the tests below
 
     f.install(&manifest("yes", true), grants(true)).await;
     f.install(&manifest("noapprove", true), grants(false)).await;
     f.install(&manifest("legacy", false), grants(true)).await;
     let (yes, noapprove, legacy) = (f.app("yes").await, f.app("noapprove").await, f.app("legacy").await);
 
-    // granted + declared: bead_done (the one started) is allowed; bead_note (not started) is not
+    // granted + declared: every tool the role declares is allowed, bead_note too although the start
+    // passed only bead_done (fu-agents: it may be added later; it was not allowed before)
     let (_, settings, allow) = start(&f, &yes, "claude", &["bead_done"], &log).await;
-    assert_eq!(settings["permissions"], json!({"allow": ["mcp__mmux__mmux__yes__bead_done"]}), "{settings}");
-    assert_eq!(allow, ["allow mcp__mmux__mmux__yes__bead_done"], "fake-claude read the rule from --settings");
+    assert_eq!(settings["permissions"], json!({"allow": CLAUDE_YES}), "{settings}");
+    assert_eq!(allow, CLAUDE_YES.map(|r| format!("allow {r}")), "fake-claude read the rules from --settings");
     assert!(settings["hooks"]["SessionStart"].is_array(), "hooks still injected: {settings}");
     let (_, _, allow) = start(&f, &yes, "codex", &["bead_done", "bead_note"], &log).await;
     assert_eq!(allow, ["allow mmux__yes__bead_done approve", "allow mmux__yes__bead_note approve"], "codex -c per-tool approval_mode");
@@ -324,4 +339,169 @@ fn beads_fleet_declares_its_tools_and_the_plan_names_them() {
     for t in &m.roles["worker"].agent_tools {
         assert!(lib.contains(&format!("description: \"{}\"", t.description)), "lib.mjs registers {} with another description", t.name);
     }
+}
+
+// ------------------------------------------------------------------ fu-agents
+
+/// The JSON of session `id`'s claude settings file (`Null` when it is not there).
+fn settings_of(f: &Fleet, id: &str) -> Json {
+    let p = mmuxd::agents::harness::session_dir(&f.sock, &id.parse().unwrap()).join("claude-settings.json");
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Json::Null)
+}
+
+/// The fake's log lines after byte `from`.
+fn log_after(log: &Path, from: usize) -> Vec<String> { std::fs::read_to_string(log).unwrap_or_default().get(from..).unwrap_or_default().lines().map(str::to_owned).collect() }
+
+fn log_len(log: &Path) -> usize { std::fs::read_to_string(log).map(|s| s.len()).unwrap_or(0) }
+
+/// Until the fake that started after byte `from` read its launch → its `allow` lines.
+async fn launch_allow(log: &Path, from: usize, fake: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let ok = wait_for(|| {
+        lines = log_after(log, from);
+        lines.iter().any(|x| x.starts_with(&format!("start {fake}"))) && lines.iter().any(|x| x == "launch-read")
+    })
+    .await;
+    assert!(ok, "{fake} never started: {lines:?}");
+    let end = lines.iter().position(|x| x == "launch-read").unwrap();
+    lines[..end].iter().filter(|l| l.starts_with("allow ")).cloned().collect()
+}
+
+/// Until the fake logged a `settings-reload` after byte `from` → the `allow` lines that came with it.
+async fn reloaded(log: &Path, from: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let ok = wait_for(|| {
+        lines = log_after(log, from);
+        lines.iter().any(|x| x == "settings-reload")
+    })
+    .await;
+    assert!(ok, "fake-claude never saw its settings change: {lines:?}");
+    let at = lines.iter().position(|x| x == "settings-reload").unwrap();
+    lines[at + 1..].iter().take_while(|l| l.starts_with("allow ")).cloned().collect()
+}
+
+async fn record(a: &Arc<App>, id: &str) -> Json { call(a, "agents.sessions.get", json!({"session": id})).await.unwrap() }
+
+/// Stop `id` and wait until its record says exited.
+async fn stop(a: &Arc<App>, id: &str) {
+    call(a, "agents.stop", json!({"session": id})).await.unwrap();
+    let mut r = Json::Null;
+    let mut gone = false;
+    for _ in 0..(T.as_millis() / 20) {
+        r = record(a, id).await;
+        if !r["exited"].is_null() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(gone, "{id} never exited: {r}");
+}
+
+/// Until session `id` knows its harness session (claude: SessionStart; codex: the first turn's notify).
+async fn harness_session(a: &Arc<App>, id: &str) -> String {
+    let mut r = Json::Null;
+    for _ in 0..(T.as_millis() / 20) {
+        r = record(a, id).await;
+        if let Some(h) = r["harness_session"].as_str() {
+            return h.to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{id} never named its harness session: {r}");
+}
+
+/// fu-agents (UX-pass gap "tools added later / resumed sessions not pre-allowed"): the allow set is
+/// the starting role's declared tools (with `agents.approve`), whatever the start passed: a start
+/// with no tools pre-allows the tools the app adds later, and `agents.resume` launches with them too
+/// (claude `--settings`, codex `-c`). Before the fix both had no permissions at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tools_added_later_and_resumed_sessions_are_pre_allowed() {
+    let _serial = SERIAL.lock().await;
+    let f = Fleet::start().await;
+    let (home, log, before) = fake_env(&f);
+    f.install(&manifest("yes", true), grants(true)).await;
+    let yes = f.app("yes").await;
+    let codex_yes = ["allow mmux__yes__bead_done approve", "allow mmux__yes__bead_note approve"];
+
+    // claude, started with no tools; bead_note added afterwards
+    let from = log_len(&log);
+    let r = call(&yes, "agents.start", json!({"harness": "claude"})).await.unwrap();
+    let id = r["id"].as_str().unwrap().to_owned();
+    assert_eq!(settings_of(&f, &id)["permissions"], json!({"allow": CLAUDE_YES}), "a start without tools");
+    assert_eq!(launch_allow(&log, from, "fake-claude").await, CLAUDE_YES.map(|r| format!("allow {r}")));
+    call(&yes, "agents.tools.add", json!({"session": id, "tools": [tool("bead_note")]})).await.unwrap();
+    let hs = harness_session(&yes, &id).await;
+    stop(&yes, &id).await;
+
+    // resumed: the same rules in the new session's own settings
+    let from = log_len(&log);
+    let r = call(&yes, "agents.resume", json!({"session": id})).await.unwrap_or_else(|e| panic!("agents.resume claude: {e:?}"));
+    let nid = r["id"].as_str().unwrap().to_owned();
+    assert_ne!(nid, id);
+    assert_eq!(settings_of(&f, &nid)["permissions"], json!({"allow": CLAUDE_YES}), "the resumed session");
+    assert_eq!(launch_allow(&log, from, "fake-claude").await, CLAUDE_YES.map(|r| format!("allow {r}")));
+    assert!(log_after(&log, from).iter().any(|l| l.starts_with("start fake-claude") && l.contains(&format!("resume={hs}"))), "not a resume");
+    stop(&yes, &nid).await;
+
+    // codex: no tools at start (a turn names the thread), then resumed
+    let from = log_len(&log);
+    let r = call(&yes, "agents.start", json!({"harness": "codex", "prompt": "hello"})).await.unwrap();
+    let id = r["id"].as_str().unwrap().to_owned();
+    assert_eq!(launch_allow(&log, from, "fake-codex").await, codex_yes);
+    let ts = harness_session(&yes, &id).await;
+    stop(&yes, &id).await;
+    let from = log_len(&log);
+    let r = call(&yes, "agents.resume", json!({"session": id})).await.unwrap_or_else(|e| panic!("agents.resume codex: {e:?}"));
+    let nid = r["id"].as_str().unwrap().to_owned();
+    assert_eq!(launch_allow(&log, from, "fake-codex").await, codex_yes, "the resumed codex");
+    assert!(log_after(&log, from).iter().any(|l| l.starts_with("start fake-codex") && l.contains(&format!("resume={ts}"))), "not a resume");
+    stop(&yes, &nid).await;
+
+    assert_eq!(snapshot(&home), before, "the temp HOME's ~/.claude / ~/.codex changed");
+    drop(yes);
+    f.shutdown().await;
+}
+
+/// fu-agents: a session the user started and an app attached to (then adds its tools) — the
+/// session's own settings file is rewritten when its controller changes, and Claude applies it
+/// while running (fake-claude watches the file as Claude Code does): attach → the app's declared
+/// tools are allowed; detach → no permissions again. Before the fix the file never changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attached_claude_session_allows_what_its_controller_may() {
+    let _serial = SERIAL.lock().await;
+    let f = Fleet::start().await;
+    let (home, log, before) = fake_env(&f);
+    f.install(&manifest("yes", true), grants(true)).await;
+    let yes = f.app("yes").await;
+    let mut user = client(&f.sock).await;
+    let user_call = async |c: &mut TestClient, m: &str, p: Json| -> Json {
+        use mmux_plugin_host::convert::{json_to_mp, mp_to_json};
+        mp_to_json(&c.call_raw(m, json_to_mp(&p)).await.unwrap().unwrap_or_else(|e| panic!("{m}: {e:?}")))
+    };
+
+    let from = log_len(&log);
+    let r = user_call(&mut user, "agents.start", json!({"harness": "claude"})).await;
+    let id = r["id"].as_str().unwrap().to_owned();
+    assert!(launch_allow(&log, from, "fake-claude").await.is_empty(), "a user's session pre-allows nothing");
+    assert!(settings_of(&f, &id).get("permissions").is_none());
+    assert!(settings_of(&f, &id)["hooks"]["SessionStart"].is_array());
+
+    let from = log_len(&log);
+    call(&yes, "agents.attach", json!({"session": id})).await.unwrap();
+    assert_eq!(reloaded(&log, from).await, CLAUDE_YES.map(|r| format!("allow {r}")), "attach: the controller's declared tools");
+    let s = settings_of(&f, &id);
+    assert_eq!(s["permissions"], json!({"allow": CLAUDE_YES}), "{s}");
+    assert!(s["hooks"]["SessionStart"].is_array(), "the hooks stay: {s}");
+    call(&yes, "agents.tools.add", json!({"session": id, "tools": [tool("bead_done")]})).await.unwrap();
+
+    let from = log_len(&log);
+    call(&yes, "agents.detach", json!({"session": id})).await.unwrap();
+    assert!(reloaded(&log, from).await.is_empty(), "detach: nothing allowed any more");
+    assert!(settings_of(&f, &id).get("permissions").is_none());
+
+    user_call(&mut user, "agents.stop", json!({"session": id})).await;
+    assert_eq!(snapshot(&home), before, "the temp HOME's ~/.claude / ~/.codex changed");
+    drop(yes);
+    f.shutdown().await;
 }

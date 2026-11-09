@@ -151,7 +151,7 @@ public final class PaneView: ChromeView {
                 if d.error > 0 { parts.append(("✕ \(d.error)", t["err"])) }
                 if d.warn > 0 { parts.append(("▲ \(d.warn)", t["warn"])) }
                 if parts.isEmpty, let i = d.info, i > 0 { parts.append(("● \(i)", t["fn"])) }
-                if parts.isEmpty, let hn = d.hint, hn > 0 { parts.append(("· \(hn)", t["faint"])) }
+                if parts.isEmpty, let hn = d.hint, hn > 0 { parts.append(("· \(hn)", t["muted"])) }
                 for (txt, c) in parts.reversed() {
                     right = Draw.textRight(txt, right: right, midY: mid, font: UITheme.mono(11, .medium), color: c) - 8
                 }
@@ -169,13 +169,13 @@ public final class PaneView: ChromeView {
             let cwdW = Draw.width(base, mf) + (modified ? 14 : 0)
             let b = h.branch.flatMap { $0.isEmpty ? nil : $0 }
             let fit = PaneView.fitHeader(left: x, right: right, cwdW: cwdW, branchW: b.map { Draw.width($0, mf) }, fixedRightW: 0)
-            if fit.showBranch, let b { Draw.textRight(b, right: right, midY: mid, font: mf, color: t["faint"]) }
+            if fit.showBranch, let b { Draw.textRight(b, right: right, midY: mid, font: mf, color: t["muted"]) }
             // editor label "nvim · file ●": the trailing ● (modified) in the text colour
             if modified {
-                let e = Draw.text(base, x: x, midY: mid, font: mf, color: t["faint"], maxWidth: max(0, fit.cwdMax - 14))
+                let e = Draw.text(base, x: x, midY: mid, font: mf, color: t["muted"], maxWidth: max(0, fit.cwdMax - 14))
                 Draw.text("●", x: e + 5, midY: mid, font: UITheme.sans(8), color: model.focused ? t["fg"] : t["muted"])
             } else {
-                Draw.text(base, x: x, midY: mid, font: mf, color: t["faint"], maxWidth: max(0, fit.cwdMax))
+                Draw.text(base, x: x, midY: mid, font: mf, color: t["muted"], maxWidth: max(0, fit.cwdMax))
             }
         }
         // grid (dimmed when unfocused, mocks: .pane:not(.focus) .scr { opacity: .62 })
@@ -189,7 +189,7 @@ public final class PaneView: ChromeView {
         o.cursorStyle = cursorStyle
         o.thicken = thicken
         o.hideCursor = model.isDeadEnd
-        o.hollowColor = t["faint"]
+        o.hollowColor = t.decor
         o.selectionBG = t["fg"].withAlphaComponent(0.18)
         if let sel = t.model.selection_bg { o.selectionBG = CSSColor.parse(sel) }
         if let c = t.model.cursor { o.cursorColor = CSSColor.parse(c) }
@@ -215,7 +215,7 @@ public final class PaneView: ChromeView {
             var x = termOrigin.x
             let f = UITheme.sans(11.5)
             for (i, a) in acts.enumerated() {
-                if i > 0 { x = Draw.text(" · ", x: x, midY: mid, font: f, color: t["faint"]) }
+                if i > 0 { x = Draw.text(" · ", x: x, midY: mid, font: f, color: t.decor) }
                 let x0 = x
                 for (j, k) in a.key.split(separator: " ").enumerated() { x = Draw.kbd(String(k), x: x + (j > 0 ? 3 : 0), midY: mid, theme: t) }
                 x = Draw.text(" " + a.title, x: x, midY: mid, font: f, color: t["muted"])

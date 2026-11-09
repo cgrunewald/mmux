@@ -258,12 +258,15 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     // MARK: theme
 
-    /// The panel's CSS variables (`--mmux-<name>`; fleet-health / beads-fleet boards use these names).
+    /// The panel's CSS variables (`--mmux-<name>`; fleet-health / beads-fleet boards use these names). `--mmux-faint` is
+    /// decorative only (fu-ui); text is `--mmux-muted`, control outlines `--mmux-input`.
     static func vars(_ t: UITheme) -> [String: String] {
         let u = t.model.ui
         let pick: [(String, String, String)] = [
-            ("bg", "insp", "#1c1f29"), ("fg", "fg", "#dfe2ea"), ("muted", "muted", "#8a90a2"), ("faint", "faint", "#5c6274"),
+            ("bg", "insp", "#1c1f29"), ("fg", "fg", "#dfe2ea"), ("muted", "muted", "#9399a9"), ("faint", "faint", "#5c6274"),
             ("surface", "sel", "rgba(255,255,255,.07)"), ("border", "line2", "rgba(255,255,255,.1)"),
+            // fu-ui: form-control outlines (selects, text fields, buttons) ≥ 3:1; `border` stays the table hairline
+            ("input", "input", "rgba(255,255,255,.36)"),
             ("accent", "fn", "#8fb8ff"), ("ok", "ok", "#9fe0c4"), ("warn", "warn", "#f5d06a"), ("error", "err", "#f3a0a8"),
         ]
         var o: [String: String] = [:]

@@ -77,9 +77,12 @@ fn bad(m: impl Into<String>) -> RpcError { rpc(ErrorCode::InvalidParams, m) }
 fn visible(owner: &Controller, rec: &AgentSession, granted: bool) -> bool { rec.live() && granted && rec.controller.as_ref() == Some(owner) }
 
 /// Does `app` hold `agents.tools` on this node now (consent present, not revoked)?
-fn granted(d: &Daemon, app: &str) -> bool {
+fn granted(d: &Daemon, app: &str) -> bool { holds(d, app, &Grant::AgentsTools) } // fu-agents: any grant (holds)
+
+/// fu-agents: does `app` hold `g` on this node now (consent present, not revoked)?
+fn holds(d: &Daemon, app: &str, g: &Grant) -> bool {
     let me = d.bus.node();
-    d.apps.fleetdocs.policy().and_then(|(_, p)| p.consent.get(app).map(|cs| grants_for(cs, &me))).is_some_and(|gs| gs.contains(&Grant::AgentsTools))
+    d.apps.fleetdocs.policy().and_then(|(_, p)| p.consent.get(app).map(|cs| grants_for(cs, &me))).is_some_and(|gs| gs.contains(g))
 }
 
 #[derive(Debug, Clone)]
@@ -228,7 +231,10 @@ impl Tools {
                     }
                     Some(Ok(_)) => {}
                     Some(Err(tokio::sync::broadcast::error::RecvError::Closed)) => return,
-                    Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) | None => d.agents.tools.sweep(&d).await,
+                    Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) | None => {
+                        d.agents.tools.sweep(&d).await;
+                        d.agents.sessions.sync_allow(&d, None); // fu-agents: grants / bundles change without an event
+                    }
                 }
             }
         });
@@ -372,16 +378,28 @@ pub(crate) fn check_declared(d: &Daemon, c: &Controller, tools: &[ToolDecl]) -> 
     } // f52
 } // f52
 
-/// f43: the start's tools the harness may call without asking (§17.7 "pre-allowing the app's // f43
-/// tools ... needs `agents.approve`"): only with `approve` (the app holds `agents.approve` here) // f43
-/// and only tools the role declares in `[[agent_tools]]` (a role that declares none pre-allows // f43
-/// nothing). Exposed names (`mmux__<app>__<tool>`). // f43
-pub fn allow_list(app: &str, declared: &[String], approve: bool, tools: &[ToolDecl]) -> Vec<String> { // f43
+/// f43: the tools the harness may call without asking (§17.7 "pre-allowing the app's tools ... // f43
+/// needs `agents.approve`"): only with `approve` (the app holds `agents.approve` here) and only // f43
+/// tools the role declares in `[[agent_tools]]` (a role that declares none pre-allows nothing). // f43
+/// fu-agents: every declared tool, not only those the start passed: a tool registered later // fu-agents
+/// (`agents.tools.add`) or in a resumed session is allowed too (it can only register if declared, // fu-agents
+/// f52). Exposed names (`mmux__<app>__<tool>`), sorted. // fu-agents
+pub fn allow_list(app: &str, declared: &[String], approve: bool) -> Vec<String> { // fu-agents: no `tools`
     if !approve { // f43
         return Vec::new(); // f43
     } // f43
-    tools.iter().filter(|t| declared.contains(&t.name)).map(|t| exposed_name(app, &t.name)).collect() // f43
+    let mut v: Vec<String> = declared.iter().map(|t| exposed_name(app, t)).collect(); // fu-agents
+    v.sort(); // fu-agents
+    v.dedup(); // fu-agents
+    v // fu-agents
 } // f43
+
+/// fu-agents: what a session controlled by `c` pre-allows now: its role's declared tools while its // fu-agents
+/// app holds `agents.approve` on this node (no controller: nothing). // fu-agents
+pub(crate) fn allow_for(d: &Daemon, c: Option<&Controller>) -> Vec<String> { // fu-agents
+    let Some(c) = c else { return Vec::new() }; // fu-agents
+    allow_list(&c.app, &declared_names(d, c), holds(d, &c.app, &Grant::AgentsApprove)) // fu-agents
+} // fu-agents
 
 /// f43: the tool names `c`'s role declares in its active bundle here (none: no bundle / none declared). // f43
 pub(crate) fn declared_names(d: &Daemon, c: &Controller) -> Vec<String> { // f43
@@ -423,6 +441,7 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             }
             tools.insert(&rec.id, c, &p.tools)?;
             tools.ensure_socket(d, &rec.id);
+            d.agents.sessions.sync_allow(d, Some(&rec.id)); // fu-agents: the session's pre-allowed tools follow its app now
             tracing::debug!(session = %rec.id, app = %c.app, n = p.tools.len(), "agent tools added");
             Ok(json!({}))
         }
@@ -478,12 +497,10 @@ mod tests {
 
     #[test]
     fn f43_pre_allow_needs_the_grant_and_the_declaration() { // f43
-        let t = |n: &str| serde_json::from_value::<ToolDecl>(json!({"name": n, "description": "", "input_schema": {"type": "object"}})).unwrap(); // f43
-        let tools = [t("bead_done"), t("rogue")]; // f43
-        let declared = ["bead_done".to_owned(), "bead_note".to_owned()]; // f43
-        assert_eq!(allow_list("bf", &declared, true, &tools), ["mmux__bf__bead_done"], "declared only"); // f43
-        assert!(allow_list("bf", &declared, false, &tools).is_empty(), "no agents.approve: nothing"); // f43
-        assert!(allow_list("bf", &[], true, &tools).is_empty(), "nothing declared: nothing"); // f43
+        let declared = ["bead_note".to_owned(), "bead_done".to_owned()]; // fu-agents: what the start passed no longer matters
+        assert_eq!(allow_list("bf", &declared, true), ["mmux__bf__bead_done", "mmux__bf__bead_note"], "every declared tool"); // fu-agents
+        assert!(allow_list("bf", &declared, false).is_empty(), "no agents.approve: nothing"); // fu-agents
+        assert!(allow_list("bf", &[], true).is_empty(), "nothing declared: nothing"); // fu-agents
     } // f43
 
     #[test]

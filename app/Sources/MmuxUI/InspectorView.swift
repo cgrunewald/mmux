@@ -38,7 +38,7 @@ public final class InspectorView: ChromeView {
 
     public override var theme: UITheme {
         didSet {
-            content.theme = theme; (scroll.verticalScroller as? ThemedScroller)?.knobColor = theme["faint"]
+            content.theme = theme; (scroll.verticalScroller as? ThemedScroller)?.knobColor = theme.decor
             web?.appearance = NSAppearance(named: theme.isLight ? .aqua : .darkAqua)
             WebPanelView.find(in: content)?.theme = theme // f36
             needsDisplay = true
@@ -138,7 +138,7 @@ public final class InspectorView: ChromeView {
             if !m.tabs.isEmpty {
                 let n = "\(m.tabs.count)"
                 Draw.text(n, x: exp.midX - Draw.width(n, UITheme.sans(11)) / 2, midY: InspectorView.tabsH + 14,
-                          font: UITheme.sans(11), color: t["faint"])
+                          font: UITheme.sans(11), color: t["muted"])
             }
             els.append(("insp.expand", CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height)))
             elements = els
@@ -175,11 +175,11 @@ public final class InspectorView: ChromeView {
                 if invalid { Draw.text("!", x: tx + 4, midY: mid, font: UITheme.sans(11.5, .bold), color: t["err"]) }
                 // × on the label's baseline: same size as the label
                 let cx = tx + (invalid ? 14 : 6)
-                Draw.text("×", x: cx, midY: mid - 0.5, font: f, color: t["faint"])
+                Draw.text("×", x: cx, midY: mid - 0.5, font: f, color: t["muted"])
                 closeRect = CGRect(x: cx - 5, y: 0, width: 18, height: InspectorView.tabsH - 1)
                 Draw.fill(CGRect(x: x + 8, y: InspectorView.tabsH - 2, width: tw - 16, height: 1), c)  // UX-1 #11: 1px
             }
-            if tab.pinned { Draw.dot(t["faint"], center: CGPoint(x: r.maxX - 4, y: 12), d: 3) }
+            if tab.pinned { Draw.dot(t["muted"], center: CGPoint(x: r.maxX - 4, y: 12), d: 3) }
             els.append((tab.id, r))
             if tab.active, let cr = closeRect { els.append(("insp.close", cr)) }
             x += tw
@@ -187,12 +187,12 @@ public final class InspectorView: ChromeView {
         if fit.hidden > 0 {
             // tabs that don't fit: a count before "+" (never under it); ⌃S ] / [ still cycle through all
             let o = CGRect(x: add.minX - 30, y: 0, width: 28, height: InspectorView.tabsH - 1)
-            Draw.text("+\(fit.hidden)", x: o.minX + 4, midY: mid, font: UITheme.sans(11), color: t["faint"], maxWidth: 24)
+            Draw.text("+\(fit.hidden)", x: o.minX + 4, midY: mid, font: UITheme.sans(11), color: t["muted"], maxWidth: 24)
             els.append(("insp.overflow", o))
         }
-        Draw.text("+", x: add.minX + 8, midY: mid - 1, font: UITheme.sans(16), color: t["faint"])
+        Draw.text("+", x: add.minX + 8, midY: mid - 1, font: UITheme.sans(16), color: t["muted"])
         els.append(("insp.add", add))
-        Draw.text("›", x: collapse.minX + 9, midY: mid - 1, font: UITheme.sans(15), color: t["faint"])
+        Draw.text("›", x: collapse.minX + 9, midY: mid - 1, font: UITheme.sans(15), color: t["muted"])
         els.append(("insp.collapse", collapse))
         els.append(("insp.content", scroll.frame))
         elements = els
@@ -358,24 +358,24 @@ final class InspectorContentView: ChromeView {
                 Draw.text(a, x: r.minX, midY: mid, font: af, color: t["muted"])
                 els.append((id, r.insetBy(dx: -4, dy: 0)))
                 right = r.minX - (i > 0 ? Draw.width(" · ", af) : 0)
-                if i > 0 { Draw.text(" · ", x: right, midY: mid, font: af, color: t["faint"]) }
+                if i > 0 { Draw.text(" · ", x: right, midY: mid, font: af, color: t.decor) }
             }
             if !acts.isEmpty { right -= 12 }
             if let sum = s.summary {
                 let f = UITheme.sans(11.5)
                 let w = sum.reduce(0) { $0 + Draw.width($1.t, f) }
-                Draw.spans(sum, x: right - w, midY: mid, font: f, theme: t, defaultColor: "faint")
+                Draw.spans(sum, x: right - w, midY: mid, font: f, theme: t, defaultColor: "muted")
                 right -= w + 8
             }
             // machine in SF Pro, the rest (branch / path / view) in SF Mono like everywhere else
             let x0: CGFloat = 16 + 7 + 8
             if let r = s.text.range(of: " · ") {
-                let e = Draw.text(String(s.text[..<r.lowerBound]), x: x0, midY: mid, font: UITheme.sans(11.5), color: t["faint"], maxWidth: max(0, right - x0))
+                let e = Draw.text(String(s.text[..<r.lowerBound]), x: x0, midY: mid, font: UITheme.sans(11.5), color: t["muted"], maxWidth: max(0, right - x0))
                 // V-r2 N11: the separator is set in SF Pro (as in the pane header); only the path/branch is mono
-                let e2 = Draw.text(" · ", x: e, midY: mid, font: UITheme.sans(11.5), color: t["faint"], maxWidth: max(0, right - e))
-                Draw.text(String(s.text[r.upperBound...]), x: e2, midY: mid, font: UITheme.mono(11), color: t["faint"], maxWidth: max(0, right - e2))
+                let e2 = Draw.text(" · ", x: e, midY: mid, font: UITheme.sans(11.5), color: t.decor, maxWidth: max(0, right - e))
+                Draw.text(String(s.text[r.upperBound...]), x: e2, midY: mid, font: UITheme.mono(11), color: t["muted"], maxWidth: max(0, right - e2))
             } else {
-                Draw.text(s.text, x: x0, midY: mid, font: UITheme.sans(11.5), color: t["faint"], maxWidth: max(0, right - x0))
+                Draw.text(s.text, x: x0, midY: mid, font: UITheme.sans(11.5), color: t["muted"], maxWidth: max(0, right - x0))
             }
             y = InspectorContentView.subH
         }
@@ -420,14 +420,14 @@ final class InspectorContentView: ChromeView {
         var y = y0
         Draw.text(pr.title, x: 16, midY: y + 12, font: UITheme.sans(15, .semibold), color: t["fg"], maxWidth: bounds.width - 32)
         y += 26
-        Draw.text(pr.by, x: 16, midY: y + 8, font: UITheme.sans(12), color: t["faint"])
+        Draw.text(pr.by, x: 16, midY: y + 8, font: UITheme.sans(12), color: t["muted"])
         y += 30
         for (i, c) in pr.checks.enumerated() {
             let r = CGRect(x: 16, y: y, width: bounds.width - 32, height: 32)
-            let (g, col): (String, NSColor) = c.state == "pass" ? ("✓", t["addfg"]) : c.state == "fail" ? ("✕", t["delfg"]) : ("○", t["faint"])
+            let (g, col): (String, NSColor) = c.state == "pass" ? ("✓", t["addfg"]) : c.state == "fail" ? ("✕", t["delfg"]) : ("○", t["muted"])
             Draw.text(g, x: r.minX + 2, midY: r.midY, font: UITheme.sans(12.5), color: col)
             Draw.text(c.name, x: r.minX + 24, midY: r.midY, font: UITheme.sans(12.5), color: t["fg"], maxWidth: r.width - 90)
-            Draw.textRight(c.time, right: r.maxX, midY: r.midY, font: UITheme.mono(11), color: t["faint"])
+            Draw.textRight(c.time, right: r.maxX, midY: r.midY, font: UITheme.mono(11), color: t["muted"])
             Draw.fill(CGRect(x: r.minX, y: r.maxY - 1, width: r.width, height: 1), t["line"])
             els.append(("insp.check:\(i)", r))
             y += 32
@@ -462,7 +462,7 @@ final class InspectorContentView: ChromeView {
             let f = UITheme.sans(11.5, .medium)
             let w = Draw.width(n.text ?? "", f) + 18
             let r = CGRect(x: x, y: y + 6, width: w, height: 22)
-            Draw.stroke(r, t["line2"], radius: 6)
+            Draw.stroke(r, t.input, radius: 6)
             Draw.text(n.text ?? "", x: r.minX + 9, midY: r.midY, font: f, color: t["muted"])
             if let id = n.id { els.append(("plugin:\(id)", r)) }
             y += 34
@@ -470,7 +470,7 @@ final class InspectorContentView: ChromeView {
             let cols = n.columns ?? []
             let cw = (bounds.width - x - 16) / CGFloat(max(1, cols.count))
             for (i, c) in cols.enumerated() {
-                Draw.text(c, x: x + CGFloat(i) * cw, midY: y + 14, font: UITheme.sans(11.5, .medium), color: t["faint"], maxWidth: cw - 8)
+                Draw.text(c, x: x + CGFloat(i) * cw, midY: y + 14, font: UITheme.sans(11.5, .medium), color: t["muted"], maxWidth: cw - 8)
             }
             y += 28
             for (ri, row) in (n.rows ?? []).enumerated() {
@@ -537,7 +537,7 @@ final class MmuxSchemeHandler: NSObject, WKURLSchemeHandler {
 }
 
 
-/// Overlay-style scroller: no slot/track, a rounded knob in the theme's faint colour.
+/// Overlay-style scroller: no slot/track, a rounded knob in the theme's decorative grey (faint).
 final class ThemedScroller: NSScroller {
     var knobColor: NSColor = .tertiaryLabelColor { didSet { needsDisplay = true } }
     override class var isCompatibleWithOverlayScrollers: Bool { true }

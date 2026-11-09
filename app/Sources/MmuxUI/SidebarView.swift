@@ -49,9 +49,9 @@ public final class SidebarView: ChromeView {
                 let end = Draw.text(r.title, x: tx, midY: rr.midY, font: UITheme.sans(12.5, r.depth == 0 ? .semibold : .regular),
                                     color: r.depth == 0 ? t["muted"] : t["fg"], maxWidth: right - tx - 30)
                 if let s = r.subtitle {
-                    Draw.text(s, x: end + 6, midY: rr.midY, font: UITheme.mono(11), color: t["faint"], maxWidth: max(0, right - end - 40))
+                    Draw.text(s, x: end + 6, midY: rr.midY, font: UITheme.mono(11), color: t["muted"], maxWidth: max(0, right - end - 40))
                 }
-                if let b = r.badge { Draw.textRight(b, right: right, midY: rr.midY, font: UITheme.mono(11), color: t["faint"]) }
+                if let b = r.badge { Draw.textRight(b, right: right, midY: rr.midY, font: UITheme.mono(11), color: t["muted"]) }
                 els.append((r.id, rr))
                 y += 30
             }
@@ -63,7 +63,7 @@ public final class SidebarView: ChromeView {
                     Draw.text("Workspace \(ws.index)", x: 16, midY: head.midY, font: UITheme.sans(12, .semibold),
                               color: ws.active ? t["fg"] : t["muted"], maxWidth: right - 16 - 40)
                 } else {
-                    Draw.text(ws.index, x: 16, midY: head.midY, font: UITheme.mono(11, .medium), color: t["faint"])
+                    Draw.text(ws.index, x: 16, midY: head.midY, font: UITheme.mono(11, .medium), color: t["muted"])
                     Draw.text(ws.name, x: 36, midY: head.midY, font: UITheme.sans(12, .semibold),
                               color: ws.active ? t["fg"] : t["muted"], maxWidth: right - 36 - 40)
                 }
@@ -98,7 +98,7 @@ public final class SidebarView: ChromeView {
             if let l = h.latency {
                 // QA-r2 N10: the detail yields to the name on narrow sidebars (truncated, then dropped) — never overprints
                 let lf = UITheme.mono(11)
-                let lc = t.color(h.latency_color ?? (t.isLight ? "muted" : "faint")).withAlphaComponent(alpha)
+                let lc = t.color(h.latency_color ?? "muted").withAlphaComponent(alpha)
                 let avail = right - ne - 10
                 if Draw.width(l, lf) <= avail { Draw.textRight(l, right: right, midY: hr.midY, font: lf, color: lc) }
                 else if avail >= 28 { Draw.text(l, x: right - avail, midY: hr.midY, font: lf, color: lc, maxWidth: avail) }
@@ -113,7 +113,7 @@ public final class SidebarView: ChromeView {
         let t = theme
         if r.active { Draw.fill(rr, t["sel"], radius: 6) }
         let mid = rr.midY
-        var gc = r.status_color.map { t.color($0) } ?? (r.pulse ? t["muted"] : t["faint"])
+        var gc = r.status_color.map { t.color($0) } ?? (r.pulse ? t["muted"] : t["muted"])
         if r.pulse { gc = gc.withAlphaComponent(1 - 0.65 * pulse) }
         let gf = UITheme.sans(10)
         let gw = Draw.width(r.glyph, gf)
@@ -138,14 +138,14 @@ public final class SidebarView: ChromeView {
             let ac = r.status_color.map { t.color($0) } ?? t["warn"]
             let ae = Draw.text(a, x: tx, midY: mid + 8.5, font: mf, color: ac, maxWidth: maxW)
             if !sub.isEmpty, ae + Draw.width(" · ", mf) + 24 < tx + maxW {
-                Draw.text(" · " + sub, x: ae, midY: mid + 8.5, font: mf, color: t["faint"], maxWidth: tx + maxW - ae)
+                Draw.text(" · " + sub, x: ae, midY: mid + 8.5, font: mf, color: t.decor, maxWidth: tx + maxW - ae)
             }
         } else {
             // attention ("needs input") outranks the branch: drop the branch before truncating it
             if Draw.width(sub, mf) > maxW, let sep = sub.range(of: " · ", options: .backwards), r.glyph == "◆" || r.status == "waiting" {
                 sub = String(sub[sep.upperBound...])
             }
-            Draw.text(sub, x: tx, midY: mid + 8.5, font: mf, color: t["faint"], maxWidth: maxW)
+            Draw.text(sub, x: tx, midY: mid + 8.5, font: mf, color: t["muted"], maxWidth: maxW)
         }
         var dx = rr.maxX - 8 - dotsW
         for d in r.host_dots {

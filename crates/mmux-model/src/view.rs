@@ -576,6 +576,16 @@ pub struct ToastView {
     pub level: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// fu-ui: a button on the toast (`Undo`): its label and element id (a click runs the id's route).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ToastAction>,
+}
+
+/// fu-ui: a toast's button.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToastAction {
+    pub label: String,
+    pub id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

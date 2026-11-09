@@ -216,7 +216,10 @@ field's type (`int`, `float`, `bool` = `true`/`false`, `string`) and checked aga
 `min`/`max`/`enum`; any mistake exits `2` and nothing is staged. The values go into the staged copy
 of app.toml, never your source, so the tree sha and consent plan show them, and every instance
 gets them as `MMUX_CONFIG_<NAME>` and in `app.hello`'s `config`. A later install without `--set`
-goes back to the defaults. `--set` needs the headless controller (`--headless`) for now.
+goes back to the defaults. `--set` works the same whether the running app's controller or the
+headless one installs: through the app, the plan it shows (and the consent sheet, for `ctl apps
+install <dir> --set k=v`) has the values and the tree they make, and the install is refused
+(`consent_required`) if the bundle is no longer the tree that was approved.
 
 | ![consent sheet](img/apps/consent.png) | ![Apps tab](img/apps/apps-view.png) |
 |---|---|
@@ -442,6 +445,16 @@ On another machine (the tool call comes back to this app on its own node):
 const s = await app.machine("omarchy").agents.start({ harness: "claude", prompt: "remote", tools });
 const per = await app.machines("*").agents.sessions.list({ tags: { bead: "ts-r" } });   // [{node, ok, value}]
 ```
+
+**Pre-allowed tools.** When the app holds `agents.approve`, every tool its role declares in
+`[[roles.<r>.agent_tools]]` is pre-allowed in the sessions it controls, so the agent calls them
+without a permission prompt; this includes tools added later with `tools.add` and sessions it
+resumes. The rules live only in that session's own launch: Claude's per-session `--settings` file
+(rewritten when the session's controller or the app's grants change, e.g. after `attach`, `detach`
+or a revoke; Claude Code applies the edit while it runs) and Codex's `-c
+mcp_servers.mmux.tools.<tool>.approval_mode="approve"` (read once at launch: a Codex session
+someone else started and the app attached to keeps the prompts). `~/.claude` and `~/.codex` are
+never written.
 
 Session handle: `events({since})`, `send`, `approve(id)`, `deny(id)`, `interrupt`, `stop`, `resume`,
 `tag({set, remove})`, `tools.add/remove`, `waitFor(state | predicate, {timeout})`, `waitDone`,
