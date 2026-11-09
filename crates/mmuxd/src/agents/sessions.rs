@@ -807,7 +807,7 @@ impl Sessions {
                 };
                 match d.sessions().into_iter().find(|s| s.name == name && s.state == mmux_proto::model::SessionState::Live) {
                     Some(s) => s.id,
-                    None => d.create_session(name, None, cwd.clone().unwrap_or_else(|| crate::paths::home().to_string_lossy().into_owned())).id,
+                    None => d.create_session(name, None, cwd.clone().unwrap_or_else(|| d.default_cwd())).id,
                 }
             }
         };

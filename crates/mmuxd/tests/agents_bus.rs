@@ -41,14 +41,15 @@ use tokio::sync::broadcast;
 /// The example bundle shipped with this bead.
 fn example_dir() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/examples/agent-notify") }
 
-/// `fake-agent.py` copied into `<dir>/bin/<name>`.
+/// `fake-agent.py` linked as `<dir>/bin/<name>` (a symlink, not a copy: macOS assesses every
+/// new executable file on its first exec, and right after a rebuild that queue holds every
+/// freshly linked test binary, so a per-test copy could wait seconds before it ran at all).
 fn fake_agent(dir: &Path, name: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let dst = bin.join(name);
-    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/agents/fake-agent.py"), &dst).unwrap();
-    std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_file(&dst); // a second agent of the same name: relink, as the copy overwrote
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/agents/fake-agent.py"), &dst).unwrap();
     dst
 }
 
