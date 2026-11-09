@@ -64,6 +64,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      - name: TS SDK dev deps (tests compile sdk/app-ts with its own tsc)
+        run: npm ci --no-audit --no-fund
+        working-directory: sdk/app-ts
       - name: cargo test (nextest)
         run: cargo nextest run --workspace --no-fail-fast --profile ci
       - name: doctests
@@ -103,6 +106,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      - name: TS SDK dev deps (tests compile sdk/app-ts with its own tsc)
+        run: npm ci --no-audit --no-fund
+        working-directory: sdk/app-ts
       - name: cargo test (nextest)
         run: cargo nextest run --workspace --no-fail-fast --profile ci
       - name: doctests
