@@ -82,14 +82,12 @@ struct RelayView {
     static let feedH: CGFloat = 22
     static let pad: CGFloat = 16
 
-    /// Swift-side half of a click (core runs the rest): a denied feed row puts its allow command on the
-    /// pasteboard. Returns true when it copied.
+    /// Swift-side half of a click (core runs the rest): a denied feed row's allow command goes on the
+    /// pasteboard (f62: the core's `copy <hint>` command, mmux-event:copy); this marks the row "Copied".
     @discardableResult
     static func click(_ id: String?, model: RelayModel?) -> Bool {
-        guard let id, id.hasPrefix("insp.relay.feed:"), let hint = model?.allowHint(id) else { return false }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(hint, forType: .string)
-        copied = id
+        guard let id, id.hasPrefix("insp.relay.feed:"), model?.allowHint(id) != nil else { return false }
+        copied = id // f62
         return true
     }
     /// The feed row whose hint was copied last ("Copied" instead of "Copy").

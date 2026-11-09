@@ -31,9 +31,14 @@
 pub mod bus;
 pub mod engine;
 pub mod fingerprint;
+pub mod harness; // f49: harness adapters (CONTRACTS §17.4)
+pub mod hookcmd; // f50: `mmuxd agent-hook` + `agents.hook` (CONTRACTS §17.4)
+pub mod mcp; // f54: the MCP bridge + per-session MCP server (CONTRACTS §17.7)
 pub mod nested;
 pub mod procscan;
 pub mod screen;
+pub mod sessions; // f49: agent sessions (CONTRACTS §17)
+pub mod tools; // f54: injected MCP tools (CONTRACTS §17.5 agents.tools.*, §17.7)
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -142,6 +147,8 @@ pub struct Agents {
     /// `daemon.toml [agents]`: overrides the table the app pushes (key by key).
     pub local: Option<AgentTable>,
     inner: Mutex<Inner>,
+    pub sessions: sessions::Sessions, // f49: the agent session registry (CONTRACTS §17)
+    pub tools: tools::Tools, // f54: per-session MCP tool tables (CONTRACTS §17.7)
 }
 
 /// The effective table: built-ins < the app's push < `daemon.toml` (CONTRACTS §13.1).
@@ -201,7 +208,7 @@ impl Agents {
     /// `local` = `daemon.toml [agents]`.
     pub fn new(local: Option<AgentTable>) -> Self {
         let table = effective_table(None, local.as_ref());
-        Self { engine: Mutex::new(Engine::new(table)), seq: AtomicU64::new(0), local, inner: Mutex::new(Inner::default()) }
+        Self { engine: Mutex::new(Engine::new(table)), seq: AtomicU64::new(0), local, inner: Mutex::new(Inner::default()), sessions: Default::default(), tools: Default::default() } // f49: sessions; f54: tools
     }
 
     /// One `agent.report` from `pane` at `now`: false = over [`agents::REPORT_RATE`] in the last second.
@@ -348,6 +355,7 @@ impl Daemon {
         if let Ok(event) = Event::typed::<agents::t::AgentStateChanged>(&ev) {
             let _ = self.events.send(event);
         }
+        self.agent_sessions_on_change(&ev); // f49: every detected agent gets a session record
         ev
     }
 
@@ -554,6 +562,7 @@ impl Daemon {
 
     /// Pane `id` exited or was removed: its agent goes now (not on the next tick).
     pub fn agents_pane_gone(&self, id: PaneId) {
+        self.agent_sessions_pane_gone(id); // f49: exited{code} while the pane still says its code
         let now = crate::now_ms();
         let mut eng = self.agents.engine.lock().unwrap();
         let ev = eng.remove(id).map(|c| self.agent_emit(&eng, c, now));
@@ -743,6 +752,7 @@ impl Daemon {
         for ev in &out {
             bus::publish_state(self, ev);
         }
+        self.agent_sessions_tick(now_ms); // f49: human idle → auto, panes gone, prune exited sessions
     }
 }
 

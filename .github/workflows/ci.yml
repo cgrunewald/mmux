@@ -61,8 +61,13 @@ jobs:
           git config --global init.defaultBranch main
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: cargo test
-        run: cargo test --workspace --no-fail-fast
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: cargo test (nextest)
+        run: cargo nextest run --workspace --no-fail-fast --profile ci
+      - name: doctests
+        run: cargo test --workspace --doc
       - name: disk after build
         if: always()
         run: df -h / && du -sh target
@@ -95,8 +100,13 @@ jobs:
           git config --global init.defaultBranch main
       - name: cargo build
         run: cargo build --workspace --all-targets
-      - name: cargo test
-        run: cargo test --workspace --no-fail-fast
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: cargo test (nextest)
+        run: cargo nextest run --workspace --no-fail-fast --profile ci
+      - name: doctests
+        run: cargo test --workspace --doc
       - name: Build mmux.app (unsigned, ad-hoc)
         env:
           REBUILD_CORE: "1"

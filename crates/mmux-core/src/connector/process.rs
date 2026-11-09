@@ -32,6 +32,32 @@ pub fn exit_code(st: &ExitStatus) -> i32 {
     st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0))
 }
 
+// ------------------------------------------------------------ spawning
+
+/// f58: one fork at a time per process. On macOS std makes a child's pipes (its stdio and the
+/// exec-error pipe it reads after `fork` on the `pre_exec`/`setsid` path) with `pipe()` and then
+/// `FD_CLOEXEC`: not atomic. Two connectors spawned at once on two threads (a fleet command
+/// connects every machine concurrently) can hand one pipe's write end to the other's child, a
+/// long-lived bridge; the first `spawn()` then blocks in `read()` until that bridge exits, on a
+/// runtime worker where no timeout can fire (seen: `mmux fleet network` stuck ~6 h).
+/// Hold this guard across pipe creation and `spawn()`; it is held for the fork+exec only.
+static SPAWN: Mutex<()> = Mutex::new(());
+
+/// The process-wide spawn guard ([`SPAWN`]).
+pub fn spawn_guard() -> std::sync::MutexGuard<'static, ()> { SPAWN.lock().unwrap_or_else(|e| e.into_inner()) }
+
+/// `cmd.spawn()` (std) under [`spawn_guard`].
+pub fn spawn_std(cmd: &mut std::process::Command) -> io::Result<std::process::Child> {
+    let _g = spawn_guard();
+    cmd.spawn()
+}
+
+/// `cmd.spawn()` under [`spawn_guard`].
+pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
+    let _g = spawn_guard();
+    cmd.spawn()
+}
+
 // ------------------------------------------------------------ login env
 
 static LOGIN_ENV: OnceLock<BTreeMap<String, String>> = OnceLock::new();
@@ -67,13 +93,13 @@ pub fn login_shell() -> String {
 /// result. Killed after `timeout`.
 pub fn read_login_env(shell: &str, timeout: Duration) -> io::Result<BTreeMap<String, String>> {
     use std::os::unix::process::CommandExt;
-    let mut child = std::process::Command::new(shell)
-        .args(["-l", "-c", "echo __MMUX_LOGIN_ENV__; env -0"])
+    let mut cmd = std::process::Command::new(shell);
+    cmd.args(["-l", "-c", "echo __MMUX_LOGIN_ENV__; env -0"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
+        .process_group(0);
+    let mut child = spawn_std(&mut cmd)?; // f58
     let mut stdout = child.stdout.take().expect("piped");
     let reader = std::thread::spawn(move || {
         let mut v = Vec::new();
@@ -323,7 +349,7 @@ impl AsyncWrite for ChildIo {
 /// Spawn `cmd` as a stream: stdin/stdout = the byte stream, stderr captured.
 pub fn spawn_stream(mut cmd: Command, describe: String, stage: &str) -> Result<Stream, Failure> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| Failure::io(stage, &e))?;
+    let mut child = spawn(&mut cmd).map_err(|e| Failure::io(stage, &e))?; // f58
     let r = child.stdout.take().unwrap();
     let w = child.stdin.take().unwrap();
     let tail = Tail::default();
@@ -340,7 +366,7 @@ pub async fn run(mut cmd: Command, stdin: Option<Bytes>, stage: &str) -> Result<
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| Failure::io(stage, &e))?;
+    let mut child = spawn(&mut cmd).map_err(|e| Failure::io(stage, &e))?; // f58
     // Dropped on return or when this future is cancelled: no orphans.
     let _pg = PgGuard::new(child.id());
     let feeder = match (stdin, child.stdin.take()) {
@@ -381,6 +407,92 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         false
+    }
+
+    /// f58: connectors spawned at once on many threads (a fleet command connects every machine
+    /// concurrently) while long-lived bridges keep running: no spawn blocks and no short command
+    /// waits on a pipe end a bridge inherited. Without [`spawn_guard`] this hung within seconds
+    /// on macOS (`spawn()` blocked in `read()` on its exec-error pipe).
+    #[test]
+    fn concurrent_spawns_never_hand_a_pipe_to_a_long_lived_child() {
+        let tag = format!("{}", 8_000_000 + std::process::id() % 100_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pattern = format!("sleep {tag}");
+        // a loaded machine (the hangs came during builds): preemption between `pipe()` and
+        // `FD_CLOEXEC` is what opens the window
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // set on timeout: the hung spawns resume once their bridges die and must not start more
+        let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let abort2 = abort.clone();
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let burners: Vec<_> = (0..cores * 2)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut x = 0u64;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                    }
+                })
+            })
+            .collect();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(16).enable_all().build().unwrap();
+            let done = rt.block_on(async move {
+                let mut set = tokio::task::JoinSet::new();
+                for _ in 0..16 {
+                    let (tag, abort) = (tag.clone(), abort2.clone());
+                    set.spawn(async move {
+                        let mut bridges = Vec::new();
+                        for _ in 0..40 {
+                            if abort.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
+                            bridges.push(spawn_stream(sh(&format!("exec sleep {tag}")), "bridge".into(), "stream").unwrap());
+                            let out = run(sh("echo ok"), None, "exec").await.unwrap();
+                            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+                        }
+                        bridges
+                    });
+                }
+                let mut n = 0;
+                let mut bridges = Vec::new();
+                while let Some(r) = set.join_next().await {
+                    let b = r.unwrap();
+                    n += b.len();
+                    bridges.extend(b);
+                }
+                // every bridge alive: any pipe a child holds beyond its own stdio (fd > 2) leaked
+                // from a concurrent spawn
+                let pids: Vec<String> = String::from_utf8_lossy(&std::process::Command::new("pgrep").args(["-f", &format!("sleep {tag}")]).output().unwrap().stdout).split_whitespace().map(str::to_owned).collect();
+                let out = std::process::Command::new("lsof").args(["-n", "-P", "-a", "-d", "3-9999", "-p", &pids.join(",")]).output().unwrap();
+                let leaked: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains("PIPE")).map(str::to_owned).collect();
+                drop(bridges);
+                (n, pids.len(), leaked)
+            });
+            let _ = tx.send(done);
+        });
+        let r = rx.recv_timeout(Duration::from_secs(60));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for b in burners {
+            let _ = b.join();
+        }
+        match r {
+            Ok((n, alive, leaked)) => {
+                assert_eq!(n, 640);
+                assert!(alive >= 640, "{alive} bridges alive");
+                assert!(leaked.is_empty(), "{} pipe end(s) leaked into long-lived children:\n{}", leaked.len(), leaked.iter().take(5).cloned().collect::<Vec<_>>().join("\n"));
+            }
+            Err(_) => {
+                abort.store(true, std::sync::atomic::Ordering::SeqCst);
+                for _ in 0..3 {
+                    let _ = std::process::Command::new("pkill").args(["-f", &pattern]).status();
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                panic!("concurrent spawns hung for 60 s (a pipe end leaked into a long-lived child)");
+            }
+        }
+        let _ = std::process::Command::new("pkill").args(["-f", &pattern]).status();
     }
 
     /// F6: a wrapper (`sh -c`) that spawns a child: dropping the stream kills

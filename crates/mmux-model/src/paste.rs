@@ -14,6 +14,9 @@
 //! max_edge = 0              # px; downscale images to this long edge (0 = keep)
 //! clipboard_bridge = false  # serve xclip / wl-paste image reads on Linux hosts (§12)
 //! agent_ctrl_v = false      # claude on a bridged Linux host: stage the image, send Ctrl+V
+//! ctrl_v_window_ms = 3000   # a Ctrl+V opens the clipboard bridge this long (1..=30000)
+//! image_every_ms = 2000     # the bridge serves ≤ 1 image per pane per this long (0..=30000)
+//! stall_timeout_ms = 30000  # an upload call unanswered this long fails the paste (100..=600000)
 //! ```
 //!
 //! Progress toast lifecycle (one toast per paste id, key `paste:<id>`):
@@ -46,6 +49,13 @@ pub const SHOW_BYTES: u64 = 512 * 1024;
 pub const SHOW_AFTER_MS: u64 = 400;
 /// A finished paste's toast stays this long (ms).
 pub const LINGER_MS: u64 = 2_000;
+/// Default `[paste] ctrl_v_window_ms`: a Ctrl+V opens the clipboard bridge this long. // f48
+pub const CTRL_V_WINDOW_MS: u64 = 3_000; // f48
+/// Default `[paste] image_every_ms`: at most one bridge image per pane per this long. // f48
+pub const IMAGE_EVERY_MS: u64 = 2_000; // f48
+/// Default `[paste] stall_timeout_ms` (= the connection's call timeout): an upload call // f48
+/// unanswered this long fails the paste ("<host> isn't responding"). // f48
+pub const STALL_TIMEOUT_MS: u64 = 30_000; // f48
 
 /// `[paste]` in config.toml. (`keep_days` lives in daemon.toml.)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,10 +68,26 @@ pub struct PasteConfig {
     pub clipboard_bridge: bool,
     /// claude on a Linux host with the bridge on: stage the image, send `\x16`.
     pub agent_ctrl_v: bool,
+    /// The clipboard bridge's Ctrl+V window, ms ([`CTRL_V_WINDOW_MS`]). // f48
+    pub ctrl_v_window_ms: u64, // f48
+    /// The clipboard bridge's per-pane image rate limit, ms ([`IMAGE_EVERY_MS`]). // f48
+    pub image_every_ms: u64, // f48
+    /// An unanswered upload call fails the paste after this long, ms ([`STALL_TIMEOUT_MS`]). // f48
+    pub stall_timeout_ms: u64, // f48
 }
 
 impl Default for PasteConfig {
-    fn default() -> Self { Self { enabled: true, max_edge: 0, clipboard_bridge: false, agent_ctrl_v: false } }
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_edge: 0,
+            clipboard_bridge: false,
+            agent_ctrl_v: false,
+            ctrl_v_window_ms: CTRL_V_WINDOW_MS, // f48
+            image_every_ms: IMAGE_EVERY_MS,     // f48
+            stall_timeout_ms: STALL_TIMEOUT_MS, // f48
+        }
+    }
 }
 
 type Span = Option<Range<usize>>;
@@ -92,6 +118,18 @@ pub fn parse(item: &Item, sm: &SourceMap) -> (PasteConfig, Vec<Diagnostic>) {
                 Some(n) => c.max_edge = n,
                 None => diags.push(Diagnostic::error(at(&vs), "paste.max_edge must be a non-negative integer (px, 0 = keep)")),
             },
+            // f48: the bridge / upload timers (tests shorten them; out of range keeps the default)
+            "ctrl_v_window_ms" | "image_every_ms" | "stall_timeout_ms" => {
+                let (dst, lo, hi) = match k {
+                    "ctrl_v_window_ms" => (&mut c.ctrl_v_window_ms, 1, 30_000),
+                    "image_every_ms" => (&mut c.image_every_ms, 0, 30_000),
+                    _ => (&mut c.stall_timeout_ms, 100, 600_000),
+                };
+                match it.as_integer().and_then(|i| u64::try_from(i).ok()).filter(|n| (lo..=hi).contains(n)) {
+                    Some(n) => *dst = n,
+                    None => diags.push(Diagnostic::error(at(&vs), format!("paste.{k} must be an integer from {lo} to {hi} (ms)"))),
+                }
+            }
             "keep_days" => diags.push(Diagnostic::warning(
                 at(&ks),
                 "paste.keep_days is ignored here: set in daemon.toml `[paste] keep_days` on each host",
@@ -337,5 +375,38 @@ pub fn tick(s: &mut AppState, now_ms: u64) {
             let k = toast_key(id);
             s.toasts.retain(|t| t.key.as_deref() != Some(k.as_str()));
         }
+    }
+}
+
+/// f48: the `[paste]` timers — production defaults unchanged, tests can shorten them.
+#[cfg(test)]
+mod f48_timer_tests {
+    use super::*;
+
+    fn parse_str(text: &str) -> (PasteConfig, Vec<Diagnostic>) {
+        let (c, d) = crate::config::parse_config("config.toml", text);
+        (c.expect("toml parses").paste, d)
+    }
+
+    #[test]
+    fn timer_defaults_are_the_old_constants() {
+        let c = PasteConfig::default();
+        assert_eq!(c.ctrl_v_window_ms, 3_000, "Ctrl+V window (was clip::CTRL_V_WINDOW_MS 3000)");
+        assert_eq!(c.image_every_ms, 2_000, "1 image per 2 s (was clip::IMAGE_EVERY_MS 2000)");
+        assert_eq!(c.stall_timeout_ms, 30_000, "upload stall = ClientOpts call_timeout 30 s");
+        let (c, d) = parse_str("[paste]\nenabled = true\n");
+        assert!(d.is_empty());
+        assert_eq!((c.ctrl_v_window_ms, c.image_every_ms, c.stall_timeout_ms), (3_000, 2_000, 30_000), "absent keys keep the defaults");
+    }
+
+    #[test]
+    fn timers_parse_and_out_of_range_keeps_the_default() {
+        let (c, d) = parse_str("[paste]\nctrl_v_window_ms = 700\nimage_every_ms = 500\nstall_timeout_ms = 4000\n");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!((c.ctrl_v_window_ms, c.image_every_ms, c.stall_timeout_ms), (700, 500, 4_000));
+        let (c, d) = parse_str("[paste]\nctrl_v_window_ms = 0\nimage_every_ms = -1\nstall_timeout_ms = 50\n");
+        assert_eq!(d.len(), 3, "{d:?}");
+        assert!(d.iter().all(|x| x.to_string().contains("must be an integer from")), "{d:?}");
+        assert_eq!((c.ctrl_v_window_ms, c.image_every_ms, c.stall_timeout_ms), (3_000, 2_000, 30_000));
     }
 }

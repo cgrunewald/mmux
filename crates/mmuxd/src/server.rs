@@ -327,6 +327,7 @@ where
                     }
                     if accepted {
                         daemon.agents_on_input(h.id, &f.payload); // typed / pasted: done → idle
+                        daemon.agent_sessions_human_input(h.id); // f49: a human typed: human_input + mode human (§17.6)
                     } else {
                         tracing::warn!(conn = id, pane = %h.id, "input queue full; dropped {n} bytes");
                         let data = mmux_proto::EventData::PaneInputDropped(mmux_proto::events::InputDropped { pane: h.id, channel: f.channel, bytes: n as u64 });

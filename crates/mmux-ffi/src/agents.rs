@@ -226,6 +226,7 @@ async fn setup(i: &Arc<Inner>, h: &Arc<HostHandle>, f: &mut Feed) {
         i.apply(Intent::AgentsSupport { host_id: h.id, support: Support::Full });
         configure(i, h, f, config_table(i)).await;
         relist(i, h, f).await;
+        crate::agent_sessions::relist(i, h).await; // f52: agent session records
     } else {
         f.support = Support::Legacy;
         i.apply(Intent::AgentsSupport { host_id: h.id, support: Support::Legacy });
@@ -325,6 +326,9 @@ async fn config_changed(i: &Arc<Inner>, h: &Arc<HostHandle>, f: &mut Feed) {
 }
 
 async fn host_event(i: &Arc<Inner>, h: &Arc<HostHandle>, f: &mut Feed, e: &mmux_proto::envelope::Event) {
+    if crate::agent_sessions::on_event(i, h, e) { // f52: topic agent.session
+        return; // f52
+    } // f52
     if f.support == Support::Full {
         if let Ok(ev) = e.decode::<mmux_proto::agents::t::AgentStateChanged>() {
             if f.rev > 0 && ev.agent.seq <= f.rev {
@@ -334,6 +338,7 @@ async fn host_event(i: &Arc<Inner>, h: &Arc<HostHandle>, f: &mut Feed, e: &mmux_
             i.apply(Intent::AgentEvent { host_id: h.id, ev });
         } else if e.topic == mmux_core::conn::host::REFRESH_TOPIC {
             relist(i, h, f).await;
+            crate::agent_sessions::relist(i, h).await; // f52
         }
         return;
     }

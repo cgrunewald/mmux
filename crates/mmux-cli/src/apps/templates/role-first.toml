@@ -1,0 +1,5 @@
+
+[roles.{{role}}]
+place = { count = 1 }          # one machine; narrow it with where = ["label:…", "os:linux"]
+service = { exec = {{exec}} }
+serve = ["{{name}}.*"]          # requests this role answers

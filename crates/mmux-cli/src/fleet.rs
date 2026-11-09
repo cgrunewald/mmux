@@ -1,0 +1,230 @@
+//! `mmux fleet …` (harness/apps/CONTRACTS.md §0 planner 1, §9.1, §9.2, §9.8; bead f30).
+//!
+//! ```text
+//! mmux fleet enroll <host>…               pin the fleet key on each machine, add it to the signed roster
+//! mmux fleet label <host> <label>… [--rm] add (or remove) placement labels; a new roster version
+//! mmux fleet network <network.toml>       validate (line:col errors), sign, push to every machine
+//! mmux fleet docs [--json]                the signed docs this controller holds
+//! ```
+//!
+//! Headless: `ctx::Headless` (fleet key `$XDG_CONFIG_HOME/mmux/fleet/fleet.key`,
+//! state `$XDG_DATA_HOME/mmux/fleet/`). Through the running app: ctl verbs
+//! `apps.fleet.enroll|label|network|docs`.
+
+use std::collections::BTreeSet;
+
+use mmux_fleet::DocKind;
+use mmux_fleetctl::{Controller, CtlError};
+use mmux_proto::fleet::exit;
+use serde_json::json;
+
+use crate::apps::ctx::{self, fail, parse_args, usage, Args, Headless, Mode};
+
+pub const VERBS: &[&str] = &["enroll", "label", "network", "docs"];
+
+pub const USAGE: &str = "usage: mmux fleet <verb> …   the machines, their labels and the network of the fleet
+  enroll <host>…                  pin the fleet key on each host (config.toml names), add it to the signed roster
+  label <host> <label>… [--rm]    add placement labels to a machine (--rm: remove them); signs a new roster
+  network <network.toml>          validate (file:line:col errors), sign and push the network doc
+  docs [--json]                   the signed roster, policy, placement and network this controller holds
+flags: --headless (never the running app) · -v
+exit: 0 ok · 1 error · 2 usage / invalid · 3 denied · 4 unreachable · 8 verification failed (another fleet's key)";
+
+const NOUN: &str = "fleet";
+
+/// `mmux fleet <verb> …` (`args` start after `fleet`).
+pub fn run(args: &[String]) -> i32 {
+    let a = match parse_args(args) {
+        Ok(a) => a,
+        Err(m) => return usage(NOUN, USAGE, &m),
+    };
+    let verb = a.pos.first().cloned().unwrap_or_default();
+    if a.help || verb == "help" {
+        println!("{USAGE}");
+        return exit::OK;
+    }
+    let n = a.pos.len().saturating_sub(1);
+    match verb.as_str() {
+        "" => return usage(NOUN, USAGE, ""),
+        "enroll" if n == 0 => return usage(NOUN, USAGE, "fleet enroll <host>…"),
+        "label" if n < 2 => return usage(NOUN, USAGE, "fleet label <host> <label>… [--rm]"),
+        "network" if n != 1 => return usage(NOUN, USAGE, "fleet network <network.toml>"),
+        "docs" if n != 0 => return usage(NOUN, USAGE, "fleet docs [--json]"),
+        v if !VERBS.contains(&v) => return usage(NOUN, USAGE, &format!("unknown verb {v:?}")),
+        _ => {}
+    }
+    match ctx::mode(a.headless) {
+        Mode::Ctl(sock) => {
+            let args = match verb.as_str() {
+                "enroll" => json!({"hosts": a.pos[1..]}),
+                "label" => json!({"host": a.pos[1], "labels": a.pos[2..], "rm": a.rm}),
+                "network" => match std::fs::read_to_string(&a.pos[1]) {
+                    Ok(text) => json!({"text": text, "path": a.pos[1]}),
+                    Err(e) => {
+                        eprintln!("mmux fleet: {}: {e}", a.pos[1]);
+                        return exit::USAGE;
+                    }
+                },
+                _ => json!({}),
+            };
+            ctx::ctl_print(NOUN, &sock, &format!("apps.fleet.{verb}"), args, a.json)
+        }
+        Mode::Headless => {
+            let rt = match ctx::runtime() {
+                Ok(r) => r,
+                Err(c) => return c,
+            };
+            rt.block_on(async {
+                let h = match Headless::open(a.verbose) {
+                    Ok(h) => h,
+                    Err(e) => return fail(NOUN, &e),
+                };
+                let code = match verb.as_str() {
+                    "enroll" => enroll(&h, &a).await,
+                    "label" => label(&h, &a).await,
+                    "network" => network(&h, &a.pos[1]).await,
+                    _ => docs(&h.ctl, a.json),
+                };
+                h.close();
+                code
+            })
+        }
+    }
+}
+
+/// `fleet enroll <host>…`: one at a time (each bumps the roster), then the roster.
+async fn enroll(h: &Headless, a: &Args) -> i32 {
+    let hosts: Vec<String> = a.pos[1..].to_vec();
+    // already enrolled machines get the new roster too
+    h.connect_roster().await;
+    h.connect(hosts.iter().cloned()).await;
+    let fails = h.failures();
+    let mut code = exit::OK;
+    for host in &hosts {
+        if let Some(e) = fails.get(host) {
+            eprintln!("mmux fleet: {host} is unreachable: {e}");
+            code = code.max(exit::RELAY_DOWN);
+            continue;
+        }
+        match h.ctl.enroll(host).await {
+            Ok(id) => println!("enrolled {host}  machine key {}  mmuxd {}  caps {}", id.fingerprint, if id.version.is_empty() { "?" } else { &id.version }, id.caps.join(",")),
+            Err(e) => {
+                let c = fail(NOUN, &e);
+                if matches!(&e, CtlError::Rpc { .. }) && e.reason().as_deref() == Some(mmux_proto::fleet::reason::FLEET_MISMATCH) {
+                    eprintln!("  {host} already trusts another fleet key; re-enrolling needs that machine's fleet state reset");
+                }
+                code = code.max(c);
+            }
+        }
+    }
+    if let Some((v, roster)) = h.ctl.roster() {
+        println!("roster v{v}: {}", roster.machines.keys().cloned().collect::<Vec<_>>().join(", "));
+    }
+    code
+}
+
+/// `fleet label <host> <label>… [--rm]`.
+async fn label(h: &Headless, a: &Args) -> i32 {
+    let host = &a.pos[1];
+    let given: BTreeSet<String> = a.pos[2..].iter().cloned().collect();
+    let current = h.ctl.roster().and_then(|r| r.1.machines.get(host).map(|m| m.labels.clone())).unwrap_or_else(|| h.ctl.labels_for(host));
+    let labels: BTreeSet<String> = if a.rm { current.difference(&given).cloned().collect() } else { current.union(&given).cloned().collect() };
+    h.connect_roster().await;
+    if let Err(e) = h.ctl.set_labels(host, labels.clone()).await {
+        return fail(NOUN, &e);
+    }
+    let enrolled = h.ctl.roster().is_some_and(|r| r.1.machines.contains_key(host));
+    let list = if labels.is_empty() { "none".to_owned() } else { labels.into_iter().collect::<Vec<_>>().join(", ") };
+    if enrolled {
+        println!("{host}: labels {list} (roster v{})", h.ctl.roster().map_or(0, |r| r.0));
+    } else {
+        println!("{host}: labels {list} (applied when it enrolls)");
+    }
+    exit::OK
+}
+
+/// `fleet network <file>`: validate, sign, push.
+async fn network(h: &Headless, file: &str) -> i32 {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("mmux fleet: {file}: {e}");
+            return exit::USAGE;
+        }
+    };
+    let before = h.ctl.network().map_or(0, |n| n.0);
+    h.connect_roster().await;
+    match h.ctl.set_network(&text).await {
+        Ok(()) => {}
+        Err(CtlError::Invalid(diags)) => {
+            eprintln!("mmux fleet: {file} is invalid; nothing was signed or pushed:");
+            for d in diags {
+                if d.line > 0 {
+                    eprintln!("  {file}:{}:{}: {}", d.line, d.col, d.msg);
+                } else {
+                    eprintln!("  {file}: {}", d.msg);
+                }
+            }
+            return exit::USAGE;
+        }
+        Err(e) => return fail(NOUN, &e),
+    }
+    let Some((v, net)) = h.ctl.network() else { return exit::OK };
+    let what = if v == before { "unchanged" } else { "signed" };
+    let fabrics: Vec<String> = net.fabric.iter().map(|f| format!("{} (hub {})", f.name, f.hub)).collect();
+    let gateways: Vec<String> = net.gateway.iter().map(|g| format!("{} ({})", g.on, g.fabrics.join(" + "))).collect();
+    println!("network v{v} {what}: fabrics {}; gateways {}", fabrics.join(", "), if gateways.is_empty() { "none".into() } else { gateways.join(", ") });
+    match h.ctl.push_docs().await {
+        Ok(r) if !r.nodes.is_empty() => {
+            let ok: Vec<&str> = r.nodes.iter().filter(|(_, n)| n.error.is_none()).map(|(k, _)| k.as_str()).collect();
+            println!("pushed to {}", if ok.is_empty() { "no machine yet".into() } else { ok.join(", ") });
+            crate::apps::report_push(&r.nodes);
+        }
+        Ok(_) => println!("no machine enrolled yet: machines get it when they enroll"),
+        Err(e) => return fail(NOUN, &e),
+    }
+    exit::OK
+}
+
+/// `fleet docs`: what this controller holds.
+fn docs(ctl: &Controller, json_out: bool) -> i32 {
+    let versions = ctl.doc_versions();
+    let v = |k: DocKind| versions.get(&k).copied().unwrap_or(0);
+    let roster = ctl.roster().map(|r| r.1).unwrap_or_default();
+    let policy = ctl.policy().map(|p| p.1).unwrap_or_default();
+    let placement = ctl.placement().map(|p| p.1).unwrap_or_default();
+    let net = ctl.network().map(|n| n.1);
+    if json_out {
+        println!(
+            "{}",
+            json!({
+                "versions": versions.iter().map(|(k, v)| (k.as_str().to_owned(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
+                "roster": roster,
+                "policy": {"rules": policy.rules.iter().map(|r| r.text.clone()).collect::<Vec<_>>(), "consent": policy.consent},
+                "placement": placement,
+                "network": net,
+            })
+        );
+        return exit::OK;
+    }
+    println!("controller state {}", ctl.state_dir().display());
+    println!("roster v{}: {} machine(s)", v(DocKind::Roster), roster.machines.len());
+    for (n, m) in &roster.machines {
+        let mut flags = Vec::new();
+        if m.control {
+            flags.push("control");
+        }
+        if m.hub {
+            flags.push("hub");
+        }
+        let labels = if m.labels.is_empty() { "-".to_owned() } else { m.labels.iter().cloned().collect::<Vec<_>>().join(",") };
+        println!("  {n}  labels {labels}{}", if flags.is_empty() { String::new() } else { format!("  ({})", flags.join(", ")) });
+    }
+    println!("policy v{}: {} rule(s), consent for {}", v(DocKind::Policy), policy.rules.len(), if policy.consent.is_empty() { "no app".into() } else { policy.consent.keys().cloned().collect::<Vec<_>>().join(", ") });
+    println!("placement v{}: {}", v(DocKind::Placement), if placement.apps.is_empty() { "no app".into() } else { placement.apps.iter().map(|(a, ap)| format!("{a} {}", ctx::short(&ap.bundle))).collect::<Vec<_>>().join(", ") });
+    match net {
+        Some(n) => println!("network v{}: fabrics {}", v(DocKind::Network), n.fabric.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")),
+        None => println!("network: none (every machine on the Mac relay)"),
+    }
+    exit::OK
+}

@@ -17,11 +17,36 @@ pub const FEED_LEN: usize = 200;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RelayEvent {
-    /// One delivery attempt (`ms` = relay-measured latency).
-    Routed { id: String, topic: String, kind: BusKind, from: String, to: String, ok: bool, ms: u32, error: Option<String> },
-    /// The policy refused an edge. `what` = `topic:deploy.done` | `port:5432`;
-    /// `allow_hint` = `mmux relay allow 'atlas -> forge topic:deploy.done'`.
-    Denied { id: String, from: String, to: String, what: String, allow_hint: String },
+    /// One delivery attempt (`ms` = relay-measured latency). `resolved` = the
+    /// node a `role:<app>/<role>` target resolved to (`None` for plain targets).
+    Routed {
+        id: String,
+        topic: String,
+        kind: BusKind,
+        from: String,
+        to: String,
+        ok: bool,
+        ms: u32,
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolved: Option<String>,
+        /// The gateway node it was handed to with `bus.forward` (f23), `None` = delivered directly.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>, // f23
+    },
+    /// The policy (or the signature check) refused an edge. `what` =
+    /// `topic:deploy.done` | `port:5432`; `allow_hint` = `mmux relay allow
+    /// 'atlas -> forge topic:deploy.done'` or a `[talk]` line; `reason` = the
+    /// CONTRACTS §13 reason (`denied`, `app_scope`, `unsigned`, …).
+    Denied {
+        id: String,
+        from: String,
+        to: String,
+        what: String,
+        allow_hint: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     NodeAttached { node: String, queued: u32 },
     NodeDetached { node: String },
     BridgeUp { id: String },
@@ -132,6 +157,8 @@ mod tests {
             ok: true,
             ms: 3,
             error: None,
+            resolved: None,
+            via: None, // f23
         })
         .unwrap();
         assert_eq!(v["type"], "routed");
@@ -140,5 +167,17 @@ mod tests {
         assert!(matches!(back, RelayEvent::Routed { ms: 3, .. }));
         let v = serde_json::to_value(RelayEvent::ConfigError { message: "x".into() }).unwrap();
         assert_eq!(v["type"], "config_error");
+    }
+
+    #[test]
+    fn new_fields_default_when_absent_and_are_omitted_when_none() {
+        // an older feed (no `reason` / `resolved`) still decodes
+        let old = serde_json::json!({"type": "denied", "id": "1", "from": "a", "to": "b", "what": "topic:x", "allow_hint": "h"});
+        let RelayEvent::Denied { reason, .. } = serde_json::from_value(old).unwrap() else { panic!() };
+        assert_eq!(reason, None);
+        let ev = RelayEvent::Denied { id: "1".into(), from: "a".into(), to: "b".into(), what: "topic:x".into(), allow_hint: "h".into(), reason: Some("app_scope".into()) };
+        assert_eq!(serde_json::to_value(&ev).unwrap()["reason"], "app_scope");
+        let v = serde_json::to_value(RelayEvent::Routed { id: "1".into(), topic: "t".into(), kind: BusKind::Request, from: "a".into(), to: "b".into(), ok: true, ms: 0, error: None, resolved: None, via: None }).unwrap(); // f23
+        assert!(v.get("resolved").is_none(), "{v}");
     }
 }

@@ -6,6 +6,6 @@ bad.toml:25:10: error: toast `loud`: use app|system|off
 bad.toml:3:20: error: bad key `ctrl+alt+hh`: unknown key `hh`
 bad.toml:4:1: error: unknown action `teleport` (see `mmux keys --list` for action names)
 bad.toml:5:16: error: action `split_right` takes no argument, so a range key can't be used
-bad.toml:12:9: error: bad when `pane.kidn == 'nvim'`: unknown field `pane.kidn` (allowed: focus, pane.kind, pane.program, pane.title, pane.host, pane.worktree, pane.alt_screen, pane.cwd, pane.branch, mode, workspace)
+bad.toml:12:9: error: bad when `pane.kidn == 'nvim'`: unknown field `pane.kidn` (allowed: focus, pane.kind, pane.program, pane.title, pane.host, pane.worktree, pane.alt_screen, pane.cwd, pane.branch, mode, workspace, js.running)
 bad.toml:11:33: error: `fly away`: unknown command `fly` (see `mmux keys --list`)
 bad.toml:15:10: error: unknown mode `nowhere` (define [mode.nowhere.binding])

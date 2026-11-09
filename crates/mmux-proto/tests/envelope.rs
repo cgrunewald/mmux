@@ -410,7 +410,7 @@ fn every_method_roundtrips() {
         rt::<m::BusReply>(s, BusReplyParams { id: "01J".into(), ok: None, err: Some(RpcError::new(ErrorCode::Timeout, "slow")) }, Empty {});
         rt::<m::BusAck>(s, BusAckParams { ids: vec!["01J".into()] }, Empty {});
         rt::<m::BusListen>(s, BusListenParams { patterns: vec!["deploy.**".into()] }, Empty {});
-        rt::<m::RelayAttach>(s, RelayAttachParams { relay: "mac".into(), node: "atlas".into() }, RelayAttachResult { queued: 3 });
+        rt::<m::RelayAttach>(s, RelayAttachParams { relay: "mac".into(), node: "atlas".into(), ..Default::default() }, RelayAttachResult { queued: 3 });
         rt::<m::RelayListen>(s, RelayListenParams { id: "pg".into(), port: 5432 }, RelayListenResult { port: 5432 });
         rt::<m::RelayUnlisten>(s, RelayUnlistenParams { id: "pg".into() }, Empty {});
         rt::<m::HookList>(s, Empty {}, HookListResult { hooks: vec![HookInfo { name: "notify".into(), on: vec!["deploy.**".into()], ..Default::default() }] });

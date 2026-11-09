@@ -1,0 +1,19 @@
+# cargo nextest run: each test in its own process (process-wide env and fixtures stay isolated),
+# slow tests are reported, hung ones are killed instead of stalling the run.
+[profile.default]
+# a flake is retried once and still reported as FLAKY in the summary, never hidden
+retries = 1
+slow-timeout = { period = "60s", terminate-after = 10 }   # warn at 1 min, kill at 10 min
+leak-timeout = "500ms"                                     # report tests that leave child processes holding stdout
+status-level = "slow"
+final-status-level = "flaky"
+fail-fast = false
+
+[profile.ci]
+retries = 2
+slow-timeout = { period = "60s", terminate-after = 15 }
+failure-output = "immediate-final"
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"

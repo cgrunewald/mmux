@@ -1,0 +1,725 @@
+//! `mmux apps …` (harness/apps/CONTRACTS.md §0 planner 1, §9.4, §9.9, §13;
+//! bead f30): fleet apps from a terminal, headless or through the running app.
+//!
+//! ```text
+//!  mmux apps <verb> ─► ctx::mode ─┬─ Ctl(sock): `apps.<verb>` ctl verbs ─► the app's controller (f34)
+//!                                 └─ Headless: Controller in this process (ctx::Headless)
+//!
+//!  install <src>  stage ─► plan ─► print the consent plan ─► needs consent?
+//!                   no ─► apply          --yes ─► "approved with --yes" ─► apply
+//!                   tty ─► [y/N] ─► apply | exit 7     not a tty, no --yes ─► exit 7, nothing changed
+//!                 apply ─► push bundles ─► sign + push docs ─► activate ─► wait running ─► report
+//!  status / logs  Controller::status / logs / follow_logs over the roster machines
+//!  rollout / rollback / rm / revoke / secret set     Controller (f28) / update_docs (f27) / FileSecrets (f26)
+//!  new <name>     templates/ (embedded) ─► app.toml + service in an empty dir (scaffold.rs)
+//!  dev <dir>      install (auto-approve) on --on nodes, re-push on change ≤ 1/s, stream logs (dev.rs)
+//! ```
+
+pub mod ctx;
+mod dev;
+mod scaffold;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
+
+use ctx::{fail, parse_args, short, usage, Args, Headless, Mode, ERROR};
+use mmux_fleet::{consent, AppManifest, ConsentPlan, Grant, Placement};
+use mmux_fleetctl::{
+    docs::DocUpdate,
+    stage::{InstallRecord, INSTALL_DIR, STAGE_DIR},
+    status::format_status_at,
+    Approval, Controller, CtlError, FleetStatus, InstallPlan, InstallReport,
+};
+use mmux_proto::fleet::{exit, InstanceState, InstanceStatus};
+use serde_json::{json, Value};
+
+/// The verbs, in usage order.
+pub const VERBS: &[&str] = &["new", "dev", "install", "status", "logs", "rollout", "rollback", "rm", "revoke", "secret"];
+
+/// Usage text (`mmux apps --help`).
+pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed on machines, supervised services
+  new <name> [--role R]… [--ts|--rust] [--dir D]   scaffold app.toml + a service into an empty dir (default ./<name>)
+  new <name> --template cli-tool [--role R]       one role wrapping a CLI tool (execFile, cache, panel, test; see apps/gh-prs)
+  dev <dir> [--on a,b]                           install on those machines (auto-approved), re-push on change, stream logs
+  install <dir|git+…#sha> [--yes] [--json]       print the consent plan, ask y/N (a tty), --yes approves it; else exit 7
+          [--set k=v]…                           override [config] defaults at install (checked against app.toml; part of the bundle)
+  status [<app>] [--node N] [--json]             every instance on every machine (--node: only N's)
+  logs <app>[/<role>] [--node N] [-f]            instance logs (-f: follow; --node = --on)
+  rollout <app> --on a,b [<src>] [--yes]         canary the newest staged version (or <src>) on those machines
+  rollback <app> [<tree>]                        activate an earlier version (default: the one before)
+  rm <app>                                       stop it and remove its bundles everywhere
+  revoke <app> <grant> --on <node>               withdraw one granted permission on one machine
+  secret set <app> <name>                        the value is read from stdin, never from argv
+flags: --headless (never the running app) · --json · -v · --all-nodes (every machine: the default)
+the running app's controller is used when its ctl socket answers ($MMUX_CTL); else this process is the controller:
+  keys + secrets $XDG_CONFIG_HOME/mmux/fleet/ · state $XDG_DATA_HOME/mmux/fleet/ · machines from config.toml
+exit: 0 ok · 1 error · 2 usage · 3 denied · 4 unreachable · 5 timeout · 6 no instance · 7 consent declined · 8 verification failed";
+
+const NOUN: &str = "apps";
+
+/// `mmux apps <verb> …` (`args` start after `apps`).
+pub fn run(args: &[String]) -> i32 {
+    let a = match parse_args(args) {
+        Ok(a) => a,
+        Err(m) => return usage(NOUN, USAGE, &m),
+    };
+    let Some(verb) = a.pos.first().cloned() else {
+        if a.help {
+            println!("{USAGE}");
+            return exit::OK;
+        }
+        return usage(NOUN, USAGE, "");
+    };
+    if a.help || verb == "help" {
+        println!("{USAGE}");
+        return exit::OK;
+    }
+    if !VERBS.contains(&verb.as_str()) {
+        return usage(NOUN, USAGE, &format!("unknown verb {verb:?}"));
+    }
+    if verb == "new" {
+        return scaffold::run(&a);
+    }
+    // check the arguments before choosing a controller
+    if let Err(m) = check_args(&verb, &a) {
+        return usage(NOUN, USAGE, &m);
+    }
+    match ctx::mode(a.headless) {
+        Mode::Ctl(sock) => run_ctl(&verb, &a, &sock),
+        Mode::Headless => {
+            let rt = match ctx::runtime() {
+                Ok(r) => r,
+                Err(c) => return c,
+            };
+            rt.block_on(async {
+                let h = match Headless::open(a.verbose) {
+                    Ok(h) => h,
+                    Err(e) => return fail(NOUN, &e),
+                };
+                let code = headless(&verb, &a, &h).await;
+                h.close();
+                code
+            })
+        }
+    }
+}
+
+/// Positional counts and required flags.
+fn check_args(verb: &str, a: &Args) -> Result<(), String> {
+    let n = a.pos.len() - 1;
+    let bad = |m: &str| Err(m.to_owned());
+    match verb {
+        "dev" if n != 1 => bad("apps dev <dir> [--on a,b]"),
+        "install" if n != 1 => bad("apps install <dir|git+…#sha> [--yes] [--set k=v]…"), // f43
+        v if v != "install" && !a.sets.is_empty() => bad("--set applies to `apps install` only"), // f43
+        "status" if n > 1 => bad("apps status [<app>] [--node N|--all-nodes] [--json]"), // f55
+        "logs" if n != 1 => bad("apps logs <app>[/<role>] [--node N|--all-nodes] [-f]"), // f55
+        "rollout" if !(1..=2).contains(&n) || a.on.is_empty() => bad("apps rollout <app> --on a,b [<src>]"),
+        "rollback" if !(1..=2).contains(&n) => bad("apps rollback <app> [<tree>]"),
+        "rm" if n != 1 => bad("apps rm <app>"),
+        "rm" if a.purge => bad("apps rm --purge: deleting app state on the machines is not supported by mmuxd yet; `apps rm <app>` keeps it"),
+        "revoke" if n != 2 || a.on.len() != 1 => bad("apps revoke <app> <grant> --on <node>"),
+        "revoke" => a.pos[2].parse::<Grant>().map(|_| ()).map_err(|e| format!("{e} (grants: pane.spawn, pane.read, pane.write, agents.read, fs.read, net, kv, queue, stream, secrets:<name>)")),
+        "secret" if a.pos.get(1).map(String::as_str) != Some("set") => bad("apps secret set <app> <name>   (the value comes from stdin)"),
+        "secret" if n > 3 => bad("apps secret set <app> <name>: secret values are read from stdin, never from argv (they would land in shell history and `ps`)"),
+        "secret" if n != 3 => bad("apps secret set <app> <name>   (the value comes from stdin)"),
+        "secret" => secret_name_ok(&a.pos[3]),
+        _ => Ok(()),
+    }
+}
+
+fn secret_name_ok(name: &str) -> Result<(), String> { format!("secrets:{name}").parse::<Grant>().map(|_| ()) }
+
+// ------------------------------------------------------------------ headless
+
+async fn headless(verb: &str, a: &Args, h: &Headless) -> i32 {
+    let p = |i: usize| a.pos.get(i).map(String::as_str).unwrap_or_default();
+    match verb {
+        "install" => {
+            h.connect_roster().await;
+            h.warn_failures(NOUN);
+            install(h, p(1), a).await
+        }
+        "dev" => dev::run(h, p(1), a).await,
+        "status" => {
+            h.connect_roster().await;
+            status(&h.ctl, (!p(1).is_empty()).then(|| p(1)), &a.on, a.json).await // f55
+        }
+        "logs" => {
+            h.connect_roster().await;
+            logs(h, p(1), a).await
+        }
+        "rollout" => {
+            h.connect_roster().await;
+            h.warn_failures(NOUN);
+            rollout(h, p(1), (!p(2).is_empty()).then(|| p(2)), a).await
+        }
+        "rollback" => {
+            h.connect_roster().await;
+            h.warn_failures(NOUN);
+            rollback(h, p(1), (!p(2).is_empty()).then(|| p(2)), a).await
+        }
+        "rm" => {
+            h.connect_roster().await;
+            h.warn_failures(NOUN);
+            match h.ctl.remove(p(1)).await {
+                Ok(()) => {
+                    println!("removed {}: instances stopped, bundles removed (app state on the machines is kept)", p(1));
+                    exit::OK
+                }
+                Err(e) => fail(NOUN, &e),
+            }
+        }
+        "revoke" => {
+            h.connect_roster().await;
+            revoke(&h.ctl, p(1), p(2), &a.on[0]).await
+        }
+        "secret" => secret_set(&h.ctl, p(2), p(3)),
+        _ => usage(NOUN, USAGE, ""),
+    }
+}
+
+/// `apps install`: stage, plan, consent, apply.
+async fn install(h: &Headless, source: &str, a: &Args) -> i32 {
+    let staged = match h.ctl.stage_with(source, &a.sets).await { // f43: --set k=v
+        Ok(s) => s,
+        Err(e) => return fail(NOUN, &e),
+    };
+    if !a.sets.is_empty() && !a.json { // f43
+        let cfg = &staged.manifest.config; // f43
+        println!("config set at install: {}", a.sets.iter().map(|(k, _)| format!("{k} = {}", cfg.get(k).and_then(|f| f.default.as_ref()).map(ToString::to_string).unwrap_or_default())).collect::<Vec<_>>().join(", ")); // f43
+    } // f43
+    let plan = match h.ctl.plan(&staged).await {
+        Ok(p) => p,
+        Err(e) => return fail(NOUN, &e),
+    };
+    let approval = match approve(&plan, a) {
+        Ok(ap) => ap,
+        Err(code) => return code,
+    };
+    let report = match h.ctl.apply(&plan, approval).await {
+        Ok(r) => r,
+        Err(e) => return fail(NOUN, &e),
+    };
+    finish(&report, a.json, Some(&plan), "installed")
+}
+
+/// The consent plan as JSON (stable: `--json`).
+pub fn plan_json(plan: &InstallPlan) -> Value {
+    let app = &plan.staged.manifest.name;
+    json!({
+        "app": app,
+        "version": plan.staged.manifest.version,
+        "tree": plan.staged.tree,
+        "source": plan.staged.source,
+        "files": plan.staged.files.len(),
+        "bytes": plan.staged.bytes,
+        "nodes": plan.nodes,
+        "placement": plan.placement.apps.get(app),
+        "consent": plan.consent,
+        "warnings": plan.warnings,
+        "config": plan.staged.manifest.config.iter().filter_map(|(k, f)| Some((k.clone(), f.default.clone()?))).collect::<serde_json::Map<String, Value>>(), // f43: the values the services get (after --set)
+    })
+}
+
+/// The consent plan for a human: what each machine runs and allows.
+pub fn print_plan(plan: &InstallPlan) {
+    let s = &plan.staged;
+    println!("{} {} · tree {} · {} file(s) · {} · from {}", s.manifest.name, s.manifest.version, short(&s.tree), s.files.len(), bytes(s.bytes), s.source);
+    print_consent(&plan.consent);
+}
+
+fn print_consent(cp: &ConsentPlan) {
+    let w = cp.machines.keys().map(|n| n.chars().count()).max().unwrap_or(0);
+    for (node, mc) in &cp.machines {
+        let grants = if mc.grants.is_empty() { "none".to_owned() } else { mc.grants.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(", ") };
+        println!("  {node:<w$}  roles {}  ·  grants {grants}", mc.roles.join(", "));
+        for t in &mc.talk {
+            println!("  {:<w$}    talk {t}", "");
+        }
+        for (name, sha) in &mc.drivers {
+            println!("  {:<w$}    link driver {name} (sha256 {}…)", "", short(sha));
+        }
+        if !mc.secrets.is_empty() {
+            println!("  {:<w$}    secrets {}", "", mc.secrets.join(", "));
+        }
+    }
+    if !cp.added.is_empty() {
+        println!("  new since the installed version: {}", cp.added.join("; "));
+    }
+    if !cp.removed.is_empty() {
+        println!("  dropped since the installed version: {}", cp.removed.join("; "));
+    }
+    for wn in &cp.warnings {
+        // reasons outside §13 (unreachable, driver, secret_missing) print as they are
+        println!("  warning [{}] {}", wn.reason, wn.text);
+    }
+}
+
+fn bytes(n: u64) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{:.1} KiB", n as f64 / 1024.0),
+        _ => format!("{:.1} MiB", n as f64 / 1_048_576.0),
+    }
+}
+
+/// Print the plan and get the answer. A `--yes` approves exactly the plan
+/// printed above it; without one only a terminal can say yes (a pipe or
+/// /dev/null never approves): `Err(7)`, nothing changed.
+fn approve(plan: &InstallPlan, a: &Args) -> Result<Approval, i32> {
+    if !a.json {
+        print_plan(plan);
+    }
+    decide(plan.consent.needs_prompt, &plan.staged.manifest.name, a, || plan_json(plan))
+}
+
+/// The consent decision (see [`approve`]); `plan` = what `--json` prints on a decline.
+fn decide(needs_prompt: bool, app: &str, a: &Args, plan: impl Fn() -> Value) -> Result<Approval, i32> {
+    let yes = Approval { approved: true, deselected: Vec::new() };
+    if !needs_prompt {
+        if !a.json {
+            println!("no new permissions: nothing to approve");
+        }
+        return Ok(yes);
+    }
+    if a.yes {
+        if !a.json {
+            println!("approved with --yes: the plan above");
+        }
+        return Ok(yes);
+    }
+    if ctx::stdin_tty() {
+        if ctx::confirm(&format!("approve {app} as planned above?")) {
+            return Ok(yes);
+        }
+        eprintln!("mmux apps: declined (reason consent_required): nothing was changed");
+    } else {
+        eprintln!("mmux apps: consent required (reason consent_required): stdin is not a terminal; review the plan above and rerun with --yes to approve it. Nothing was changed.");
+    }
+    if a.json {
+        println!("{}", json!({"plan": plan(), "approved": false}));
+    }
+    Err(exit::CONSENT_DECLINED)
+}
+
+/// Print an install report; exit 0 when every node is ok.
+fn finish(r: &InstallReport, json_out: bool, plan: Option<&InstallPlan>, what: &str) -> i32 {
+    let failed: Vec<(&String, &mmux_fleetctl::NodeOutcome)> = r.nodes.iter().filter(|(_, o)| !o.ok).collect();
+    if json_out {
+        let mut v = json!({"approved": true, "report": r});
+        if let Some(p) = plan {
+            v["plan"] = plan_json(p);
+        }
+        println!("{v}");
+    } else {
+        println!("{what} {} {} (tree {}): {} machine(s), {} chunk(s) sent", r.app, r.version, short(&r.tree), r.nodes.len(), r.chunks_sent);
+        let w = r.nodes.keys().map(|n| n.chars().count()).max().unwrap_or(0);
+        for (n, o) in &r.nodes {
+            if o.ok {
+                println!("  {n:<w$}  ok");
+            } else {
+                let rs = o.reason.as_deref().map(|x| format!(" (reason {x})")).unwrap_or_default();
+                println!("  {n:<w$}  FAILED: {}{rs}", o.error.as_deref().unwrap_or("failed"));
+            }
+        }
+        print!("{}", instance_lines(&r.instances));
+    }
+    match failed.first() {
+        None => exit::OK,
+        Some((_, o)) => o.reason.as_deref().map_or(ERROR, ctx::reason_exit),
+    }
+}
+
+fn instance_lines(is: &[InstanceStatus]) -> String {
+    if is.is_empty() {
+        return String::new();
+    }
+    let fs = FleetStatus { apps: vec![mmux_fleetctl::AppStatus { instances: is.to_vec(), ..Default::default() }], nodes: Vec::new() };
+    format_status_at(&fs, ctx::now_ms()).lines().map(|l| format!("  {l}\n")).collect()
+}
+
+/// `apps status [<app>]`.
+async fn status(ctl: &Controller, app: Option<&str>, on: &[String], json_out: bool) -> i32 { // f55
+    let mut s = match ctl.status().await {
+        Ok(s) => s,
+        Err(e) => return fail(NOUN, &e),
+    };
+    on_nodes(&mut s, on); // f55
+    if let Some(app) = app {
+        s.apps.retain(|a| a.name == app);
+    }
+    // a removed app's stopped instances linger in the daemons' supervisors: not an app any more
+    let placed = ctl.placement().map(|p| p.1.apps.keys().cloned().collect::<BTreeSet<_>>()).unwrap_or_default();
+    s.apps.retain(|a| placed.contains(&a.name) || a.instances.iter().any(|i| !matches!(i.state, InstanceState::Stopped | InstanceState::Unknown)));
+    if json_out {
+        println!("{}", serde_json::to_string(&s).unwrap_or_default());
+    } else if s.apps.is_empty() {
+        match app {
+            Some(app) => eprintln!("mmux apps: {app} is not installed"),
+            None => println!("no apps installed"),
+        }
+    } else {
+        for a in &s.apps {
+            println!("{} {} · tree {} · {}", a.name, a.version, short(&a.tree), format!("{:?}", a.health).to_lowercase());
+        }
+        print!("{}", format_status_at(&s, ctx::now_ms()));
+        let down: Vec<&str> = s.nodes.iter().filter(|n| !n.reachable).map(|n| n.name.as_str()).collect();
+        if !down.is_empty() {
+            println!("unreachable: {}", down.join(", "));
+        }
+    }
+    if app.is_some() && s.apps.is_empty() {
+        return exit::NO_INSTANCE;
+    }
+    exit::OK
+}
+
+/// `--node`/`--on`: only those machines' instances and node rows (empty: every machine). // f55
+fn on_nodes(s: &mut FleetStatus, on: &[String]) { // f55
+    if on.is_empty() { // f55
+        return; // f55
+    } // f55
+    s.nodes.retain(|n| on.contains(&n.name)); // f55
+    for a in &mut s.apps { // f55
+        a.instances.retain(|i| on.contains(&i.node)); // f55
+    } // f55
+} // f55
+
+/// `(role, node)` pairs of `app[/role]` in the newest placement, `--on` filtered.
+fn targets(ctl: &Controller, spec: &str, on: &[String]) -> Result<(String, Vec<(String, String)>), String> {
+    let (app, role) = match spec.split_once('/') {
+        Some((a, r)) => (a, Some(r)),
+        None => (spec, None),
+    };
+    let placement: Placement = ctl.placement().map(|p| p.1).unwrap_or_default();
+    let Some(ap) = placement.apps.get(app) else { return Err(format!("{app} is not installed")) };
+    let mut out = Vec::new();
+    for (r, rp) in &ap.roles {
+        if role.is_some_and(|x| x != r) {
+            continue;
+        }
+        for n in &rp.nodes {
+            if on.is_empty() || on.contains(n) {
+                out.push((r.clone(), n.clone()));
+            }
+        }
+    }
+    if let Some(r) = role {
+        if !ap.roles.contains_key(r) {
+            return Err(format!("{app} has no role {r} (roles: {})", ap.roles.keys().cloned().collect::<Vec<_>>().join(", ")));
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("{spec} runs nowhere{}", if on.is_empty() { String::new() } else { format!(" on {}", on.join(", ")) }));
+    }
+    Ok((app.to_owned(), out))
+}
+
+/// `apps logs <app>[/<role>] [--on N] [-f]`.
+async fn logs(h: &Headless, spec: &str, a: &Args) -> i32 {
+    let (app, targets) = match targets(&h.ctl, spec, &a.on) {
+        Ok(t) => t,
+        Err(m) => {
+            eprintln!("mmux apps: {m}");
+            return exit::NO_INSTANCE;
+        }
+    };
+    let tag = targets.len() > 1;
+    let mut code = exit::OK;
+    let mut follows = Vec::new();
+    for (role, node) in &targets {
+        match h.ctl.logs(&app, role, node, 0, 0).await {
+            Ok(r) => {
+                print_lines(&app, role, node, &r.lines, tag, a.json);
+                follows.push(h.ctl.follow_logs(&app, role, node, r.next_seq));
+            }
+            Err(e) => code = fail(NOUN, &e),
+        }
+    }
+    if !a.follow || follows.is_empty() {
+        return code;
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, String, Vec<mmux_proto::fleet::LogLine>)>(64);
+    for (mut f, (role, node)) in follows.into_iter().zip(targets.iter().cloned()) {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match f.next().await {
+                    Ok(r) => {
+                        if tx.send((role.clone(), node.clone(), r.lines)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+                }
+            }
+        });
+    }
+    drop(tx);
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => return exit::OK,
+            m = rx.recv() => match m {
+                Some((role, node, lines)) => print_lines(&app, &role, &node, &lines, tag, a.json),
+                None => return code,
+            },
+        }
+    }
+}
+
+fn print_lines(app: &str, role: &str, node: &str, lines: &[mmux_proto::fleet::LogLine], tag: bool, json_out: bool) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    for l in lines {
+        let r = if json_out {
+            writeln!(out, "{}", json!({"app": app, "role": role, "node": node, "seq": l.seq, "t_ms": l.t_ms, "stream": l.stream, "text": l.text}))
+        } else if tag {
+            writeln!(out, "[{role}@{node}] {}", l.text)
+        } else {
+            writeln!(out, "{}", l.text)
+        };
+        if r.is_err() {
+            return;
+        }
+    }
+    let _ = out.flush();
+}
+
+/// The install record of `app` (newest staged tree, installed history).
+fn record(ctl: &Controller, app: &str) -> InstallRecord {
+    std::fs::read(ctl.state_dir().join(INSTALL_DIR).join(format!("{app}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// `apps rollback <app> [<tree>]`: default = the version installed before the current one.
+async fn rollback(h: &Headless, app: &str, tree: Option<&str>, a: &Args) -> i32 {
+    let tree = match tree {
+        Some(t) => t.to_owned(),
+        None => {
+            let rec = record(&h.ctl, app);
+            let current = h.ctl.placement().and_then(|p| p.1.apps.get(app).map(|ap| ap.bundle.clone())).unwrap_or_default();
+            match rec.history.iter().rev().find(|t| **t != current) {
+                Some(t) => t.clone(),
+                None => {
+                    eprintln!("mmux apps: {app} has no earlier version to roll back to (installed: {})", rec.history.iter().map(|t| short(t)).collect::<Vec<_>>().join(", "));
+                    return ERROR;
+                }
+            }
+        }
+    };
+    match h.ctl.rollback(app, &tree).await {
+        Ok(r) => finish(&r, a.json, None, "rolled back"),
+        Err(CtlError::ConsentRequired) => {
+            eprintln!("mmux apps: {app} {} needs permissions that are not granted now; install that version with `mmux apps install` to review them", short(&tree));
+            exit::CONSENT_DECLINED
+        }
+        Err(e) => fail(NOUN, &e),
+    }
+}
+
+/// `apps rollout <app> --on a,b [<src>]`.
+async fn rollout(h: &Headless, app: &str, source: Option<&str>, a: &Args) -> i32 {
+    if let Some(src) = source {
+        match h.ctl.stage(src).await {
+            Ok(s) if s.manifest.name != app => {
+                eprintln!("mmux apps: {src} is app {}, not {app}", s.manifest.name);
+                return exit::USAGE;
+            }
+            Ok(s) => println!("staged {app} {} (tree {})", s.manifest.version, short(&s.tree)),
+            Err(e) => return fail(NOUN, &e),
+        }
+    }
+    let r = match h.ctl.rollout(app, &a.on).await {
+        Err(CtlError::ConsentRequired) => {
+            // the canary needs new grants: show them, then ask like install
+            let cp = match canary_consent(&h.ctl, app, &a.on) {
+                Ok(cp) => cp,
+                Err(m) => {
+                    eprintln!("mmux apps: {m}");
+                    return ERROR;
+                }
+            };
+            if !a.json {
+                println!("rollout {app} {} on {}", cp.version, a.on.join(", "));
+                print_consent(&cp);
+            }
+            let approval = match decide(true, app, a, || json!({"consent": cp})) {
+                Ok(ap) => ap,
+                Err(c) => return c,
+            };
+            h.ctl.rollout_with(app, &a.on, approval).await
+        }
+        other => other,
+    };
+    match r {
+        Ok(r) => finish(&r, a.json, None, "rolled out"),
+        Err(e) => fail(NOUN, &e),
+    }
+}
+
+/// The consent plan of the staged version on the canary nodes (as f28's rollout computes it).
+fn canary_consent(ctl: &Controller, app: &str, nodes: &[String]) -> Result<ConsentPlan, String> {
+    let rec = record(ctl, app);
+    let dir = ctl.state_dir().join(STAGE_DIR).join(app).join(&rec.staged);
+    let m: AppManifest = mmux_fleet::manifest::load_any(&dir).map_err(|d| format!("staged {app}: {}", d.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("; ")))?;
+    let mut sub = ctl.placement().and_then(|p| p.1.apps.get(app).cloned()).ok_or_else(|| format!("{app} is not installed"))?;
+    for rp in sub.roles.values_mut() {
+        rp.nodes.retain(|n| nodes.contains(n));
+    }
+    sub.roles.retain(|_, rp| !rp.nodes.is_empty());
+    let roster = ctl.roster().map(|r| r.1).unwrap_or_default();
+    let previous = ctl.policy().and_then(|p| p.1.consent.get(app).cloned());
+    let mut cp = consent::plan(&m, &sub, &roster, previous.as_ref());
+    if let (Some(old), Some(_)) = (ctl.apps().get(app), previous.as_ref()) {
+        let (added, removed) = consent::talk_diff(old, &m);
+        cp.added.extend(added);
+        cp.removed.extend(removed);
+    }
+    Ok(cp)
+}
+
+/// `apps revoke <app> <grant> --on <node>`: a new policy version without it.
+async fn revoke(ctl: &Controller, app: &str, grant: &str, node: &str) -> i32 {
+    let Ok(g) = grant.parse::<Grant>() else { return usage(NOUN, USAGE, &format!("bad grant {grant:?}")) };
+    let Some((_, policy)) = ctl.policy() else {
+        eprintln!("mmux apps: {app} is not installed");
+        return exit::NO_INSTANCE;
+    };
+    let mut all = policy.consent.clone();
+    let Some(c) = all.get_mut(app) else {
+        eprintln!("mmux apps: {app} is not installed");
+        return exit::NO_INSTANCE;
+    };
+    if !c.grants.get(node).is_some_and(|gs| gs.contains(&g)) {
+        let have: BTreeSet<String> = c.grants.get(node).into_iter().flatten().map(|g| g.to_string()).collect();
+        eprintln!("mmux apps: {app} was not granted {g} on {node} (granted there: {})", if have.is_empty() { "nothing".into() } else { have.into_iter().collect::<Vec<_>>().join(", ") });
+        return ERROR;
+    }
+    if !c.revoked.insert((node.to_owned(), g.clone())) {
+        println!("{g} on {node} is already revoked for {app}");
+        return exit::OK;
+    }
+    match ctl.update_docs(DocUpdate { consent: Some(all), ..Default::default() }).await {
+        Ok(push) => {
+            let v = ctl.policy().map_or(0, |p| p.0);
+            println!("revoked {g} for {app} on {node} (policy v{v}); calls needing it fail with grant_missing at once");
+            report_push(&push.nodes);
+            exit::OK
+        }
+        Err(e) => fail(NOUN, &e),
+    }
+}
+
+/// Doc-push failures, one line each.
+pub fn report_push(nodes: &BTreeMap<String, mmux_fleetctl::NodePush>) {
+    for (n, np) in nodes {
+        if let Some(e) = &np.error {
+            println!("  {n}: not delivered yet ({e}); it gets the new docs when reachable");
+        }
+    }
+}
+
+/// `apps secret set <app> <name>` (value from stdin).
+fn secret_set(ctl: &Controller, app: &str, name: &str) -> i32 {
+    let value = match ctx::read_secret(&format!("value for {app} secret {name}: ")) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("mmux apps: read stdin: {e}");
+            return ERROR;
+        }
+    };
+    if value.is_empty() {
+        eprintln!("mmux apps: empty secret value (pipe it on stdin: `printf %s \"$TOKEN\" | mmux apps secret set {app} {name}`)");
+        return exit::USAGE;
+    }
+    match ctl.secrets().set(app, name, &value) {
+        Ok(()) => {
+            println!("set secret {name} for {app} ({} bytes; the value is never printed). Roles get it only where consent grants secrets:{name}.", value.len());
+            exit::OK
+        }
+        Err(e) => fail(NOUN, &e),
+    }
+}
+
+// ------------------------------------------------------------------ ctl (the running app)
+
+/// The same verbs as `apps.<verb>` ctl calls to the running app (f34).
+fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
+    let p = |i: usize| a.pos.get(i).cloned().unwrap_or_default();
+    match verb {
+        "install" => {
+            let src = p(1);
+            if !a.sets.is_empty() { // f43: the app's controller (ctl apps.plan/apps.install) takes no config overrides yet
+                eprintln!("mmux apps: --set is applied by the headless controller: pass --headless (the running app's controller does not take --set yet)"); // f43
+                return exit::USAGE; // f43
+            } // f43
+            let plan = match ctx::ctl(sock, "apps.plan", json!({"source": src})) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("mmux apps: {e}");
+                    return ctx::ctl_exit(&e);
+                }
+            };
+            if !a.json {
+                ctx::print_value(&plan, false);
+            }
+            let needs = plan.pointer("/consent/needs_prompt").and_then(Value::as_bool).unwrap_or(true);
+            let app = plan.get("app").and_then(Value::as_str).unwrap_or(&src).to_owned();
+            if let Err(c) = decide(needs, &app, a, || plan.clone()) {
+                return c;
+            }
+            ctx::ctl_print(NOUN, sock, "apps.install", json!({"source": src, "approve": true}), a.json)
+        }
+        "dev" => {
+            eprintln!("mmux apps dev: runs its own controller; close the app or pass --headless");
+            exit::USAGE
+        }
+        "status" if a.on.is_empty() => ctx::ctl_print(NOUN, sock, "apps.status", json!({"app": a.pos.get(1)}), a.json), // f55
+        "status" => match ctx::ctl(sock, "apps.status", json!({"app": a.pos.get(1)})).map(serde_json::from_value::<FleetStatus>) { // f55: --node filters here
+            Ok(Ok(mut s)) => { // f55
+                on_nodes(&mut s, &a.on); // f55
+                ctx::print_value(&serde_json::to_value(&s).unwrap_or_default(), a.json); // f55
+                exit::OK // f55
+            } // f55
+            Ok(Err(e)) => { // f55
+                eprintln!("mmux {NOUN}: apps.status: {e}"); // f55
+                ERROR // f55
+            } // f55
+            Err(e) => { // f55
+                eprintln!("mmux {NOUN}: {e}"); // f55
+                ctx::ctl_exit(&e) // f55
+            } // f55
+        }, // f55
+        "logs" => ctx::ctl_print(NOUN, sock, "apps.logs", json!({"target": p(1), "on": a.on, "follow": false}), a.json),
+        "rollout" => ctx::ctl_print(NOUN, sock, "apps.rollout", json!({"app": p(1), "on": a.on, "source": a.pos.get(2), "approve": a.yes}), a.json),
+        "rollback" => ctx::ctl_print(NOUN, sock, "apps.rollback", json!({"app": p(1), "tree": a.pos.get(2)}), a.json),
+        "rm" => ctx::ctl_print(NOUN, sock, "apps.rm", json!({"app": p(1)}), a.json),
+        "revoke" => ctx::ctl_print(NOUN, sock, "apps.revoke", json!({"app": p(1), "grant": p(2), "on": a.on[0]}), a.json),
+        "secret" => {
+            let value = match ctx::read_secret(&format!("value for {} secret {}: ", p(2), p(3))) {
+                Ok(v) if !v.is_empty() => v,
+                Ok(_) => {
+                    eprintln!("mmux apps: empty secret value");
+                    return exit::USAGE;
+                }
+                Err(e) => {
+                    eprintln!("mmux apps: read stdin: {e}");
+                    return ERROR;
+                }
+            };
+            match ctx::ctl(sock, "apps.secret.set", json!({"app": p(2), "name": p(3), "value": value})) {
+                Ok(_) => {
+                    println!("set secret {} for {} (the value is never printed)", p(3), p(2));
+                    exit::OK
+                }
+                Err(e) => {
+                    eprintln!("mmux apps: {e}");
+                    ctx::ctl_exit(&e)
+                }
+            }
+        }
+        _ => usage(NOUN, USAGE, ""),
+    }
+}

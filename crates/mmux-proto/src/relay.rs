@@ -156,9 +156,31 @@ pub struct BusMsg {
     /// usual. Omitted on the wire when false (old peers read it as false).
     #[serde(skip_serializing_if = "is_false")]
     pub local_done: bool,
+    /// Fleet app this message belongs to (CONTRACTS §6.1); `""` = not an app
+    /// message. Set by the origin daemon from the app socket identity, never
+    /// from params. Omitted when empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub app: String,
+    /// Idempotency key, ≤ 64 B `[A-Za-z0-9._:-]`; `""` = none. Omitted when empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// `"ed25519:<base64 std, no pad>"` by the `from` machine; `""` = unsigned
+    /// (legacy relay-mac only). Omitted when empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sig: String,
+    /// Hubs + gateways traversed, appended by each; a hub/gateway seeing itself
+    /// drops the message (reason `loop`). Not signed. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<String>,
+    /// Placement version the origin resolved a role target with; 0 = n/a.
+    /// Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pv: u64,
 }
 
 fn is_false(b: &bool) -> bool { !*b }
+
+fn is_zero(n: &u64) -> bool { *n == 0 }
 
 impl Default for BusMsg {
     fn default() -> Self {
@@ -174,6 +196,11 @@ impl Default for BusMsg {
             sent_ms: 0,
             hops: 0,
             local_done: false,
+            app: String::new(),
+            key: String::new(),
+            sig: String::new(),
+            route: Vec::new(),
+            pv: 0,
         }
     }
 }
@@ -211,11 +238,26 @@ pub struct BusPublishParams {
     /// signal locally, so the relay skips the origin. Omitted when false.
     #[serde(skip_serializing_if = "is_false")]
     pub local_done: bool,
+    /// Idempotency key copied to [`BusMsg::key`] (CONTRACTS §6.4); `""` = none.
+    /// Omitted when empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
 }
 
 impl Default for BusPublishParams {
     fn default() -> Self {
-        Self { topic: String::new(), kind: BusKind::Signal, to: None, data: Value::Nil, durable: false, ttl_ms: 0, timeout_ms: 0, hops: 0, local_done: false }
+        Self {
+            topic: String::new(),
+            kind: BusKind::Signal,
+            to: None,
+            data: Value::Nil,
+            durable: false,
+            ttl_ms: 0,
+            timeout_ms: 0,
+            hops: 0,
+            local_done: false,
+            key: String::new(),
+        }
     }
 }
 
@@ -278,6 +320,10 @@ pub struct RelayAttachParams {
     pub relay: String,
     /// This daemon's node name as the relay knows it.
     pub node: String,
+    /// The fabric this attachment serves (CONTRACTS §6.1); `""` = the legacy
+    /// single relay, fabric `"default"`. Omitted when empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub fabric: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

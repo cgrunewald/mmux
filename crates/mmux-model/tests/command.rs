@@ -10,6 +10,15 @@ fn p(s: &str) -> Command {
 fn every_command_in_the_table() {
     let all = [
         "focus left", "focus down", "focus up", "focus right", "focus next", "focus prev", "focus last",
+        // f62: popover / sheet / click commands (CONTRACTS §19)
+        "palette close", "palette accept", "palette accept 3", "palette move -1", "palette move +1",
+        "picker close", "picker accept", "picker accept 2", "picker move +1", "picker host forge", "picker all",
+        "connect cancel", "connect remember on", "connect remember off", "connect submit 'pass word'",
+        "toast dismiss 4", "host reconnect forge", "press '<C-s>'", "copy 'mmux relay allow x'", "open README.md", "open src/a.rs --pane forge/01JD7",
+        "send-keys --pane forge/01JD7 '<C-c>'", "nvim open hunk --keep-focus", "say --ttl 6000 hello", "notify --system done", "talk 'look at this'",
+        "about", "quit", "session open main", "inspector tab 2", "agents focus forge/01JD7", "agents filter all",
+        "apps rm gh-prs", "apps panel gh-prs/main", "apps consent approve", "apps consent cancel", "apps consent toggle forge:pane.spawn",
+        "plugin reload", "plugin action 2", "gh-prs.refresh", "gh-prs.refresh org/repo",
         "focus pane atlas/01JD7", "focus panel git", "focus agent next", "focus agent prev",
         "move left", "move down", "move up", "move right",
         "swap left", "swap down", "swap up", "swap right",

@@ -1,0 +1,6 @@
+# expect: 6:7 needs a [[hub]]
+[[fabric]]
+name = "dev"
+machines = ["label:devbox"]
+link = "ws"
+hub = "wss://hub.example/bus"

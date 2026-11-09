@@ -1,0 +1,2 @@
+# the fake-fleet test crate (and its build lock) stays out of the bundle
+/test/

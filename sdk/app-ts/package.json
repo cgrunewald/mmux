@@ -1,0 +1,39 @@
+{
+  "name": "@mmux/app-sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for mmux fleet app services: JSON-RPC 2.0 over the app socket with Content-Length framing",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./remote": {
+      "types": "./dist/remote.d.ts",
+      "import": "./dist/remote.js"
+    },
+    "./agents": {
+      "types": "./dist/agents.d.ts",
+      "import": "./dist/agents.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p . && node scripts/bundle.mjs",
+    "typecheck": "tsc -p . --noEmit && tsc -p test",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.6.3",
+    "@types/node": "22.10.2"
+  }
+}

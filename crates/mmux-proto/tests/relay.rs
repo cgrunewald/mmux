@@ -60,7 +60,7 @@ fn every_type_roundtrips() {
     rt(BusMsg::default());
     rt(BusKind::Signal);
     rt(BusKind::Request);
-    rt(BusPublishParams { topic: "db.migrate".into(), kind: BusKind::Request, to: Some("forge".into()), data: data(), durable: false, ttl_ms: 5, timeout_ms: 1500, hops: 2, local_done: true });
+    rt(BusPublishParams { topic: "db.migrate".into(), kind: BusKind::Request, to: Some("forge".into()), data: data(), durable: false, ttl_ms: 5, timeout_ms: 1500, hops: 2, local_done: true, ..Default::default() });
     rt(BusPublishParams::default());
     rt(BusPublishResult { id: "x".into(), queued: false, reply: Some(data()) });
     rt(BusPublishResult { id: "x".into(), queued: true, reply: None });
@@ -70,7 +70,7 @@ fn every_type_roundtrips() {
     rt(BusReplyParams { id: "x".into(), ok: None, err: Some(RpcError::new(ErrorCode::PermissionDenied, "atlas -> forge topic:db.migrate")) });
     rt(BusAckParams { ids: vec!["a".into(), "b".into()] });
     rt(BusListenParams { patterns: vec!["deploy.*".into(), "**".into()] });
-    rt(RelayAttachParams { relay: "mac".into(), node: "atlas".into() });
+    rt(RelayAttachParams { relay: "mac".into(), node: "atlas".into(), ..Default::default() });
     rt(RelayAttachResult { queued: 7 });
     rt(RelayListenParams { id: "pg".into(), port: 0 });
     rt(RelayListenResult { port: 54321 });

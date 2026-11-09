@@ -6,9 +6,11 @@
 //! 3. [`methods`] / [`events`]: typed method params/results and event payloads,
 //!    with an `Unknown` escape hatch carrying a raw msgpack [`Value`].
 //! 4. [`model`], [`ids`], [`handshake`], [`channel`], [`stream`]: data types;
-//!    [`relay`]: bus + relay wire types (docs/relay.html).
+//!    [`relay`]: bus + relay wire types (docs/relay.html); [`fleet`]: fleet apps
+//!    methods/topics (harness/apps/CONTRACTS.md).
 //! 5. [`harness`]: `framed(duplex)` helpers for in-process client/server tests.
 
+pub mod agent_session; // f49: agent sessions (CONTRACTS §17)
 pub mod agents;
 pub mod agents_match;
 pub mod channel;
@@ -16,6 +18,7 @@ pub mod envelope;
 pub mod error;
 pub mod events;
 pub mod files;
+pub mod fleet;
 pub mod frame;
 pub mod handshake;
 pub mod harness;

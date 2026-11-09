@@ -1,0 +1,10 @@
+# expect: 8:1 needs `sha256`
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+
+[[driver]]
+name = "pipe"
+exec = ["./pipe"]

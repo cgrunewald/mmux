@@ -70,6 +70,25 @@ fn agent_badge(id: &str, b: &crate::agents::AgentBadge, f: &dyn Fn(&str, Option<
     Element::new(id, "badge", b.text.clone()).at(f(id, None)).st(true, st)
 }
 
+/// f52: an Agents row's session elements: controller badge, human indicator + Release, tag chips // f52
+/// (each with its ×), the "+ tag" button (ids in `crate::agent_sessions`). // f52
+fn session_elements(s: &crate::agent_sessions::SessionRowView, f: &dyn Fn(&str, Option<RectF>) -> Option<RectF>) -> Vec<Element> { // f52
+    let mut v = Vec::new(); // f52
+    if let Some(c) = &s.controller { // f52
+        v.push(Element::new(&c.id, "badge", c.label.clone()).at(f(&c.id, None))); // f52
+    } // f52
+    if let Some(h) = &s.human { // f52
+        v.push(Element::new(&h.id, "badge", h.label.clone()).at(f(&h.id, None)).st(true, "human")); // f52
+        v.push(Element::new(&h.release_id, "button", h.release_label.clone()).at(f(&h.release_id, None))); // f52
+    } // f52
+    for t in &s.tags { // f52
+        v.push(Element::new(&t.id, "chip", t.label.clone()).at(f(&t.id, None)).st(t.active, "active")); // f52
+        v.push(Element::new(&t.rm_id, "button", format!("Remove tag {}", t.key)).at(f(&t.rm_id, None))); // f52
+    } // f52
+    v.push(Element::new(&s.tag_add_id, "button", "Add tag").at(f(&s.tag_add_id, None))); // f52
+    v // f52
+} // f52
+
 /// Build the tree for one window. `frames` (from `core.frames`) supply rects for chrome
 /// Swift lays out; core-computed rects (panes, handles, chrome regions) are used otherwise.
 pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> Element {
@@ -112,13 +131,19 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
     let mut panes = Vec::new();
     for p in &w.panes {
         let label = format!("{} {}{}", p.header.machine, p.header.cwd, p.header.branch.as_ref().map(|b| format!(" {b}")).unwrap_or_default());
-        let chip: Vec<Element> = p
+        let mut chip: Vec<Element> = p
             .header
             .agent
             .as_ref()
             .map(|b| agent_badge(&format!("pane.agent:{}", p.id.strip_prefix("pane:").unwrap_or(&p.id)), b, &f))
             .into_iter()
             .collect();
+        if let Some(h) = &p.header.agent_human { // f52: "you have control" + Release
+            chip.push(Element::new(&h.id, "badge", h.label.clone()).at(f(&h.id, None)).st(true, "human")); // f52
+            chip.push(Element::new(&h.release_id, "button", h.release_label.clone()).at(f(&h.release_id, None))); // f52
+        } // f52
+        // app badges (`pane.appbadge:<app>/<host>/<pane>`, harness/apps/CONTRACTS.md §12.3)
+        chip.extend(p.header.app_badges.iter().map(|b| Element::new(&b.id, "badge", b.label.clone()).at(f(&b.id, None))));
         panes.push(
             Element::new(&p.id, "pane", label)
                 .at(f(&p.id, Some(p.rect)))
@@ -247,18 +272,44 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
             for l in &a.legacy {
                 body.push(Element::new(&l.id, "banner", l.text.clone()).at(f(&l.id, None)));
             }
+            if let Some(t) = &a.tag_filter { // f52: the active tag filter pill
+                body.push(Element::new(&t.id, "button", t.label.clone()).at(f(&t.id, None)).st(true, "active")); // f52
+            } // f52
             for r in &a.rows {
                 body.push(
                     Element::new(&r.id, "row", format!("{} · {} · {}", r.label, r.status, r.detail))
                         .at(f(&r.id, None))
                         .st(true, r.state.as_str())
                         .st(r.seen, "seen")
-                        .st(r.heuristic, "heuristic"),
+                        .st(r.heuristic, "heuristic")
+                        .kids(r.agent_session.as_ref().map(|s| session_elements(s, &f)).unwrap_or_default()), // f52: session chips and buttons
                 );
             }
             if let Some(e) = &a.empty {
                 body.push(Element::new("insp.agents.empty", "empty", e.title.clone()).at(f("insp.agents.empty", None)));
             }
+        }
+        // harness/apps/CONTRACTS.md §12.3: the Apps tab and app web panels
+        if let Some(crate::view::InspectorContentView::Apps(a)) = &vm.inspector.content {
+            let btn = |x: &crate::apps::ActionView| Element::new(&x.id, "button", x.label.clone()).at(f(&x.id, None));
+            for r in &a.rows {
+                let mut rk: Vec<Element> = r.actions.iter().map(btn).collect();
+                for inst in &r.instances {
+                    let mut ik: Vec<Element> = inst.actions.iter().map(btn).collect();
+                    if let Some(l) = &inst.logs {
+                        ik.push(Element::new(&l.id, "log", format!("{} lines", l.lines.len())).at(f(&l.id, None)));
+                    }
+                    rk.push(Element::new(&inst.id, "row", inst.label.clone()).at(f(&inst.id, None)).st(true, &inst.state).st(inst.old_daemon, "old-daemon").kids(ik));
+                }
+                body.push(Element::new(&r.id, "row", r.title.clone()).at(f(&r.id, None)).st(true, &r.state).kids(rk));
+            }
+            if let Some(e) = &a.empty {
+                body.push(Element::new("insp.apps.empty", "empty", e.title.clone()).at(f("insp.apps.empty", None)));
+            }
+        }
+        if let Some(crate::view::InspectorContentView::AppPanel { app, panel, .. }) = &vm.inspector.content { // f36
+            let id = format!("apppanel:{app}/{panel}");
+            body.push(Element::new(&id, "webpanel", format!("{app} {panel}")).at(f(&id, None)));
         }
         ik.push(Element::new("insp.content", "content", "inspector content").at(f("insp.content", None)).kids(body));
         kids.push(Element::new("insp", "inspector", "inspector").at(f("insp", w.inspector_rect)).kids(ik));
@@ -297,6 +348,10 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
     if let Some(a) = &vm.status.agents {
         // click = `agents open`
         hint_kids.push(Element::new("status.agents", "button", a.clone()).at(f("status.agents", None)));
+    }
+    // app status items (`status.app:<app>`, label = the `[ui] status` reply text)
+    for it in &vm.status.apps {
+        hint_kids.push(Element::new(&it.id, "button", it.label.clone()).at(f(&it.id, None)));
     }
     kids.push(Element::new("status", "statusbar", sl.join(" · ")).at(f("status", Some(w.status_rect))).kids(hint_kids));
 
@@ -349,6 +404,15 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
             items.push(Element::new(id, "button", label).at(f(id, None)));
         }
         kids.push(Element::new(&c.id, "sheet", format!("connecting {}", c.host)).at(f(&c.id, None)).kids(items));
+    }
+    if let Some(c) = &vm.consent {
+        // the apps consent sheet (harness/apps/CONTRACTS.md §9.4, §12.3)
+        let mut items: Vec<Element> =
+            c.grants.iter().map(|g| Element::new(&g.id, "checkbox", format!("{} {}", g.node, g.grant)).at(f(&g.id, None)).st(g.checked, "checked")).collect();
+        for (id, label) in [(&c.cancel_id, "Cancel"), (&c.approve_id, "Approve")] {
+            items.push(Element::new(id, "button", label).at(f(id, None)));
+        }
+        kids.push(Element::new(&c.id, "sheet", format!("install {} {}", c.app, c.version)).at(f(&c.id, None)).kids(items));
     }
     for t in &vm.toasts {
         let id = t.key.as_deref().and_then(crate::paste::toast_element_id).unwrap_or_else(|| format!("toast:{}", t.id));

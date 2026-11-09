@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{name}}</title>
+<style>
+  /* Colors from the Mac's theme (mmux.app.theme → --mmux-*), system colors as fallbacks. */
+  :root {
+    color-scheme: light dark;
+    --bg: var(--mmux-bg, Canvas); --fg: var(--mmux-fg, CanvasText); --muted: var(--mmux-muted, GrayText);
+    --rule: var(--mmux-border, color-mix(in srgb, CanvasText 16%, transparent)); --bad: var(--mmux-error, #d6453d);
+    --focus: var(--mmux-accent, Highlight);
+  }
+  body { margin: 0; padding: 12px 16px; font: 13px/1.4 -apple-system, system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+  header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+  h1 { margin: 0; font-size: 13px; font-weight: 600; }
+  #summary { color: var(--muted); }
+  button { margin-left: auto; font: inherit; font-size: 12px; color: var(--fg); background: transparent; border: 1px solid var(--rule); border-radius: 6px; padding: 3px 10px; }
+  button:focus-visible { outline: 2px solid var(--focus); }
+  section { border-bottom: 1px solid var(--rule); padding: 8px 0; }
+  h2 { margin: 0 0 4px; font-size: 12px; }
+  pre { margin: 0; white-space: pre-wrap; color: var(--muted); }
+  .err { color: var(--bad); }
+  #empty { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{name}}</h1>
+  <span id="summary" aria-live="polite">Loading…</span>
+  <button id="refresh" type="button">Refresh</button>
+</header>
+<div id="out"></div>
+<p id="empty" hidden>Nothing to show. Set [config] targets in app.toml.</p>
+<script src="panel.js"></script>
+</body>
+</html>

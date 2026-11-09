@@ -16,6 +16,8 @@ use mmux_proto::{
 use mmuxd::{server, testclient::TestClient, Config, Daemon};
 use tokio::process::Command;
 
+pub mod fakes; // f43: fake-claude / fake-codex once per run
+
 pub trait IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin {}
 impl<X: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> IO for X {}
 
@@ -158,7 +160,9 @@ impl Home {
     pub fn state(&self) -> PathBuf { self.root.join("state/mmux") }
     /// Wait until the pid file names a live process other than `not`.
     pub async fn wait_new_pid(&self, not: Option<i32>) -> i32 {
-        for _ in 0..300 {
+        // f43: condition wait on the clock with a 60 s ceiling (was 300 × 50 ms ≈ 15 s, failed under heavy load)
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
             if let Some(p) = self.daemon_pid() {
                 if Some(p) != not && unsafe { libc::kill(p, 0) } == 0 && TestClient::connect(&self.sock()).await.is_ok() {
                     return p;
@@ -166,7 +170,7 @@ impl Home {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("no new daemon");
+        panic!("no new daemon within 60 s (pid file: {:?}, old: {not:?})", self.daemon_pid()); // f43
     }
     pub async fn client(&self) -> TestClient {
         let mut c = TestClient::connect(&self.sock()).await.unwrap();

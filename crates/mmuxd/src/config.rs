@@ -30,6 +30,9 @@
 //!
 //! [git.worktree_roots]     # per repo (main worktree path): where worktree.create puts new worktrees
 //! "~/src/app" = "~/src/app-worktrees"
+//!
+//! [apps]                   # fleet apps (harness/apps/CONTRACTS.md)
+//! enabled = true           # false: refuse app/fleet/bundle/net methods (reason old_daemon), as an old daemon would
 //! ```
 //!
 //! Restore safety (§15, §16): a `{argv}` rule re-runs the saved command line
@@ -51,6 +54,50 @@ pub struct DaemonConfig {
     pub agents: Option<mmux_proto::agents::AgentTable>,
     /// `[paste]`: retention of uploaded paste files.
     pub paste: PasteDaemonSection,
+    /// `[apps]`: fleet apps on this daemon.
+    pub apps: AppsSection,
+    #[serde(skip)] pub agent_sessions: crate::agents::sessions::SessionsConfig, // f49: [agents] keep_exited_ms, human_idle_ms (read beside the detection table)
+    /// `[net]`: link sessions to fabric hubs. // f57
+    pub net: NetSection, // f57
+}
+
+/// `[net]` in daemon.toml (f57): redial and liveness timers of this daemon's hub links. The
+/// heartbeat itself is the fabric's (`heartbeat` in the signed network doc).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct NetSection {
+    /// Longest wait between redials of a lost link (ms, ±20 % jitter; doubling from 250 ms), so a
+    /// hub that is reachable again is redialed within about this long (`net::REDIAL_MAX`).
+    pub redial_max_ms: u64,
+    /// A link is `stale` (not `up`) when the hub has not answered a ping for this long (ms);
+    /// 0 = 2 × the fabric heartbeat (`net::stale_after`).
+    pub stale_after_ms: u64,
+}
+
+impl Default for NetSection {
+    fn default() -> Self { Self { redial_max_ms: crate::net::REDIAL_MAX.as_millis() as u64, stale_after_ms: 0 } }
+}
+
+/// `[apps]` in daemon.toml.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AppsSection {
+    /// `false`: app, fleet, bundle and net methods fail like on an old daemon (reason `old_daemon`).
+    pub enabled: bool,
+    /// How often expired queue leases go back to ready (ms; `mmux_appstate::queue::EXPIRE_EVERY_MS`). // f47
+    pub queue_expire_ms: u64, // f47
+    /// How long a stream's one-shot socket waits for its service (ms; `apps::streams::ACCEPT_WAIT`). // f47
+    pub stream_accept_ms: u64, // f47
+    /// After one side's EOF, how long a stream waits for the other side's last bytes (ms; `streams::EOF_GRACE`). // f47
+    pub stream_eof_grace_ms: u64, // f47
+    /// First restart delay of a crashed service, doubling per crash (ms; `SupervisorOpts::backoff_base_ms`). // f41
+    pub restart_backoff_ms: u64, // f41
+    /// How long after a service starts its first health check runs (ms; `SupervisorOpts::health_grace_ms`). // f41
+    pub health_grace_ms: u64, // f41
+}
+
+impl Default for AppsSection {
+    fn default() -> Self { Self { enabled: true, queue_expire_ms: mmux_appstate::queue::EXPIRE_EVERY_MS, stream_accept_ms: crate::apps::streams::ACCEPT_WAIT.as_millis() as u64, stream_eof_grace_ms: crate::streams::EOF_GRACE.as_millis() as u64, restart_backoff_ms: crate::apps::supervisor::SupervisorOpts::default().backoff_base_ms, health_grace_ms: crate::apps::supervisor::SupervisorOpts::default().health_grace_ms } } // f47, f41: restart_backoff_ms, health_grace_ms
 }
 
 /// `[paste]` in daemon.toml.
@@ -153,6 +200,7 @@ impl DaemonConfig {
 
     pub fn parse(s: &str) -> Result<Self, toml::de::Error> {
         let mut c: DaemonConfig = toml::from_str(s)?;
+        c.agent_sessions = crate::agents::sessions::SessionsConfig::from_toml(s); // f49
         // user rules override defaults, defaults fill the rest
         let mut p = default_programs();
         p.extend(std::mem::take(&mut c.restore.programs));
@@ -438,6 +486,27 @@ mod tests {
         assert_eq!(g.poll_interval, std::time::Duration::from_millis(250));
         assert_eq!(g.worktree_roots.get(std::path::Path::new("/no/such/repo")), Some(&PathBuf::from("/wt")));
         assert_eq!(DaemonConfig::default().git.watch_budget, 200_000);
+    }
+
+    /// f41: the supervisor timers in `[apps]` default to CONTRACTS §7.3 (1 s backoff, 2 s health grace) and parse.
+    #[test]
+    fn apps_supervisor_timers() {
+        let d = DaemonConfig::default().apps;
+        assert_eq!((d.restart_backoff_ms, d.health_grace_ms), (1_000, 2_000));
+        let c = DaemonConfig::parse("[apps]\nrestart_backoff_ms = 50\nhealth_grace_ms = 100\n").unwrap();
+        assert_eq!((c.apps.restart_backoff_ms, c.apps.health_grace_ms, c.apps.enabled), (50, 100, true));
+    }
+
+    #[test]
+    fn net_link_timers() {
+        // f57: production defaults (redial cap 3 s; stale = 2 × the fabric heartbeat) and overrides
+        let d = DaemonConfig::default().net;
+        assert_eq!((d.redial_max_ms, d.stale_after_ms), (3_000, 0));
+        assert_eq!(crate::net::stale_after(&d, std::time::Duration::from_secs(15)), std::time::Duration::from_secs(30));
+        assert_eq!(crate::net::stale_after(&d, std::time::Duration::from_secs(1)), std::time::Duration::from_secs(2));
+        let c = DaemonConfig::parse("[net]\nredial_max_ms = 200\nstale_after_ms = 700\n").unwrap();
+        assert_eq!((c.net.redial_max_ms, c.net.stale_after_ms), (200, 700));
+        assert_eq!(crate::net::stale_after(&c.net, std::time::Duration::from_secs(15)), std::time::Duration::from_millis(700));
     }
 
     #[test]

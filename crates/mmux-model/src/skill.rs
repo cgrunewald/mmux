@@ -27,6 +27,7 @@ pub const CTL_COMMANDS: &[(&str, &str)] = &[
     ("wait-message", "wait-message [--name NAME]: block until the user sends a message (⌃S a); returns {text, pane, pane_text, selection, inspector}"),
     ("say", "say --text T: one line in the status bar"),
     ("notify", "notify --text T: a notification"),
+    ("commands", "commands [--source builtin|app:<name>|plugin:<id>|user]: the command registry with typed args"), // f62
     ("help", "help: this list"),
 ];
 

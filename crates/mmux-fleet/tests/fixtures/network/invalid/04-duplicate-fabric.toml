@@ -1,0 +1,12 @@
+# expect: 9:8 duplicate fabric name `home`
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+
+[[fabric]]
+name = "home"
+machines = ["b"]
+link = "relay-mac"
+hub = "mac"

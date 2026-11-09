@@ -394,12 +394,9 @@ pub fn on_pane_open(i: &Arc<Inner>, h: &Arc<HostHandle>, x: PaneOpenResult) {
         x.uri.rsplit('/').next().unwrap_or(&x.uri).to_string()
     };
     i.toast_pub(format!("{} · opening {short}", h.name), "info");
-    i.apply(Intent::InspectorOpen {
-        host_id: h.id,
-        kind: kind.into(),
-        uri: x.uri.clone(),
-        title: None,
-    });
+    // f62: `mmux open` / OSC 1337;MmuxOpen / ⌘-click open the tab with the `inspector open` command
+    let target = format!("{}:{}", h.name, x.uri);
+    i.apply(Intent::Commands { commands: vec![mmux_model::command::Command::Inspector(mmux_model::command::InspectorCmd::Open { kind: kind.into(), target })] });
     i.emit_event(json!({"type": "pane_open", "host": h.name, "pane": x.pane, "kind": kind, "uri": x.uri, "source": x.source}));
 }
 

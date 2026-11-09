@@ -1,0 +1,9 @@
+# expect: 9:10 link `wifi` is not a [[link]]
+[[fabric]]
+name = "home"
+machines = ["a"]
+link = "relay-mac"
+hub = "mac"
+
+[machines.a]
+links = ["wifi", "relay-mac"]

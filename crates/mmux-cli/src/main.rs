@@ -11,11 +11,16 @@
 //! mmux forget <host>:<session>              delete a session and everything saved for it
 //! mmux snapshot <host>:<pane|session> [--text]  daemon's screen snapshot (raw VT bytes, or rendered text)
 //! mmux skill install [--dir D] [--print]    write SKILL.md for agents (generated from the registry)
+//! mmux commands [--json] [--source S]     the command registry: builtins with typed args + app/plugin/user commands (f62)
 //! mmux open <path|url>                      (inside a pane) open it in the app's inspector (R-OPEN)
 //! mmux signal <topic> [json|-] [--to N] …     publish on the bus (docs/relay.html)
 //! mmux listen <pattern>… [--once] [--json]   print bus messages
 //! mmux relay … | bridge … | push …           the Mac-side relay, its rules, bridges and pushes
 //! mmux agents ls|watch|report|hooks …       coding agents on every machine (harness/agents/CONTRACTS.md)
+//! mmux apps new|dev|install|status|logs|rollout|rollback|rm|revoke …   fleet apps (harness/apps/CONTRACTS.md)
+//! mmux net status|path …                    the network layer: link state per fabric, the path between two machines
+//! mmux fleet enroll|label|network …         machines, labels and network.toml of the fleet
+//! mmux hub run --fabric F --listen URL …    a headless accept-mode hub on any box
 //! mmux daemon <serve|bridge|upgrade|…>      the per-machine daemon (also run as `mmuxd`, a link to this binary)
 //! mmux ctl <cmd> …                          drive the running app over its ctl socket (macOS)
 //! mmux <command…> [--json]                  run a command in the running app (K3), e.g. `mmux split right`
@@ -26,10 +31,16 @@
 
 mod agents;
 mod app;
+mod apps;
 mod attach;
+mod commands; // f62: `mmux commands [--json] [--source …]`
 mod clipshim;
+mod fleet;
 mod herdr;
 mod hosttest;
+mod hub;
+mod js; // f64: `mmux js` (CONTRACTS §19.5)
+mod net;
 mod relay;
 
 use std::{sync::Arc, time::Duration};
@@ -188,6 +199,13 @@ fn multi_call(args: &[String]) -> Option<i32> {
         "relay" | "bridge" | "push" => Some(relay::run(&args[1..])),
         "herdr" => Some(herdr::cli(&args[2..])),
         "agents" => Some(agents::run(&args[2..])),
+        // fleet apps (harness/apps/CONTRACTS.md §0 planner 1): args start after the noun
+        "apps" => Some(apps::run(&args[2..])),
+        "net" => Some(net::run(&args[2..])),
+        "fleet" => Some(fleet::run(&args[2..])),
+        "hub" => Some(hub::run(&args[2..])),
+        "commands" => Some(commands::run(&args[2..])), // f62: the command registry (CONTRACTS §19.1)
+        "js" => Some(js::run(&args[2..])), // f64: the JS runtime of key bindings, headless
         // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
         "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,

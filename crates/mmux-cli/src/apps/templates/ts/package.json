@@ -1,0 +1,12 @@
+{
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "{{name}}: an mmux fleet app (app.toml)",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "dev": "mmux apps dev .",
+    "install-fleet": "mmux apps install ."
+  }
+}

@@ -606,6 +606,7 @@ impl Schema {
                 "pane.branch",
                 "mode",
                 "workspace",
+                "js.running", // f64
             ],
             focus_values: FOCUS_VALUES.to_vec(),
         }

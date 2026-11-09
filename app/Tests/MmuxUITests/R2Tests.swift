@@ -179,8 +179,8 @@ final class R2Tests: XCTestCase {
         XCTAssertEqual(root.inspector.content.formValues["notes"], .string(""))
         root.keyDown(with: key("ok"))
         root.keyDown(with: key("\r", 36))
-        let sent = try XCTUnwrap(sink.intents.last { $0.contains("plugin_action") })
-        let o = try JSONSerialization.jsonObject(with: Data(sent.utf8)) as! [String: Any]
+        let sent = try XCTUnwrap(sink.intents.last { $0.contains("plugin_view") })
+        let o = try pluginActionSent(sent) // f62: the `plugin action` command
         XCTAssertEqual((o["values"] as? [String: Any])?["title"] as? String, "Z")
         XCTAssertEqual((o["values"] as? [String: Any])?["notes"] as? String, "ok", "never the stale Draft")
     }

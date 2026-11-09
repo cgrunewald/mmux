@@ -424,6 +424,7 @@ impl Inner {
                     to: s.to_node.clone(),
                     what: format!("port:{}", s.to_port),
                     allow_hint: Policy::allow_hint_port(&s.from_node, &s.to_node, s.to_port),
+                    reason: None,
                 });
             }
             self.update(b, attached);

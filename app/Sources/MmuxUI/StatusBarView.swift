@@ -29,7 +29,8 @@ public final class StatusBarView: ChromeView {
         // agents item (harness/agents/CONTRACTS.md §8 `status.agents`, click = `agents open`): left of relay + context
         let agentsText = s.agents.flatMap { $0.isEmpty ? nil : $0 }
         let agentsW = agentsText.map { Draw.width($0, UITheme.mono(11)) + 18 } ?? 0
-        let leftLimit = bounds.width - 12 - ctxW - relayW - agentsW - 24
+        let appsW = AppContrib.statusWidth(s.apps)   // f37: app status items (status.app:<app>)
+        let leftLimit = bounds.width - 12 - ctxW - relayW - agentsW - appsW - 24   // f37: - appsW
         if let d = s.driving {
             let fnc = t.agent
             Draw.dot(fnc, center: CGPoint(x: x + 3.5, y: mid))
@@ -95,10 +96,13 @@ public final class StatusBarView: ChromeView {
             hintEls.append(("status.relay", CGRect(x: start - 4, y: 0, width: end - start + 8, height: bounds.height)))
             agentsEnd = start - 18
         }
+        var appsRight = agentsEnd   // f37
         if let start = AgentBadges.drawStatus(agentsText, right: agentsEnd, midY: mid, theme: t) {
             let end = agentsEnd
             hintEls.append(("status.agents", CGRect(x: start - 4, y: 0, width: end - start + 8, height: bounds.height)))
+            appsRight = start - 18   // f37
         }
+        hintEls += AppContrib.drawStatus(s.apps, right: appsRight, minX: x + 12, height: bounds.height, midY: mid, theme: t).els   // f37
         elements = [("status", bounds)] + hintEls
     }
 }

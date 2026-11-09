@@ -20,6 +20,9 @@ path = "src/main.rs"
 default = []
 # Sandboxed WASM plugins (wasmtime component-model host, task H4). Off: wasm plugins list but refuse to start.
 wasm = ["mmux-plugin-host/wasm"]
+# f41: TEST-ONLY negative control MMUX_FLEET_NEGATIVE=no-sig (with mmux-relay's). Off by default, enabled by
+# no Cargo.toml: only `harness/apps/check` passes `--features mmuxd/negative-controls`.
+negative-controls = ["mmux-relay/negative-controls"]
 
 [dependencies]
 sha2 = "0.10"
@@ -29,6 +32,9 @@ mmux-vt = { path = "../mmux-vt" }
 mmux-git = { path = "../mmux-git" }
 mmux-plugin-host = { path = "../mmux-plugin-host" }
 mmux-quic = { path = "../mmux-quic" }
+mmux-fleet = { path = "../mmux-fleet" }
+mmux-link = { path = "../mmux-link" }
+mmux-appstate = { path = "../mmux-appstate" }
 anyhow = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
@@ -49,7 +55,11 @@ serde_json = { workspace = true }
 rmpv = { workspace = true }
 
 [dev-dependencies]
+# app socket / state / streams tests drive a service through the Rust SDK
+mmux-app-sdk = { path = "../mmux-app-sdk" }
 mmux-relay = { path = "../mmux-relay" }
+# f41 (f46 note): apps_secretserve compares the daemon's mmux.secret.get with Controller::serve_secret_get (dev-only: no cycle)
+mmux-fleetctl = { path = "../mmux-fleetctl" }
 tempfile = { workspace = true }
 # R-PORTFWD tests: the client-side forwarder against an in-process daemon
 mmux-core = { path = "../mmux-core" }

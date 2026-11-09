@@ -1,0 +1,12 @@
+# expect: 7:8 needs `env` or `file`
+[[fabric]]
+name = "dev"
+machines = ["label:devbox"]
+link = "ws"
+hub = "wss://hub.example/bus"
+auth = { kind = "token" }
+
+[[hub]]
+fabric = "dev"
+on = "hubbox"
+listen = "wss://0.0.0.0:8443/bus"

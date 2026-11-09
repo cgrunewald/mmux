@@ -1,0 +1,12 @@
+# f43: a role that declares serve, says app.hello 1.5 s after its spawn and never
+# serves. The supervisor's ready_wait fallback (5 s) counts from the hello, so it
+# is `running` no sooner than 6.5 s after the spawn (a hello later than 5 s after the spawn, e.g. under load, falls back to 5 s from the spawn). It also writes one SDK
+# `app.log` line, which must show in `app.logs`. `bin/fake-service` is added by
+# `mmux_fakefleet::stage`.
+name = "slowhello"
+version = "0.1.0"
+
+[roles.late]
+place = { count = 1, where = ["node:atlas"] }
+service = { exec = ["bin/fake-service"], env = { FAKE_SERVICE = "idle", FAKE_HELLO_DELAY_MS = "1500", FAKE_LOG = "late says hi" } }
+serve = ["late.*"]

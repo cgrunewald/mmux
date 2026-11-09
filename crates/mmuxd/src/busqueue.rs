@@ -60,6 +60,7 @@ impl Default for Limits {
 /// One line of `queue.jsonl`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // f01: BusMsg gained the fleet fields (app, key, sig, route, pv)
 pub enum Rec {
     Push { msg: BusMsg },
     Ack { ids: Vec<String> },

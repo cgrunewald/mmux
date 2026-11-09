@@ -14,10 +14,13 @@
 //! - [`palette`]: palette ranking (fuzzy + recents/frequency + key lookup)
 //! - [`relay`]: the Relay inspector tab, status item and toasts (docs/relay.html)
 //! - [`agents`], [`agents_config`]: agents on every machine, `[agents]` (harness/agents/CONTRACTS.md)
+//! - [`apps`]: fleet apps: the Apps tab, web panels, status items, consent (harness/apps/CONTRACTS.md §12)
 //! - [`paste`]: `[paste]`, path quoting, paste decisions and progress toasts (CONTRACTS §11)
 
+pub mod agent_sessions; // f52: agent sessions on the Agents tab (CONTRACTS §17)
 pub mod agents;
 pub mod agents_config;
+pub mod apps;
 pub mod command;
 pub mod config;
 pub mod diffrows;
@@ -33,6 +36,7 @@ pub mod paste;
 pub mod relay;
 pub mod skill;
 pub mod pluginview;
+pub mod registry; // f62: typed command registry + runtime layer, click routes, field modes (CONTRACTS §19)
 pub mod store;
 pub mod theme;
 pub mod theme_herdr;

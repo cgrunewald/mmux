@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# harness/apps/check: the fleet-apps gate (bead f41, CONTRACTS §10). One line per step with its
+# duration; stops at the first failing step and exits non-zero.
+#
+#   1 build   cargo build --workspace --all-targets
+#   2 clippy  cargo clippy --workspace --all-targets -- -D warnings
+#   3 test    cargo test --workspace
+#   4 traces  cargo test -p mmux-fakefleet --test traces
+#   5 negative controls (built with --features mmuxd/negative-controls,mmux-relay/negative-controls):
+#             MMUX_FLEET_NEGATIVE=no-roles must fail traces 1–3 (each of them, by name),
+#             MMUX_FLEET_NEGATIVE=no-sig must fail forged_from_is_denied; without the feature it must not
+#   6 apps    apps/*/test/run.sh
+#   7 sdks    npm test in sdk/ts, sdk/app-ts, sdk/link-ts
+#   8 deny    cargo deny check licenses
+#
+# Usage: harness/apps/check [--from N]   (skip steps before N). Logs: $CHECK_LOGS (default a temp dir).
+# Honors CARGO_TARGET_DIR. Tests run with temp HOME/XDG (the fake fleet and the app run.sh set
+# their own); nothing here writes under the real home.
+set -uo pipefail
+cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+[ -f harness/env.sh ] && source harness/env.sh
+from=1
+[ "${1:-}" = "--from" ] && from="${2:?--from N}"
+logs="${CHECK_LOGS:-$(mktemp -d /tmp/appcheck.XXXXXX)}"
+mkdir -p "$logs"
+echo "check: logs in $logs"
+
+n=0
+step() { # step <name> <command…>: run, print "N name ok|FAIL  Ns", stop on failure
+  local name="$1"; shift
+  n=$((n + 1))
+  [ "$n" -lt "$from" ] && { printf '%d %-10s skipped\n' "$n" "$name"; return 0; }
+  local t0=$SECONDS log="$logs/$n-$name.log"
+  if "$@" >"$log" 2>&1; then
+    printf '%d %-10s ok     %4ds\n' "$n" "$name" $((SECONDS - t0))
+  else
+    printf '%d %-10s FAIL   %4ds  (%s)\n' "$n" "$name" $((SECONDS - t0)) "$log"
+    tail -40 "$log" | sed 's/^/    /'
+    exit 1
+  fi
+}
+
+TRACES=(devbox_claims_a_bead same_code_at_home home_worker_devbox_server)
+
+# A negative control: with MMUX_FLEET_NEGATIVE=$1 the named tests must each fail (the run must
+# exit non-zero and libtest must report every name as FAILED).
+negative() {
+  local mode="$1"; shift
+  local filter=() t out
+  for t in "$@"; do filter+=("$t"); done
+  out="$logs/negative-$mode.out"
+  if MMUX_FLEET_NEGATIVE="$mode" cargo test -p mmux-fakefleet --features "$NEG_FEATURES" --test traces -- --exact --test-threads=1 "${filter[@]}" >"$out" 2>&1; then
+    echo "MMUX_FLEET_NEGATIVE=$mode: the run passed; it must fail"
+    return 1
+  fi
+  for t in "$@"; do
+    if ! grep -q "^test $t \.\.\. FAILED" "$out"; then
+      echo "MMUX_FLEET_NEGATIVE=$mode: $t did not fail:"
+      grep -E "^test " "$out"
+      return 1
+    fi
+  done
+  echo "MMUX_FLEET_NEGATIVE=$mode failed, as it must: $*"
+}
+
+# The switches exist only in builds with this feature (off by default, enabled by no Cargo.toml).
+NEG_FEATURES=mmuxd/negative-controls,mmux-relay/negative-controls
+
+negatives() {
+  cargo build -p mmux-fakefleet --features "$NEG_FEATURES" --tests || return 1
+  negative no-roles "${TRACES[@]}" && negative no-sig forged_from_is_denied || return 1
+  # without the feature the variable does nothing: the forged message is still denied
+  if ! MMUX_FLEET_NEGATIVE=no-sig cargo test -p mmux-fakefleet --test traces -- --exact forged_from_is_denied >"$logs/negative-off.out" 2>&1; then
+    echo "MMUX_FLEET_NEGATIVE=no-sig changed a build without negative-controls:"; tail -20 "$logs/negative-off.out"; return 1
+  fi
+  echo "without the feature MMUX_FLEET_NEGATIVE=no-sig has no effect (forged_from_is_denied passes)"
+}
+
+apps() {
+  local s rc=0
+  for s in apps/*/test/run.sh; do
+    echo "== $s"
+    "$s" || { echo "$s failed"; rc=1; }
+  done
+  return $rc
+}
+
+sdks() {
+  local d
+  for d in sdk/ts sdk/app-ts sdk/link-ts; do
+    echo "== $d: npm test"
+    (cd "$d" && npm test) || { [ -d "$d/node_modules" ] || echo "$d: no node_modules (npm ci there may be needed)"; return 1; }
+  done
+}
+
+step build cargo build --workspace --all-targets
+step clippy cargo clippy --workspace --all-targets -- -D warnings
+step test cargo test --workspace
+step traces cargo test -p mmux-fakefleet --test traces
+step negative negatives
+step apps apps
+step sdks sdks
+step deny cargo deny check licenses
+echo "check: all steps passed"

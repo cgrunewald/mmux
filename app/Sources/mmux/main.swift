@@ -3,6 +3,7 @@ import AppKit
 import MmuxUI
 
 let args = Args.parse(CommandLine.arguments)
+if CommandLine.arguments.contains("--keychain-selftest") { exit(AppContrib.keychainSelfTest()) }   // f37: MMUX_KEYCHAIN_TEST=1, test service only
 if let state = args.preview {
     _ = NSApplication.shared
     let ok = PreviewRunner.render(state: state, theme: args.theme ?? "graphite", out: args.out ?? "/tmp/mmux-preview.png")

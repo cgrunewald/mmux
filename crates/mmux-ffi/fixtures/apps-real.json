@@ -1,0 +1,322 @@
+{
+  "base": "three-hosts.json",
+  "apps": [
+    {
+      "name": "beads-fleet",
+      "version": "0.1.0",
+      "tree8": "5f2c9a1e",
+      "installed_ms": 1767225600000,
+      "status_text": "3 ready · 2 claimed · 2 done · agents 1 working, 1 taken over",
+      "panels": [
+        {
+          "name": "board",
+          "title": "Board",
+          "entry": "web/index.html"
+        }
+      ],
+      "files": "../../../apps/beads-fleet",
+      "ui": {
+        "status": {
+          "command": "beads.summary",
+          "role": "server",
+          "every_ms": 10000
+        },
+        "notifications": [
+          "beads.done"
+        ],
+        "badges": "beads.badge"
+      },
+      "instances": [
+        {
+          "role": "server",
+          "node": "atlas",
+          "state": "running",
+          "health_ms": 4,
+          "restarts": 0,
+          "since_ms": 1767225600000
+        },
+        {
+          "role": "worker",
+          "node": "forge",
+          "state": "running",
+          "health_ms": 11,
+          "restarts": 1,
+          "since_ms": 1767229200000
+        },
+        {
+          "role": "worker",
+          "node": "mbp",
+          "state": "running",
+          "health_ms": 2,
+          "restarts": 0,
+          "since_ms": 1767225600000
+        }
+      ],
+      "logs": {},
+      "replies": {
+        "server beads.list": {
+          "beads": [
+            {
+              "id": "mr-4kq",
+              "state": "claimed",
+              "title": "Fix flaky relay test",
+              "prompt": "Fix the flaky relay reconnect test",
+              "node": "forge",
+              "attempt": 1,
+              "summary": null,
+              "sessions": [
+                {
+                  "id": "as-01JFXA0000000000000000AB01",
+                  "bead": "mr-4kq",
+                  "node": "forge",
+                  "harness": "claude",
+                  "state": "working",
+                  "mode": "auto"
+                }
+              ],
+              "notes": [
+                "reproduced: 1 in 6 runs",
+                "root cause: resume races the ack"
+              ]
+            },
+            {
+              "id": "mr-4kr",
+              "state": "claimed",
+              "title": "Queue leases survive a daemon restart",
+              "prompt": "",
+              "node": "mbp",
+              "attempt": 2,
+              "summary": null,
+              "sessions": [
+                {
+                  "id": "as-01JFXA0000000000000000AB02",
+                  "bead": "mr-4kr",
+                  "node": "mbp",
+                  "harness": "codex",
+                  "state": "blocked",
+                  "mode": "human"
+                }
+              ]
+            },
+            {
+              "id": "mr-7aa",
+              "state": "ready",
+              "title": "Docs: apps.md walkthrough",
+              "prompt": "",
+              "node": null,
+              "attempt": 1,
+              "summary": null,
+              "sessions": []
+            },
+            {
+              "id": "mr-7ab",
+              "state": "ready",
+              "title": "Hub TLS pinning",
+              "prompt": "",
+              "node": null,
+              "attempt": 1,
+              "summary": null,
+              "sessions": []
+            },
+            {
+              "id": "mr-7ac",
+              "state": "ready",
+              "title": "KV watch over the hub",
+              "prompt": "",
+              "node": null,
+              "attempt": 1,
+              "summary": null,
+              "sessions": []
+            },
+            {
+              "id": "mr-3zz",
+              "state": "done",
+              "title": "Placement solver",
+              "prompt": "",
+              "node": "forge",
+              "attempt": 1,
+              "summary": "solver + 14 tests; prefers label:always-on",
+              "sessions": [
+                {
+                  "id": "as-01JFXA0000000000000000AB00",
+                  "bead": "mr-3zz",
+                  "node": "forge",
+                  "harness": "claude",
+                  "state": "done",
+                  "mode": "auto",
+                  "exited": true
+                }
+              ]
+            },
+            {
+              "id": "mr-3zy",
+              "state": "done",
+              "title": "Consent sheet: wrap grant text",
+              "prompt": "",
+              "node": "mbp",
+              "attempt": 1,
+              "summary": "wraps instead of truncating",
+              "sessions": []
+            }
+          ],
+          "stats": {
+            "ready": 3,
+            "leased": 2,
+            "done": 2,
+            "dead": 0
+          }
+        },
+        "server beads.summary": "3 ready · 2 claimed · 2 done · agents 1 working, 1 taken over"
+      }
+    },
+    {
+      "name": "fleet-health",
+      "version": "0.1.0",
+      "tree8": "a81d07c4",
+      "installed_ms": 1767225600000,
+      "status_text": "3 up · 1 stale",
+      "panels": [
+        {
+          "name": "board",
+          "title": "Health",
+          "entry": "web/index.html"
+        }
+      ],
+      "files": "../../../apps/fleet-health",
+      "ui": {
+        "status": {
+          "command": "health.summary",
+          "role": "board",
+          "every_ms": 30000
+        },
+        "notifications": [
+          "health.alert"
+        ]
+      },
+      "instances": [
+        {
+          "role": "board",
+          "node": "atlas",
+          "state": "running",
+          "health_ms": 3,
+          "since_ms": 1767225600000
+        },
+        {
+          "role": "reporter",
+          "node": "atlas",
+          "state": "running",
+          "health_ms": 1,
+          "since_ms": 1767225600000
+        },
+        {
+          "role": "reporter",
+          "node": "forge",
+          "state": "running",
+          "health_ms": 6,
+          "since_ms": 1767227400000
+        },
+        {
+          "role": "reporter",
+          "node": "mbp",
+          "state": "running",
+          "health_ms": 1,
+          "since_ms": 1767225600000
+        },
+        {
+          "role": "reporter",
+          "node": "prod-box",
+          "state": "stopped",
+          "old_daemon": true,
+          "reason": "old_daemon"
+        }
+      ],
+      "logs": {},
+      "replies": {
+        "board health.get": {
+          "now": 1767232800000,
+          "stale_after_ms": 60000,
+          "summary": "3 up · 1 stale",
+          "rows": [
+            {
+              "node": "atlas",
+              "t": 1767232796000,
+              "seen_ms": 1767232796000,
+              "load": [
+                0.42,
+                0.51,
+                0.48
+              ],
+              "cpus": 16,
+              "mem_total": 64000000000,
+              "mem_free": 41000000000,
+              "disk_total": 2000000000000,
+              "disk_free": 1210000000000,
+              "platform": "linux x64",
+              "uptime_s": 1641600,
+              "age_ms": 4000,
+              "stale": false
+            },
+            {
+              "node": "forge",
+              "t": 1767232791000,
+              "seen_ms": 1767232791000,
+              "load": [
+                7.8,
+                6.9,
+                5.2
+              ],
+              "cpus": 8,
+              "mem_total": 32000000000,
+              "mem_free": 3100000000,
+              "disk_total": 1000000000000,
+              "disk_free": 38000000000,
+              "platform": "linux x64",
+              "uptime_s": 10800,
+              "age_ms": 9000,
+              "stale": false
+            },
+            {
+              "node": "mbp",
+              "t": 1767232798000,
+              "seen_ms": 1767232798000,
+              "load": [
+                2.1,
+                2.4,
+                2.2
+              ],
+              "cpus": 12,
+              "mem_total": 36000000000,
+              "mem_free": 9400000000,
+              "disk_total": 994000000000,
+              "disk_free": 402000000000,
+              "platform": "darwin arm64",
+              "uptime_s": 518400,
+              "age_ms": 2000,
+              "stale": false
+            },
+            {
+              "node": "prod-box",
+              "t": 1767232380000,
+              "seen_ms": 1767232380000,
+              "load": [
+                0.1,
+                0.1,
+                0.1
+              ],
+              "cpus": 4,
+              "mem_total": 16000000000,
+              "mem_free": 11000000000,
+              "disk_total": 500000000000,
+              "disk_free": 260000000000,
+              "platform": "linux x64",
+              "uptime_s": 3542400,
+              "age_ms": 420000,
+              "stale": true
+            }
+          ]
+        },
+        "board health.summary": "3 up · 1 stale"
+      }
+    }
+  ]
+}

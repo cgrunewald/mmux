@@ -282,7 +282,7 @@ async fn half_closed_bridge_connections_free_their_slots() {
     let env = start().await;
     let (c, _p) = client(&env.sock).await;
     let mut events = c.events();
-    c.call::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "atlas".into() }).await.unwrap();
+    c.call::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "atlas".into(), ..Default::default() }).await.unwrap();
     let port = c.call::<m::RelayListen>(&RelayListenParams { id: "leak".into(), port: 0 }).await.unwrap().port;
     let n = mmuxd::rport::MAX_CHANNELS + 44;
     let prompt = Duration::from_secs(2);

@@ -18,12 +18,16 @@ path = "src/bin/hc.rs"
 [dependencies]
 toml_edit = { version = "0.22", features = ["parse", "display"] }
 mmux-relay = { path = "../mmux-relay" }
+mmux-fleet = { path = "../mmux-fleet" }
+mmux-fleetctl = { path = "../mmux-fleetctl" }
+mmux-link = { path = "../mmux-link" }
 mmux-core = { path = "../mmux-core" }
 mmux-model = { path = "../mmux-model" }
 serde_json = { workspace = true }
 mmux-proto = { path = "../mmux-proto" }
 mmux-vt = { path = "../mmux-vt" }
 mmux-herdr = { path = "../mmux-herdr" }
+mmux-js = { path = "../mmux-js" } # f64
 anyhow = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
@@ -38,6 +42,7 @@ mmuxd = { path = "../mmuxd" }
 mmux-ffi = { path = "../mmux-ffi" }
 
 [dev-dependencies]
+mmux-fakefleet = { path = "../mmux-fakefleet" }
 mmux-ffi = { path = "../mmux-ffi" }
 serde_json = { workspace = true }
 mmux-core = { path = "../mmux-core", features = ["fake"] }

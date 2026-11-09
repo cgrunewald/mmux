@@ -132,8 +132,8 @@ final class FinalFixTests: XCTestCase {
         root.pluginClick("plugin.field:pri=3")
         root.pluginClick("plugin.field:title")
         XCTAssertTrue(root.editForm(key("\r", 36)))
-        let sent = try XCTUnwrap(sink.intents.last { $0.contains("plugin_action") })
-        let o = try JSONSerialization.jsonObject(with: Data(sent.utf8)) as! [String: Any]
+        let sent = try XCTUnwrap(sink.intents.last { $0.contains("plugin_view") })
+        let o = try pluginActionSent(sent) // f62: the `plugin action` command
         XCTAssertEqual(o["action"] as? Int, 0)
         XCTAssertEqual((o["values"] as? [String: Any])?["title"] as? String, "Oat milk")
         XCTAssertEqual((o["values"] as? [String: Any])?["pri"] as? Double, 3)

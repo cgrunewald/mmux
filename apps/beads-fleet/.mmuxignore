@@ -1,0 +1,2 @@
+# not part of the bundle: the fleet test crate, its lock and build output
+test/
