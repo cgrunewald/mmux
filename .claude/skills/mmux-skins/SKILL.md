@@ -25,19 +25,20 @@ Two independent looks. Pick the right one first:
      `https://herdr.dev/layouts/<owner>/<name>/`, a git URL, a local folder, or `--path <folder>`.
    - Repo with one layout per folder (e.g. `herdrdev/herdr-layout-examples`): plain `add` lists them and exits 2; `--all` installs all.
    - `--force` replaces files and key bindings that differ from yours (default: keeps yours, prints `key kept …`).
+   - Name clash with a layout you have: `--as <new-name>` (renames layout, preview, same-named theme, `layout:` keys).
+   - A repo with exactly one layout folder installs it directly (no `--path`).
 2. Validate: `mmux herdr check pixel-hq` (exit 1 on errors; `--strict` fails on warnings). Runs headless on a temp copy, writes nothing.
-3. Switch (pick one):
-   - in the running app: `mmux app herdr layout pixel-hq` (or palette: `herdr layout pixel-hq`)
-   - file only: `mmux herdr use pixel-hq`
-4. Back to mmux's own UI: `mmux app herdr layout off` / `mmux herdr use off`.
+3. Switch: `mmux herdr use pixel-hq` (switches a running app too, else applies at its next start), or the
+   palette `herdr layout pixel-hq` / `mmux app herdr layout pixel-hq`.
+4. Back to mmux's own UI: `mmux herdr use off` (or `herdr layout off`).
 5. Bring a herdr-app setup over: `mmux herdr import` (reads `$HERDR_APP_HOME` or `~/.config/herdr-app`, never writes there; `--from DIR`, `--force`).
 
-Precedence gotcha: a layout/theme picked **in the app** is saved in the app's own prefs (`herdr.json` in its data dir) and wins over `shared.json`/`settings.json` that `mmux herdr use/theme` write. If the CLI switch "doesn't stick", switch in the app (`mmux app herdr layout <name>`).
+Precedence: the most recent explicit choice wins, CLI or app. Both record it in `<home>/picks.json`; the CLI also tells a running app over its ctl socket. A picked theme overrides the layout's own `"theme"`. Full rule: docs/herdr.md "Which layout and theme open".
 
 ## B. Pick or write a herdr theme
 
 1. List: `mmux herdr list` (`*` = in use). Note: every `mmux herdr` verb except `check`/`import` first seeds the shipped defaults into the home (never overwrites).
-2. Switch: `mmux app herdr theme <name>` (live) or `mmux herdr theme <name>` (settings.json).
+2. Switch: `mmux herdr theme <name>` (live if the app runs, else next start) or palette `herdr theme <name>`.
 3. Write `~/.config/mmux/herdr/themes/sunset.json` (4 base colors + exactly 16 ansi; panel tokens are derived, `colors` overrides by name):
 
 ```json
@@ -50,8 +51,7 @@ Precedence gotcha: a layout/theme picked **in the app** is saved in the app's ow
 ```
 
 4. `mmux herdr check` → `0 error(s)`, then `mmux app herdr theme sunset`.
-- Built-in herdr engine presets: `graphite`, `ink`, `moss`, `paper`. A theme named like a layout (`themes/pixel-hq.json`) belongs to that layout; a layout's root `"theme"` key picks it.
-- Caveat: `mmux herdr theme` accepts `graphite|dracula|nightfall|paper` as built-ins, but the herdr engine only has `graphite|ink|moss|paper`. `dracula`/`nightfall` fail in a layout (toast, falls back to graphite); `ink`/`moss` work in-app (`herdr theme ink`) but the CLI refuses them. Use a themes/*.json file to be safe.
+- Names (one set for CLI, engine, check): `themes/*.json` + engine presets `graphite`, `ink`, `moss`, `paper` + mmux's `dracula`, `nightfall` (written to `themes/<name>.json` the first time you pick them; a layout's root `"theme": "dracula"` needs that file, so pick it once). A theme named like a layout (`themes/pixel-hq.json`) belongs to that layout; a layout's root `"theme"` key picks it.
 
 ## C. Write your own layout + mod
 
@@ -116,7 +116,9 @@ export default class HelloStatus extends View {
 ```toml
 # ~/.config/mmux/config.toml
 [theme]
-name = "dracula"                  # graphite (default) | dracula | nightfall | paper
+name = "dracula"                  # graphite (default) | dracula | nightfall | paper | a file | a herdr theme name
+# name = "themes/sunset.toml"     # mmux theme file (TOML) or herdr theme (.json); relative = config folder, ~ ok
+# ghostty = "Night Owl"           # Ghostty theme: name (<config>/themes, ~/.config/ghostty/themes, Ghostty.app) or path
 # auto = { light = "paper", dark = "graphite" }   # follow macOS appearance (needs both)
 
 [theme.colors]                    # override interface tokens; unknown token = config error
@@ -131,7 +133,9 @@ color = "#ff8fb1"                 # pin a machine's color (else next palette slo
 ```
 
 Apply: `mmux app reload-config` (or `⌃S ⇧R`). Colors: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`.
-- Code caveat: `[theme] name = "<file>"` and `[theme] ghostty = "<Name>"` parse, but the app has no loader for theme files yet, so only the 4 built-ins + `[theme.colors]` overrides resolve. For a fully custom palette today, use a herdr layout + themes/*.json (section B).
+- `name` lookup: built-in → path (has `/`, `~`, `.`, or ends `.toml`/`.json`) → `<config>/themes/<n>.toml|.json` → herdr home `themes/<n>.json` → herdr preset (`ink`, `moss`). A herdr JSON theme is named after its file.
+- Mmux theme file (TOML): `name`, `appearance`, `inherits` (a built-in), `background`, `foreground`, `cursor`, `selection_bg`, `selection_fg`, `ansi = [16]`, `machine = [..]`, `[colors] <token> = "#hex"`.
+- Editing the theme file reloads it. A broken one is a config error (toast `… sunset.toml 3:14 … Kept the last good config.`); the last good theme stays.
 
 ## Verify
 
@@ -145,7 +149,8 @@ Apply: `mmux app reload-config` (or `⌃S ⇧R`). Colors: `#rgb`, `#rrggbb`, `#r
 | Symptom | Fix |
 | --- | --- |
 | `layouts/<n>.json has errors; not switching` | run `mmux herdr check <n>`, fix file:line |
-| `no theme "<n>" (have: …)` | name must be a themes/*.json or a CLI built-in |
+| `no theme "<n>" (have: …)` | name must be a themes/*.json, an engine preset or an mmux built-in (`mmux herdr list`) |
+| `picks.json: error: theme "<n>": no themes/<n>.json yet` | run `mmux herdr theme <n>` once |
 | `herdr: the engine is not running` toast | turn a layout on first: `herdr layout <name>` |
 | `N file(s) differ from yours; nothing copied` | re-run `add`/`import` with `--force` |
 | A key does nothing in a layout | not in keys.json → goes to the terminal; or a focused herdr input has all keys until you click a terminal |

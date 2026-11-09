@@ -89,6 +89,11 @@ public final class PaneView: ChromeView {
     public var cursorStyle: String? { didSet { if oldValue != cursorStyle { needsDisplay = true } } }
     public var thicken = false { didSet { if oldValue != thicken { needsDisplay = true } } }
     public var bgOpacity: CGFloat = 1 { didSet { if oldValue != bgOpacity { needsDisplay = true } } }
+    /// herdr `terminal_opacity` of the layout hosting this pane (1 outside herdr). Like bgOpacity it fades only the
+    /// background: text, cursor and selection stay opaque and the herdr canvas shows through.
+    public var hostOpacity: CGFloat = 1 { didSet { if oldValue != hostOpacity { needsDisplay = true } } }
+    /// The background's alpha multiplier: Ghostty background-opacity × herdr terminal_opacity.
+    var backgroundAlpha: CGFloat { min(1, max(0, bgOpacity * hostOpacity)) }
 
     static let stateFont = UITheme.sans(11.5, .medium)
     /// a10: the header's agent chip (`pane.agent:<host>/<pane>`) as last drawn (AgentBadges.swift).
@@ -123,8 +128,9 @@ public final class PaneView: ChromeView {
         // a pane outside the visible area (tiny windows) has a null dirty rect: Int(NaN) would trap below
         guard !dirty.isNull, !dirty.isEmpty, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let t = theme
-        if bgOpacity < 1 { ctx.clear(dirty) }
-        Draw.fill(bounds, t["term"].withAlphaComponent(t["term"].alphaComponent * bgOpacity))
+        let bga = backgroundAlpha
+        if bga < 1 { ctx.clear(dirty) }
+        Draw.fill(bounds, t["term"].withAlphaComponent(t["term"].alphaComponent * bga))
         // header (one quiet line)
         let h = model.header
         let hr = CGRect(x: model.header_rect.x - model.rect.x, y: model.header_rect.y - model.rect.y,

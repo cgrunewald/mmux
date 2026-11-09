@@ -12,6 +12,10 @@
 //!   ([`TabNums`]): stable while the app runs, larger for newer ones, and free of the session id's digits
 //!   (a mod may order tabs by the number in their id, newest first). `tree` (extra) is the split tree the `{tab:"active"}` block lays out:
 //!   the active space gets mmux's current tab layout, others their synced session tab, else their panes in a row.
+//!   The active tab's `tree` and `panes` count are the current tab's panes, which may come from other sessions
+//!   and hosts: those report the active space's tab in `panes()[].tab` (a mod counting a tab's panes by
+//!   `panes()` sees them all); their own session's tab still lists them in its tree and count (its sidebar
+//!   row), and `agents()` / `terminals()` keep the pane's own session (space, tab).
 //! - pane `pane` id = mmux pane key `<host ulid>/<pane ulid>` (also `Slot::Pane.pane`); `terminal` address =
 //!   the daemon's `t<n>` (`pane.label.list`), `<machine>/t<n>` for remote hosts (fallback when the daemon has no
 //!   labels: `t<i>` by pane order on that host); `labels` and `name` (`herdr.name`) from the daemon's labels.
@@ -138,7 +142,7 @@ pub const LABEL_POLL: Duration = Duration::from_millis(1500);
 pub struct StartOptions {
     /// Home folder; default `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`.
     pub home: Option<String>,
-    /// Layout to show; default the last `herdr layout` (`<data_dir>/herdr.json`), else `shared.json` `layout`.
+    /// Layout to show; default the most recent explicit choice (`<home>/picks.json`, see [`start_layout`]).
     /// `"off"` = mmux's own UI.
     pub layout: Option<String>,
     pub theme: Option<String>,
@@ -190,26 +194,70 @@ fn default_home() -> PathBuf {
     home.join(".config/mmux/herdr")
 }
 
-/// `<data_dir>/herdr.json`: the app's last `herdr layout` / `herdr theme`.
-fn prefs_path(i: &Inner) -> PathBuf {
+/// `<home>/picks.json`: the last explicit `layout` / `theme` choice. One file for every chooser: the app's
+/// `herdr layout|theme` (palette, keys, `mmux app herdr …`) and `mmux herdr use|theme` (mmux-cli `PICKS_FILE`)
+/// both write it, so the most recent choice wins, at the next start and (the CLI also tells a running app)
+/// live. `layout: "off"` = mmux's own UI.
+pub const PICKS_FILE: &str = "picks.json";
+
+/// `<data_dir>/herdr.json`: where the app kept its choices before `picks.json` (read only as a fallback).
+fn legacy_prefs_path(i: &Inner) -> PathBuf {
     i.data_dir.join("herdr.json")
 }
 
-fn read_prefs(i: &Inner) -> Map<String, Value> {
-    std::fs::read_to_string(prefs_path(i))
+fn read_obj(path: &Path) -> Map<String, Value> {
+    std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
 }
 
-fn write_pref(i: &Inner, key: &str, v: Value) {
-    let mut m = read_prefs(i);
+/// Records an explicit choice in `<home>/picks.json` (keeps the file's other keys and their order).
+pub fn write_pick(home: &Path, key: &str, v: Value) {
+    let path = home.join(PICKS_FILE);
+    let mut m = read_obj(&path);
     m.insert(key.into(), v);
-    let _ = mmux_herdr::api::shared::atomic_write(
-        &prefs_path(i),
-        Value::Object(m).to_string().as_bytes(),
-    );
+    let mut text = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default();
+    text.push('\n');
+    let _ = mmux_herdr::api::shared::atomic_write(&path, text.as_bytes());
+}
+
+/// The layout to open with when no option names one: `picks.json` (`"off"` = none); with no pick yet (a
+/// home from before picks.json), the app's old `<data_dir>/herdr.json`, else `shared.json` `layout`.
+pub fn start_layout(home: &Path, legacy_prefs: &Path) -> Option<String> {
+    let pick = |m: &Map<String, Value>| m.get("layout").and_then(Value::as_str).map(str::to_string);
+    let layout = match pick(&read_obj(&home.join(PICKS_FILE))) {
+        Some(l) => Some(l),
+        // as before picks.json (no pick yet): the app's old choice, else the home's shared.json (a mod's
+        // setShared rewrites shared.json, so its mtime says nothing about when the layout was chosen)
+        None => pick(&read_obj(legacy_prefs)).or_else(|| {
+            mmux_herdr::api::shared::SharedStore::load(home)
+                .get("layout")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        }),
+    };
+    layout.filter(|l| l != "off" && !l.is_empty())
+}
+
+/// The theme to open with when no option names one: `picks.json`, else the app's old `herdr.json`.
+pub fn start_theme(home: &Path, legacy_prefs: &Path) -> Option<String> {
+    let pick = |m: &Map<String, Value>| m.get("theme").and_then(Value::as_str).map(str::to_string);
+    pick(&read_obj(&home.join(PICKS_FILE))).or_else(|| pick(&read_obj(legacy_prefs)))
+}
+
+/// `herdr theme dracula`: an mmux built-in the herdr engine has no preset for is written to
+/// `themes/<name>.json` first (never overwrites), the same rule as `mmux herdr theme` (mmux-cli
+/// `ensure_theme_file`), so one name set works everywhere.
+pub fn ensure_theme_file(home: &Path, name: &str) {
+    let path = home.join("themes").join(format!("{name}.json"));
+    if name.contains(['/', '\\']) || path.exists() || mmux_herdr::derive::preset(name).is_some() {
+        return;
+    }
+    if let Some(text) = mmux_model::theme_herdr::builtin_herdr_theme_json(name) {
+        let _ = mmux_herdr::api::shared::atomic_write(&path, text.as_bytes());
+    }
 }
 
 /// Starts (or restarts) the engine for `core`.
@@ -241,30 +289,16 @@ pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> 
         late: Arc::default(),
         sent_keys: Mutex::default(),
     });
-    // the first layout: options, else the app's last choice, else the home's shared.json
-    let prefs = read_prefs(i);
-    let layout = opts
-        .layout
-        .clone()
-        .or_else(|| {
-            prefs
-                .get("layout")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .or_else(|| {
-            mmux_herdr::api::shared::SharedStore::load(&root)
-                .get("layout")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .filter(|l| l != "off" && !l.is_empty());
-    let theme = opts.theme.clone().or_else(|| {
-        prefs
-            .get("theme")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
+    // the first layout / theme: options, else the most recent explicit choice (picks.json)
+    let legacy = legacy_prefs_path(i);
+    let layout = match opts.layout.clone() {
+        Some(l) => Some(l).filter(|l| l != "off" && !l.is_empty()),
+        None => start_layout(&root, &legacy),
+    };
+    let theme = opts.theme.clone().or_else(|| start_theme(&root, &legacy));
+    if let Some(t) = &theme {
+        ensure_theme_file(&root, t);
+    }
     if let Some(l) = layout {
         if let Err(ds) = run.handle.set_layout(Some(l.clone())) {
             i.toast_pub(format!("herdr layout {l}: {}", diag_line(&ds)), "error");
@@ -404,6 +438,10 @@ pub fn on_command(i: &Arc<Inner>, args: Vec<String>) {
             return;
         }
     };
+    let home = run.home.clone();
+    if let ("theme", Some(n)) = (what, arg.as_deref()) {
+        ensure_theme_file(&home, n);
+    }
     run.handle.post(move |e| {
         let r = match (what, arg.as_deref()) {
             ("layout", Some("off")) => e.set_layout(None),
@@ -415,7 +453,7 @@ pub fn on_command(i: &Arc<Inner>, args: Vec<String>) {
         match r {
             Ok(()) => {
                 if what != "reload" {
-                    write_pref(&i, what, Value::from(arg.clone()));
+                    write_pick(&home, what, Value::from(arg.clone()));
                 }
                 i.emit_event(json!({"type": "herdr", "what": what, "name": arg, "layout": e.layout_name(), "theme": e.theme_name()}));
             }
@@ -1435,26 +1473,45 @@ pub fn build_snapshot(
     let focused_session = focused.as_ref().and_then(session_key);
     let synced = app.session_tabs();
     let word = |p: &PaneRef| rows.get(p).map(|r| state_word(r.state));
+    // The active space's tab shows mmux's current tab, which may hold panes of other sessions (a window tab
+    // spans machines): those panes belong to that tab slot, not to their own session's tab.
+    let has_active = app.sessions.iter().any(|s| focused_session == Some((s.host_id, s.id)));
+    let claimed: HashSet<PaneRef> = tab
+        .filter(|_| has_active)
+        .map(|t| t.layout.leaves().into_iter().filter(|p| app.panes.contains_key(p)).collect())
+        .unwrap_or_default();
 
     let mut spaces = Vec::new();
     let mut tab_of: HashMap<PaneRef, (String, String, String, String)> = HashMap::new(); // tab id, space id, space name, tab name
+    let mut own_of: HashMap<PaneRef, (String, String, String, String)> = HashMap::new(); // same, its own session's
     for (idx, s) in app.sessions.iter().enumerate() {
         let sid = s.id.to_string();
         let tid = tabs.id(s.host_id, s.id);
+        let active = focused_session == Some((s.host_id, s.id));
         let mine: Vec<PaneRef> = order
             .iter()
             .copied()
             .filter(|p| session_key(p) == Some((s.host_id, s.id)))
             .collect();
         for p in &mine {
+            own_of.insert(*p, (tid.clone(), sid.clone(), s.name.clone(), s.name.clone()));
+        }
+        // the panes this space's tab shows; the current tab's panes report the active tab, whichever session
+        // row also lists them
+        let current = active && tab.is_some();
+        let shown: Vec<PaneRef> = if current {
+            order.iter().copied().filter(|p| claimed.contains(p)).collect()
+        } else {
+            mine.clone()
+        };
+        for p in shown.iter().filter(|p| current || !claimed.contains(p)) {
             tab_of.insert(
                 *p,
                 (tid.clone(), sid.clone(), s.name.clone(), s.name.clone()),
             );
         }
-        let active = focused_session == Some((s.host_id, s.id));
-        // the most urgent agent of the space; null without agents (herdr TabInfo.status)
-        let status = mine
+        // the most urgent agent of the tab; null without agents (herdr TabInfo.status)
+        let status = shown
             .iter()
             .filter_map(word)
             .chain(
@@ -1481,9 +1538,9 @@ pub fn build_snapshot(
                 })
         }
         .or_else(|| {
-            (!mine.is_empty()).then(|| {
+            (!shown.is_empty()).then(|| {
                 let leaves: Vec<PaneNode> =
-                    mine.iter().map(|p| PaneNode::leaf(pane_key(p))).collect();
+                    shown.iter().map(|p| PaneNode::leaf(pane_key(p))).collect();
                 let root = if leaves.len() == 1 {
                     leaves.into_iter().next().expect("one")
                 } else {
@@ -1491,7 +1548,7 @@ pub fn build_snapshot(
                 };
                 PaneTree {
                     root: Some(root),
-                    focused: Some(pane_key(&mine[0])),
+                    focused: Some(pane_key(&shown[0])),
                     zoomed: None,
                 }
             })
@@ -1517,7 +1574,7 @@ pub fn build_snapshot(
             "workspace": s.workspace.clone().or_else(|| app.session_workspace(s)),
             "tabs": [{
                 "id": tid, "index": 1, "name": s.name, "named": false, "active": true, "status": status,
-                "panes": mine.len(), "zoomed": zoomed, "settled": false, "settled_at": null,
+                "panes": shown.len(), "zoomed": zoomed, "settled": false, "settled_at": null,
                 "changed_at": null, "working_since": null,
                 "tree": serde_json::to_value(&tree).unwrap_or(Value::Null),
             }],
@@ -1540,7 +1597,9 @@ pub fn build_snapshot(
         // herdr: `status` is the agent's, null for a terminal whose program reports none (d.ts PaneInfo)
         let w = row.map(|r| state_word(r.state));
         let addr = addr_of.get(p).cloned().unwrap_or_default();
-        let (tid, sid, sname, tname) = tab_of.get(p).cloned().unwrap_or_default();
+        // `panes()[].tab` = the tab showing it; terminals and agents keep the pane's own session (space/tab)
+        let tid = tab_of.get(p).map(|t| t.0.clone()).unwrap_or_default();
+        let (own_tid, sid, sname, tname) = own_of.get(p).cloned().unwrap_or_default();
         let is_focused = focused == Some(*p);
         let zoomed = tab.is_some_and(|t| t.zoomed == Some(*p));
         let movable =
@@ -1569,7 +1628,7 @@ pub fn build_snapshot(
         if let Some(r) = row {
             seq += 1;
             agents.push(json!({
-                "address": addr, "pane": key, "space": sid, "space_name": sname, "tab": tid, "tab_index": 1,
+                "address": addr, "pane": key, "space": sid, "space_name": sname, "tab": own_tid, "tab_index": 1,
                 "tab_name": tname, "status": state_word(r.state), "since": since(r), "app": app_name,
                 "program": prog, "title": info.title, "pane_name": pname, "seq": seq, "pinned": false,
                 "focused": is_focused,

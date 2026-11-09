@@ -2,10 +2,12 @@
 //!
 //! ```text
 //! mmux herdr list                         layouts, themes, mods in the home (* = in use)
-//! mmux herdr use <layout|off>             pick the layout the app shows (shared.json "layout")
-//! mmux herdr theme <name>                 pick the theme (settings.json "theme"): a themes/ file or a built-in
+//! mmux herdr use <layout|off>             pick the layout the app shows (picks.json + shared.json "layout");
+//!                                         a running app switches now (its ctl socket), else at its next start
+//! mmux herdr theme <name>                 pick the theme (picks.json + settings.json "theme"): a themes/ file, an
+//!                                         engine preset, or an mmux built-in (written to themes/<name>.json)
 //! mmux herdr import [--force] [--from D]  copy a herdr-app home in (default $HERDR_APP_HOME or ~/.config/herdr-app)
-//! mmux herdr add <source> [--path P] [--all] [--force]  install a shared layout: owner/repo[/folder], a GitHub
+//! mmux herdr add <source> [--path P] [--all] [--force] [--as NAME]  install a shared layout: owner/repo[/folder], a GitHub
 //!                                         tree URL, a herdr.dev gallery page, a git URL or a folder; --all
 //!                                         installs every layout of a repo that keeps them in subfolders
 //! mmux herdr check [--strict] [layout|mod folder…]  parse every file, then load every layout and mod headless
@@ -23,7 +25,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Parser, Subcommand};
-use mmux_herdr::check::{load_check, CheckPlan};
+use mmux_herdr::check::{load_check, CheckPlan, CheckReport};
 use mmux_herdr::formats::json::{self, Member, J, JV};
 use mmux_herdr::formats::layout::{Content, Layout};
 use mmux_herdr::formats::{modjson, ParseResult, Parsed};
@@ -79,6 +81,10 @@ enum HerdrCmd {
         /// Replace files (and key bindings) that differ.
         #[arg(long)]
         force: bool,
+        /// Install the (single) layout under this name: renames layouts/<name>.json and its preview, a theme
+        /// named like it, and its `layout:<name>` keys (for a name you already have).
+        #[arg(long = "as", value_name = "NAME")]
+        rename: Option<String>,
     },
     /// Parse every layout, theme, mod, settings, keys and programs file, then load every layout and mod headless
     /// (init + 60 frames, `checking()` true); exit 1 on errors.
@@ -142,7 +148,8 @@ fn run(cmd: HerdrCmd) -> Result<i32> {
             path,
             all,
             force,
-        } => add(&home, &source, path.as_deref(), all, force),
+            rename,
+        } => add(&home, &source, path.as_deref(), all, force, rename.as_deref()),
         HerdrCmd::Check { .. } | HerdrCmd::Import { .. } => unreachable!("handled above"),
     }
 }
@@ -162,14 +169,22 @@ fn seed(home: &Home) -> Result<defaults::SeedReport> {
 
 // ---------------------------------------------------------------- list / use / theme
 
-/// `shared.json` "layout": the layout the app shows.
+/// `<home>/picks.json`: the last explicit layout / theme choice, written by `mmux herdr use|theme` and by the
+/// app's `herdr layout|theme` (mmux-ffi `herdr::PICKS_FILE`). Last writer wins; the app reads it at start.
+pub const PICKS_FILE: &str = "picks.json";
+
+/// The layout the app shows next: the pick (`"off"` = none), else herdr-app's `shared.json` "layout".
 fn current_layout(home: &Home) -> Option<String> {
-    top_str(&home.root().join("shared.json"), "layout")
+    match top_str(&home.root().join(PICKS_FILE), "layout") {
+        Some(l) => Some(l).filter(|l| l != "off"),
+        None => top_str(&home.root().join("shared.json"), "layout"),
+    }
 }
 
-/// `settings.json` "theme" (a plain name only).
+/// The picked theme, else `settings.json` "theme" (a plain name only).
 fn current_theme(home: &Home) -> Option<String> {
-    top_str(&home.root().join("settings.json"), "theme")
+    top_str(&home.root().join(PICKS_FILE), "theme")
+        .or_else(|| top_str(&home.root().join("settings.json"), "theme"))
 }
 
 fn top_str(path: &Path, key: &str) -> Option<String> {
@@ -179,6 +194,52 @@ fn top_str(path: &Path, key: &str) -> Option<String> {
         .get(key)?
         .as_str()
         .map(str::to_owned)
+}
+
+/// Where a herdr theme name comes from. The one rule shared by `theme`, `list`, `check` and the engine
+/// (`Engine::load_theme_file`: `themes/<name>.json`, else a preset): an mmux built-in with no engine preset
+/// becomes a `themes/<name>.json` file on first use ([`ensure_theme_file`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeSource {
+    /// `themes/<name>.json` in the home.
+    File,
+    /// A herdr engine preset (`mmux_herdr::derive::PRESETS`).
+    Preset,
+    /// An mmux built-in the engine has no preset for (written as a file when picked).
+    Mmux,
+}
+
+/// Every herdr theme name: installed files, engine presets, mmux built-ins (sorted within each group).
+pub fn theme_names(home: &Home) -> Vec<(String, ThemeSource)> {
+    let files = home.themes();
+    let mut out: Vec<(String, ThemeSource)> =
+        files.iter().map(|n| (n.clone(), ThemeSource::File)).collect();
+    for p in mmux_herdr::derive::PRESETS {
+        if !files.iter().any(|f| f == p) {
+            out.push((p.to_string(), ThemeSource::Preset));
+        }
+    }
+    for b in mmux_model::theme::BUILTIN_THEMES {
+        if !out.iter().any(|(n, _)| n == b) {
+            out.push((b.to_string(), ThemeSource::Mmux));
+        }
+    }
+    out
+}
+
+/// Writes `themes/<name>.json` for an mmux built-in the engine has no preset for (never overwrites).
+/// Returns whether it wrote the file.
+pub fn ensure_theme_file(home: &Home, name: &str) -> Result<bool> {
+    let path = home.theme_path(name);
+    if path.exists() || mmux_herdr::derive::preset(name).is_some() {
+        return Ok(false);
+    }
+    let Some(text) = mmux_model::theme_herdr::builtin_herdr_theme_json(name) else {
+        return Ok(false);
+    };
+    mmux_herdr::api::shared::atomic_write(&path, text.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(true)
 }
 
 fn list(home: &Home) -> Result<i32> {
@@ -198,11 +259,13 @@ fn list(home: &Home) -> Result<i32> {
     }
     let theme = current_theme(home);
     println!("themes");
-    for t in home.themes() {
-        println!("  {} {t}", mark(&theme, &t));
-    }
-    for t in mmux_model::theme::BUILTIN_THEMES {
-        println!("  {} {t} (built-in)", mark(&theme, t));
+    for (t, src) in theme_names(home) {
+        let note = match src {
+            ThemeSource::File => "",
+            ThemeSource::Preset => " (built-in)",
+            ThemeSource::Mmux => " (built-in, mmux)",
+        };
+        println!("  {} {t}{note}", mark(&theme, &t));
     }
     println!("mods");
     for m in home.mods() {
@@ -217,11 +280,27 @@ fn print_diags(ds: &[Diag]) {
     }
 }
 
+/// Also switches the running app, if there is one (its ctl socket answers): the app runs the same
+/// `herdr layout|theme` command its palette runs. No app = nothing to do; the pick applies at its next start.
+fn tell_app(cmd: &str) {
+    let sock = crate::app::default_socket();
+    if !sock.exists() {
+        return;
+    }
+    match crate::app::ctl_call(&sock, "run", serde_json::json!({ "command": cmd })) {
+        Ok(_) => println!("running app: {cmd}"),
+        Err(e) => eprintln!("running app not switched ({e}); it applies at the next start"),
+    }
+}
+
 fn use_layout(home: &Home, name: &str) -> Result<i32> {
     let path = home.root().join("shared.json");
+    let picks = home.root().join(PICKS_FILE);
     if name == "off" {
         set_top_key(&path, "layout", None)?;
+        set_top_key(&picks, "layout", Some(serde_json::Value::String("off".into())))?;
         println!("layout off (mmux's own UI)");
+        tell_app("herdr layout off");
         return Ok(0);
     }
     if !home.layout_path(name).is_file() {
@@ -239,17 +318,23 @@ fn use_layout(home: &Home, name: &str) -> Result<i32> {
             return Ok(1);
         }
     }
-    set_top_key(
-        &path,
-        "layout",
-        Some(serde_json::Value::String(name.into())),
-    )?;
+    let v = Some(serde_json::Value::String(name.into()));
+    set_top_key(&path, "layout", v.clone())?;
+    set_top_key(&picks, "layout", v)?;
     println!("layout {name}");
+    tell_app(&format!("herdr layout {}", crate::app::quote(name)));
     Ok(0)
 }
 
 fn theme(home: &Home, name: &str) -> Result<i32> {
-    let builtin = mmux_model::theme::BUILTIN_THEMES.contains(&name);
+    let names = theme_names(home);
+    if !names.iter().any(|(n, _)| n == name) {
+        let have: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+        bail!("no theme {name:?} (have: {})", have.join(", "));
+    }
+    if ensure_theme_file(home, name)? {
+        println!("wrote themes/{name}.json (mmux's built-in {name})");
+    }
     if home.theme_path(name).is_file() {
         match home.load_theme(name) {
             Ok(p) => print_diags(&p.warnings),
@@ -259,21 +344,12 @@ fn theme(home: &Home, name: &str) -> Result<i32> {
                 return Ok(1);
             }
         }
-    } else if !builtin {
-        let mut have = home.themes();
-        have.extend(
-            mmux_model::theme::BUILTIN_THEMES
-                .iter()
-                .map(|s| s.to_string()),
-        );
-        bail!("no theme {name:?} (have: {})", have.join(", "));
     }
-    set_top_key(
-        &home.root().join("settings.json"),
-        "theme",
-        Some(serde_json::Value::String(name.into())),
-    )?;
+    let v = Some(serde_json::Value::String(name.into()));
+    set_top_key(&home.root().join("settings.json"), "theme", v.clone())?;
+    set_top_key(&home.root().join(PICKS_FILE), "theme", v)?;
     println!("theme {name}");
+    tell_app(&format!("herdr theme {}", crate::app::quote(name)));
     Ok(0)
 }
 
@@ -616,7 +692,22 @@ fn installable_children(dir: &Path) -> Vec<String> {
 /// 2. That folder is laid out like a herdr home: installed. Otherwise, when its immediate subfolders are (a repo
 ///    of several layouts, like herdr-layout-examples): `--all` installs each one; without it the choices print
 ///    and the exit code is 2.
-fn add(home: &Home, source: &str, path: Option<&str>, all: bool, force: bool) -> Result<i32> {
+fn add(
+    home: &Home,
+    source: &str,
+    path: Option<&str>,
+    all: bool,
+    force: bool,
+    rename: Option<&str>,
+) -> Result<i32> {
+    if let Some(n) = rename {
+        if all {
+            bail!("--as names one layout; it does not go with --all");
+        }
+        if n.is_empty() || n.starts_with('.') || n.contains(['/', '\\']) {
+            bail!("--as {n:?}: a layout name, not a path");
+        }
+    }
     let mut src = parse_source(source, |p| p.is_dir());
     if let Fetch::Gallery { page, owner, slug } = src.fetch.clone() {
         let resolved = match fetch_page(&page) {
@@ -691,6 +782,11 @@ fn add(home: &Home, source: &str, path: Option<&str>, all: bool, force: bool) ->
         if kids.is_empty() {
             // Home::add says "nothing to install"
             vec![(root.clone(), shown.clone())]
+        } else if kids.len() == 1 {
+            // one candidate: nothing to choose
+            let k = &kids[0];
+            eprintln!("{shown}: installing its one layout folder {k}");
+            vec![(root.join(k), format!("{shown} {k}"))]
         } else if !all {
             eprintln!(
                 "{shown} keeps its layouts in {} subfolders; pick one or pass --all:",
@@ -711,6 +807,18 @@ fn add(home: &Home, source: &str, path: Option<&str>, all: bool, force: bool) ->
         }
     };
     let mut code = 0;
+    let _renamed;
+    let targets = match rename {
+        Some(n) => {
+            let (dir, label) = targets.into_iter().next().expect("one target");
+            let tmp = temp_dir("as")?;
+            renamed_copy(&dir, &tmp.0, n)?;
+            let d = tmp.0.clone();
+            _renamed = tmp;
+            vec![(d, format!("{label} as {n}"))]
+        }
+        None => targets,
+    };
     for (dir, label) in targets {
         code = code.max(copy_result(&format!("add {label}"), home.add(&dir, force))?);
     }
@@ -718,6 +826,79 @@ fn add(home: &Home, source: &str, path: Option<&str>, all: bool, force: bool) ->
         println!("layouts now: {}", home.layouts().join(", "));
     }
     Ok(code)
+}
+
+/// Copies the installable parts of `src` to `dst` with its one layout renamed to `new`: `layouts/<old>.*`
+/// (the JSON and its preview images), `themes/<old>.json` (a theme named like the layout belongs to it; the
+/// layout's `"theme"` follows), and the `layout:<old>` section of `keys.json`.
+fn renamed_copy(src: &Path, dst: &Path, new: &str) -> Result<()> {
+    fn copy(from: &Path, to: &Path) -> Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let name = e.file_name();
+            if name == ".git" {
+                continue;
+            }
+            let t = e.file_type()?;
+            if t.is_dir() {
+                copy(&e.path(), &to.join(&name))?;
+            } else if t.is_file() {
+                std::fs::copy(e.path(), to.join(&name))?;
+            }
+        }
+        Ok(())
+    }
+    for e in mmux_herdr::home::ADD_ENTRIES {
+        if src.join(e).is_dir() {
+            copy(&src.join(e), &dst.join(e))?;
+        }
+    }
+    if src.join("keys.json").is_file() {
+        std::fs::copy(src.join("keys.json"), dst.join("keys.json"))?;
+    }
+    let tmp_home = Home::new(dst);
+    let layouts = tmp_home.layouts();
+    let old = match layouts.as_slice() {
+        [one] => one.clone(),
+        [] => bail!("--as: {} has no layout", src.display()),
+        many => bail!("--as renames one layout; {} has {} ({})", src.display(), many.len(), many.join(", ")),
+    };
+    if old == new {
+        return Ok(());
+    }
+    let ldir = dst.join("layouts");
+    for e in std::fs::read_dir(&ldir)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(ext) = name.strip_prefix(&format!("{old}.")) {
+            std::fs::rename(e.path(), ldir.join(format!("{new}.{ext}")))?;
+        }
+    }
+    let lpath = tmp_home.layout_path(new);
+    let theme_old = tmp_home.theme_path(&old);
+    if theme_old.is_file() {
+        std::fs::rename(&theme_old, tmp_home.theme_path(new))?;
+        if top_str(&lpath, "theme").as_deref() == Some(old.as_str()) {
+            set_top_key(&lpath, "theme", Some(serde_json::Value::String(new.into())))?;
+        }
+    }
+    let kpath = dst.join("keys.json");
+    if let Ok(text) = std::fs::read_to_string(&kpath) {
+        if let Ok(J { v: JV::Obj(mut members), line }) = json::parse(&text) {
+            let from = format!("layout:{old}");
+            if members.iter().any(|m| m.key == from) {
+                for m in members.iter_mut().filter(|m| m.key == from) {
+                    m.key = format!("layout:{new}");
+                }
+                let mut out = String::new();
+                write_j(&J { line, v: JV::Obj(members) }, 0, &mut out);
+                out.push('\n');
+                std::fs::write(&kpath, out)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- check
@@ -762,7 +943,9 @@ enum Target {
 
 fn resolve_target(home: &Home, arg: &Path) -> Option<Target> {
     let s = arg.to_string_lossy();
-    if !s.contains('/') && home.layout_path(&s).is_file() && !home.mod_dir(&s).is_dir() {
+    // a bare name is the layout when there is one, even if a mod has the same name (a layout's own mod often
+    // does: office, hr808); that mod is `mods/<name>`
+    if !s.contains('/') && home.layout_path(&s).is_file() {
         return Some(Target::Layout(s.into_owned()));
     }
     if let Some(l) = s
@@ -852,7 +1035,7 @@ fn check(home: &Home, args: &[PathBuf], strict: bool) -> i32 {
         .filter(|d| d.is_error())
         .map(|d| d.file.clone())
         .collect();
-    let r = load_check(home, &outside, &plan, Arc::new(MonoMeasure));
+    let r = load_each(home, &outside, &plan);
     for mut d in r.diags {
         for (from, to) in &renames {
             if let Some(rest) = d.file.strip_prefix(from.as_str()) {
@@ -899,7 +1082,97 @@ fn check(home: &Home, args: &[PathBuf], strict: bool) -> i32 {
     i32::from(errors > 0 || (strict && warnings > 0))
 }
 
+/// [`load_check`] once per layout, then once for the mods no layout loaded: a fresh engine (and Boa context)
+/// each time, so one layout's JS can't exhaust the next one's stack (persona5 then board panicked with
+/// `RuntimeLimit(StackSize)`). If the batch of mods still crashes, each mod is retried on its own engine.
+/// A panic in a load becomes an error, never an exit 101.
+fn load_each(home: &Home, outside: &[PathBuf], plan: &CheckPlan) -> CheckReport {
+    let mut all = CheckReport::default();
+    // Ok(report) or the panic message
+    let load = |p: &CheckPlan| -> Result<CheckReport, String> {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            load_check(home, outside, p, Arc::new(MonoMeasure))
+        }));
+        std::panic::set_hook(prev);
+        r.map_err(|e| {
+            e.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "panic".into())
+        })
+    };
+    let merge = |all: &mut CheckReport, r: CheckReport| {
+        for d in r.diags {
+            if !all.diags.contains(&d) {
+                all.diags.push(d);
+            }
+        }
+        for (to, from) in [
+            (&mut all.failed_mods, r.failed_mods),
+            (&mut all.loaded_mods, r.loaded_mods),
+            (&mut all.standalone, r.standalone),
+        ] {
+            for m in from {
+                if !to.contains(&m) {
+                    to.push(m);
+                }
+            }
+        }
+        all.frames += r.frames;
+    };
+    let crashed = |all: &mut CheckReport, label: &str, msg: String| {
+        all.diags.push(Diag::error(label, format!("the check crashed: {msg}")));
+    };
+    for l in &plan.layouts {
+        let p = CheckPlan { layouts: vec![l.clone()], mods: Vec::new() };
+        match load(&p) {
+            Ok(r) => merge(&mut all, r),
+            Err(msg) => crashed(&mut all, &format!("layouts/{l}.json"), msg),
+        }
+    }
+    let rest: Vec<String> = plan
+        .mods
+        .iter()
+        .filter(|m| !all.loaded_mods.contains(m))
+        .cloned()
+        .collect();
+    if !rest.is_empty() {
+        match load(&CheckPlan { layouts: Vec::new(), mods: rest.clone() }) {
+            Ok(r) => merge(&mut all, r),
+            Err(_) => {
+                for m in rest {
+                    match load(&CheckPlan { layouts: Vec::new(), mods: vec![m.clone()] }) {
+                        Ok(r) => merge(&mut all, r),
+                        Err(msg) => crashed(&mut all, &format!("mods/{m}"), msg),
+                    }
+                }
+            }
+        }
+    }
+    all.failed_mods.sort();
+    all.loaded_mods.sort();
+    all
+}
+
 fn check_home(home: &Home, c: &mut Checked, js: &mut JsParse<'_>) {
+    // the picked theme must be one the engine can load (same rule as `mmux herdr theme`)
+    let names = theme_names(home);
+    for file in [PICKS_FILE, "settings.json"] {
+        let Some(t) = top_str(&home.root().join(file), "theme") else { continue };
+        match names.iter().find(|(n, _)| *n == t) {
+            Some((_, ThemeSource::File | ThemeSource::Preset)) => {}
+            Some((_, ThemeSource::Mmux)) => c.diags.push(Diag::error(
+                file,
+                format!("theme {t:?}: no themes/{t}.json yet; `mmux herdr theme {t}` writes it"),
+            )),
+            None => {
+                let have: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+                c.diags.push(Diag::error(file, format!("no theme {t:?} (have: {})", have.join(", "))));
+            }
+        }
+    }
     c.take(home.load_settings());
     c.take(home.load_programs());
     c.take(home.load_keys(true));

@@ -294,7 +294,10 @@ public final class HerdrCanvasView: NSView {
                 let v = paneView(id)
                 v.update(paneModel(id, rect: r, padding: pad))
                 v.frame = r
-                v.alphaValue = op
+                // terminal_opacity is the terminal *background* opacity (herdr-app): the view stays opaque so
+                // text / cursor / selection keep full alpha, only PaneView's background fill takes `op`
+                v.alphaValue = 1
+                v.hostOpacity = op
                 v.needsDisplay = true
                 seenPanes.insert(id)
                 paneRects.append((r, id))

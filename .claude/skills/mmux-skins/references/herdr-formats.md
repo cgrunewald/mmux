@@ -10,6 +10,7 @@ Sources: `harness/INVENTORY.md` §1–2, `crates/mmux-herdr/src/formats/*`, `cra
 ├─ mods/<name>/{mod.json,main.js,…}   views (Boa JS + gpui-kit style builders)
 ├─ keys.json                   chords → herdr actions
 ├─ programs.json               program table (icons, agent apps)
+├─ picks.json     last explicit layout/theme choice (CLI + app; newest wins)
 ├─ settings.json  ("theme", look keys)   shared.json ("layout", mod shared state)
 └─ icons/ fonts/
 ```
@@ -24,6 +25,8 @@ Panel tokens (derived from the base colors, OKLab mixes; `colors{}` replaces by 
 accent_foreground solid solid_foreground selection working blocked done idle unknown ansi0..ansi15`.
 
 Cascade: layout `colors` > theme `colors{}` > derived. Presets: `graphite ink moss` (dark), `paper` (light).
+Theme names everywhere (CLI, engine, check): `themes/*.json` files + the presets; mmux's `dracula`/`nightfall`
+become `themes/<name>.json` the first time `mmux herdr theme` / `herdr theme` picks them.
 Mapping to mmux tokens (used when converting): chrome→side, surface→insp, popover→pop, border→line,
 input→line2, hover, selected→sel, muted, dim→faint, accent→fn, done→ok, blocked→err, working→warn.
 

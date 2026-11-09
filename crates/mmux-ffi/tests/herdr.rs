@@ -271,9 +271,9 @@ fn herdr_commands_switch_layout_and_theme() {
     until("layout mmux", Duration::from_secs(5), || {
         state(&r)["layout"] == "mmux"
     });
-    // remembered for the next start
+    // remembered for the next start: the home's picks.json (shared with `mmux herdr use|theme`)
     let prefs: Value = serde_json::from_str(
-        &std::fs::read_to_string(h.core.data_dir().join("herdr.json")).unwrap(),
+        &std::fs::read_to_string(r.home.join(herdr::PICKS_FILE)).unwrap(),
     )
     .unwrap();
     assert_eq!(prefs["layout"], "mmux");
@@ -592,4 +592,66 @@ fn local_folders_expand_home() {
     assert_eq!(herdr::expand_home("~"), home);
     assert_eq!(herdr::expand_home("/abs/~/x"), "/abs/~/x");
     assert_eq!(herdr::expand_home("~other/x"), "~other/x");
+}
+
+fn tree_leaves(n: &Value, out: &mut Vec<String>) {
+    if let Some(p) = n["pane"].as_str() {
+        out.push(p.to_string());
+    }
+    for c in n["children"].as_array().into_iter().flatten() {
+        tree_leaves(c, out);
+    }
+}
+
+/// The `{tab:"active"}` slot lays out mmux's current tab, which in three-hosts spans 3 sessions on 3 hosts
+/// (test@atlas, nvim@mbp, bench@forge). Every pane in that tree reports the active tab in `panes()[].tab`, and
+/// the tab's `panes` count is the number of panes that report it (herdr-critters' pane-collapse mod counts
+/// `panes()` by tab: it said "the only pane in this tab" for a 3-pane tab). Every pane reports a tab whose
+/// tree shows it; session rows keep their own panes' counts.
+#[test]
+fn panes_in_a_tab_slot_report_that_tab() {
+    let h = fixture();
+    until("panes", Duration::from_secs(10), || {
+        h.core.with_state(|a| a.panes.len() >= 3 && a.sessions.len() >= 3)
+    });
+    let r = start_px(&h);
+    let snap = r.bridge.snapshot();
+    let active = snap.spaces.iter().find(|s| s["active"] == true).expect("an active space");
+    let tab = &active["tabs"][0];
+    let mut shown = vec![];
+    tree_leaves(&tab["tree"]["root"], &mut shown);
+    assert_eq!(shown.len(), 3, "the active tab is the 3-pane window tab: {}", tab["tree"]);
+    let tab_of = |key: &str| -> Value {
+        snap.panes.iter().find(|p| p["pane"] == key).map(|p| p["tab"].clone()).unwrap_or(Value::Null)
+    };
+    for k in &shown {
+        assert_eq!(tab_of(k), tab["id"], "pane {k} in the active tab slot reports the active tab");
+    }
+    let mut reporting: Vec<String> = snap
+        .panes
+        .iter()
+        .filter(|p| p["tab"] == tab["id"])
+        .map(|p| p["pane"].as_str().unwrap().to_string())
+        .collect();
+    reporting.sort();
+    shown.sort();
+    assert_eq!(shown, reporting, "the active tab's tree = the panes reporting it");
+    assert_eq!(tab["panes"], 3, "active tab pane count");
+    for p in &snap.panes {
+        let t = snap
+            .spaces
+            .iter()
+            .map(|s| &s["tabs"][0])
+            .find(|t| t["id"] == p["tab"])
+            .unwrap_or_else(|| panic!("pane {} reports a space tab", p["pane"]));
+        let mut leaves = vec![];
+        tree_leaves(&t["tree"]["root"], &mut leaves);
+        assert!(leaves.iter().any(|l| p["pane"] == l.as_str()), "pane {} is in its tab's tree", p["pane"]);
+    }
+    // the focused pane is in the active tab; tab<n> numbering is unchanged
+    let f = snap.focused.as_ref().expect("focused");
+    assert_eq!(f["tab"], tab["id"]);
+    assert_eq!(f["space"], active["id"]);
+    let idx = active["index"].as_u64().unwrap();
+    assert_eq!(tab["id"], format!("tab{idx}"), "tab<n> numbering unchanged");
 }

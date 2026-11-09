@@ -13,13 +13,34 @@ stay mmux panes on every machine you connect to. herdr draws everything around t
    - A repo that keeps one layout per folder (herdrdev/herdr-layout-examples): `add <repo>` lists them
      (exit 2); `add <repo> --all` installs every one.
    - Or bring your herdr-app home over: `mmux herdr import` (reads `~/.config/herdr-app`; never writes there).
+   - `--as <name>` installs the layout under another name (its preview, same-named theme and `layout:<name>`
+     keys follow): for a layout whose name you already have.
+   - A repo with exactly one layout folder installs it without `--path`.
 2. Pick it: `mmux herdr use pixel-hq`, or in the app run the command `herdr layout pixel-hq`.
 3. Turn it off: `mmux herdr use off` (`herdr layout off`) brings mmux's own UI back.
-4. Themes: `mmux herdr theme <name>` (`herdr theme <name>`).
+4. Themes: `mmux herdr theme <name>` (`herdr theme <name>`). Names: a `themes/<name>.json` in the home, an
+   engine preset (`graphite`, `ink`, `moss`, `paper`), or one of mmux's own built-ins (`dracula`, `nightfall`),
+   which is written to `themes/<name>.json` the first time it is picked. `mmux herdr list` shows them all.
 5. Check before using: `mmux herdr check [layout|mod folder…]` (exit 1 on errors; `--strict`: warnings too).
    - Parses every file, then loads each layout headless over fake data (2 spaces, an agent): `init()` with
-     `checking()` true, then 60 frames (timers, async results, re-renders). Mods no layout shows are opened once
-     on their own. It runs on a temp copy of the home (writes nothing there); `exec` and `hc` are not run.
+     `checking()` true, then 60 frames (timers, async results, re-renders). Each layout gets a fresh engine. Mods
+     no layout shows are opened once on their own. It runs on a temp copy of the home (writes nothing there);
+     `exec` and `hc` are not run.
+   - A name is the layout even when a mod has the same name; check that mod with `mods/<name>`.
+   - The picked theme (`picks.json`, `settings.json`) must be one the engine can load.
+
+### Which layout and theme open (precedence)
+
+The most recent explicit choice wins, whoever made it:
+
+1. `mmux herdr use <layout|off>` / `mmux herdr theme <name>` and the app's `herdr layout|theme` (palette, keys,
+   `mmux app herdr …`) all record the choice in `<home>/picks.json`.
+2. A running app takes a CLI choice at once (the CLI runs the same `herdr layout|theme` command over the
+   app's ctl socket); otherwise the app opens with it at its next start.
+3. At start: `$MMUX_HERDR_LAYOUT` (UI tests) > `picks.json` > (homes from before `picks.json`) the app's old
+   `herdr.json` > `shared.json` `layout`.
+4. A picked theme overrides the layout's own `"theme"` (herdr's theme picker rule); with no pick, the layout's
+   theme, then `settings.json` `theme`, then graphite.
 
 The home is `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`. `mmux herdr list` shows what's in it.
 

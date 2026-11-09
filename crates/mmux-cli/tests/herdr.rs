@@ -39,6 +39,8 @@ impl T {
         c.env("MMUX_HERDR_HOME", self.home())
             .env("HOME", self.dir.path())
             .env_remove("HERDR_APP_HOME")
+            // never the person's running app (`use`/`theme` switch it over its ctl socket)
+            .env("MMUX_CTL", self.dir.path().join("no-app.sock"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
         for (k, v) in env {
@@ -798,4 +800,99 @@ fn check_passes_on_every_layout_example() {
         assert!(t.ok(&["check", l], 0).contains("0 error(s)"), "{l}");
     }
     assert!(t.ok(&["check", "tmux-prefix"], 0).contains("0 error(s)"));
+}
+
+/// fu bug 1: one theme name set (installed files, the engine's presets, mmux's built-ins) for `theme`, `list`,
+/// `check` and the engine. Before: `theme dracula` was accepted (the engine then failed on it) and `theme ink`
+/// (an engine preset) was refused.
+#[test]
+fn theme_names_are_the_engines() {
+    let t = T::new();
+    let list = t.ok(&["list"], 0);
+    for (n, note) in [("ink", "(built-in)"), ("moss", "(built-in)"), ("graphite", "(built-in)"), ("dracula", "(built-in, mmux)")] {
+        assert!(list.contains(&format!("    {n} {note}\n")), "{n}: {list}");
+    }
+    t.ok(&["theme", "ink"], 0);
+    assert!(read(&t.p("picks.json")).contains("\"theme\": \"ink\""));
+    // an mmux built-in the engine has no preset for is written as a herdr theme file, which the engine loads
+    let out = t.ok(&["theme", "dracula"], 0);
+    assert!(out.contains("wrote themes/dracula.json"), "{out}");
+    assert!(read(&t.p("themes/dracula.json")).contains("\"background\": \"#282a36\""));
+    let out = t.ok(&["check"], 0);
+    assert!(out.contains("0 error(s)") && out.contains("1 themes"), "{out}");
+    assert!(t.ok(&["list"], 0).contains("  * dracula\n"));
+    // a picked name the engine cannot load fails the check
+    write(&t.p("picks.json"), "{\"theme\": \"nightfall\"}\n");
+    let out = t.ok(&["check"], 1);
+    assert!(out.contains("picks.json: error: theme \"nightfall\": no themes/nightfall.json yet"), "{out}");
+    write(&t.p("picks.json"), "{\"theme\": \"bogus\"}\n");
+    assert!(t.ok(&["check"], 1).contains("no theme \"bogus\""));
+    assert!(t.ok(&["theme", "bogus"], 1).contains("no theme \"bogus\" (have: dracula, graphite, ink, moss, paper, nightfall)"));
+}
+
+/// A9: `check <name>` checks the layout even when a mod has the same name (office, hr808 ship both).
+#[test]
+fn check_name_prefers_the_layout_over_a_same_named_mod() {
+    let t = T::new();
+    one_mod_home(
+        &t,
+        "import { View, div } from \"gpui-kit\";\nexport default class M extends View { render() { return undefined.x; } }\n",
+    );
+    // layout `one` shows the broken mod `m`; a healthy mod is also called `one`
+    write(&t.p("mods/one/main.js"), DEMO_MAIN);
+    let out = t.ok(&["check", "one"], 1);
+    assert!(out.contains("mods/m/main.js:2: error") && out.contains("(1 layouts"), "{out}");
+    // the mod: by its folder
+    assert!(t.ok(&["check", "mods/one"], 0).contains("0 error(s)"));
+}
+
+/// A11: every layout is checked on a fresh engine. Before, one Boa context ran them all, so a layout's JS
+/// state leaked into the next (and persona5 then board died with a stack-limit panic, exit 101).
+#[test]
+fn check_runs_each_layout_on_a_fresh_engine() {
+    let t = T::new();
+    t.ok(&["seed"], 0);
+    for (l, m) in [("a", "ma"), ("b", "mb")] {
+        write(
+            &t.p(&format!("layouts/{l}.json")),
+            &format!("{{\"type\": \"row\", \"children\": [{{\"type\": \"block\", \"content\": {{\"mod\": \"{m}\"}}}}]}}\n"),
+        );
+    }
+    write(&t.p("mods/ma/main.js"), "import { View, div } from \"gpui-kit\";\nexport default class A extends View { init() { globalThis.__fromA = 1; } render() { return div(); } }\n");
+    write(&t.p("mods/mb/main.js"), "import { View, div } from \"gpui-kit\";\nexport default class B extends View { init() { if (globalThis.__fromA) throw new Error(\"state from layout a leaked\"); } render() { return div(); } }\n");
+    let out = t.ok(&["check", "a", "b"], 0);
+    assert!(out.contains("0 error(s)") && out.contains("(2 layouts"), "{out}");
+    let out = t.ok(&["check"], 0);
+    assert!(!out.contains("leaked"), "{out}");
+}
+
+/// Minor: `add --as <name>` installs a layout under another name (layout, preview, its theme, its keys);
+/// a repo with exactly one layout folder needs no `--path`.
+#[test]
+fn add_as_renames_and_a_single_subfolder_installs() {
+    let t = T::new();
+    let src = t.dir.path().join("src");
+    write(&src.join("layouts/board.json"), "{\"type\": \"row\", \"theme\": \"board\", \"children\": [{\"type\": \"block\", \"content\": {\"mod\": \"demo\"}}]}\n");
+    write(&src.join("layouts/board.svg"), "<svg/>\n");
+    write(&src.join("themes/board.json"), &read(&fixtures().join("ref/px/themes/pixel-hq.json")));
+    write(&src.join("mods/demo/main.js"), DEMO_MAIN);
+    write(&src.join("keys.json"), "{\"layout:board\": {\"ctrl-shift-j\": \"agent.next\"}}\n");
+    let out = t.ok(&["add", src.to_str().unwrap(), "--as", "jk-board"], 0);
+    assert!(out.contains("as jk-board"), "{out}");
+    assert!(t.p("layouts/jk-board.json").is_file() && t.p("layouts/jk-board.svg").is_file());
+    assert!(!t.p("layouts/board.json").exists() && t.p("themes/jk-board.json").is_file());
+    assert!(read(&t.p("layouts/jk-board.json")).contains("\"theme\": \"jk-board\""));
+    assert!(read(&t.p("keys.json")).contains("\"layout:jk-board\""));
+    assert!(t.ok(&["check", "jk-board"], 0).contains("0 error(s)"));
+    assert!(read(&src.join("layouts/board.json")).contains("\"board\""), "the source is untouched");
+    assert!(t.ok(&["add", src.to_str().unwrap(), "--as", "../x"], 1).contains("not a path"));
+
+    // one candidate subfolder: installed without --path
+    let one = t.dir.path().join("one");
+    write(&one.join("night-city/layouts/night-city.json"), "{\"type\": \"row\", \"children\": [{\"type\": \"block\", \"content\": {\"mod\": \"demo\"}}]}\n");
+    write(&one.join("night-city/mods/demo/main.js"), DEMO_MAIN);
+    write(&one.join("README.md"), "# one\n");
+    let out = t.ok(&["add", one.to_str().unwrap()], 0);
+    assert!(out.contains("installing its one layout folder night-city"), "{out}");
+    assert!(t.p("layouts/night-city.json").is_file());
 }
