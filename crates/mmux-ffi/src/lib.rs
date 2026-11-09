@@ -30,6 +30,7 @@ pub mod herdr;
 pub mod hosts;
 pub mod install;
 pub mod journal;
+pub mod js; // f64: the JS engine for key bindings (CONTRACTS §19.5)
 pub mod panes;
 pub mod paste;
 pub mod relay;

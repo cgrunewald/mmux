@@ -362,7 +362,22 @@ pub enum Command {
     /// A runtime-registered command (`<app>.<name> args…`, `<plugin>.<id>`, user): see
     /// [`crate::registry::Registry`]. Parsed from any dotted verb; resolved when run.
     Run { name: String, args: Vec<String> },
+    /// `js '<snippet>'` · `js-file <path>` · `js-cancel` · `js-answer <op> <text>` (f64, CONTRACTS §19.5).
+    Js(JsCmd), // f64
 }
+
+/// f64: the JS commands. The snippet / path is run by the UI process's Boa context (mmux-js).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] // f64
+pub enum JsCmd { // f64
+    /// `js '<snippet>'`: the body of an async function (`await`, `return`). Quote it as one word.
+    Run(String), // f64
+    /// `js-file <path>`: a file under the config dir (no `..`, not absolute).
+    File(String), // f64
+    /// `js-cancel`: stop the running snippet (Esc while one runs).
+    Cancel, // f64
+    /// `js-answer <op> <text>`: the palette's answer to `mmux.prompt` (the palette runs it).
+    Answer { op: u64, text: String }, // f64
+} // f64
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
@@ -873,6 +888,19 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             [u] => Command::OpenUrl(valid_https_url(u).map_err(|m| CommandError { message: m })?.to_owned()), // f63
             _ => return cerr("usage: open-url <https-url>"), // f63
         }, // f63
+        "js" => match rest { // f64
+            [snippet] => Command::Js(JsCmd::Run(snippet.clone())), // f64
+            _ => return cerr("usage: js '<snippet>' (quote the snippet as one word)"), // f64
+        }, // f64
+        "js-file" => match rest { // f64
+            [p] => Command::Js(JsCmd::File(p.clone())), // f64
+            _ => return cerr("usage: js-file <path under the config dir>"), // f64
+        }, // f64
+        "js-cancel" => simple(rest, Command::Js(JsCmd::Cancel))?, // f64
+        "js-answer" => match rest { // f64
+            [op, text @ ..] if !text.is_empty() => Command::Js(JsCmd::Answer { op: op.parse().map_err(|_| CommandError { message: format!("js-answer: `{op}` is not a prompt id") })?, text: text.join(" ") }), // f64
+            _ => return cerr("usage: js-answer <op> <text>"), // f64
+        }, // f64
         "about" => simple(rest, Command::About)?,
         "quit" => simple(rest, Command::Quit)?,
         "panel" => {
@@ -1232,6 +1260,10 @@ impl fmt::Display for Command {
             SayTtl { text, ttl_ms } => write!(f, "say --ttl {ttl_ms} {}", quote_any(text)),
             NotifySystem(t) => write!(f, "notify --system {}", quote_any(t)),
             TalkText(t) => write!(f, "talk {}", quote_any(t)),
+            Js(JsCmd::Run(t)) => write!(f, "js {}", quote_any(t)), // f64
+            Js(JsCmd::File(p)) => write!(f, "js-file {}", quote_any(p)), // f64
+            Js(JsCmd::Cancel) => f.write_str("js-cancel"), // f64
+            Js(JsCmd::Answer { op, text }) => write!(f, "js-answer {op} {}", quote_any(text)), // f64
             About => f.write_str("about"),
             Quit => f.write_str("quit"),
             Run { name, args } => {
@@ -1359,6 +1391,10 @@ impl Command {
             About => "about",
             Quit => "quit",
             Run { .. } => "run",
+            Js(JsCmd::Run(_)) => "js", // f64
+            Js(JsCmd::File(_)) => "js-file", // f64
+            Js(JsCmd::Cancel) => "js-cancel", // f64
+            Js(JsCmd::Answer { .. }) => "js-answer", // f64
             PanelToggle(_) => "panel toggle",
             Mode(_) => "mode",
             ReloadConfig => "reload-config",
@@ -1401,6 +1437,7 @@ impl Command {
             self,
             Repeat | Mode(_) | Palette | Cancel | PaletteOp(_) | Picker(_) | Connect(_) | ToastDismiss(_) | Press(_) | Copy(_) | About | Quit | Apps(AppsCmd::Consent(_))
                 | SayTtl { .. } | NotifySystem(_) | TalkText(_) | SendKeysTo { .. } | Open { .. } | HostReconnect(_) | Session(SessionCmd::Open(_))
+                | Js(JsCmd::Answer { .. } | JsCmd::Cancel) // f64: a prompt answer / Esc
         )
     }
 
@@ -1487,6 +1524,10 @@ impl Command {
             SayTtl { text, .. } => format!("Say {text}"),
             NotifySystem(s) => format!("Notify {s}"),
             TalkText(_) => "Message the assistant".into(),
+            Js(JsCmd::Run(_)) => "Run JS snippet".into(), // f64
+            Js(JsCmd::File(p)) => format!("Run JS file {p}"), // f64
+            Js(JsCmd::Cancel) => "Cancel the running JS snippet".into(), // f64
+            Js(JsCmd::Answer { .. }) => "Answer the JS prompt".into(), // f64
             About => "About mmux".into(),
             Quit => "Quit mmux".into(),
             Run { name, .. } => name.clone(),
@@ -1708,6 +1749,10 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("copy", "copy <text>", Other, "Put text on the Mac clipboard", ["copy hello"], [arg!("text", String, rest)], hidden),
     spec!("open", "open <path|url> [--pane <ref>]", Other, "Open a path or URL from a pane on its machine (= ⌘-click)", ["open README.md", "open https://example.com --pane atlas/01JD7"], [arg!("target", String), arg!("--pane", Ref, opt)], hidden),
     spec!("open-url", "open-url <https-url>", Other, "Open an https link in the Mac's browser (apps: with the ui.commands grant)", ["open-url https://github.com/owner/repo/pull/1"], [arg!("url", String)], hidden), // f63: in the registry; no palette row (it would open the example)
+    spec!("js", "js '<snippet>'", Other, "Run a JS snippet with the mmux SDK (docs/js.md; [js] budget_ms)", ["js 'await mmux.commands.run(\"split right\")'"], [arg!("snippet", String)], hidden), // f64
+    spec!("js-file", "js-file <path>", Other, "Run a JS file under the config dir with the mmux SDK (docs/js.md)", ["js-file js/layout.js"], [arg!("path", String)], hidden), // f64
+    spec!("js-cancel", "js-cancel", Other, "Cancel the running JS snippet (Esc while one runs)", ["js-cancel"], []), // f64
+    spec!("js-answer", "js-answer <op> <text>", Other, "Answer a JS snippet's mmux.prompt (the palette runs it)", ["js-answer 1 main"], [arg!("op", Int), arg!("text", String, rest)], hidden), // f64
     spec!("about", "about", Other, "Show the About panel", ["about"], [], hidden),
     spec!("quit", "quit", Other, "Quit mmux", ["quit"], [], hidden),
     spec!("run", "<source>.<name> [args]", Other, "A command an app, plugin or the user registered (`mmux commands --source …`)", ["gh-prs.refresh"], [arg!("name", String), arg!("args", String, optrest)], hidden),

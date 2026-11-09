@@ -164,6 +164,10 @@ impl Compiler {
             return Some(cmds);
         }
         for s in &rb.commands {
+            if rb.kind == BindingKind::Js { // f64: the command text is the snippet ({} = the range key)
+                cmds.push(Command::Js(crate::command::JsCmd::Run(match arg { Some(a) => s.value.replace("{}", a), None => s.value.clone() }))); // f64
+                continue; // f64
+            } // f64
             if rb.kind == BindingKind::Shell {
                 let txt = match arg {
                     Some(a) => s.value.replace("{}", a),
