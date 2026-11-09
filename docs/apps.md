@@ -210,6 +210,18 @@ version with the same permissions installs without asking (`no new permissions`)
 revoke <app> <grant> --on <node>` withdraws one grant. Bundles are content-addressed (`tree`);
 `rollout --on a,b` canaries a version, `rollback` reactivates the previous one.
 
+`mmux apps install <dir|git+…#sha> --set key=value` (repeatable) overrides an app's `[config]`
+defaults at install time. Each key must be declared in `[config]`; the value is parsed as that
+field's type (`int`, `float`, `bool` = `true`/`false`, `string`) and checked against its
+`min`/`max`/`enum`; any mistake exits `2` and nothing is staged. The values go into the staged copy
+of app.toml, never your source, so the tree sha and consent plan show them, and every instance
+gets them as `MMUX_CONFIG_<NAME>` and in `app.hello`'s `config`. A later install without `--set`
+goes back to the defaults. `--set` needs the headless controller (`--headless`) for now.
+
+| ![consent sheet](img/apps/consent.png) | ![Apps tab](img/apps/apps-view.png) |
+|---|---|
+| The consent sheet for an update: new grants and agent tools are marked `new` | The Apps tab: each app, its instances, Restart / Logs; old daemons get a banner |
+
 ## 6. State: KV and queues
 
 A role with `kv = true` gets a fleet KV (`kv.get|put|list`, revisions, `if_rev`); a role with
@@ -244,6 +256,10 @@ or relay event contains it).
   keep fleet secrets in the file store (unset MMUX_KEYS) and set them again`.
 
 ## 8. Panels, status items, commands
+
+| ![beads-fleet board](img/apps/beads-board.png) | ![fleet-health panel](img/apps/fleet-health.png) |
+|---|---|
+| `apps/beads-fleet`: the board panel (ready · claimed · done, each bead's agent session) | `apps/fleet-health`: one row per machine; a machine that stopped reporting is marked Stale |
 
 ```toml
 [ui]

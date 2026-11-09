@@ -25,7 +25,13 @@ AGENTS_OPEN='@intent {"intent":"command","text":"agents open"}'
 APPS_OPEN='@intent {"intent":"command","text":"apps open"}'
 # f52: the fixture's human-mode agent session (fixtures/agents-sessions.json) and a consent plan with every agents grant + declared tools
 AS_HUMAN="as-01JFXA0000000000000000HMN1"   # f52
-AGENTS_PLAN='{"app":"beads-fleet","version":"2.0.0","machines":{"forge":{"roles":["worker"],"grants":["agents.read","agents.spawn","agents.control","agents.approve","agents.tag","agents.tools"],"tools":[{"name":"bead_show","description":"Show a bead and its history"},{"name":"bead_close","description":"Close a bead with a reason"}],"talk":["worker -> server topic:beads.*"]},"atlas":{"roles":["server"],"grants":["agents.read"],"talk":["worker -> server topic:beads.*"]}},"added":[],"removed":[],"needs_prompt":true}'   # f52
+# f43: as consent::plan sends it for an update: worker had agents.read; 2.0.0 adds spawn/control/approve/tag/tools and two tools
+AGENTS_PLAN='{"app":"beads-fleet","version":"2.0.0","machines":{"forge":{"roles":["worker"],"grants":["agents.read","agents.spawn","agents.control","agents.approve","agents.tag","agents.tools"],"tools":[{"name":"bead_done","description":"Report the bead done with a one-line summary (ends the job)"},{"name":"bead_note","description":"Add a progress note to the bead (shown on the board)"}],"talk":["worker -> server topic:beads.*"]},"atlas":{"roles":["server"],"grants":[],"talk":["worker -> server topic:beads.*"]}},"added":["forge: agents.spawn","forge: agents.control","forge: agents.approve","forge: agents.tag","forge: agents.tools","forge: tool bead_done","forge: tool bead_note"],"removed":[],"needs_prompt":true}'   # f52; f43: a real update (added listed)
+# f43: gh-prs first install: ui.commands:open-url asked on the Mac (powerful), its palette command, gh on omarchy
+CMDS_PLAN='{"app":"gh-prs","version":"0.1.0","machines":{"omarchy":{"roles":["prs"],"grants":[],"talk":["mac -> prs topic:prs.list, topic:prs.summary, topic:prs.refresh"]},"mbp":{"roles":[],"grants":["ui.commands:open-url"],"talk":["mac -> prs topic:prs.list, topic:prs.summary, topic:prs.refresh"]}},"commands":["gh-prs.refresh — Refresh pull requests"],"added":["mbp: ui.commands:open-url","talk mac -> prs topic:prs.list, topic:prs.summary, topic:prs.refresh"],"removed":[],"needs_prompt":true}'   # f43
+# f43 (f64 gap): a JS binding's mmux.prompt (palette input) and a long-running snippet cancelled with Esc
+JS_PROMPT="@intent {\"intent\":\"command\",\"text\":\"js 'const b = await mmux.prompt(\\\"Branch to check out?\\\"); mmux.notify(\\\"checking out \\\" + b)'\"}"   # f43
+JS_LONG="@intent {\"intent\":\"command\",\"text\":\"js 'await mmux.sleep(30000)'\"}"   # f43
 # agents-alert (a12): pane ids are random per run, so steps are built from the drive log's last `ctl agents` reply.
 #   click-done:    the notification click (agent_alert_clicked) on the first unseen done row
 #   block-focused: that row (now seen + focused, app active) flips to blocked: core must not alert (§7 rule 2)
@@ -68,6 +74,7 @@ paste_env() {
 fix_for() {
   case "$1" in
     # harness/apps/CONTRACTS.md §12.4: apps states on fixtures/apps.json (base three-hosts + two apps)
+    apps-real|apps-confirm|*apps-board|*apps-health) echo "$ROOT/crates/mmux-ffi/fixtures/apps-real.json" ;;   # f43: the real beads-fleet / fleet-health bundles (fixtures/apps-real.mjs)
     *apps*) echo "${MMUX_APPS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/apps.json}" ;;
     *relay-empty) echo "$FIX" ;;
     # f52: agent sessions (controller badges, tags, a human-mode session) on top of fixtures/agents.json
@@ -92,7 +99,7 @@ check_for() {
       # f35: the ctl click on worker@forge's Restart ran core's AppAction{beads-fleet, restart} (the fixture's toast)
       grep -q '"ok":false.*insp.apps.action:restart\|no element `insp.apps.action:restart\|has no frame yet' "$2" && { echo "ctl click on insp.apps.action:restart:beads-fleet/worker@forge failed: $(grep '"ok":false' "$2" | head -2)"; return 1; }   # f35
       grep -q 'beads-fleet restart (fixture)' "$2" || { echo "no AppAction effect (toast 'beads-fleet restart (fixture)') after ctl click --el insp.apps.action:restart:beads-fleet/worker@forge"; return 1; } ;;   # f35
-    apps-consent)   # f37: every grant of the plan is drawn; the answers: approve without forge pane.spawn, then (all unticked: Approve inert) Esc = cancel
+    apps-consent)   # f37: every grant of the plan is drawn; the answers: approve without forge pane.spawn (f43: + the new secret, unticked from the start), then Esc = cancel
       perl -MJSON::PP -e '
         my ($log) = @ARGV; my ($find, @ans); open my $f, "<", $log or die "no log\n";
         while (<$f>) { $find //= $_ if /^\{.*"result":\[.*sheet\.consent\.grant:/; push @ans, decode_json($1) if /apps consent answer \(fixture\) (\{.*\})/ }
@@ -103,11 +110,17 @@ check_for() {
         $r{"sheet.consent"} && $r{"sheet.consent"}{h} <= 640 or die "sheet taller than 640 pt\n";
         @ans == 2 or die "want 2 consent answers (approve, then Esc), got " . scalar(@ans) . ": " . join(" ", map { encode_json($_) } @ans) . "\n";
         my $d = encode_json($ans[0]{deselected});
-        ($ans[0]{approved} && $d eq q([["forge","pane.spawn"]])) or die "approve answer: want deselected [[forge,pane.spawn]], got " . encode_json($ans[0]) . "\n";
-        # answer 2 follows a click on the disabled Approve (nothing ticked) and then Esc: it must be the Esc cancel
-        !$ans[1]{approved} or die "the disabled Approve or Esc approved (Esc must cancel): " . encode_json($ans[1]) . "\n";
-        print "apps-consent: approve deselected $d; disabled Approve inert; Esc cancelled\n";
-      ' "$2" 2>&1 >/dev/null || return 1 ;;   # f37
+        ($ans[0]{approved} && $d eq q([["atlas","secrets:PROBE_TOKEN"],["forge","pane.spawn"]])) or die "approve answer: want deselected [[atlas,secrets:PROBE_TOKEN],[forge,pane.spawn]] (f43: the new powerful secret starts unticked), got " . encode_json($ans[0]) . "\n";
+        # answer 2: everything unticked, then Esc: it must be the Esc cancel (f43: Approve with nothing ticked is allowed)
+        !$ans[1]{approved} or die "Esc approved (Esc must cancel): " . encode_json($ans[1]) . "\n";
+        print "apps-consent: approve deselected $d; Esc cancelled\n";
+      ' "$2" 2>&1 >/dev/null || return 1
+      # f43: an added grant's row is highlighted (warn fill), a granted-before row is not: same spot in each row
+      local pts; pts="$(perl -MJSON::PP -ne '$last = $_ if /^\{.*"result":\[.*sheet\.consent\.grant:/; END { my %r = map { ($_->{id} => $_->{rect}) } @{ decode_json($last)->{result} };
+        my @p = map { my $r = $r{"sheet.consent.grant:$_"} or die "no frame $_\n"; sprintf("%.1f,%.1f", $r->{x} + $r->{w} * 0.6, $r->{y} + 3) } qw(atlas:secrets:PROBE_TOKEN atlas:agents.read); print "@p" }' "$2")"
+      local px; px="$(/usr/bin/python3 "$ROOT/scripts/png-probe.py" "$OUT/$1.png" 1480 $pts 2>&1)" || { echo "pixel probe failed (points: $pts): $px"; return 1; }
+      perl -e 'my @v = map { [split] } split /\n/, $ARGV[0]; my $d = 0; $d += abs($v[0][$_] - $v[1][$_]) for 0..2;
+        $d >= 12 or die "the added grant (atlas secrets:PROBE_TOKEN) is not highlighted: rgb @{$v[0]} vs granted-before row @{$v[1]} (diff $d < 12)\n"' "$px" 2>&1 || return 1 ;;   # f37; f43: highlight probe
     apps-status-item)   # f37: item frames, the badge chip, one notification line, the click opened beads-fleet's board panel
       grep -q '"id":"status.app:beads-fleet","label":"[^"]*","rect":{' "$2" || { echo "status.app:beads-fleet not drawn: $(grep -o '"id":"status.app:[^}]*' "$2" | head -2)"; return 1; }
       grep -q '"id":"status.app:fleet-health","label":"[^"]*","rect":{' "$2" || { echo "status.app:fleet-health not drawn"; return 1; }
@@ -135,6 +148,14 @@ check_for() {
       for g in agents.read agents.spawn agents.control agents.approve agents.tag agents.tools; do   # f52
         grep -q "\"id\":\"sheet.consent.grant:forge:$g\",\"label\":\"[^\"]*\",\"rect\":{" "$2" || { echo "grant forge:$g not drawn"; return 1; }   # f52
       done ;;   # f52
+    apps-consent-commands)   # f43: the Mac's ui.commands allowlist grant is drawn (a row you can untick)
+      grep -q '"id":"sheet.consent.grant:mbp:ui.commands:open-url","label":"[^"]*","rect":{' "$2" || { echo "grant mbp:ui.commands:open-url not drawn"; return 1; } ;;   # f43
+    *apps-board|*apps-health)   # f43: the real app's web panel opened (its tab) and drew from the bridge
+      grep -q '"id":"apppanel:[a-z-]*/board"' "$2" || { echo "the panel never opened: $(grep -o '"id":"\(apppanel\|insp.tab\):[^}]*' "$2" | head -4 | tr '\n' ' ')"; return 1; } ;;   # f43
+    js-prompt)   # f43: mmux.prompt opened the palette as a prompt with its title
+      grep -q 'Branch to check out' "$2" || { echo "no prompt titled 'Branch to check out?' in the view"; return 1; } ;;   # f43
+    js-cancel)   # f43: Esc while a snippet runs cancels it (toast)
+      grep -q '"label":"JS snippet cancelled"' "$2" || { echo "no 'JS snippet cancelled' toast: $(grep -o '"id":"toast:[^}]*' "$2" | head -3)"; return 1; } ;;   # f43
     paste-old-daemon)
       # the paste is refused (no `files` cap): the ctl reply is an error that names the fix
       grep -q 'mmux host test' "$2" || { echo "no 'mmux host test' error for an old daemon"; return 1; } ;;
@@ -330,6 +351,18 @@ steps_for() {
     # f52: the consent sheet for an app asking every agents grant, with its declared tools
     apps-consent-agents) echo "$CANCEL_SHEET"; echo "@intent {\"intent\":\"app_consent\",\"plan\":$AGENTS_PLAN}"; echo "SLEEP 0.8"; j find '{"query":"id:sheet.consent*"}'   # f52
                      echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f52
+    # f43: a fresh install asking ui.commands (allowlisted) on the Mac, with the command it registers
+    apps-consent-commands) echo "$CANCEL_SHEET"; echo "@intent {\"intent\":\"app_consent\",\"plan\":$CMDS_PLAN}"; echo "SLEEP 0.8"; j find '{"query":"id:sheet.consent*"}'   # f43
+                     echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
+    # f43: the real apps (fixtures/apps-real.json): the Apps tab, the beads board and the fleet-health panel (+ themes)
+    apps-real)        echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.8" ;;   # f43
+    apps-board)       echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.6"; j click '{"el":"insp.apps.action:panel:beads-fleet"}'; echo "SLEEP 2.5"; j find '{"query":"id:apppanel:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
+    apps-health)      echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.6"; j click '{"el":"insp.apps.action:panel:fleet-health"}'; echo "SLEEP 2.5"; j find '{"query":"id:apppanel:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
+    # f43: the Apps tab with Remove armed (core's inline confirm, `ctl click` on the drawn button)
+    apps-confirm)     echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.8"; j click '{"el":"insp.apps.action:rm:fleet-health"}'; echo "SLEEP 0.5"; j find '{"query":"id:insp.apps.confirm:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
+    # f43 (f64 gap): JS bindings: a prompt in the palette, and Esc cancelling a running snippet
+    js-prompt) echo "$CANCEL_SHEET"; echo "$JS_PROMPT"; echo "SLEEP 1"; j find '{"query":"id:palette*"}' ;;   # f43
+    js-cancel) echo "$CANCEL_SHEET"; echo "$JS_LONG"; echo "SLEEP 0.8"; j keys '{"keys":"<esc>"}'; echo "SLEEP 0.4"; j find '{"query":"id:toast:*"}' ;;   # f43
     # harness/agents/CONTRACTS.md §9 (p04/p08): upload progress toast mid-upload (wait:false), and an old daemon
     # without the `files` cap (error toast naming `mmux host test`)
     paste-progress)   echo "$CANCEL_SHEET"; j paste-image "{\"file\":\"$PASTE_IMG\",\"wait\":false}"; echo "SLEEP 1.2" ;;
@@ -353,9 +386,9 @@ steps_for() {
     apps-consent)     echo "$CANCEL_SHEET"; U="$(apps_consent_update)"; echo "@intent {\"intent\":\"app_consent\",\"plan\":$U}"; echo "SLEEP 0.6"; j find '{"query":"id:sheet.consent*"}'   # f37
                       j click '{"el":"sheet.consent.grant:forge:pane.spawn"}'; j click '{"el":"sheet.consent.approve"}'; echo "SLEEP 0.8"   # f37
                       echo "@intent {\"intent\":\"app_consent\",\"plan\":$U}"; echo "SLEEP 0.6"   # f37
-                      for g in atlas:agents.read atlas:secrets:PROBE_TOKEN forge:agents.read forge:pane.spawn mbp:agents.read; do j click "{\"el\":\"sheet.consent.grant:$g\"}"; done   # f37
-                      j click '{"el":"sheet.consent.approve"}'; echo "SLEEP 0.6"; j keys '{"keys":"<esc>"}'; echo "SLEEP 4.6"   # f37: the answer's toast expires before the shot
-                      echo "@intent {\"intent\":\"app_consent\",\"plan\":$U}"; echo "SLEEP 0.6"; j click '{"el":"sheet.consent.grant:forge:pane.spawn"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f37
+                      for g in atlas:agents.read forge:agents.read forge:pane.spawn mbp:agents.read; do j click "{\"el\":\"sheet.consent.grant:$g\"}"; done   # f37; f43: secrets:PROBE_TOKEN starts unticked
+                      echo "SLEEP 1.0"; j keys '{"keys":"<esc>"}'; echo "SLEEP 4.6"   # f37: the answer's toast expires before the shot; f43: keys count 1 s after the sheet appears
+                      echo "@intent {\"intent\":\"app_consent\",\"plan\":$U}"; echo "SLEEP 0.6"; j click '{"el":"sheet.consent.grant:forge:pane.spawn"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:sheet.consent.grant*"}' ;;   # f37; f43: frames as shot (highlight probe)
     # f37: both app status items, a [ui] badges chip on atlas's pane, a [ui] notifications signal (one MMUX_ALERTS=log line);
     # a click on beads-fleet's item opens its first panel (closed again before the shot)
     apps-status-item) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:status.app:*"}'
@@ -511,6 +544,7 @@ RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error p
 AGENTS="agents-badges agents-narrow agents-narrow-tab agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges agents-sessions paper-agents-sessions agents-takeover"   # f52: + sessions, takeover
 # harness/apps/CONTRACTS.md §12.4: fail until f35–f37 land (Apps tab, web panel, consent, contributions)
 APPS="apps-view apps-view-logs apps-view-failed apps-panel apps-panel-close apps-consent apps-status-item apps-old-daemon paper-apps-view dracula-apps-panel apps-consent-agents"   # f52: + apps-consent-agents
+APPS="$APPS apps-consent-commands apps-real apps-confirm apps-board paper-apps-board dracula-apps-board nightfall-apps-board apps-health paper-apps-health dracula-apps-health nightfall-apps-health js-prompt js-cancel"   # f43: apps-real* = fixtures/apps-real.json
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
 [[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $APPS $HERDR $HERDR_EX"

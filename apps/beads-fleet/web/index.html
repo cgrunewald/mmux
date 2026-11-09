@@ -30,16 +30,21 @@
   .card .sum { font-size: 11px; color: var(--mmux-muted, GrayText); }
   .card .note { font-size: 11px; color: var(--mmux-muted, GrayText); font-style: italic; }
   .card .ses { font: 11px ui-monospace, SFMono-Regular, monospace; margin-top: 2px; }
-  .card .ses.human { color: var(--mmux-warning, #b26b00); }
+  .card .ses.human { color: var(--mmux-warn, #b26b00); }
   .card .ses.ended { color: var(--mmux-muted, GrayText); }
   .empty { font-size: 11px; color: var(--mmux-muted, GrayText); }
   #error { color: var(--mmux-error, #c33); }
+  /* f43: a failed bead is marked in Done; narrow panels stack the columns */
+  .card.dead { border-color: var(--mmux-error, #c33); }
+  .badge { margin-left: 6px; padding: 0 5px; border-radius: 6px; font: 600 10px -apple-system, system-ui, sans-serif;
+    color: var(--mmux-error, #c33); border: 1px solid currentColor; }
+  @media (max-width: 300px) { #board { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
-<header><h1>Beads</h1><span id="summary"></span></header>
-<div id="board" aria-live="polite"></div>
-<p id="error" hidden></p>
+<header><h1>Beads</h1><span id="summary" aria-live="polite">Loading…</span></header>
+<div id="board"></div>
+<p id="error" role="alert" hidden></p>
 <script src="board.js"></script>
 </body>
 </html>

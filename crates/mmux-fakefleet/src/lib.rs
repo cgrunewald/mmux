@@ -181,9 +181,26 @@ pub fn stage(src: &Path, bins: &[(&str, &Path)]) -> Result<tempfile::TempDir> {
         std::fs::copy(file, &to).with_context(|| format!("copy {}", file.display()))?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))?;
+        prerun(&to); // f43
     }
     Ok(dst)
 }
+
+/// f43 (f65 note): exec a staged binary once, outside any app socket, so macOS's first-exec
+/// assessment of a fresh build (seconds under load) is paid here and not inside a supervisor's
+/// ready_wait or a test's startup budget. Waits ≤ 30 s, then kills it; the outcome is ignored
+/// (`fake-service` exits 2 at once without `$MMUX_APP_SOCKET`).
+fn prerun(bin: &Path) { // f43
+    use std::process::{Command, Stdio}; // f43
+    let Ok(mut c) = Command::new(bin).env_remove("MMUX_APP_SOCKET").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return }; // f43
+    let end = Instant::now() + Duration::from_secs(30); // f43
+    while Instant::now() < end { // f43
+        if !matches!(c.try_wait(), Ok(None)) { return } // f43
+        std::thread::sleep(Duration::from_millis(20)); // f43
+    } // f43
+    let _ = c.kill(); // f43
+    let _ = c.wait(); // f43
+} // f43
 
 /// Copy every regular file under `src` into `dst` (dot-dirs skipped).
 pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {

@@ -374,6 +374,10 @@ type Body = Box<dyn FnOnce(Arc<Live>) -> std::pin::Pin<Box<dyn std::future::Futu
 /// Start the fleet with `agt` installed and the fakes as the harnesses, run `body` (a panic is
 /// caught), stop everything and prove no fake-claude, bridge or service is left.
 async fn with_fleet(script: &str, mcp_call: &str, body: Body) {
+    // f43: the fakes read process-wide env (FAKE_SCRIPT / FAKE_MCP_CALL): under `cargo test` (harness/apps/check
+    // step 3, one process, tests on threads) two fleets at once would swap scripts, so they take turns
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(()); // f43
+    let _one = ONE.lock().await; // f43
     let (claude, mmuxd) = bins().clone();
     let tmp = tempfile::Builder::new().prefix("mat").tempdir_in("/tmp").unwrap();
     let log = tmp.path().join("fake.log");

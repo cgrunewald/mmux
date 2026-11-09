@@ -354,6 +354,7 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
         let mut usr2 = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2()).expect("sigusr2");
         let accept = server::serve(Arc::clone(&daemon), listener);
         tokio::pin!(accept);
+        let exit_with = exit_with_pid(); // f43: test-only, `TEST_EXIT_WITH_PID`
         loop {
             tokio::select! {
                 r = &mut accept => {
@@ -369,6 +370,7 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
                     tracing::error!("handoff aborted: {e}");
                 }
                 _ = empty_watch(&daemon, exit_empty) => { tracing::info!("exit_empty: no sessions and no clients"); break }
+                _ = pid_gone(exit_with) => { tracing::info!("TEST_EXIT_WITH_PID: the test process is gone"); break } // f43
             }
         }
         if let Some(l) = &quic_listener {
@@ -393,6 +395,24 @@ fn adopt_listener(fd: i32) -> std::io::Result<tokio::net::UnixListener> {
     let l = unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) };
     l.set_nonblocking(true)?;
     tokio::net::UnixListener::from_std(l)
+}
+
+/// f43, test-only: `TEST_EXIT_WITH_PID=<pid>` (set by the test helpers that spawn daemons, inherited
+/// through `--daemonize` and autostarts) makes `serve` shut down as on SIGTERM once that process is
+/// gone, so a test SIGKILLed by its runner (no `Drop`, no watchdog run) leaves no daemon behind.
+/// Not prefixed `MMUX`: the test helpers scrub `MMUX*` from daemon environments. Unset in production.
+fn exit_with_pid() -> Option<i32> { std::env::var("TEST_EXIT_WITH_PID").ok().and_then(|v| v.trim().parse().ok()).filter(|p: &i32| *p > 1) } // f43
+
+/// f43: resolves once `pid` no longer exists (polled every 250 ms); never without a pid.
+async fn pid_gone(pid: Option<i32>) {
+    let Some(pid) = pid else { return std::future::pending().await };
+    loop {
+        // SAFETY: signal 0 delivers nothing; it only asks whether `pid` exists (ESRCH: it doesn't).
+        if unsafe { libc::kill(pid, 0) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
 }
 
 /// Resolves once the daemon has been empty for 10 s (only with `exit_empty`).

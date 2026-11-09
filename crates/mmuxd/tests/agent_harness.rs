@@ -20,8 +20,6 @@ use std::{
     collections::BTreeMap,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
-    sync::OnceLock,
     time::Duration,
 };
 
@@ -36,30 +34,7 @@ use mmux_proto::{
 use mmuxd::testclient::TestClient;
 use serde_json::{json, Value as Json};
 
-/// The fakes, built once per test process (`cargo build` of mmux-fakefleet into this target dir).
-fn fakes() -> &'static (PathBuf, PathBuf) {
-    static F: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
-    F.get_or_init(|| {
-        let exe = std::env::current_exe().unwrap(); // <target>/<profile>/deps/agent_harness-…
-        let profile_dir = exe.parent().unwrap().parent().unwrap().to_path_buf();
-        let target = profile_dir.parent().unwrap();
-        let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-        c.args(["build", "-q", "-p", "mmux-fakefleet", "--bin", "fake-claude", "--bin", "fake-codex", "--target-dir"]).arg(target).current_dir(env!("CARGO_MANIFEST_DIR"));
-        match profile_dir.file_name().and_then(|n| n.to_str()) {
-            Some("debug") => {}
-            Some("release") => {
-                c.arg("--release");
-            }
-            Some(p) => {
-                c.args(["--profile", p]);
-            }
-            None => {}
-        }
-        let st = c.status().expect("cargo build of the fakes");
-        assert!(st.success(), "cargo build -p mmux-fakefleet --bin fake-claude --bin fake-codex failed");
-        (profile_dir.join("fake-claude"), profile_dir.join("fake-codex"))
-    })
-}
+use common::fakes::fakes; // f43: built + pre-run once per nextest run (was a cargo build per test process)
 
 struct H {
     env: Env,
@@ -68,6 +43,9 @@ struct H {
     home: PathBuf,
     /// Every file under the temp HOME's harness dirs → contents, before any session ran.
     before: BTreeMap<PathBuf, Vec<u8>>,
+    /// f43: held for the whole test — the fakes read process-wide env (FAKE_LOG / FAKE_SCRIPT), and under
+    /// `cargo test` (harness/apps/check step 3: one process, tests on threads) two tests at once would swap it
+    _one: tokio::sync::OwnedMutexGuard<()>, // f43
 }
 
 fn snapshot(home: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -99,6 +77,8 @@ fn snapshot(home: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 async fn setup(script: &str) -> H { setup_with(script, |_| {}).await }
 
 async fn setup_with(script: &str, cfg: impl FnOnce(&mut mmuxd::Config)) -> H {
+    static ONE: std::sync::LazyLock<std::sync::Arc<tokio::sync::Mutex<()>>> = std::sync::LazyLock::new(Default::default); // f43
+    let _one = ONE.clone().lock_owned().await; // f43
     let (claude, codex) = fakes().clone();
     let env = start_with(cfg).await;
     let home = env.dir.path().join("home");
@@ -118,7 +98,7 @@ async fn setup_with(script: &str, cfg: impl FnOnce(&mut mmuxd::Config)) -> H {
     let before = snapshot(&home);
     assert_eq!(before.len(), 2, "{before:?}");
     let c = env.client().await;
-    H { env, c, log, home, before }
+    H { env, c, log, home, before, _one } // f43
 }
 
 impl H {

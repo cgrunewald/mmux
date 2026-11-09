@@ -15,6 +15,7 @@
 //!                             holding `fake-script=<steps>` uses those steps for its turn
 //!       FAKE_MCP_CALL=<tool>:<json args>   after tools/list, call one tool
 //!       FAKE_VERSION=<text>   what --version prints
+//!       FAKE_START_DELAY_MS=<ms>  f43: wait this long before SessionStart and drop what was typed meanwhile
 //!
 //!  keys (raw tty): bracketed paste / typing + Enter = a prompt; in a permission prompt
 //!       claude `1` or Enter = yes, codex `y` or Enter = yes, Esc = no; Esc while working =
@@ -132,7 +133,12 @@ pub fn run(kind: Kind) -> ! {
     let mut f = Fake { kind, session, hooks: Json::Null, notify: Vec::new(), cwd: std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default(), model: o.model.clone().unwrap_or_else(|| "fake-model".into()), turn: 0, children: Arc::new(Mutex::new(Vec::new())) };
     if let Some(s) = &o.settings {
         match std::fs::read(s).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Json>(&b).map_err(|e| e.to_string())) {
-            Ok(v) => f.hooks = v.get("hooks").cloned().unwrap_or(Json::Null),
+            Ok(v) => {
+                f.hooks = v.get("hooks").cloned().unwrap_or(Json::Null);
+                for r in v.pointer("/permissions/allow").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str) { // f43: the session's pre-allowed tools
+                    log_line(&format!("allow {r}")); // f43
+                } // f43
+            }
             Err(e) => log_line(&format!("settings-error {e}")),
         }
     }
@@ -148,6 +154,8 @@ pub fn run(kind: Kind) -> ! {
     for (k, v) in &o.overrides {
         if k == "notify" {
             f.notify = toml_strings(v);
+        } else if let Some((tool, mode)) = k.strip_prefix("mcp_servers.").and_then(|r| r.split_once(".tools.")).and_then(|(_, t)| t.strip_suffix(".approval_mode")).map(|t| (t, toml_strings(v))) { // f43: per-tool approval
+            log_line(&format!("allow {tool} {}", mode.first().map(String::as_str).unwrap_or(v.as_str()))); // f43
         } else if let Some(rest) = k.strip_prefix("mcp_servers.") {
             if let Some((name, field)) = rest.rsplit_once('.') {
                 let i = servers.iter().position(|s| s.0 == name).unwrap_or_else(|| {
@@ -162,7 +170,14 @@ pub fn run(kind: Kind) -> ! {
             }
         }
     }
+    log_line("launch-read"); // f43: settings / overrides read (the `allow` lines are above)
     let _ = Command::new("stty").args(["raw", "-echo"]).stdin(Stdio::inherit()).status();
+    let mut keys = Keys::new(); // f43: reading from here on (was after SessionStart)
+    if let Some(ms) = std::env::var("FAKE_START_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) { // f43: a slow TUI start
+        std::thread::sleep(Duration::from_millis(ms)); // f43
+        let dropped: usize = std::iter::from_fn(|| keys.rx.try_recv().ok()).map(|b| b.len()).sum(); // f43: a TUI not ready yet loses what was typed
+        log_line(&format!("dropped-early bytes={dropped}")); // f43
+    } // f43
     for (name, cmd, args) in servers {
         let ch = f.children.clone();
         std::thread::spawn(move || mcp_client(&name, &cmd, &args, &ch));
@@ -170,7 +185,6 @@ pub fn run(kind: Kind) -> ! {
     let source = if o.resume.is_some() { "resume" } else { "startup" };
     f.hook("SessionStart", json!({"source": source, "model": f.model}));
     out(&format!("{} ({}) session {}\n", kind.name(), f.model, f.session));
-    let mut keys = Keys::new();
     f.idle(&mut keys);
     f.hook("SessionEnd", json!({"reason": "prompt_input_exit"}));
     log_line("exit");

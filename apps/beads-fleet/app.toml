@@ -21,6 +21,16 @@ service = { exec = ["node", "worker.mjs"], restart = "on-failure", health = "req
 serve   = ["beads.worker.ping", "agent.tool.*"]   # agent.tool.*: the bead_done / bead_note handlers (§17.7)
 grants  = ["agents.spawn", "agents.control", "agents.tools", "agents.read"]
 
+# f43: the MCP tools each bead's agent session gets (the consent sheet names them; the daemon
+# registers only these). Same descriptions as lib.mjs beadJob's tools.
+[[roles.worker.agent_tools]]
+name        = "bead_done"
+description = "Call this once the bead (the task you were given) is finished. Records it as done for the fleet."
+
+[[roles.worker.agent_tools]]
+name        = "bead_note"
+description = "Record a short progress note on the bead (shown on the fleet's board)."
+
 [talk]
 "worker -> server" = ["topic:beads.*"]
 "worker -> mac"    = ["topic:beads.badge"]

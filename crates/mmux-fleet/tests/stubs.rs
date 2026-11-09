@@ -137,6 +137,7 @@ fn every_type_round_trips_msgpack_and_json() {
         grants: [("forge".to_owned(), [Grant::PaneSpawn, Grant::Secrets("DB_TOKEN".into())].into())].into(),
         revoked: [("forge".to_owned(), Grant::PaneWrite)].into(),
         drivers: set(&["abcd"]),
+        ..Default::default() // f43: + Consent.tools
     };
     rt(consent.clone());
     let rule = FleetRule { app: Some("beads-fleet".into()), from: End::Role { app: "beads-fleet".into(), role: "worker".into() }, to: End::Mac, caps: vec!["beads.*".into()], text: "t".into() };

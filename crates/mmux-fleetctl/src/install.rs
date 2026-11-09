@@ -556,7 +556,9 @@ impl Controller {
         consent.version = m.version.clone();
         for n in &canary {
             consent.grants.insert(n.clone(), fresh.grants.get(n).cloned().unwrap_or_default());
+            consent.tools.insert(n.clone(), fresh.tools.get(n).cloned().unwrap_or_default()); // f43
         }
+        consent.tools.retain(|_, t| !t.is_empty()); // f43
         consent.drivers.extend(fresh.drivers);
         let mut ap = cur;
         for n in &canary {

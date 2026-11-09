@@ -745,6 +745,25 @@ impl Sessions {
         Ok(pane)
     }
 
+    /// f43: until session `id` has a hook-sourced `started` event, it exited, or `within` passed // f43
+    /// (true = it started). // f43
+    async fn wait_started_hook(&self, d: &Daemon, id: &AgentSessionId, within: std::time::Duration) -> bool { // f43
+        let end = tokio::time::Instant::now() + within; // f43
+        loop { // f43
+            let (started, gone) = { // f43
+                let g = self.lock(d); // f43
+                match g.recs.get(id) { // f43
+                    Some(r) => (r.ring.iter().any(|e| e.source == EventSource::Hook && matches!(e.kind, EventKind::Started { .. })), r.s.exited.is_some()), // f43
+                    None => (false, true), // f43
+                } // f43
+            }; // f43
+            if started || gone || tokio::time::Instant::now() >= end { // f43
+                return started; // f43
+            } // f43
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // f43
+        } // f43
+    } // f43
+
     /// Spawn a pane running `adapter`'s launch and register its session.
     #[allow(clippy::too_many_arguments)]
     async fn spawn(&self, d: &Arc<Daemon>, caller: &Caller, adapter: Arc<dyn Harness>, launch_for: impl FnOnce(&LaunchOpts) -> Result<harness::Launch, String>, mut opts: LaunchOpts, p: &StartParams, tags: BTreeMap<String, String>, harness_session: Option<String>) -> Result<AgentSession, RpcError> {
@@ -825,8 +844,13 @@ impl Sessions {
         };
         drop(reservation); // other panes' deferred changes: detected agents
         super::tools::session_started(d, &out); // f54: the session's MCP socket (bridges connect to it)
+        super::tools::register_start(d, caller, &out, &p.tools); // f54 (f43: moved here from agents.start): the start's tools exist before the harness lists them and before the prompt waits for it
         tracing::debug!(session = %id, %pane, harness = adapter.name(), by = out.started_by.kind.as_str(), "agent session started");
         if let Some(text) = p.prompt.as_deref().filter(|t| !t.is_empty()) {
+            if adapter.waits_for_started_hook() { // f43: not before the TUI is up (its SessionStart hook)
+                let ready = self.wait_started_hook(d, &id, harness::READY_WAIT).await; // f43
+                tracing::debug!(session = %id, ready, "start prompt: harness ready"); // f43
+            } // f43
             let bytes = adapter.send_prompt(text);
             let n = text.len() as u64;
             if let Some(h) = d.pane(pane) {
@@ -870,9 +894,14 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             }
             let (tags, _) = tag_edit(caller, &BTreeMap::new(), &p.tags, &[])?;
             let opts = LaunchOpts { cwd: p.cwd.clone(), model: p.model.clone(), args: p.args.clone(), tools: p.tools.clone(), mmuxd: crate::handoff::exe().unwrap_or_default(), ..Default::default() }; // f50: the recorded binary (the `mmuxd` link; MMUX_HANDOFF_EXE in tests)
+            let allow_tools = match caller { // f43: pre-allowed tools (declared + agents.approve), this session's launch only
+                Caller::App(c) if !p.tools.is_empty() => super::tools::allow_list(&c.app, &super::tools::declared_names(d, c), app_has(d, c, &Grant::AgentsApprove), &p.tools), // f43
+                _ => Vec::new(), // f43
+            }; // f43
+            let opts = LaunchOpts { allow_tools, ..opts }; // f43
             let a = adapter.clone();
             let s = ss.spawn(d, caller, adapter, move |o| a.launch(o), opts, &p, tags, None).await?;
-            super::tools::register_start(d, caller, &s, &p.tools); // f54: the start's tools (§17.7)
+            // f43: the start's tools (§17.7) are registered inside spawn, before the start prompt
             to_json(&s)
         }
         "agents.resume" => {

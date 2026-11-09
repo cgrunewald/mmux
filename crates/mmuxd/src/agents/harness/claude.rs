@@ -81,6 +81,8 @@ impl Harness for Claude {
     fn interrupt(&self) -> Vec<u8> { vec![0x1b] }
 
     fn resume(&self, harness_session: &str, opts: &LaunchOpts) -> Option<Result<Launch, String>> { Some(launch(opts, Some(harness_session))) }
+
+    fn waits_for_started_hook(&self) -> bool { true } // f43: SessionStart = the TUI is up
 }
 
 fn launch(opts: &LaunchOpts, resume: Option<&str>) -> Result<Launch, String> {
@@ -103,7 +105,11 @@ fn launch(opts: &LaunchOpts, resume: Option<&str>) -> Result<Launch, String> {
         let cmd = format!("{} || true", shell_join(&hook_argv(&exe, "claude", session, ev, &opts.daemon_socket)));
         hooks.insert((*ev).to_owned(), json!([{"hooks": [{"type": "command", "command": cmd, "timeout": HOOK_TIMEOUT_S}]}]));
     }
-    let settings = json!({ "hooks": hooks });
+    let mut settings = json!({ "hooks": hooks });
+    let allow = allow_rules(&opts.allow_tools); // f43: pre-allowed app tools (this session's settings only)
+    if !allow.is_empty() { // f43
+        settings["permissions"] = json!({ "allow": allow }); // f43
+    } // f43
     let mut bridge = bridge_argv(&exe, &opts.session, &opts.daemon_socket);
     let program = bridge.remove(0);
     let mcp = json!({"mcpServers": {"mmux": {"type": "stdio", "command": program, "args": bridge}}});
@@ -121,6 +127,17 @@ fn launch(opts: &LaunchOpts, resume: Option<&str>) -> Result<Launch, String> {
     let files = vec![(settings_path, pretty(&settings)), (mcp_path, pretty(&mcp))];
     Ok(Launch { argv, env: Default::default(), files })
 }
+
+/// f43: Claude Code permission rules for the session's pre-allowed tools: `mcp__<server>__<tool>` // f43
+/// with server `mmux` (docs: <https://code.claude.com/docs/en/permissions>, "MCP": "To match one // f43
+/// tool, write its full name, `mcp__<server>__<tool>`"). Allow rules from `--settings` merge with // f43
+/// the user's (<https://code.claude.com/docs/en/settings>); deny rules elsewhere still win. // f43
+pub fn allow_rules(tools: &[String]) -> Vec<String> { // f43
+    tools.iter().filter(|t| bare_name(t)).map(|t| format!("mcp__mmux__{t}")).collect() // f43
+} // f43
+
+/// f43: `[A-Za-z0-9_-]+`: safe as a permission rule and as a bare TOML key (codex `-c`). // f43
+pub(super) fn bare_name(t: &str) -> bool { !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') } // f43
 
 // ------------------------------------------------------------------ shared by the adapters
 
@@ -416,4 +433,9 @@ mod tests {
         assert_eq!(bridge_argv(Path::new("/x/mmux"), &id, Path::new("/r/d.sock")), ["/x/mmux", "daemon", "mcp-bridge", "--session", id.as_str(), "--socket", "/r/d.sock"]);
         assert_eq!(bridge_argv(Path::new("/x/mmuxd"), &id, Path::new("")), ["/x/mmuxd", "mcp-bridge", "--session", id.as_str()]);
     }
+
+    #[test]
+    fn f43_allow_rules_name_the_mmux_server_and_skip_odd_names() { // f43
+        assert_eq!(allow_rules(&["mmux__beads-fleet__bead_done".into(), "mmux__a__x y".into(), "".into()]), ["mcp__mmux__mmux__beads-fleet__bead_done"]); // f43
+    } // f43
 }

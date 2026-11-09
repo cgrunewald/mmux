@@ -44,6 +44,7 @@ pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed 
   new <name> --template cli-tool [--role R]       one role wrapping a CLI tool (execFile, cache, panel, test; see apps/gh-prs)
   dev <dir> [--on a,b]                           install on those machines (auto-approved), re-push on change, stream logs
   install <dir|git+…#sha> [--yes] [--json]       print the consent plan, ask y/N (a tty), --yes approves it; else exit 7
+          [--set k=v]…                           override [config] defaults at install (checked against app.toml; part of the bundle)
   status [<app>] [--node N] [--json]             every instance on every machine (--node: only N's)
   logs <app>[/<role>] [--node N] [-f]            instance logs (-f: follow; --node = --on)
   rollout <app> --on a,b [<src>] [--yes]         canary the newest staged version (or <src>) on those machines
@@ -111,7 +112,8 @@ fn check_args(verb: &str, a: &Args) -> Result<(), String> {
     let bad = |m: &str| Err(m.to_owned());
     match verb {
         "dev" if n != 1 => bad("apps dev <dir> [--on a,b]"),
-        "install" if n != 1 => bad("apps install <dir|git+…#sha> [--yes]"),
+        "install" if n != 1 => bad("apps install <dir|git+…#sha> [--yes] [--set k=v]…"), // f43
+        v if v != "install" && !a.sets.is_empty() => bad("--set applies to `apps install` only"), // f43
         "status" if n > 1 => bad("apps status [<app>] [--node N|--all-nodes] [--json]"), // f55
         "logs" if n != 1 => bad("apps logs <app>[/<role>] [--node N|--all-nodes] [-f]"), // f55
         "rollout" if !(1..=2).contains(&n) || a.on.is_empty() => bad("apps rollout <app> --on a,b [<src>]"),
@@ -181,10 +183,14 @@ async fn headless(verb: &str, a: &Args, h: &Headless) -> i32 {
 
 /// `apps install`: stage, plan, consent, apply.
 async fn install(h: &Headless, source: &str, a: &Args) -> i32 {
-    let staged = match h.ctl.stage(source).await {
+    let staged = match h.ctl.stage_with(source, &a.sets).await { // f43: --set k=v
         Ok(s) => s,
         Err(e) => return fail(NOUN, &e),
     };
+    if !a.sets.is_empty() && !a.json { // f43
+        let cfg = &staged.manifest.config; // f43
+        println!("config set at install: {}", a.sets.iter().map(|(k, _)| format!("{k} = {}", cfg.get(k).and_then(|f| f.default.as_ref()).map(ToString::to_string).unwrap_or_default())).collect::<Vec<_>>().join(", ")); // f43
+    } // f43
     let plan = match h.ctl.plan(&staged).await {
         Ok(p) => p,
         Err(e) => return fail(NOUN, &e),
@@ -214,6 +220,7 @@ pub fn plan_json(plan: &InstallPlan) -> Value {
         "placement": plan.placement.apps.get(app),
         "consent": plan.consent,
         "warnings": plan.warnings,
+        "config": plan.staged.manifest.config.iter().filter_map(|(k, f)| Some((k.clone(), f.default.clone()?))).collect::<serde_json::Map<String, Value>>(), // f43: the values the services get (after --set)
     })
 }
 
@@ -644,6 +651,10 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
     match verb {
         "install" => {
             let src = p(1);
+            if !a.sets.is_empty() { // f43: the app's controller (ctl apps.plan/apps.install) takes no config overrides yet
+                eprintln!("mmux apps: --set is applied by the headless controller: pass --headless (the running app's controller does not take --set yet)"); // f43
+                return exit::USAGE; // f43
+            } // f43
             let plan = match ctx::ctl(sock, "apps.plan", json!({"source": src})) {
                 Ok(v) => v,
                 Err(e) => {

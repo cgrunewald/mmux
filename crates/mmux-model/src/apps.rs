@@ -33,6 +33,8 @@ use crate::store::Effect;
 
 /// Inspector tab kind of the Apps tab.
 pub const APPS_KIND: &str = "apps";
+/// f43: clock skew between a daemon and this Mac tolerated in instance ages (a later since_ms reads as 0 s).
+const SKEW_MS: u64 = 5 * 60_000; // f43
 /// Its uri.
 pub const APPS_URI: &str = "apps:";
 /// Inspector tab kind of an app web panel (uri `app:<app>/<panel>`).
@@ -246,6 +248,15 @@ pub struct AppsModel {
     /// Wall clock − app clock (ms), from the last snapshot with `wall_ms`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock_offset_ms: Option<i64>,
+    /// f43: the Apps tab's selected row (`insp.apps.row:<app>` | `insp.apps.instance:<key>`), the app rows the
+    /// user collapsed, and the Remove / Roll back waiting for its inline confirm (`insp.apps.action:<rm|rollback>:<app>`).
+    /// In core (not Swift) so clicks, `ctl click` and the keys (`[mode.apps.binding]`) drive the same state. // f43
+    #[serde(skip)] // f43
+    pub selected: Option<String>, // f43
+    #[serde(skip)] // f43
+    pub collapsed: BTreeSet<String>, // f43
+    #[serde(skip)] // f43
+    pub confirming: Option<String>, // f43
     /// (app, host, pane) → badge.
     #[serde(skip)]
     badges: BTreeMap<(String, String, String), BadgeEntry>,
@@ -502,6 +513,9 @@ impl AppsModel {
     pub fn consent_prompt(&mut self, plan: Value) -> Vec<Effect> {
         self.consent = Some(plan.clone());
         self.consent_deselected.clear();
+        // f43 (Diptych P0): a powerful grant the plan adds starts unticked; you tick it on purpose
+        let start_off: Vec<String> = self.consent_view().map(|v| v.grants.iter().filter(|g| g.powerful && g.added).map(|g| format!("{}:{}", g.node, g.grant)).collect()).unwrap_or_default(); // f43
+        self.consent_deselected.extend(start_off); // f43
         vec![Effect::AppConsentPrompt { plan }]
     }
 
@@ -565,9 +579,9 @@ impl AppsModel {
                             node: node.clone(),
                             added: is_added(&format!("{node}: {g}")),
                             checked: !self.consent_deselected.contains(&ng),
-                            meaning: grant_meaning(&g).into(), // f52
-                            powerful: g == "agents.approve" || g == "ui.commands" || g.starts_with("ui.commands:"), // f52: answers permission prompts for the agent; f63: drives the UI
-                            tools: if g == "agents.tools" { consent_tools(m) } else { Vec::new() }, // f52: the declared tool names
+                            meaning: match g.strip_prefix("ui.commands:") { Some("open-url") => "open https links in your browser (only the mmux command open-url)".into(), Some(v) => format!("run only the mmux command `{v}` in this Mac's app"), None => grant_meaning(&g).into() }, // f52; f43: say which command
+                            powerful: grant_powerful(&g), // f52, f63; f43: + pane.write, secrets:*, agents.tools
+                            tools: if g == "agents.tools" { consent_tools(m, node, &added) } else { Vec::new() }, // f52: the declared tool names; f43: + added
                             grant: g,
                         }
                     })
@@ -605,7 +619,16 @@ impl AppsModel {
                 .collect(),
             _ => Vec::new(),
         };
+        // f43 (Diptych P0): what to read before approving, pinned above the list: powerful grants, secrets, warnings
+        let mut summary = Vec::new(); // f43
+        let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new(); // f43: grant → nodes
+        for g in grants_flat.iter().filter(|g| g.powerful) { by.entry(g.grant.clone()).or_default().push(g.node.clone()); } // f43
+        let mut on: BTreeMap<String, Vec<String>> = BTreeMap::new(); // f43: nodes → grants ("agents.approve, agents.tools on forge")
+        for (g, n) in by { on.entry(n.join(", ")).or_default().push(g); } // f43
+        if !on.is_empty() { summary.push(ConsentLine { added: false, text: format!("Powerful: {}. New ones start unticked.", on.iter().map(|(n, g)| format!("{} on {n}", g.join(", "))).collect::<Vec<_>>().join("; ")) }); } // f43
+        for w in &warnings { summary.push(ConsentLine { added: true, text: w.clone() }); } // f43: added = a warning
         Some(ConsentView {
+            summary, // f43
             id: "sheet.consent".into(),
             version: s(plan, "version"),
             app,
@@ -657,8 +680,69 @@ impl AppsModel {
             AppsFilter::All => AppsEmpty { title: "No apps installed".into(), detail: "Install one with `mmux apps install <dir|git-url>`.".into() },
             AppsFilter::Problems => AppsEmpty { title: "Every app is running".into(), detail: String::new() },
         });
-        AppsView { header: "Apps".into(), rows, empty, banners }
+        let selected = self.selected.clone().filter(|s| self.selectable().contains(s)); // f43
+        AppsView { header: "Apps".into(), rows, empty, banners, selected } // f43: + selected
     }
+
+    // ------------------------------------------------------------ f43: selection, collapse, inline confirm
+
+    /// Rows the keyboard walks, in view order: each app, then its instances unless collapsed. // f43
+    pub fn selectable(&self) -> Vec<String> { // f43
+        let mut out = Vec::new(); // f43
+        for a in &self.apps { // f43
+            let row = format!("insp.apps.row:{}", a.name); // f43
+            let open = !self.collapsed.contains(&row); // f43
+            out.push(row); // f43
+            if open { out.extend(a.instances.iter().map(|i| format!("insp.apps.instance:{}", i.key))); } // f43
+        } // f43
+        out // f43
+    } // f43
+
+    /// `apps select +n|-n|<app>|<app>/<role>@<node>`: move the selection or select a row; false = no such row. // f43
+    pub fn select(&mut self, what: &str) -> bool { // f43
+        let ids = self.selectable(); // f43
+        if ids.is_empty() { return false; } // f43
+        let cur = self.selected.as_ref().and_then(|s| ids.iter().position(|i| i == s)); // f43
+        let id = match what.parse::<i64>() { // f43
+            Ok(d) if what.starts_with(['+', '-']) => { // f43
+                let i = match cur { Some(c) => (c as i64 + d).clamp(0, ids.len() as i64 - 1), None if d < 0 => ids.len() as i64 - 1, None => 0 }; // f43
+                ids[i as usize].clone() // f43
+            } // f43
+            _ => { // f43
+                let id = if what.contains('/') { format!("insp.apps.instance:{what}") } else { format!("insp.apps.row:{what}") }; // f43
+                if !ids.contains(&id) { return false; } // f43
+                id // f43
+            } // f43
+        }; // f43
+        self.selected = Some(id); // f43
+        true // f43
+    } // f43
+
+    /// Expand / collapse an app's instances (`apps toggle <app>`, a click on its row) and select it. // f43
+    pub fn toggle(&mut self, app: &str) -> bool { // f43
+        if self.app(app).is_none() { return false; } // f43
+        let row = format!("insp.apps.row:{app}"); // f43
+        if !self.collapsed.remove(&row) { self.collapsed.insert(row.clone()); } // f43
+        self.selected = Some(row); // f43
+        true // f43
+    } // f43
+
+    /// The selected target: `<app>` for an app row, `<app>/<role>@<node>` for an instance. // f43
+    pub fn selected_target(&self) -> Option<String> { // f43
+        let s = self.selected.as_deref()?; // f43
+        s.strip_prefix("insp.apps.instance:").or_else(|| s.strip_prefix("insp.apps.row:")).map(str::to_owned) // f43
+    } // f43
+
+    /// Arm the inline confirm of Remove / Roll back on `app` (the first click; nothing is sent yet). // f43
+    pub fn ask(&mut self, kind: &str, app: &str) -> bool { // f43
+        if !matches!(kind, "rm" | "rollback") || self.app(app).is_none() { return false; } // f43
+        self.confirming = Some(format!("insp.apps.action:{kind}:{app}")); // f43
+        self.selected = Some(format!("insp.apps.row:{app}")); // f43
+        true // f43
+    } // f43
+
+    /// Close the inline confirm; false when none was open. // f43
+    pub fn cancel_confirm(&mut self) -> bool { self.confirming.take().is_some() } // f43
 
     fn row_view(&self, a: &AppRow, wall: u64) -> AppRowView {
         let state = Self::health(a);
@@ -688,8 +772,18 @@ impl AppsModel {
         actions.push(act("rollback", "Roll back", format!("apps rollback {n}")));
         actions.push(act("rm", "Remove", String::new()));
         let instances = a.instances.iter().map(|i| self.instance_view(a, i, wall)).collect();
+        let row_id = format!("insp.apps.row:{n}"); // f43
+        let confirm = self.confirming.as_deref().and_then(|c| c.strip_prefix("insp.apps.action:")).and_then(|r| r.split_once(':')).filter(|(_, a)| a == n).map(|(kind, _)| ConfirmView { // f43
+            label: if kind == "rm" { "Remove".into() } else { "Roll back".into() }, // f43
+            question: if kind == "rm" { "Remove from all machines?".into() } else { "Roll back to the last version?".into() }, // f43: the app name is the row header; fits ~400 pt
+            confirm_id: format!("insp.apps.confirm:{kind}:{n}"), // f43
+            cancel_id: format!("insp.apps.cancel:{kind}:{n}"), // f43
+            kind: kind.to_owned(), // f43
+        }); // f43
         AppRowView {
-            id: format!("insp.apps.row:{n}"),
+            collapsed: self.collapsed.contains(&row_id), // f43
+            confirm, // f43
+            id: row_id, // f43
             app: n.clone(),
             state: state.into(),
             title: n.clone(),
@@ -704,7 +798,8 @@ impl AppsModel {
 
     fn instance_view(&self, a: &AppRow, i: &InstanceRow, wall: u64) -> InstanceView {
         let at = i.key.split_once('/').map_or(i.key.as_str(), |(_, r)| r);
-        let age = if i.since_ms > 0 && wall >= i.since_ms { crate::agents::age(wall - i.since_ms) } else { String::new() };
+        // f43: a since_ms up to 5 min ahead of this clock (daemon clock skew, the fixture script) reads as just now, not blank
+        let age = if i.since_ms > 0 && wall + SKEW_MS >= i.since_ms { crate::agents::age(wall.saturating_sub(i.since_ms)) } else { String::new() }; // f43
         let version: String = i.version.chars().take(8).collect();
         let health = i.health_ms.map(|h| format!("{h} ms"));
         let mut label = vec![format!("{}@{}", i.role, i.node)];
@@ -909,7 +1004,23 @@ pub struct AppsView {
     /// One per node whose daemon is too old for apps.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub banners: Vec<AppsBanner>,
+    /// f43: the selected row id (keys / clicks; drawn highlighted). // f43
+    #[serde(skip_serializing_if = "Option::is_none")] // f43
+    pub selected: Option<String>, // f43
 }
+
+/// f43: the inline confirm of an armed Remove / Roll back (`insp.apps.confirm:<kind>:<app>` runs it,
+/// `insp.apps.cancel:<kind>:<app>` / Esc closes it). // f43
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)] // f43
+#[serde(default)] // f43
+pub struct ConfirmView { // f43
+    pub kind: String, // f43
+    /// The confirm button's label (`Remove`, `Roll back`). // f43
+    pub label: String, // f43
+    pub question: String, // f43
+    pub confirm_id: String, // f43
+    pub cancel_id: String, // f43
+} // f43
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -942,6 +1053,11 @@ pub struct AppRowView {
     pub tree8: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_text: Option<String>,
+    /// f43: the user collapsed its instances. // f43
+    pub collapsed: bool, // f43
+    /// f43: the armed Remove / Roll back's inline confirm. // f43
+    #[serde(skip_serializing_if = "Option::is_none")] // f43
+    pub confirm: Option<ConfirmView>, // f43
 }
 
 /// `insp.apps.instance:<app>/<role>@<node>`.
@@ -1060,6 +1176,14 @@ pub struct ConsentView {
     /// f63: the commands the app registers (`<app>.<name> — <title>`), palette / keys / `mmux commands`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<ConsentLine>, // f63
+    /// f43: pinned above the list: the powerful grants (`added` false) and the warnings (`added` true).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub summary: Vec<ConsentLine>, // f43
+}
+
+/// f43: grants that act for you or reach secrets: agents.approve, agents.tools, pane.write, ui.commands*, secrets:*.
+pub fn grant_powerful(g: &str) -> bool {
+    matches!(g, "agents.approve" | "agents.tools" | "pane.write" | "ui.commands") || g.starts_with("ui.commands:") || g.starts_with("secrets:")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1098,13 +1222,13 @@ pub fn grant_meaning(g: &str) -> &'static str { // f52
 } // f52
 
 /// f52: `machines.<node>.tools` of a plan (`[{name, description}]`) as sheet lines. // f52
-fn consent_tools(m: &Value) -> Vec<ConsentLine> { // f52
+fn consent_tools(m: &Value, node: &str, added: &[String]) -> Vec<ConsentLine> { // f52; f43: + node, added ("<node>: tool <name>")
     let Some(Value::Array(ts)) = m.get("tools") else { return Vec::new() }; // f52
     ts.iter() // f52
         .filter_map(|t| { // f52
             let name = t.get("name").and_then(Value::as_str).or_else(|| t.as_str())?; // f52
             let d = t.get("description").and_then(Value::as_str).unwrap_or_default(); // f52
-            Some(ConsentLine { text: if d.is_empty() { name.to_owned() } else { format!("{name} — {d}") }, added: false }) // f52
+            Some(ConsentLine { text: if d.is_empty() { name.to_owned() } else { format!("{name} — {d}") }, added: added.iter().any(|a| *a == format!("{node}: tool {name}")) }) // f52; f43: added
         }) // f52
         .collect() // f52
 } // f52
@@ -1149,6 +1273,7 @@ mod tests {
             }],
             empty: None,
             banners: Vec::new(),
+            selected: None, // f43
         });
         let j = serde_json::to_value(&v).unwrap();
         assert_eq!(j["type"], "apps", "{j}");
@@ -1180,7 +1305,8 @@ mod tests {
             assert_eq!(p.spec_name(), "apps");
             assert!(!p.title().is_empty());
         }
-        assert!(parse("apps restart").is_err());
+        assert_eq!(parse("apps restart").unwrap(), Command::Apps(AppsCmd::Restart(String::new())), "f43: the selected row"); // f43
+        assert!(parse("apps bogus").is_err()); // f43
     }
 
     /// Old AppState / StatusView JSON (no `apps`) still decodes, and an empty model adds nothing.

@@ -372,6 +372,24 @@ pub(crate) fn check_declared(d: &Daemon, c: &Controller, tools: &[ToolDecl]) -> 
     } // f52
 } // f52
 
+/// f43: the start's tools the harness may call without asking (§17.7 "pre-allowing the app's // f43
+/// tools ... needs `agents.approve`"): only with `approve` (the app holds `agents.approve` here) // f43
+/// and only tools the role declares in `[[agent_tools]]` (a role that declares none pre-allows // f43
+/// nothing). Exposed names (`mmux__<app>__<tool>`). // f43
+pub fn allow_list(app: &str, declared: &[String], approve: bool, tools: &[ToolDecl]) -> Vec<String> { // f43
+    if !approve { // f43
+        return Vec::new(); // f43
+    } // f43
+    tools.iter().filter(|t| declared.contains(&t.name)).map(|t| exposed_name(app, &t.name)).collect() // f43
+} // f43
+
+/// f43: the tool names `c`'s role declares in its active bundle here (none: no bundle / none declared). // f43
+pub(crate) fn declared_names(d: &Daemon, c: &Controller) -> Vec<String> { // f43
+    let Some(dir) = d.apps.bundles.active_dir(&c.app) else { return Vec::new() }; // f43
+    let Ok(m) = crate::apps::compat::load_any(&dir) else { return Vec::new() }; // f43
+    m.roles.get(&c.role).map(|r| r.agent_tools.iter().map(|t| t.name.clone()).collect()).unwrap_or_default() // f43
+} // f43
+
 /// `agents.start{tools}` (validated and granted by the start): the starter's tools.
 pub(crate) fn register_start(d: &Arc<Daemon>, caller: &Caller, s: &AgentSession, tools: &[ToolDecl]) {
     let Caller::App(c) = caller else { return };
@@ -457,6 +475,16 @@ mod tests {
         b.at -= Duration::from_millis(250);
         assert!(b.take() && b.take(), "refilled ~2.5 tokens");
     }
+
+    #[test]
+    fn f43_pre_allow_needs_the_grant_and_the_declaration() { // f43
+        let t = |n: &str| serde_json::from_value::<ToolDecl>(json!({"name": n, "description": "", "input_schema": {"type": "object"}})).unwrap(); // f43
+        let tools = [t("bead_done"), t("rogue")]; // f43
+        let declared = ["bead_done".to_owned(), "bead_note".to_owned()]; // f43
+        assert_eq!(allow_list("bf", &declared, true, &tools), ["mmux__bf__bead_done"], "declared only"); // f43
+        assert!(allow_list("bf", &declared, false, &tools).is_empty(), "no agents.approve: nothing"); // f43
+        assert!(allow_list("bf", &[], true, &tools).is_empty(), "nothing declared: nothing"); // f43
+    } // f43
 
     #[test]
     fn names_are_namespaced() {

@@ -306,6 +306,9 @@ pub struct Consent {
     pub revoked: BTreeSet<(String, Grant)>,
     /// Approved driver sha256s.
     pub drivers: BTreeSet<String>,
+    /// f43: approved `agents.tools` tool names by node, so an update that adds a tool asks again. // f43
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")] // f43
+    pub tools: BTreeMap<String, BTreeSet<String>>, // f43
 }
 
 /// What one machine is asked to allow.

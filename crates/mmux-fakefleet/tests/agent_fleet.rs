@@ -245,6 +245,10 @@ async fn with_fleet(machines: Vec<MachineSpec>, body: Body) {
 
 /// [`with_fleet`] with these harness binaries and `[config]`.
 async fn with_fleet_as(machines: Vec<MachineSpec>, claude: &Path, codex: &Path, config: &[(&str, &str, &str)], body: Body) {
+    // f43: the fakes read process-wide env (FAKE_LOG / FAKE_SCRIPT): under `cargo test` (harness/apps/check step 3,
+    // one process, tests on threads) two fleets at once would share it, so they take turns
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(()); // f43
+    let _one = ONE.lock().await; // f43
     let mmux = bins().2.clone();
     let tmp = tempfile::Builder::new().prefix("maf").tempdir_in("/tmp").unwrap();
     let log = tmp.path().join("fake.log");
@@ -395,7 +399,7 @@ async fn six_beads_three_nodes_claude_and_codex() {
                 assert_eq!(b["b-hold"]["sessions"][0]["id"], hid.as_str(), "{}", b["b-hold"]);
                 assert_eq!(b["b-hold"]["sessions"][0]["mode"], "human");
                 let summary = l.ask("omarchy", "beads.summary", json!({})).await.unwrap();
-                assert_eq!(summary, json!("0 ready · 1 claimed · 5 done · b-hold claude human"));
+                assert_eq!(summary, json!("0 ready · 1 claimed · 5 done · agents 1 taken over")); // f43: summary counts agents by state
 
                 // ---- release: the worker's nudge goes in, the agent calls bead_done
                 let rel = l.user(&hnode, "agents.release", json!({"session": hid})).await.unwrap();
@@ -450,12 +454,12 @@ async fn orphan_session_cannot_finish_another_bead() {
                 assert!(Command::new("/bin/kill").args(["-9", &old.to_string()]).status().unwrap().success());
                 wait!("worker restarted", l.f.status("omarchy", Some(APP)).await.ok()?.into_iter().find(|i| i.role == "worker" && i.pid.is_some_and(|p| p != old) && i.state == mmux_proto::fleet::InstanceState::Running).map(|_| ()));
                 let s2 = l.session("b-b", 1).await;
-                // A's orphan calls bead_done: the call reaches the new worker, whose only job is B
+                // A's orphan: the new worker stops it at start (f43 sweep, before it calls any tool) or, if
+                // its bead_done comes first, refuses it (the lease check) and stops it // f43
                 let sid1 = s1["id"].as_str().unwrap().to_owned();
-                wait!("the orphan's bead_done", l.done_calls().iter().any(|(s, _)| *s == sid1).then_some(()));
+                wait!("the orphan is stopped", l.user("omarchy", "agents.sessions.get", json!({"session": sid1})).await.ok()?.get("exited").filter(|e| !e.is_null()).map(|_| ()));
                 let calls = l.done_calls();
                 assert!(calls.iter().filter(|(s, _)| *s == sid1).all(|(_, err)| *err), "the orphan's bead_done must be refused (the lease check): {calls:?}");
-                wait!("the orphan is stopped", l.user("omarchy", "agents.sessions.get", json!({"session": sid1})).await.ok()?.get("exited").filter(|e| !e.is_null()).map(|_| ()));
                 // B finishes by its own session; A is reclaimed and finished by a new one
                 wait!("both done", {
                     let b = l.board().await;
@@ -467,7 +471,7 @@ async fn orphan_session_cannot_finish_another_bead() {
                 assert!(b["b-a"]["attempt"].as_u64().unwrap() >= 2);
                 exactly_once(&l, &["b-a", "b-b"]).await;
                 let out = l.f.out_lines("omarchy", APP, "worker").await;
-                assert!(out.iter().any(|o| o.contains(&format!("refused bead_done from session {sid1}"))), "{out:?}");
+                assert!(out.iter().any(|o| o.contains(&format!("stopped orphan agent session {sid1}")) || o.contains(&format!("refused bead_done from session {sid1}"))), "{out:?}"); // f43: swept or refused
             })
         }),
     )

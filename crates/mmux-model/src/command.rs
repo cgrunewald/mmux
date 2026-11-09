@@ -212,6 +212,18 @@ pub enum AppsCmd {
     Panel(String),
     /// f62: `apps consent approve|cancel|toggle <node>:<grant>`.
     Consent(ConsentCmd),
+    /// f43: `apps select +n|-n|<app>|<app>/<role>@<node>`: the Apps tab's selection (↑/↓, a click on a row).
+    Select(String), // f43
+    /// f43: `apps toggle <app>`: expand / collapse an app's instances.
+    Toggle(String), // f43
+    /// f43: `apps enter`: the selected app expands / collapses, the selected instance's logs open / close.
+    Enter, // f43
+    /// f43: `apps ask rm|rollback <app>`: arm the inline confirm (the button's first click).
+    Ask(String, String), // f43
+    /// f43: `apps cancel`: close the inline confirm.
+    Cancel, // f43
+    /// f43: `apps back`: Esc on the Apps tab: close the inline confirm, else back to the pane.
+    Back, // f43
 }
 
 /// `paste image` · `paste clipboard-bridge on|off` (harness/agents/CONTRACTS.md §8, §11).
@@ -1040,7 +1052,17 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["consent", "approve"] => Command::Apps(AppsCmd::Consent(ConsentCmd::Approve)),
             ["consent", "cancel"] => Command::Apps(AppsCmd::Consent(ConsentCmd::Cancel)),
             ["consent", "toggle", ng] if ng.contains(':') => Command::Apps(AppsCmd::Consent(ConsentCmd::Toggle(ng.to_owned()))),
-            _ => return cerr("usage: apps open | apps restart <app>[/<role>@<node>] | apps rollback|rm <app> | apps logs <app>[/<role>@<node>] | apps panel <app>[/<panel>] | apps consent approve|cancel|toggle <node>:<grant>"),
+            ["select", t] => Command::Apps(AppsCmd::Select(t.to_owned())), // f43
+            ["toggle", a] => Command::Apps(AppsCmd::Toggle(a.to_owned())), // f43
+            ["enter"] => Command::Apps(AppsCmd::Enter), // f43
+            ["ask", k, a] if k == "rm" || k == "rollback" => Command::Apps(AppsCmd::Ask(k.to_owned(), a.to_owned())), // f43
+            ["ask", k] if k == "rm" || k == "rollback" => Command::Apps(AppsCmd::Ask(k.to_owned(), String::new())), // f43: the selected app
+            ["panel"] => Command::Apps(AppsCmd::Panel(String::new())), // f43: the selected app's first panel
+            ["cancel"] => Command::Apps(AppsCmd::Cancel), // f43
+            ["back"] => Command::Apps(AppsCmd::Back), // f43
+            ["restart"] => Command::Apps(AppsCmd::Restart(String::new())), // f43: the selected row
+            ["logs"] => Command::Apps(AppsCmd::Logs(String::new())), // f43: the selected row
+            _ => return cerr("usage: apps open | apps restart|logs [<app>[/<role>@<node>]] | apps rollback|rm <app> | apps panel <app>[/<panel>] | apps consent approve|cancel|toggle <node>:<grant> | apps select +n|-n|<target> | apps toggle <app> | apps enter | apps ask rm|rollback <app> | apps cancel | apps back"), // f43: + select/toggle/enter/ask/cancel/back
         },
         "paste" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["image"] => Command::Paste(PasteCmd::Image),
@@ -1318,14 +1340,22 @@ impl fmt::Display for Command {
             Agents(AgentsCmd::Focus(k)) => write!(f, "agents focus {}", quote(k)),
             Agents(AgentsCmd::Filter(x)) => write!(f, "agents filter {}", quote(x)),
             Apps(AppsCmd::Open) => f.write_str("apps open"),
+            Apps(AppsCmd::Restart(a)) if a.is_empty() => f.write_str("apps restart"), // f43
             Apps(AppsCmd::Restart(a)) => write!(f, "apps restart {}", quote(a)),
             Apps(AppsCmd::Rollback(a)) => write!(f, "apps rollback {}", quote(a)),
+            Apps(AppsCmd::Logs(t)) if t.is_empty() => f.write_str("apps logs"), // f43
             Apps(AppsCmd::Logs(t)) => write!(f, "apps logs {}", quote(t)),
             Apps(AppsCmd::Rm(a)) => write!(f, "apps rm {}", quote(a)),
             Apps(AppsCmd::Panel(t)) => write!(f, "apps panel {}", quote(t)),
             Apps(AppsCmd::Consent(ConsentCmd::Approve)) => f.write_str("apps consent approve"),
             Apps(AppsCmd::Consent(ConsentCmd::Cancel)) => f.write_str("apps consent cancel"),
             Apps(AppsCmd::Consent(ConsentCmd::Toggle(ng))) => write!(f, "apps consent toggle {}", quote(ng)),
+            Apps(AppsCmd::Select(t)) => write!(f, "apps select {}", quote(t)), // f43
+            Apps(AppsCmd::Toggle(a)) => write!(f, "apps toggle {}", quote(a)), // f43
+            Apps(AppsCmd::Enter) => f.write_str("apps enter"), // f43
+            Apps(AppsCmd::Ask(k, a)) => write!(f, "apps ask {k} {}", quote(a)), // f43
+            Apps(AppsCmd::Cancel) => f.write_str("apps cancel"), // f43
+            Apps(AppsCmd::Back) => f.write_str("apps back"), // f43
             Paste(PasteCmd::Image) => f.write_str("paste image"),
             Paste(PasteCmd::ClipboardBridge(true)) => f.write_str("paste clipboard-bridge on"),
             Paste(PasteCmd::ClipboardBridge(false)) => f.write_str("paste clipboard-bridge off"),
@@ -1586,6 +1616,12 @@ impl Command {
             Apps(AppsCmd::Consent(ConsentCmd::Approve)) => "Apps: approve install".into(),
             Apps(AppsCmd::Consent(ConsentCmd::Cancel)) => "Apps: cancel install".into(),
             Apps(AppsCmd::Consent(ConsentCmd::Toggle(ng))) => format!("Apps: toggle grant {ng}"),
+            Apps(AppsCmd::Select(t)) => format!("Apps: select {t}"), // f43
+            Apps(AppsCmd::Toggle(a)) => format!("Apps: expand or collapse {a}"), // f43
+            Apps(AppsCmd::Enter) => "Apps: expand or show logs".into(), // f43
+            Apps(AppsCmd::Ask(k, a)) => format!("Apps: {} {a}…", if k == "rm" { "remove" } else { "roll back" }), // f43
+            Apps(AppsCmd::Cancel) => "Apps: cancel".into(), // f43
+            Apps(AppsCmd::Back) => "Apps: back".into(), // f43
             Paste(PasteCmd::Image) => "Paste image".into(),
             Paste(PasteCmd::ClipboardBridge(true)) => "Paste: clipboard bridge on".into(),
             Paste(PasteCmd::ClipboardBridge(false)) => "Paste: clipboard bridge off".into(),
@@ -1743,7 +1779,7 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("inspector", "inspector toggle|picker|next|prev|pin|close|follow · inspector tab <n> · inspector open <kind> <host>:<uri> · inspector select hunk:<id>|file:<path>|next|prev · inspector layout unified|split|toggle", Inspector, "Inspector tabs and the Changes diff", ["inspector toggle", "inspector picker", "inspector next", "inspector prev", "inspector pin", "inspector close", "inspector follow", "inspector open page forge:~/src/mmux/docs/design.html", "inspector select next", "inspector select file:src/main.rs", "inspector layout split"], [arg!("op", ["toggle", "picker", "next", "prev", "pin", "close", "follow", "tab", "open", "select", "layout"]), arg!("kind", String, opt), arg!("target", Ref, opt)]),
     spec!("relay", "relay open|config · relay kill-bridge <id>", Inspector, "The relay: its inspector tab, bridges and relay.toml", ["relay open", "relay config"], [arg!("op", ["open", "config", "kill-bridge"]), arg!("id", String, opt)]),
     spec!("agents", "agents open|next · agents alerts on|off|toggle · agents focus <key> · agents filter <state>", Inspector, "Coding agents on every machine: the Agents tab, the next that needs you, notifications", ["agents open", "agents next", "agents alerts on", "agents alerts off", "agents alerts toggle"], [arg!("op", ["open", "next", "alerts", "release", "tag", "untag", "tagfilter", "focus", "filter"]), arg!("arg", String, optrest)]),
-    spec!("apps", "apps open · apps restart <app>[/<role>@<node>] · apps rollback|rm <app> · apps logs <app>[/<role>@<node>] · apps panel <app>[/<panel>] · apps consent approve|cancel|toggle <node>:<grant>", Inspector, "Fleet apps: the Apps tab, restart, roll back, remove, instance logs, panels, the consent sheet", ["apps open"], [arg!("op", ["open", "restart", "rollback", "rm", "logs", "panel", "consent"]), arg!("target", String, optrest)]),
+    spec!("apps", "apps open · apps restart [<app>[/<role>@<node>]] · apps rollback|rm <app> · apps logs [<app>[/<role>@<node>]] · apps panel [<app>[/<panel>]] · apps consent approve|cancel|toggle <node>:<grant> · apps select +n|-n|<target> · apps toggle <app> · apps enter · apps ask rm|rollback [<app>] · apps cancel · apps back", Inspector, "Fleet apps: the Apps tab (select, expand, inline confirm), restart, roll back, remove, instance logs, panels, the consent sheet", ["apps open", "apps select +1"], [arg!("op", ["open", "restart", "rollback", "rm", "logs", "panel", "consent", "select", "toggle", "enter", "ask", "cancel", "back"]), arg!("target", String, optrest)]), // f43: + tab ops
     spec!("paste", "paste image · paste clipboard-bridge on|off", Panes, "Paste the clipboard's image or files into the pane, on its machine; the xclip/wl-paste bridge", ["paste image", "paste clipboard-bridge on", "paste clipboard-bridge off"], [arg!("op", ["image", "clipboard-bridge"]), arg!("on", ["on", "off"], opt)]),
     spec!("press", "press <keys>", Other, "Press keys in mmux as if typed (`<C-s>h`): runs their binding", ["press '<C-s>h'"], [arg!("keys", String, rest)], hidden),
     spec!("copy", "copy <text>", Other, "Put text on the Mac clipboard", ["copy hello"], [arg!("text", String, rest)], hidden),

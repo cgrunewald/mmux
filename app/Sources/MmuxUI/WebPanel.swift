@@ -374,11 +374,26 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        Self.log("\(panel?.key ?? "-") load failed: \(error.localizedDescription)")
+        loadFailed(error)   // f43 (Diptych P1): say so, with Retry, instead of a blank panel
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        Self.log("\(panel?.key ?? "-") load failed: \(error.localizedDescription)")
+        loadFailed(error)   // f43
+    }
+
+    private func loadFailed(_ error: Error) {   // f43
+        if (error as NSError).code == NSURLErrorCancelled { return }   // a reload replaced it
+        teardown()
+        fail("the page didn't load (\(error.localizedDescription))")
+    }
+
+    /// f43: the Retry link under a failure line (window-independent, view coordinates).
+    private var retryRect: CGRect?
+
+    public override func mouseDown(with e: NSEvent) {   // f43: Retry
+        let p = convert(e.locationInWindow, from: nil)
+        if failure != nil, let r = retryRect, r.contains(p), let pp = panel { restarts = []; teardown(); load(pp); return }
+        super.mouseDown(with: e)
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -414,6 +429,13 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
             if !loading { Draw.text("⚠", x: 16, midY: 20, font: UITheme.sans(11), color: t["err"]) }
             Draw.text(loading ? f : "This panel can't load: \(f)", x: loading ? 16 : 34, midY: 20, font: UITheme.sans(12.5),
                       color: t["muted"], maxWidth: max(0, bounds.width - 50))
+            retryRect = nil
+            if !loading {   // f43: Retry (reloads the page; the app's logs are in the Apps tab)
+                let f = UITheme.sans(12.5, .medium)
+                let end = Draw.text("Retry", x: 34, midY: 44, font: f, color: t["fn"])
+                retryRect = CGRect(x: 28, y: 32, width: end - 22, height: 24)
+                Draw.text("· logs: Apps tab › \(panel?.app ?? "app") › Logs", x: end + 8, midY: 44, font: UITheme.sans(12), color: t["muted"], maxWidth: max(0, bounds.width - end - 20))
+            }
         }
     }
 

@@ -3,7 +3,8 @@
 //! ```text
 //!   AppManifest + AppPlacement + Roster ──plan(.., previous)──► ConsentPlan
 //!       per placed node: roles, grants (role grants), talk lines, drivers (name → sha), secrets
-//!       diff vs previous Consent: added / removed ("forge: pane.write", "driver tcp sha256:…")
+//!       diff vs previous Consent: added / removed ("forge: pane.write", "driver tcp sha256:…",
+//!       f43: "forge: tool bead_done" for an agent tool the node has not approved before)
 //!       needs_prompt = first install, or anything added
 //!   ConsentPlan ──approve(deselected)──► Consent{grants per node, drivers}
 //!   Consent ──revoke(node, grant)──► Consent (that node only); grants_for = granted − revoked
@@ -77,6 +78,9 @@ pub fn plan(m: &AppManifest, placement: &AppPlacement, roster: &Roster, previous
         added.extend(now.difference(&before).map(|g| format!("{node}: {g}")));
         let granted = prev.grants.get(node).cloned().unwrap_or_default();
         removed.extend(granted.difference(&now).map(|g| format!("{node}: {g}")));
+        let tools_now: BTreeSet<String> = machines.get(node).map(|mc| mc.tools.iter().map(|t| t.name.clone()).collect()).unwrap_or_default(); // f43
+        let tools_before = prev.tools.get(node).cloned().unwrap_or_default(); // f43
+        added.extend(tools_now.difference(&tools_before).map(|t| format!("{node}: tool {t}"))); // f43: a new agent tool asks again
     }
     let shas: BTreeSet<&String> = drivers.values().collect();
     for (name, sha) in &drivers {
@@ -113,7 +117,13 @@ pub fn approve(plan: &ConsentPlan, deselected: &[(String, Grant)]) -> Consent {
         .map(|(node, mc)| (node.clone(), mc.grants.iter().filter(|g| !deselected.iter().any(|(n, d)| n == node && d == *g)).cloned().collect()))
         .collect();
     let drivers = plan.machines.values().flat_map(|mc| mc.drivers.values().cloned()).collect();
-    Consent { app: plan.app.clone(), version: plan.version.clone(), grants, revoked: BTreeSet::new(), drivers }
+    let tools = plan // f43: the tools of nodes that kept agents.tools
+        .machines // f43
+        .iter() // f43
+        .filter(|(node, mc)| mc.grants.contains(&Grant::AgentsTools) && !deselected.iter().any(|(n, d)| n == *node && *d == Grant::AgentsTools) && !mc.tools.is_empty()) // f43
+        .map(|(node, mc)| (node.clone(), mc.tools.iter().map(|t| t.name.clone()).collect())) // f43
+        .collect(); // f43
+    Consent { app: plan.app.clone(), version: plan.version.clone(), grants, revoked: BTreeSet::new(), drivers, tools } // f43: + tools
 }
 
 /// Grants in force for `node` (granted minus revoked). Real.

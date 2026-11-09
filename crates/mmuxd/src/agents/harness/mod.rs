@@ -56,6 +56,10 @@ pub struct LaunchOpts {
     pub daemon_socket: PathBuf, // f50
     /// This node's name (errors name it: a probe failed on which machine). // f65
     pub node: String, // f65
+    /// f43: exposed names (`mmux__<app>__<tool>`) the harness may call without asking: tools the // f43
+    /// starting app's role declares (`[[agent_tools]]`) while the app holds `agents.approve` // f43
+    /// (§17.7); written into this session's own launch only (claude `--settings`, codex `-c`). // f43
+    pub allow_tools: Vec<String>, // f43
 }
 
 /// The pane's program, its extra env and the files it needs.
@@ -83,6 +87,9 @@ pub trait Harness: Send + Sync + 'static {
     fn interrupt(&self) -> Vec<u8>;
     /// A launch that resumes `harness_session`; `None` = not supported.
     fn resume(&self, harness_session: &str, opts: &LaunchOpts) -> Option<Result<Launch, String>>;
+    /// f43: the start prompt waits (up to [`READY_WAIT`]) for this harness's hook-sourced `started` // f43
+    /// (Claude: its SessionStart hook) before it is typed: a TUI that is not drawn yet can lose it. // f43
+    fn waits_for_started_hook(&self) -> bool { false } // f43
     /// A short program + flags string for the record (never a prompt).
     fn argv_hint(&self, launch: &Launch) -> String {
         let mut it = launch.argv.iter();
@@ -96,6 +103,10 @@ pub trait Harness: Send + Sync + 'static {
         s
     }
 }
+
+/// f43: the longest the start prompt waits for [`Harness::waits_for_started_hook`]; then it is typed // f43
+/// anyway (the old behaviour). Kept short: `agents.start` answers after the prompt is typed. // f43
+pub const READY_WAIT: std::time::Duration = std::time::Duration::from_secs(5); // f43
 
 /// `generic`: the argv as given; state from heuristics / OSC only; send = text + Enter;
 /// interrupt = Ctrl-C; no approve / deny / resume.

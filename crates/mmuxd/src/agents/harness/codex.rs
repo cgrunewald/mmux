@@ -108,6 +108,16 @@ pub fn overrides(exe: &std::path::Path, session: &AgentSessionId, daemon_socket:
     ]
 }
 
+/// f43: `-c mcp_servers.mmux.tools.<tool>.approval_mode="approve"` per pre-allowed tool (docs: // f43
+/// <https://developers.openai.com/codex/config-reference> `mcp_servers.<id>.tools.<tool>.approval_mode` // f43
+/// `auto | prompt | writes | approve`, "Per-tool approval behavior override for one MCP tool"; // f43
+/// <https://developers.openai.com/codex/mcp> shows `approval_mode = "approve"` beside a server default // f43
+/// of `"prompt"`). Neither page defines the values; `approve` is the one its example sets for a // f43
+/// tool that is not to prompt (USER-CHECKLIST: confirm on a real codex). // f43
+pub fn allow_overrides(tools: &[String]) -> Vec<String> { // f43
+    tools.iter().filter(|t| super::claude::bare_name(t)).flat_map(|t| ["-c".to_owned(), format!("mcp_servers.mmux.tools.{t}.approval_mode=\"approve\"")]).collect() // f43
+} // f43
+
 fn launch(opts: &LaunchOpts, resume: Option<&str>) -> Result<Launch, String> {
     if let Some(first) = opts.args.first().filter(|a| SUBCOMMANDS.contains(&a.as_str())) {
         return Err(format!("`{first}` is not allowed in `args`: sessions run the interactive TUI (use agents.resume to resume)"));
@@ -129,6 +139,7 @@ fn launch(opts: &LaunchOpts, resume: Option<&str>) -> Result<Launch, String> {
         argv.push("resume".into());
     }
     argv.extend(overrides(&mmuxd_exe(opts), &opts.session, &opts.daemon_socket));
+    argv.extend(allow_overrides(&opts.allow_tools)); // f43: pre-allowed app tools
     if let Some(m) = opts.model.as_deref().filter(|m| !m.is_empty()) {
         argv.extend(["-m".into(), m.to_owned()]);
     }
@@ -153,6 +164,11 @@ mod tests {
         assert_eq!(o[3], "mcp_servers.mmux.command=\"/opt/mmux\"");
         assert_eq!(o[5], format!("mcp_servers.mmux.args=[\"daemon\",\"mcp-bridge\",\"--session\",\"{id}\",\"--socket\",\"/r/d.sock\"]"));
     }
+
+    #[test]
+    fn f43_allow_overrides_per_tool() { // f43
+        assert_eq!(allow_overrides(&["mmux__b-f__done".into(), "mmux__x__a.b".into()]), ["-c", "mcp_servers.mmux.tools.mmux__b-f__done.approval_mode=\"approve\""]); // f43
+    } // f43
 
     #[test]
     fn non_interactive_subcommands_are_refused() {

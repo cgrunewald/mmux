@@ -24,15 +24,19 @@ export function busError(kind, message, reason) {
 /** The tag the worker puts on each bead's agent session, as stored (`<app>/bead`). */
 export const BEAD_TAG = "beads-fleet/bead";
 
-/** "5 ready · 2 claimed · 14 done" (+ " · 1 dead"), then each claimed bead's live agent. */
+/** "5 ready · 2 claimed · 14 done" (+ " · 1 dead"), then the live agents by state ("agents 1 working, 1 taken over"). */
 export function summaryText(stats, sessions = []) {
   const s = stats ?? {};
   let t = `${s.ready ?? 0} ready · ${s.leased ?? 0} claimed · ${s.done ?? 0} done`;
   if (s.dead) t += ` · ${s.dead} dead`;
-  const live = (sessions ?? []).filter((x) => !x.exited);
-  const shown = live.slice(0, 3).map((x) => `${x.bead} ${x.harness} ${x.mode === "human" ? "human" : x.state}`);
-  if (shown.length) t += ` · ${shown.join(" · ")}`;
-  if (live.length > shown.length) t += ` · +${live.length - shown.length}`;
+  // f43: counts, not one entry per bead, so the status bar item stays short (the board lists each session)
+  const n = new Map();
+  for (const x of (sessions ?? []).filter((x) => !x.exited)) {
+    const k = x.mode === "human" ? "taken over" : x.state === "blocked" ? "need you" : x.state === "working" ? "working" : "idle";
+    n.set(k, (n.get(k) ?? 0) + 1);
+  }
+  const agents = ["working", "need you", "taken over", "idle"].filter((k) => n.has(k)).map((k) => `${n.get(k)} ${k === "need you" && n.get(k) === 1 ? "needs you" : k}`);
+  if (agents.length) t += ` · agents ${agents.join(", ")}`;
   return t;
 }
 
@@ -501,6 +505,34 @@ export function beadJob(app, server, bead, { log = (s) => console.log(s), now = 
   };
 }
 
+/** // f43
+ * f43: an orphan is an agent session this worker (app, role, node) controls, tagged with a bead, // f43
+ * that is not the session of the bead it holds now: its worker restarted (the lease went with it) // f43
+ * or its job ended without the stop landing. One that never calls a tool would run until someone // f43
+ * stopped it; this stops it. Left alone: the current session (`current()`), one being started // f43
+ * (`starting()`), ones a human has (mode human / paused) and ones in `kept` (a human had it when // f43
+ * its job ended). Returns the ids stopped. // f43
+ */ // f43
+export async function sweepOrphans(app, { current = () => null, starting = () => false, kept = new Set(), log = () => {} } = {}) { // f43
+  const sessions = app.agents?.sessions; // f43
+  if (!sessions?.list || starting()) return []; // f43
+  const rows = await sessions.list({ tags: { bead: "*" }, node: app.node, controller_app: app.app }).catch(() => []); // f43
+  const stopped = []; // f43
+  for (const r of rows ?? []) { // f43
+    const c = r.controller; // f43
+    const mine = c && c.app === app.app && c.role === app.role && c.node === app.node; // f43
+    if (!mine || r.exited || r.id === current() || kept.has(r.id) || r.mode === "human" || r.mode === "paused" || starting()) continue; // f43
+    try { // f43
+      await app.agents.session(r.id).stop(); // f43
+      stopped.push(r.id); // f43
+      log(`stopped orphan agent session ${r.id} (bead ${r.tags?.[`${app.app}/bead`] ?? "?"}: this worker no longer holds it)`); // f43
+    } catch (e) { // f43
+      if (isHuman(e)) kept.add(r.id); // f43
+    } // f43
+  } // f43
+  return stopped; // f43
+} // f43
+
 /**
  * Fit the design's worker loop to this app without changing a line of it:
  * - `agents.start` runs the bead's own `harness` when it names one (`beads.add {harness}`); with
@@ -519,6 +551,8 @@ export function adapt(app, { log = (s) => console.log(s) } = {}) {
   let pane = null;
   let session = null;
   let idle = false; // the last claim found nothing: the next sleep is the loop's idle sleep
+  let starting = 0; // f43: agents.start calls in flight
+  const kept = new Set(); // f43: sessions a human had when their job tried to stop them
   // config comes from MMUX_CONFIG_* at construction and again from app.hello: apply it per request
   const retryBackoff = () => {
     const max = configMs(app.config, "retry_max");
@@ -576,7 +610,15 @@ export function adapt(app, { log = (s) => console.log(s) } = {}) {
         o = { harness: "generic", args: agentArgv(cmd), env: { ...(opts.env ?? {}), BEAD: String(bead?.prompt ?? ""), BEAD_ID: bead?.id ?? "" }, cwd: opts.cwd, tags: opts.tags, yield: opts.yield };
       }
       if (o.cwd === undefined || o.cwd === null || o.cwd === "") delete o.cwd;
-      const s = await agents.start(o);
+      starting += 1; // f43: no orphan sweep while a start is in flight (its session is not ours yet)
+      let s; // f43
+      try { // f43
+        s = await agents.start(o); // f43
+      } finally { // f43
+        starting -= 1; // f43
+      } // f43
+      const stop = s.stop?.bind(s); // f43
+      if (stop) s.stop = () => stop().catch((e) => { if (isHuman(e)) kept.add(s.id); throw e; }); // f43: a human keeps it
       session = s;
       pane = s.pane;
       log(`session ${s.id} (${s.record?.harness ?? o.harness}) for ${bead?.id ?? "?"}`);
@@ -589,5 +631,14 @@ export function adapt(app, { log = (s) => console.log(s) } = {}) {
     // the worker role's health check (and its first bus.serve: the ready gate)
     app.ready?.().then(() => app.serve("beads.worker.ping", () => ({ ok: true, bead: bead?.id ?? null, session: session?.id ?? null }))).catch((e) => log(`serve beads.worker.ping: ${e?.message ?? e}`));
   }
+  // f43: orphan sessions (a restarted worker's, or one whose stop never landed) are stopped at start
+  // and every `config.renew` (the lease beat: an orphan outlives its lease by at most one beat)
+  if (app.agents?.sessions && app.ready) { // f43
+    const sweep = () => sweepOrphans(app, { current: () => session?.id ?? null, starting: () => starting > 0, kept, log }).catch(() => {}); // f43
+    app.ready().then(() => { // f43
+      void sweep(); // f43
+      setInterval(sweep, configMs(app.config, "renew") ?? parseDuration(TIMER_DEFAULTS.renew)).unref?.(); // f43
+    }).catch(() => {}); // f43
+  } // f43
   return app;
 }
