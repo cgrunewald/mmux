@@ -494,5 +494,5 @@ Another role, on any machine, asks the same way the panel does: `app.request({ r
 "prs.list", { repos: ["acme/web"] })` (§6.2; requests to roles are location-free). The fleet test
 `apps/gh-prs/test/gh_prs.rs` checks all of the above with a fake `gh` first on PATH (the real one
 never runs). `mmux apps new <name> --template cli-tool` scaffolds this shape for any tool: one
-role, `lib.mjs` with `toolArgs`/`parse` to edit, a panel stub, and `node --test test/` with a
+role, `lib.mjs` with `toolArgs`/`parse` to edit, a panel stub, and `node --test test/*.test.mjs` with a
 fake tool on PATH (test `crates/mmux-cli/tests/scaffold_cli_tool.rs`).

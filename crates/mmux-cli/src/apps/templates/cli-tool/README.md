@@ -17,7 +17,7 @@ over the bus. The full reference is `apps/gh-prs` (pull requests from `gh`).
 | `service.mjs` | serves `{{name}}.list` / `{{name}}.summary` |
 | `lib.mjs` | **edit `toolArgs` and `parse`** for your tool; validation, execFile, typed errors, cache |
 | `web/` | the panel stub |
-| `test/lib.test.mjs` | `node --test test/`: a fake tool on PATH, never the real one |
+| `test/lib.test.mjs` | `node --test test/*.test.mjs`: a fake tool on PATH, never the real one |
 
 Rules the template keeps (and your edits should too):
 
@@ -31,6 +31,6 @@ Rules the template keeps (and your edits should too):
 
 ```sh
 mmux fleet label <machine> {{name}}
-node --test test/
+node --test test/*.test.mjs
 mmux apps dev .
 ```

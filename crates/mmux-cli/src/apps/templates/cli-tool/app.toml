@@ -9,7 +9,7 @@
 #
 #   mmux fleet label <machine> {{name}}   the machine where the tool is installed and logged in
 #   mmux apps dev .                       run it on your machines, re-push on every save
-#   node --test test/                     the unit tests (a fake tool on PATH)
+#   node --test test/*.test.mjs                     the unit tests (a fake tool on PATH)
 name = "{{name}}"
 version = "0.1.0"
 description = "{{name}}: wraps a CLI tool on the machine that has it"

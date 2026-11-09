@@ -61,7 +61,11 @@ fn cli_tool_template_makes_an_app_whose_own_test_passes() {
     assert!(lib.contains("execFile(opts.bin, args") && !lib.contains("exec(") && !lib.contains("shell:"), "execFile with argv only");
 
     // the generated app's own test: a fake `kubectl-pods` on PATH, never a real tool
-    let o = Command::new(node_bin()).args(["--test", "test/"]).current_dir(&dir).env("HOME", h.path().join("home")).stdin(Stdio::null()).output().unwrap();
+    // the test files by name: `node --test <dir>` reads the dir as a module path on some Node versions
+    let mut tests: Vec<String> = std::fs::read_dir(dir.join("test")).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".test.mjs")).map(|n| format!("test/{n}")).collect();
+    tests.sort();
+    assert!(!tests.is_empty(), "the template has test/*.test.mjs");
+    let o = Command::new(node_bin()).arg("--test").args(&tests).current_dir(&dir).env("HOME", h.path().join("home")).stdin(Stdio::null()).output().unwrap();
     let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     eprintln!("{text}");
     assert!(o.status.success(), "generated test failed:\n{text}");
