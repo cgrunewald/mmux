@@ -18,13 +18,21 @@ fn main() {
         .map(PathBuf::from)
         .or_else(|| env::var_os("MMUX_DIST").map(|d| PathBuf::from(d).join("SHA256SUMS")))
         .unwrap_or_else(|| manifest_dir.join("../../target/dist/SHA256SUMS"));
-    // Watch the dir too, so a first dist.sh run (file created) rebuilds us.
+    // Watch the dir, so a first dist.sh run (file created) rebuilds us. A rerun-if-changed path that does not
+    // exist makes cargo rerun this script (and relink every dependent binary) on every build, so the default
+    // staging dir is created empty when missing and only existing paths are watched.
     if let Some(dir) = path.parent() {
+        if !dir.exists() && env::var_os("MMUX_DIST_MANIFEST").is_none() && env::var_os("MMUX_DIST").is_none() {
+            let _ = fs::create_dir_all(dir);
+        }
         if dir.exists() {
             println!("cargo:rerun-if-changed={}", dir.display());
         }
     }
-    println!("cargo:rerun-if-changed={}", path.display());
+    if path.exists() {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    println!("cargo:rerun-if-changed=build.rs");
     let text = fs::read_to_string(&path).unwrap_or_default();
     let mut out = String::from("/// (triple, sha256) of every `mmux` staged by scripts/dist.sh at build time.\npub const EMBEDDED_HASHES: &[(&str, &str)] = &[\n");
     let mut n = 0;
