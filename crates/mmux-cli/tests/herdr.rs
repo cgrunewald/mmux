@@ -807,29 +807,41 @@ fn check_passes_on_every_layout_example() {
 /// fu bug 1: one theme name set (installed files, the engine's presets, mmux's built-ins) for `theme`, `list`,
 /// `check` and the engine. Before: `theme dracula` was accepted (the engine then failed on it) and `theme ink`
 /// (an engine preset) was refused.
+/// Follow-up: mmux's own built-ins (dracula, nightfall) are engine presets now, so picking one, or a layout
+/// naming one, writes no `themes/<name>.json`. Before: `theme dracula` wrote the file on first pick and a picked
+/// `nightfall` with no file failed the check.
 #[test]
 fn theme_names_are_the_engines() {
     let t = T::new();
     let list = t.ok(&["list"], 0);
-    for (n, note) in [("ink", "(built-in)"), ("moss", "(built-in)"), ("graphite", "(built-in)"), ("dracula", "(built-in, mmux)")] {
-        assert!(list.contains(&format!("    {n} {note}\n")), "{n}: {list}");
+    for n in ["ink", "moss", "graphite", "dracula", "nightfall"] {
+        assert!(list.contains(&format!("    {n} (built-in)\n")), "{n}: {list}");
     }
     t.ok(&["theme", "ink"], 0);
     assert!(read(&t.p("picks.json")).contains("\"theme\": \"ink\""));
-    // an mmux built-in the engine has no preset for is written as a herdr theme file, which the engine loads
     let out = t.ok(&["theme", "dracula"], 0);
-    assert!(out.contains("wrote themes/dracula.json"), "{out}");
-    assert!(read(&t.p("themes/dracula.json")).contains("\"background\": \"#282a36\""));
+    assert!(!out.contains("wrote") && out.contains("theme dracula"), "{out}");
+    assert!(!t.p("themes/dracula.json").exists());
     let out = t.ok(&["check"], 0);
-    assert!(out.contains("0 error(s)") && out.contains("1 themes"), "{out}");
-    assert!(t.ok(&["list"], 0).contains("  * dracula\n"));
-    // a picked name the engine cannot load fails the check
+    assert!(out.contains("0 error(s)"), "{out}");
+    assert!(t.ok(&["list"], 0).contains("  * dracula (built-in)\n"));
     write(&t.p("picks.json"), "{\"theme\": \"nightfall\"}\n");
-    let out = t.ok(&["check"], 1);
-    assert!(out.contains("picks.json: error: theme \"nightfall\": no themes/nightfall.json yet"), "{out}");
+    assert!(t.ok(&["check"], 0).contains("0 error(s)"));
+    // a layout that names one loads with no file written
+    write(
+        &t.p("layouts/night.json"),
+        "{\"type\": \"row\", \"theme\": \"nightfall\", \"children\": [{\"type\": \"block\", \"content\": {\"mod\": \"workspace-status\"}}]}\n",
+    );
+    let out = t.ok(&["check", "night"], 0);
+    assert!(out.contains("0 error(s), 0 warning(s)"), "{out}");
+    t.ok(&["use", "night"], 0);
+    assert!(!t.p("themes/nightfall.json").exists());
+    // a picked name the engine cannot load fails the check
     write(&t.p("picks.json"), "{\"theme\": \"bogus\"}\n");
     assert!(t.ok(&["check"], 1).contains("no theme \"bogus\""));
-    assert!(t.ok(&["theme", "bogus"], 1).contains("no theme \"bogus\" (have: dracula, graphite, ink, moss, paper, nightfall)"));
+    assert!(t
+        .ok(&["theme", "bogus"], 1)
+        .contains("no theme \"bogus\" (have: graphite, ink, moss, paper, dracula, nightfall)"));
 }
 
 /// A9: `check <name>` checks the layout even when a mod has the same name (office, hr808 ship both).

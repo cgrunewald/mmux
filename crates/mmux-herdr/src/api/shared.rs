@@ -26,7 +26,9 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;
@@ -37,11 +39,26 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
-/// `shared.json`: one JSON object, read once, written through on every change.
+/// `shared.json`: one JSON object, read at load and again before every change, written through on every change.
+/// Several processes share the file (the app's engine, `mmux herdr use`, a second app), so [`SharedStore::set`]
+/// merges its one key into what the file holds now instead of rewriting it from memory.
 #[derive(Debug)]
 pub struct SharedStore {
     path: PathBuf,
     values: Map<String, Value>,
+}
+
+/// The file's object: missing = empty; unreadable or not a JSON object = `None`.
+fn read_object(path: &Path) -> Option<Map<String, Value>> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(Map::new()),
+        Err(_) => return None,
+    };
+    match serde_json::from_str::<Value>(&text).ok()? {
+        Value::Object(m) => Some(m),
+        _ => None,
+    }
 }
 
 impl SharedStore {
@@ -49,14 +66,7 @@ impl SharedStore {
     /// replaces it).
     pub fn load(home: &Path) -> Self {
         let path = home.join("shared.json");
-        let values = fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| match v {
-                Value::Object(m) => Some(m),
-                _ => None,
-            })
-            .unwrap_or_default();
+        let values = read_object(&path).unwrap_or_default();
         SharedStore { path, values }
     }
 
@@ -69,7 +79,15 @@ impl SharedStore {
     }
 
     /// Sets (or with `None` removes) `key` and persists. Returns whether the value changed.
+    ///
+    /// Re-reads the file first and changes only `key` in it, so a key another process wrote since this store
+    /// last read is kept (a file that is not a JSON object is replaced from memory). The write is atomic
+    /// ([`atomic_write`]: temp file + rename). Two writers racing on the same instant can still lose one key:
+    /// there is no lock, only the window between this read and the rename.
     pub fn set(&mut self, key: &str, value: Option<Value>) -> io::Result<bool> {
+        if let Some(now) = read_object(&self.path) {
+            self.values = now;
+        }
         let changed = match &value {
             Some(v) => self.values.get(key) != Some(v),
             None => self.values.contains_key(key),

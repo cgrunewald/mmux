@@ -466,6 +466,7 @@ pub fn parse(file: &str, text: &str) -> ParseResult<Layout> {
     parse_doc(file, text, |ctx, doc| {
         let mut ids: HashMap<String, u32> = HashMap::new();
         let mut root_obj = ctx.obj("layout", doc, "node")?;
+        root_obj.meta();
         let mut l = Layout {
             root: Node::new(NodeKind::Block, doc.line),
             titlebar: None,

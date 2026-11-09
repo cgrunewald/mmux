@@ -1397,6 +1397,16 @@ impl Scene {
         (in_clip && n.rect.contains(x, y)).then_some(id)
     }
 
+    /// A virtual list's row: (the list, the row's item index), when `id` is a materialized item of one.
+    pub fn vl_item(&self, id: NodeId) -> Option<(NodeId, usize)> {
+        let list = self.node(id)?.parent?;
+        let l = self.node(list)?;
+        l.el.virtual_list.as_ref()?;
+        let range = l.vl_range.as_ref()?;
+        let pos = l.children.iter().position(|c| *c == id)?;
+        Some((list, range.start + pos))
+    }
+
     /// Nearest scroll area in `chain` (from [`Self::hit_test`]) that can still move by (dx, dy).
     pub fn scroll_target(&self, chain: &[NodeId], dx: f32, dy: f32) -> Option<NodeId> {
         chain.iter().copied().find(|id| {

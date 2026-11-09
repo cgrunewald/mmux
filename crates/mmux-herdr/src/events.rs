@@ -21,6 +21,10 @@
 //!   within that layer. `cx.stop_propagation()` ends the walk after the handler that called it.
 //! - `on_click` fires on a left mouse up that lands inside an element that also got the down (GPUI), inner
 //!   first; elements with `disabled(true)` get no click.
+//! - Virtual lists (GK `on_item_click` / `on_item_secondary_click`): a click on a row, or a right-button press
+//!   over one, also reaches the list's item handler right after the row's own handlers, told the row's
+//!   `get_key(index)` (the press also gets the event, located against the row); the walk then goes on to the
+//!   list and its ancestors. herdr-app throws on `on_click` inside an item renderer; mmux lets it run.
 //! - Window drag: a left press inside a `window_drag` rect whose `on_mouse_down` walk was *not* stopped arms a
 //!   drag; the first move with the button held emits [`Effect::StartWindowDrag`] (and cancels the click), so a
 //!   plain click on a button inside a drag bar still clicks (AGENTS.md "window_drag").
@@ -43,7 +47,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use boa_engine::{JsObject, JsValue};
+use boa_engine::{js_string, JsObject, JsValue};
 use serde_json::{json, Value};
 
 use crate::js::Runtime;
@@ -311,7 +315,44 @@ fn to_js(rt: &mut Runtime, v: &Value) -> JsValue {
     JsValue::from_json(v, rt.context()).unwrap_or_default()
 }
 
+/// The list-level handler a row event also reaches: a click → `on_item_click`, a right press →
+/// `on_item_secondary_click` (gpui-kit.d.ts: one handler for the whole virtual list, told the row's key).
+fn item_kind(kind: EventKind, button: Option<MouseButton>) -> Option<EventKind> {
+    match (kind, button) {
+        (EventKind::Click, _) => Some(EventKind::ItemClick),
+        (EventKind::MouseDown, Some(MouseButton::Right)) => Some(EventKind::ItemSecondaryClick),
+        _ => None,
+    }
+}
+
+/// `get_key(index)` of a virtual list (its stable row key), else the index as a string.
+fn item_key(rt: &mut Runtime, list: &Node, index: usize) -> String {
+    let fallback = index.to_string();
+    let Some(f) = list
+        .el
+        .virtual_list
+        .as_ref()
+        .and_then(|v| v.get_key.clone())
+    else {
+        return fallback;
+    };
+    let f = JsValue::from(f);
+    // `index` as a JS number: an integer, so `String(i)` and template strings read "3", not "3.0"
+    let i = JsValue::from(index as u32);
+    match rt.call(list.el.copy, &f, &JsValue::undefined(), &[i]) {
+        Ok(v) => v
+            .to_string(rt.context())
+            .map(|s| s.to_std_string_escaped())
+            .unwrap_or(fallback),
+        Err(_) => fallback, // filed as a Diag by the runtime
+    }
+}
+
 /// Walks `chain` (inner first) calling `kind` handlers with `arg(node)`. Returns (ran, stopped).
+///
+/// A virtual list's row passes the event on to the list's item handlers ([`item_kind`]) right after its own,
+/// as `(key, cx)` for a click and `(key, event, cx)` for a right press (`event` located against the row), so
+/// the elements around the list still get it after, in bubble order.
 fn bubble(
     rt: &mut Runtime,
     scene: &Scene,
@@ -322,18 +363,43 @@ fn bubble(
     mut arg: impl FnMut(&Node) -> Value,
 ) -> (bool, bool) {
     let mut ran = false;
+    let item = item_kind(kind, button);
     for id in chain {
         let Some(n) = scene.node(*id) else { continue };
         let hs = handlers_of(n, kind, button, action);
+        if !hs.is_empty() {
+            let copy = n.el.copy;
+            let v = arg(n);
+            for h in &hs {
+                ran = true;
+                let a = to_js(rt, &v);
+                if call(rt, copy, h, a) {
+                    return (true, true);
+                }
+            }
+        }
+        let Some(item) = item else { continue };
+        let Some((list_id, index)) = scene.vl_item(*id) else {
+            continue;
+        };
+        let Some(list) = scene.node(list_id) else {
+            continue;
+        };
+        let hs = handlers_of(list, item, None, None);
         if hs.is_empty() {
             continue;
         }
-        let copy = n.el.copy;
-        let v = arg(n);
+        let key = item_key(rt, list, index);
+        let ev = (item == EventKind::ItemSecondaryClick).then(|| arg(n));
         for h in &hs {
             ran = true;
-            let a = to_js(rt, &v);
-            if call(rt, copy, h, a) {
+            let mut args = vec![JsValue::from(js_string!(key.as_str()))];
+            if let Some(ev) = &ev {
+                args.push(to_js(rt, ev));
+            }
+            let f = JsValue::from(h.f.clone());
+            let _ = rt.call(list.el.copy, &f, &JsValue::undefined(), &args);
+            if rt.take_stop_propagation() {
                 return (true, true);
             }
         }

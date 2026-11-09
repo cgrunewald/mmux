@@ -154,9 +154,9 @@ pub fn herdr_from_theme(t: &Theme) -> HerdrTheme {
 }
 
 /// mmux's built-in theme `name` (graphite, dracula, nightfall, paper) as a herdr theme file's text
-/// (`themes/<name>.json`, trailing newline). `None` = not an mmux built-in. The herdr engine only knows its
-/// own presets plus `themes/*.json`, so `mmux herdr theme <name>` and the app's `herdr theme <name>` write
-/// this file for an mmux built-in the engine has no preset for; from then on every side sees the same name.
+/// (`themes/<name>.json`, trailing newline). `None` = not an mmux built-in. The herdr engine builds its
+/// `dracula` / `nightfall` presets from it (`mmux_herdr::derive::preset`), so every mmux theme name loads in
+/// herdr with no file written.
 pub fn builtin_herdr_theme_json(name: &str) -> Option<String> {
     crate::theme::builtin(name).map(|t| herdr_theme_json(&herdr_from_theme(&t)) + "\n")
 }

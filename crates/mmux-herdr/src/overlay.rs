@@ -21,7 +21,8 @@
 //! - Z order: windows, then dialogs and popups (in open order), then toasts on top.
 //! - Dialog: centered, dims the window, blocks pointer input to everything below. A click beside a dialog
 //!   closes it unless `modal: true`; the click itself is used up. Popup: at `at` (default the pointer, else
-//!   mod.json `at: "top"` + `offset` = centered horizontally, `offset` px from the top); also blocks input
+//!   mod.json `at: "top"` + `offset` = centered horizontally, `offset` px from the top; mod.json `at: {x, y}`
+//!   = that point, for every kind); also blocks input
 //!   below; a press beside it closes it (and any popup above it) and is used up unless it lands on another
 //!   overlay. Window: drawn like a dialog (centered, or `at` = its top left) but without dimming, closing on
 //!   a click beside it, or Esc; it does not block input below; the one pressed last is on top. A separate
@@ -49,7 +50,7 @@ use serde_json::{Map, Value};
 use crate::api::commands::{AskKind, NeedsInput};
 use crate::api::UiRequest;
 use crate::events::{Events, Layer, Outcome};
-use crate::formats::modjson::{Dim, OverlayKind};
+use crate::formats::modjson::{Dim, OverlayAt, OverlayKind};
 use crate::js::{CopyId, Runtime};
 use crate::kit::element::take_root;
 use crate::render::{RenderCx, Scene};
@@ -418,11 +419,14 @@ impl Overlays {
                 (Some(x), Some(y)) => Place::Point(x as f32, y as f32),
                 _ => Place::Center,
             },
-            _ if mj.at.as_deref() == Some("top") => Place::Top(mj.offset.unwrap_or(0.0)),
-            _ if kind == Kind::Popup => pointer
-                .map(|(x, y)| Place::Point(x, y))
-                .unwrap_or(Place::Center),
-            _ => Place::Center,
+            _ => match &mj.at {
+                Some(OverlayAt::Point { x, y }) => Place::Point(*x, *y),
+                Some(a) if a.name() == Some("top") => Place::Top(mj.offset.unwrap_or(0.0)),
+                _ if kind == Kind::Popup => pointer
+                    .map(|(x, y)| Place::Point(x, y))
+                    .unwrap_or(Place::Center),
+                _ => Place::Center,
+            },
         };
         let key = spec.get("key").and_then(Value::as_str).map(str::to_string);
         let keep = spec.get("keep").and_then(Value::as_bool).unwrap_or(false);

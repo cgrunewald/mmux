@@ -58,6 +58,10 @@ pub enum EventKind {
     Action,
     /// `on_open_change((open, cx) => …)` on a `Popover`, `Select` or `Combobox` (GK:909).
     OpenChange,
+    /// `on_item_click((key, cx) => …)` on a virtual list: a row was clicked; `key` = `get_key(index)`.
+    ItemClick,
+    /// `on_item_secondary_click((key, event, cx) => …)` on a virtual list: right-button press over a row.
+    ItemSecondaryClick,
 }
 
 impl EventKind {
@@ -80,6 +84,8 @@ impl EventKind {
             EventKind::Drop => "on_drop",
             EventKind::Action => "on_action",
             EventKind::OpenChange => "on_open_change",
+            EventKind::ItemClick => "on_item_click",
+            EventKind::ItemSecondaryClick => "on_item_secondary_click",
         }
     }
 }

@@ -50,7 +50,7 @@ impl Fx {
     fn open(&mut self, name: &str, init: &str, body: &str) -> (u64, Scene) {
         let src = format!(
             "import {{ View, div }} from \"gpui-kit\";\n\
-             import {{ h_flex, v_flex, InputState, Input }} from \"gpui-base\";\n\
+             import {{ h_flex, v_flex, InputState, Input, v_virtual_list }} from \"gpui-base\";\n\
              const log = (...a) => globalThis.log.push(a.length === 1 ? a[0] : a);\n\
              export default class M extends View {{\n  init(props, cx) {{ globalThis.log = []; globalThis.__view = this; {init} }}\n  render(cx) {{\n{body}\n  }}\n}}\n"
         );
@@ -753,4 +753,68 @@ fn layers_topmost_first_and_modal() {
         json!([]),
         "a modal overlay blocks the layers below"
     );
+}
+
+/// fu 6: `.on_item_click(key, cx)` / `.on_item_secondary_click(key, event, cx)` on a virtual list (gpui-kit.d.ts:
+/// one handler for the list, `key` = the list's `get_key(index)` for the row under the pointer; the secondary
+/// one fires on the right-button press, with `local_position`/`bounds` against the row, and bubbles on to the
+/// elements around the list). Before: both were unknown element methods (warned, never called) — Herdr-Roundup's
+/// roundup-files rows did nothing on click.
+#[test]
+fn virtual_list_item_click_and_secondary_click() {
+    let mut fx = Fx::new();
+    let (_, mut s) = fx.open(
+        "items",
+        "this.keys = [\"a\", \"b\", \"c\", \"d\", \"e\", \"f\"];",
+        r##"return div().id("root").size_full()
+          .on_click(e => log("root-click"))
+          .on_mouse_down("right", e => log(["root-right", e.local_position.y]))
+          .child(v_virtual_list("rows", this.keys.length, 20, (i) => "k-" + this.keys[i],
+              (r) => this.keys.slice(r.start, r.end).map((k) => div().id("row-" + k).w_full().child(k)
+                .when(k === "b", (el) => el.on_click(e => log("row-b-click")))))
+            .size_full()
+            .on_item_click((key, cx) => log(["item", key, typeof cx.notify]))
+            .on_item_secondary_click((key, e, cx) => log(["item2", key, e.button, e.local_position.y, e.bounds.height, e.position.y])))"##,
+    );
+    // the third row (y 40..60): its key, then the click bubbles on
+    fx.click(&mut s, 10.0, 45.0);
+    assert_eq!(fx.log(), json!([["item", "k-c", "function"], "root-click"]));
+    // a row's own on_click runs first (innermost), then the list's item click
+    fx.click(&mut s, 10.0, 25.0);
+    assert_eq!(
+        fx.log(),
+        json!(["row-b-click", ["item", "k-b", "function"], "root-click"])
+    );
+    // right press over the fifth row: item2 with the row-relative event, then the outer right handler
+    fx.input(
+        &mut s,
+        Input::MouseDown {
+            x: 10.0,
+            y: 87.0,
+            button: 1,
+            clicks: 1,
+            mods: Mods::default(),
+        },
+    );
+    assert_eq!(
+        fx.log(),
+        json!([["item2", "k-e", "right", 7, 20, 87], ["root-right", 87]])
+    );
+    fx.input(
+        &mut s,
+        Input::MouseUp {
+            x: 10.0,
+            y: 87.0,
+            button: 1,
+            mods: Mods::default(),
+        },
+    );
+    assert_eq!(fx.log(), json!([]), "a right click is not an item click");
+    // a left press is not a secondary click
+    fx.input(&mut s, down(10.0, 5.0));
+    assert_eq!(fx.log(), json!([]));
+    fx.input(&mut s, up(10.0, 5.0));
+    assert_eq!(fx.log(), json!([["item", "k-a", "function"], "root-click"]));
+    let d = fx.rt.take_diags();
+    assert!(d.is_empty(), "{d:?}");
 }

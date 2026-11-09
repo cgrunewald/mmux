@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Parser, Subcommand};
-use mmux_herdr::check::{load_check, CheckPlan, CheckReport};
+use mmux_herdr::check::{load_check, CheckPlan};
 use mmux_herdr::formats::json::{self, Member, J, JV};
 use mmux_herdr::formats::layout::{Content, Layout};
 use mmux_herdr::formats::{modjson, ParseResult, Parsed};
@@ -260,19 +260,17 @@ fn top_str(path: &Path, key: &str) -> Option<String> {
 }
 
 /// Where a herdr theme name comes from. The one rule shared by `theme`, `list`, `check` and the engine
-/// (`Engine::load_theme_file`: `themes/<name>.json`, else a preset): an mmux built-in with no engine preset
-/// becomes a `themes/<name>.json` file on first use ([`ensure_theme_file`]).
+/// (`Engine::load_theme_file`: `themes/<name>.json`, else a preset). mmux's own built-in themes are engine
+/// presets (`mmux_herdr::derive::PRESETS`), so every name here loads with no file written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeSource {
     /// `themes/<name>.json` in the home.
     File,
-    /// A herdr engine preset (`mmux_herdr::derive::PRESETS`).
+    /// A herdr engine preset (`mmux_herdr::derive::PRESETS`, mmux's built-ins included).
     Preset,
-    /// An mmux built-in the engine has no preset for (written as a file when picked).
-    Mmux,
 }
 
-/// Every herdr theme name: installed files, engine presets, mmux built-ins (sorted within each group).
+/// Every herdr theme name: installed files, then engine presets (sorted files, presets in their order).
 pub fn theme_names(home: &Home) -> Vec<(String, ThemeSource)> {
     let files = home.themes();
     let mut out: Vec<(String, ThemeSource)> =
@@ -282,27 +280,7 @@ pub fn theme_names(home: &Home) -> Vec<(String, ThemeSource)> {
             out.push((p.to_string(), ThemeSource::Preset));
         }
     }
-    for b in mmux_model::theme::BUILTIN_THEMES {
-        if !out.iter().any(|(n, _)| n == b) {
-            out.push((b.to_string(), ThemeSource::Mmux));
-        }
-    }
     out
-}
-
-/// Writes `themes/<name>.json` for an mmux built-in the engine has no preset for (never overwrites).
-/// Returns whether it wrote the file.
-pub fn ensure_theme_file(home: &Home, name: &str) -> Result<bool> {
-    let path = home.theme_path(name);
-    if path.exists() || mmux_herdr::derive::preset(name).is_some() {
-        return Ok(false);
-    }
-    let Some(text) = mmux_model::theme_herdr::builtin_herdr_theme_json(name) else {
-        return Ok(false);
-    };
-    mmux_herdr::api::shared::atomic_write(&path, text.as_bytes())
-        .with_context(|| format!("writing {}", path.display()))?;
-    Ok(true)
 }
 
 fn list(home: &Home) -> Result<i32> {
@@ -326,7 +304,6 @@ fn list(home: &Home) -> Result<i32> {
         let note = match src {
             ThemeSource::File => "",
             ThemeSource::Preset => " (built-in)",
-            ThemeSource::Mmux => " (built-in, mmux)",
         };
         println!("  {} {t}{note}", mark(&theme, &t));
     }
@@ -394,9 +371,6 @@ fn theme(home: &Home, name: &str) -> Result<i32> {
     if !names.iter().any(|(n, _)| n == name) {
         let have: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
         bail!("no theme {name:?} (have: {})", have.join(", "));
-    }
-    if ensure_theme_file(home, name)? {
-        println!("wrote themes/{name}.json (mmux's built-in {name})");
     }
     if home.theme_path(name).is_file() {
         match home.load_theme(name) {
@@ -1134,7 +1108,8 @@ fn check(home: &Home, args: &[PathBuf], strict: bool) -> i32 {
         .filter(|d| d.is_error())
         .map(|d| d.file.clone())
         .collect();
-    let r = load_each(home, &outside, &plan);
+    // a fresh engine per layout; a crash is an error line, never exit 101 (mmux_herdr::check)
+    let r = load_check(home, &outside, &plan, Arc::new(MonoMeasure));
     for mut d in r.diags {
         for (from, to) in &renames {
             if let Some(rest) = d.file.strip_prefix(from.as_str()) {
@@ -1182,95 +1157,14 @@ fn check(home: &Home, args: &[PathBuf], strict: bool) -> i32 {
     i32::from(errors > 0 || (strict && warnings > 0))
 }
 
-/// [`load_check`] once per layout, then once for the mods no layout loaded: a fresh engine (and Boa context)
-/// each time, so one layout's JS can't exhaust the next one's stack (persona5 then board panicked with
-/// `RuntimeLimit(StackSize)`). If the batch of mods still crashes, each mod is retried on its own engine.
-/// A panic in a load becomes an error, never an exit 101.
-fn load_each(home: &Home, outside: &[PathBuf], plan: &CheckPlan) -> CheckReport {
-    let mut all = CheckReport::default();
-    // Ok(report) or the panic message
-    let load = |p: &CheckPlan| -> Result<CheckReport, String> {
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            load_check(home, outside, p, Arc::new(MonoMeasure))
-        }));
-        std::panic::set_hook(prev);
-        r.map_err(|e| {
-            e.downcast_ref::<String>()
-                .cloned()
-                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_else(|| "panic".into())
-        })
-    };
-    let merge = |all: &mut CheckReport, r: CheckReport| {
-        for d in r.diags {
-            if !all.diags.contains(&d) {
-                all.diags.push(d);
-            }
-        }
-        for (to, from) in [
-            (&mut all.failed_mods, r.failed_mods),
-            (&mut all.loaded_mods, r.loaded_mods),
-            (&mut all.standalone, r.standalone),
-        ] {
-            for m in from {
-                if !to.contains(&m) {
-                    to.push(m);
-                }
-            }
-        }
-        all.frames += r.frames;
-    };
-    let crashed = |all: &mut CheckReport, label: &str, msg: String| {
-        all.diags.push(Diag::error(label, format!("the check crashed: {msg}")));
-    };
-    for l in &plan.layouts {
-        let p = CheckPlan { layouts: vec![l.clone()], mods: Vec::new() };
-        match load(&p) {
-            Ok(r) => merge(&mut all, r),
-            Err(msg) => crashed(&mut all, &format!("layouts/{l}.json"), msg),
-        }
-    }
-    let rest: Vec<String> = plan
-        .mods
-        .iter()
-        .filter(|m| !all.loaded_mods.contains(m))
-        .cloned()
-        .collect();
-    if !rest.is_empty() {
-        match load(&CheckPlan { layouts: Vec::new(), mods: rest.clone() }) {
-            Ok(r) => merge(&mut all, r),
-            Err(_) => {
-                for m in rest {
-                    match load(&CheckPlan { layouts: Vec::new(), mods: vec![m.clone()] }) {
-                        Ok(r) => merge(&mut all, r),
-                        Err(msg) => crashed(&mut all, &format!("mods/{m}"), msg),
-                    }
-                }
-            }
-        }
-    }
-    all.failed_mods.sort();
-    all.loaded_mods.sort();
-    all
-}
-
 fn check_home(home: &Home, c: &mut Checked, js: &mut JsParse<'_>) {
     // the picked theme must be one the engine can load (same rule as `mmux herdr theme`)
     let names = theme_names(home);
     for file in [PICKS_FILE, "settings.json"] {
         let Some(t) = top_str(&home.root().join(file), "theme") else { continue };
-        match names.iter().find(|(n, _)| *n == t) {
-            Some((_, ThemeSource::File | ThemeSource::Preset)) => {}
-            Some((_, ThemeSource::Mmux)) => c.diags.push(Diag::error(
-                file,
-                format!("theme {t:?}: no themes/{t}.json yet; `mmux herdr theme {t}` writes it"),
-            )),
-            None => {
-                let have: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
-                c.diags.push(Diag::error(file, format!("no theme {t:?} (have: {})", have.join(", "))));
-            }
+        if !names.iter().any(|(n, _)| *n == t) {
+            let have: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+            c.diags.push(Diag::error(file, format!("no theme {t:?} (have: {})", have.join(", "))));
         }
     }
     c.take(home.load_settings());

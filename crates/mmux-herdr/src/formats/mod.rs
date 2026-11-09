@@ -355,8 +355,14 @@ pub(crate) struct Obj<'a> {
     pub members: &'a [Member],
     pub line: u32,
     used: Vec<bool>,
+    /// Kept in `extra` like unknown keys, but never warned about ([`Obj::meta`]).
+    quiet: Vec<bool>,
     what: &'static str,
 }
+
+/// Top-level document metadata herdr-app files carry (`"$schema"` for editors, `"version"` of the bundle):
+/// kept in `extra`, never an unknown-key warning.
+pub(crate) const META_KEYS: [&str; 2] = ["$schema", "version"];
 
 impl<'a> Obj<'a> {
     pub fn new(members: &'a [Member], what: &'static str, line: u32) -> Self {
@@ -364,6 +370,7 @@ impl<'a> Obj<'a> {
             members,
             line,
             used: vec![false; members.len()],
+            quiet: vec![false; members.len()],
             what,
         }
     }
@@ -378,6 +385,16 @@ impl<'a> Obj<'a> {
             }
         }
         found
+    }
+
+    /// Marks [`META_KEYS`] as known: they stay in `extra` (`finish`) without a warning. For a document's top
+    /// level only (a layout's root node, mod.json).
+    pub fn meta(&mut self) {
+        for (i, m) in self.members.iter().enumerate() {
+            if META_KEYS.contains(&m.key.as_str()) {
+                self.quiet[i] = true;
+            }
+        }
     }
 
     /// Line of the (last) member named `key`, else the object's line.
@@ -405,8 +422,10 @@ impl<'a> Obj<'a> {
             }
         }
         let mut extra = Map::new();
-        for (m, used) in self.members.iter().zip(&self.used) {
-            if !used {
+        for ((m, used), quiet) in self.members.iter().zip(&self.used).zip(&self.quiet) {
+            if !used && *quiet {
+                extra.insert(m.key.clone(), m.value.to_value());
+            } else if !used {
                 ctx.warn_once(
                     format!("{}\u{0}{}", self.what, m.key),
                     m.line,

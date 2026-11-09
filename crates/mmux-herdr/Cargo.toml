@@ -17,12 +17,12 @@ thiserror = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = { workspace = true }
 sha2 = { workspace = true }   # crypto.createHash (the "crypto" module mods import)
+mmux-model = { path = "../mmux-model" }   # mmux's own themes as presets (derive::preset: dracula, nightfall)
 
 [dev-dependencies]
 tempfile = { workspace = true }
 # tests/pixel_hq.rs: the app core (mmux-ffi) + a real in-process mmuxd
 mmux-ffi = { path = "../mmux-ffi" }
-mmux-model = { path = "../mmux-model" }
 mmux-proto = { path = "../mmux-proto" }
 mmuxd = { path = "../mmuxd" }
 tokio = { version = "1", default-features = false, features = ["sync", "rt-multi-thread", "net", "time"] }

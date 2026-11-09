@@ -75,7 +75,7 @@ Precedence: the most recent explicit choice wins, CLI or app. Both record it in 
 ```
 
 4. `mmux herdr check` → `0 error(s)`, then `mmux app herdr theme sunset`.
-- Names (one set for CLI, engine, check): `themes/*.json` + engine presets `graphite`, `ink`, `moss`, `paper` + mmux's `dracula`, `nightfall` (written to `themes/<name>.json` the first time you pick them; a layout's root `"theme": "dracula"` needs that file, so pick it once). A theme named like a layout (`themes/pixel-hq.json`) belongs to that layout; a layout's root `"theme"` key picks it.
+- Names (one set for CLI, engine, check): `themes/*.json` + engine presets `graphite`, `ink`, `moss`, `paper` + mmux's `dracula`, `nightfall` (engine presets too: no file is written, and a layout's root `"theme": "dracula"` loads as is). A theme named like a layout (`themes/pixel-hq.json`) belongs to that layout; a layout's root `"theme"` key picks it.
 
 ## C. Write your own layout + mod
 
@@ -174,7 +174,6 @@ Apply: `mmux app reload-config` (or `⌃S ⇧R`). Colors: `#rgb`, `#rrggbb`, `#r
 | --- | --- |
 | `layouts/<n>.json has errors; not switching` | run `mmux herdr check <n>`, fix file:line |
 | `no theme "<n>" (have: …)` | name must be a themes/*.json, an engine preset or an mmux built-in (`mmux herdr list`) |
-| `picks.json: error: theme "<n>": no themes/<n>.json yet` | run `mmux herdr theme <n>` once |
 | `herdr: the engine is not running` toast | turn a layout on first: `herdr layout <name>` |
 | `N file(s) differ from yours; nothing copied` | re-run `add`/`import` with `--force` |
 | `not installed (no terminal to ask on …)` (exit 3) | show the person the audit; after their yes: `add … --approve` |

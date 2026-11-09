@@ -13,7 +13,9 @@
 //! 5. Cascade: layout colors > theme `colors{}` > derived. Overrides replace only the named token (no
 //!    re-derivation). A layout color may name a token (`"chrome"`); it resolves against the theme level.
 //!
-//! Built-in presets `graphite`, `ink`, `moss` (dark) and `paper` (light) are our own palettes.
+//! Built-in presets `graphite`, `ink`, `moss` (dark) and `paper` (light) are our own palettes; `dracula` and
+//! `nightfall` are mmux's own built-in themes (mmux-model's theme data, converted the way
+//! `mmux_model::theme_herdr` writes a herdr theme file), so every mmux theme name loads with no file.
 
 use std::collections::BTreeMap;
 
@@ -55,8 +57,9 @@ pub const MARK_TOKENS: [&str; 5] = ["accent", "working", "blocked", "done", "idl
 pub const TEXT_CONTRAST: f64 = 4.5;
 pub const MARK_CONTRAST: f64 = 3.0;
 
-/// Built-in preset names (`theme: "graphite"` etc.; AG:475).
-pub const PRESETS: [&str; 4] = ["graphite", "ink", "moss", "paper"];
+/// Built-in preset names (`theme: "graphite"` etc.; AG:475). Every mmux built-in theme
+/// (`mmux_model::theme::BUILTIN_THEMES`) is one.
+pub const PRESETS: [&str; 6] = ["graphite", "ink", "moss", "paper", "dracula", "nightfall"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Appearance {
@@ -415,9 +418,19 @@ fn preset_file(bg: &str, fg: &str, sel: &str, cursor: &str, ansi: [&str; 16]) ->
     }
 }
 
+/// One of mmux's own built-in themes as a herdr theme file: the text `mmux_model` gives for it, parsed.
+fn mmux_builtin(name: &str) -> Option<ThemeFile> {
+    let text = mmux_model::theme_herdr::builtin_herdr_theme_json(name)?;
+    crate::formats::theme::parse(&format!("themes/{name}.json"), &text)
+        .ok()
+        .map(|p| p.value)
+}
+
 /// A built-in preset as a theme file (case-insensitive name).
 pub fn preset(name: &str) -> Option<ThemeFile> {
     Some(match name.trim().to_ascii_lowercase().as_str() {
+        // mmux's own themes (graphite and paper below share their bases with mmux's)
+        n @ ("dracula" | "nightfall") => return mmux_builtin(n),
         // Same base as mmux's own graphite.
         "graphite" => preset_file(
             "#191b24",
