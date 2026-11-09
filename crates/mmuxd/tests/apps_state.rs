@@ -110,6 +110,13 @@ async fn client(sock: &Path) -> TestClient {
     c
 }
 
+/// The app socket accepts connections. Not `path.exists()`: the path appears at
+/// `bind(2)`, before `listen(2)`, and a connect in between is refused
+/// (ECONNREFUSED); under load that gap was wide enough for `sdk()` to land in it
+/// (f60). Production does not race it: the supervisor starts the service only
+/// after the bind returns.
+fn accepting(path: &Path) -> bool { std::os::unix::net::UnixStream::connect(path).is_ok() }
+
 async fn wait_for(mut f: impl FnMut() -> bool) -> bool {
     let end = tokio::time::Instant::now() + T;
     while tokio::time::Instant::now() < end {
@@ -259,7 +266,7 @@ impl Fleet {
         let f = Fleet { atlas, forge, set, relay, _ctl: ctl };
         for (d, app, role) in [(&f.atlas.daemon, "beads", "server"), (&f.forge.daemon, "beads", "worker"), (&f.forge.daemon, "other", "client")] {
             let p = d.apps.socket_path(app, role);
-            assert!(wait_for(|| p.exists()).await, "{app}/{role} socket never bound");
+            assert!(wait_for(|| accepting(&p)).await, "{app}/{role} socket never accepting");
         }
         f
     }
@@ -442,7 +449,7 @@ async fn queue_survives_a_daemon_restart() {
     let only_server = BEADS.replace("[roles.worker]\nplace = { every = true, where = [\"node:forge\"] }\nservice = { exec = [\"/bin/sleep\", \"120\"] }\n", "");
     ctl.install(&only_server, &[("server", &[("atlas", &h.sock())])]).await;
     ctl.push(&[&h.sock()], &[DocKind::Policy, DocKind::Placement], None).await;
-    assert!(wait_for(|| app_sock.exists()).await, "socket never bound");
+    assert!(wait_for(|| accepting(&app_sock)).await, "socket never accepting");
 
     let server = sdk(&app_sock);
     for i in 0..3 {
@@ -463,7 +470,7 @@ async fn queue_survives_a_daemon_restart() {
     h.wait_new_pid(Some(pid)).await;
     let mut relay = client(&h.sock()).await;
     relay.ok::<m::RelayAttach>(&RelayAttachParams { relay: "mac".into(), node: "atlas".into(), ..Default::default() }).await;
-    assert!(wait_for(|| app_sock.exists()).await, "socket never bound after restart");
+    assert!(wait_for(|| accepting(&app_sock)).await, "socket never accepting after restart");
 
     let server = sdk(&app_sock);
     assert_eq!(call(&server, "queue.stats", json!({})).await.unwrap(), json!({"ready": 2, "leased": 1, "done": 0, "dead": 0}));
