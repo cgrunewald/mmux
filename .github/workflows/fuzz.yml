@@ -1,0 +1,94 @@
+# Extension-surface fuzzing (docs/fuzzing.md): every cargo-fuzz target for a few minutes on nightly, every
+# night and on demand. Never on the PR path (the deterministic misbehaving suites run in CI's cargo test).
+# A crash / hang / OOM uploads the artifact (the crashing input) and fails the job.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "17 9 * * *" # 2:17 AM MST
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per target"
+        required: false
+        default: "300"
+      targets:
+        description: "Space-separated targets (empty: all)"
+        required: false
+        default: ""
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: Build fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: cargo fuzz build
+        run: cargo +nightly fuzz build --fuzz-dir fuzz -O --debug-assertions
+      - id: list
+        run: |
+          if [ -n "${{ github.event.inputs.targets }}" ]; then t="${{ github.event.inputs.targets }}"; else t=$(cargo +nightly fuzz list --fuzz-dir fuzz | tr '\n' ' '); fi
+          echo "targets=$(printf '%s\n' $t | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+      - name: pack binaries
+        run: tar czf fuzz-bins.tgz -C fuzz/target/x86_64-unknown-linux-gnu/release $(cargo +nightly fuzz list --fuzz-dir fuzz)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-bins
+          path: fuzz-bins.tgz
+          retention-days: 2
+
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.build.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: fuzz-bins
+      - name: fuzz
+        env:
+          T: ${{ matrix.target }}
+          SECS: ${{ github.event.inputs.seconds || '300' }}
+        run: |
+          tar xzf fuzz-bins.tgz
+          mkdir -p corpus/$T artifacts/$T
+          seeds=""
+          [ -d fuzz/corpus/$T ] && seeds="$seeds fuzz/corpus/$T"
+          [ -d fuzz/regressions/$T ] && seeds="$seeds fuzz/regressions/$T"
+          dict=""
+          [ -f fuzz/dict/$T.dict ] && dict="-dict=fuzz/dict/$T.dict"
+          ./$T corpus/$T $seeds $dict -max_total_time=$SECS -timeout=60 -rss_limit_mb=4096 -max_len=65536 \
+            -artifact_prefix=artifacts/$T/ -print_final_stats=1
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: artifacts/${{ matrix.target }}
+          retention-days: 30
