@@ -113,6 +113,10 @@ pub fn register(rt: &mut Runtime) -> Result<(), Diag> {
 
     let elem_proto = element_prototype(ctx);
     let input_proto = input_prototype(ctx);
+    // shared by every mod realm: hardened at the host lockdown (js/realms.rs)
+    crate::js::realms::add_root(elem_proto.clone(), ctx)
+        .and_then(|()| crate::js::realms::add_root(input_proto.clone(), ctx))
+        .map_err(|e| Diag::error("mmux:kit/glue.js", e.to_string()))?;
     let protos = Protos {
         elem: elem_proto.clone(),
         input: input_proto,

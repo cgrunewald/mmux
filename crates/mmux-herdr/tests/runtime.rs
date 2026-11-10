@@ -118,8 +118,10 @@ export default class Graph extends View {
     assert!(d.msg.contains("unknown module"), "{d}");
 }
 
+/// `files` and `changes` (both first-party) share a cache on `globalThis`: one realm per bundle, and mmux's
+/// seeded mods are one bundle (js/realms.rs). Other bundles do not see it (tests/realms.rs).
 #[test]
-fn global_this_is_shared_between_mods() {
+fn global_this_is_shared_within_a_bundle() {
     let home = TempDir::new().unwrap();
     let r = home.path();
     write(
@@ -149,6 +151,19 @@ export default class Changes extends View {
     assert_eq!(render_str(&mut rt, f), "1");
     assert_eq!(render_str(&mut rt, c), "dirty");
     no_errors(&rt);
+}
+
+#[test]
+fn first_party_realm_lists_every_seeded_mod() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults/mods");
+    let mut seeded: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    seeded.sort();
+    assert_eq!(seeded, mmux_herdr::js::realms::FIRST_PARTY_MODS);
 }
 
 #[test]

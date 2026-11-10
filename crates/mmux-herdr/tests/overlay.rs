@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use boa_engine::Source;
 use mmux_herdr::api::{HerdrApi, UiRequest};
 use mmux_herdr::events::{Events, Layer, Outcome};
 use mmux_herdr::js::Runtime;
@@ -187,6 +186,13 @@ impl Fx {
             "mods/pinned/mod.json",
             r#"{ "place": "none", "overlay": { "kind": "dialog", "width": 200, "height": 100, "at": { "x": 30, "y": 40 } } }"#,
         );
+        // the test mods share `globalThis.log`: one bundle, so one realm (js/realms.rs)
+        write(
+            &root,
+            ".state/approvals.json",
+            r#"{ "version": 1, "bundles": { "test": { "status": "approved", "mods": {
+                "base": "", "panel": "", "auto": "", "opener": "", "picker2": "", "bare": "", "pinned": "" } } } }"#,
+        );
         let home = Home::new(&root);
         let mut rt = Runtime::new(&home).expect("runtime builds");
         rt.set_watch_interval(0);
@@ -317,8 +323,7 @@ impl Fx {
     fn js(&mut self, code: &str) -> Value {
         let v = self
             .rt
-            .context()
-            .eval(Source::from_bytes(code.as_bytes()))
+            .eval_in_mod("base", code)
             .unwrap_or_else(|e| panic!("{code}: {e}"));
         v.to_json(self.rt.context()).unwrap().unwrap_or(Value::Null)
     }

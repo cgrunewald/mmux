@@ -6,6 +6,10 @@
 //!   absolute paths) resolve against the importing file and must stay inside the app home; each file is read from
 //!   disk, parsed once per build and cached, so module top level runs once per source version and is shared by
 //!   every copy. [`ModLoader::clear_files`] drops the file cache (hot reload).
+//!   Files are cached per **realm** ([`super::realms`]): a module runs in the realm of the mod (bundle) that
+//!   loaded it, and a file another bundle imports gets its own instance in that bundle's realm (no object of
+//!   one bundle's realm reaches another's through a shared module). Natives are built in the host realm and
+//!   hardened ([`super::realms::harden`]) before any mod sees them.
 //! - [`MemLoader`] (h01): in-memory path → source, used by the smoke test and `Engine` until h13 switches it.
 
 use std::cell::RefCell;
@@ -18,6 +22,7 @@ use boa_engine::module::SyntheticModuleInitializer;
 use boa_engine::module::{ModuleLoader, Referrer};
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::{Attribute, PropertyKey};
+use boa_engine::realm::Realm;
 use boa_engine::{js_error, Context, JsObject, JsResult, JsString, JsValue, Module, Source};
 
 /// In-memory loader. Specifiers starting with `./` or `../` resolve against the referrer's path; others are
@@ -114,11 +119,17 @@ pub fn fingerprint(path: &Path) -> Option<Fingerprint> {
     Some((md.len(), md.modified().ok()))
 }
 
+/// (realm slot, absolute path) of a cached file module.
+type FileKey = (usize, PathBuf);
+
 /// The runtime's module loader. See the module docs.
 pub struct ModLoader {
     home: PathBuf,
     natives: RefCell<HashMap<String, Native>>,
-    files: RefCell<HashMap<PathBuf, (Option<Fingerprint>, Module)>>,
+    /// (realm slot, path) → module. Slot = index in `realms`.
+    files: RefCell<HashMap<FileKey, (Option<Fingerprint>, Module)>>,
+    /// Realms modules were parsed in (slot order). `Realm` is `Eq` but not `Hash`; there are a handful.
+    realms: RefCell<Vec<Realm>>,
 }
 
 impl ModLoader {
@@ -128,6 +139,7 @@ impl ModLoader {
             home: super::fs::normalize(&home.into()),
             natives: RefCell::default(),
             files: RefCell::default(),
+            realms: RefCell::default(),
         }
     }
 
@@ -163,7 +175,28 @@ impl ModLoader {
             }
             n.builder.clone()
         };
-        let exports = builder(context)?;
+        // natives live in the host realm (an import from a mod's realm must not build them there) and are
+        // hardened: every realm shares them
+        let host = super::realms::host_realm(context);
+        let saved = host.map(|r| context.enter_realm(r));
+        let built = builder(context).and_then(|exports| {
+            for (_, v) in &exports {
+                super::realms::harden(v, context)?;
+            }
+            Ok(exports)
+        });
+        let r = built.map(|exports| Self::synthetic(name, exports, context));
+        if let Some(r) = saved {
+            context.enter_realm(r);
+        }
+        let module = r?;
+        if let Some(n) = self.natives.borrow_mut().get_mut(name) {
+            n.module = Some(module.clone());
+        }
+        Ok(module)
+    }
+
+    fn synthetic(name: &str, exports: Vec<(String, JsValue)>, context: &mut Context) -> Module {
         let names: Vec<JsString> = exports
             .iter()
             .map(|(k, _)| JsString::from(k.as_str()))
@@ -191,10 +224,7 @@ impl ModLoader {
             None,
             context,
         );
-        if let Some(n) = self.natives.borrow_mut().get_mut(name) {
-            n.module = Some(module.clone());
-        }
-        Ok(module)
+        module
     }
 
     /// Resolves a specifier against the importing file. Natives win for bare names.
@@ -217,9 +247,25 @@ impl ModLoader {
         Ok(Resolved::File(path))
     }
 
-    /// Parses (or returns the cached) source module at absolute `path`.
+    fn slot(&self, realm: &Realm) -> usize {
+        let mut realms = self.realms.borrow_mut();
+        if let Some(i) = realms.iter().position(|r| r == realm) {
+            return i;
+        }
+        realms.push(realm.clone());
+        realms.len() - 1
+    }
+
+    /// Parses (or returns the cached) source module at absolute `path` in the current realm.
     pub fn load_file(&self, path: &Path, context: &mut Context) -> JsResult<Module> {
-        if let Some((_, m)) = self.files.borrow().get(path) {
+        let realm = context.realm().clone();
+        self.load_file_in(path, realm, context)
+    }
+
+    /// Parses (or returns the cached) source module at absolute `path`, as a module of `realm`.
+    pub fn load_file_in(&self, path: &Path, realm: Realm, context: &mut Context) -> JsResult<Module> {
+        let key = (self.slot(&realm), path.to_path_buf());
+        if let Some((_, m)) = self.files.borrow().get(&key) {
             return Ok(m.clone());
         }
         let fp = fingerprint(path);
@@ -227,11 +273,9 @@ impl ModLoader {
             .map_err(|e| js_error!(TypeError: "cannot read module {}: {}", path.display(), e))?;
         mmux_js::nesting::check(&String::from_utf8_lossy(&src))
             .map_err(|e| js_error!(SyntaxError: "{}: {}", path.display(), e))?;
-        let module = Module::parse(Source::from_bytes(&src).with_path(path), None, context)
+        let module = Module::parse(Source::from_bytes(&src).with_path(path), Some(realm), context)
             .map_err(|e| with_parse_location(e, path))?;
-        self.files
-            .borrow_mut()
-            .insert(path.to_path_buf(), (fp, module.clone()));
+        self.files.borrow_mut().insert(key, (fp, module.clone()));
         Ok(module)
     }
 
@@ -240,7 +284,9 @@ impl ModLoader {
         self.files
             .borrow()
             .iter()
-            .map(|(p, (fp, _))| (p.clone(), *fp))
+            .map(|((_, p), (fp, _))| (p.clone(), *fp))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
             .collect()
     }
 
@@ -249,7 +295,7 @@ impl ModLoader {
         self.files
             .borrow()
             .iter()
-            .any(|(p, (fp, _))| fingerprint(p) != *fp)
+            .any(|((_, p), (fp, _))| fingerprint(p) != *fp)
     }
 
     /// Drops every cached file module: the next import re-reads and re-evaluates (new build).
@@ -297,7 +343,17 @@ impl ModuleLoader for ModLoader {
         let spec = request.specifier().to_std_string_escaped();
         match self.resolve_specifier(&spec, referrer.path())? {
             Resolved::Native(name) => self.native(&name, &mut context.borrow_mut()),
-            Resolved::File(path) => self.load_file(&path, &mut context.borrow_mut()),
+            Resolved::File(path) => {
+                // the importing module's realm (a dynamic import from a script: the realm it names)
+                let realm = match &referrer {
+                    Referrer::Module(m) => Some(m.realm().clone()),
+                    Referrer::Realm(r) => Some(r.clone()),
+                    Referrer::Script(_) => None,
+                };
+                let mut ctx = context.borrow_mut();
+                let realm = realm.unwrap_or_else(|| ctx.realm().clone());
+                self.load_file_in(&path, realm, &mut ctx)
+            }
         }
     }
 }

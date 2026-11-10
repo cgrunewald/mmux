@@ -362,8 +362,7 @@ fn golden_scroll() {
     // the handle sees the laid-out position
     let y = fx
         .rt
-        .context()
-        .eval(Source::from_bytes("[__view.scroll.offset().y, __view.scroll.content_size().height, __view.scroll.viewport_size().height]".as_bytes()))
+        .eval_in_mod("scroll", "[__view.scroll.offset().y, __view.scroll.content_size().height, __view.scroll.viewport_size().height]")
         .unwrap()
         .to_json(fx.rt.context())
         .unwrap();
@@ -379,10 +378,7 @@ fn golden_scroll() {
     // scroll_to_item from JS reveals child 9 (bottom 210 → offset 110), consumed once
     fx.ui.scroll.insert(key.clone(), (0.0, 0.0));
     fx.rt
-        .context()
-        .eval(Source::from_bytes(
-            "__view.scroll.scroll_to_item(9)".as_bytes(),
-        ))
+        .eval_in_mod("scroll", "__view.scroll.scroll_to_item(9)")
         .unwrap();
     fx.frame(&mut s, R, 0);
     assert_eq!(fx.ui.scroll[&key], (0.0, 110.0));
@@ -502,8 +498,7 @@ fn virtual_list_renders_only_the_visible_range() {
     fx.frame(&mut s, R, 0);
     let ranges = fx
         .rt
-        .context()
-        .eval(Source::from_bytes("__ranges".as_bytes()))
+        .eval_in_mod("vlist", "__ranges")
         .unwrap()
         .to_json(fx.rt.context())
         .unwrap();
@@ -512,10 +507,7 @@ fn virtual_list_renders_only_the_visible_range() {
     assert_eq!(sb.content.1, 20000.0);
     // scroll_to_bottom via the handle
     fx.rt
-        .context()
-        .eval(Source::from_bytes(
-            "__view.vscroll.scroll_to_bottom()".as_bytes(),
-        ))
+        .eval_in_mod("vlist", "__view.vscroll.scroll_to_bottom()")
         .unwrap();
     let (items, _) = fx.frame(&mut s, R, 0);
     assert_eq!(texts(&items).last().unwrap().1, "row 999");
@@ -906,8 +898,7 @@ fn transition_animates_a_changed_target_across_renders() {
     assert_eq!(x(&items), 0.0, "first value is not animated");
     assert_eq!(info.next_wake_ms, None);
     fx.rt
-        .context()
-        .eval(Source::from_bytes("__view.n = 1".as_bytes()))
+        .eval_in_mod("trans", "__view.n = 1")
         .unwrap();
     s.replace(tree(&mut fx.rt, copy));
     let (items, info) = fx.frame(&mut s, R, 1000);

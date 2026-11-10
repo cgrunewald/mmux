@@ -30,7 +30,7 @@ apps and their scheduled jobs, plugins, lifecycle hooks and relay bus hooks. A b
 | # | surface | entry points | suite (stable) | fuzz target |
 | - | ------- | ------------ | -------------- | ----------- |
 | 1 | JS bindings / `mmux js` / hook `js` | `mmux_js::Engine` (`engine.rs`, `natives.rs`, `prelude.js`) | `crates/mmux-js/tests/misbehaving.rs` | `js_eval` |
-| 2 | herdr mods | `js::runtime`, `js::loader`, `check::load_check` (60 frames) | `crates/mmux-herdr/tests/misbehaving.rs` | `herdr_mod` |
+| 2 | herdr mods | `js::runtime`, `js::loader`, `js::realms`, `check::load_check` (60 frames) | `crates/mmux-herdr/tests/misbehaving.rs`, `tests/realms.rs` | `herdr_mod` |
 | 2 | herdr layouts | `formats::layout`, layout engine | (existing `tests/layout.rs`) | `herdr_layout` |
 | 2 | herdr themes / settings / mod.json | `formats::{theme, settings, modjson, json}` | (existing `tests/formats.rs`) | `herdr_theme` |
 | 2 | herdr keys.json / programs.json | `formats::{keys, programs}` | (existing) | `herdr_keys`, `herdr_programs` |
@@ -96,7 +96,10 @@ builds once, runs each target 5 min, uploads `fuzz-crash-<target>` artifacts on 
 | S1 | `const { ["ex" + "ec"]: e } = herdr; e(…)`, `const { ...r } = herdr` | **audit scanner bypass**: no finding | opaque destructuring of a namespace is not an alias → reported `dynamic` | `scanner_flags_obfuscated_exec` |
 | S2 | `(() => {}).constructor("…")()`, `[].constructor.constructor(…)` | **audit scanner bypass**: the Function constructor (which can `import("herdr")`) with no finding | `x.constructor` reads are `dynamic` (except `.constructor.name` / `.prototype`) | `scanner_flags_obfuscated_exec` |
 
-S1 / S2 are review bypasses, not capability escalations: approvals record the kinds the scan found, and the
+| F11 | a mod patches `Array.prototype.map`, `JSON.stringify`, `Object.defineProperty`, `Function.prototype.apply`, `herdr.exec` or the Context prototype, or sets `globalThis.x` | one realm for all mods: the patch runs inside every other mod's (and the host prelude's) calls, attributed to that mod by the gate (confused deputy); globals leak between mods | a realm per bundle (`js/realms.rs`: mmux's seeded mods share one, each approvals-store bundle one, any other mod its own; built-ins and host globals re-installed per realm, cross-realm `instanceof` bridged) + host-realm lockdown before the first mod runs (`js/lockdown.js`: intrinsics, global object, prelude / kit / `herdr` exports deep-frozen; SES-style override enablements) | `tests/realms.rs` |
+| S3 | `f["constr" + "uctor"]`, `` f[`con${"structor"}`] ``, `f[["con","structor"].join("")]`, `const k = …; f[k]`, `{ constructor: C } = f` | **audit scanner bypass**: the Function constructor with no finding | constant folder for keys (`+`, templates, `const`, `.join` / `.split` / `.reverse` / `.concat` / case, `String.fromCharCode`); a key folding to `constructor` / `__proto__` / `prototype`, any unfoldable key on a function or class, and a `constructor` destructuring key are `dynamic` | `scanner_flags_computed_constructor_keys`, `scanner_keeps_ordinary_computed_keys_quiet`, `audit_scan` `Ctor` recipes |
+
+S1 / S2 / S3 are review bypasses, not capability escalations: approvals record the kinds the scan found, and the
 runtime gate denies any other kind (`exec` from an unapproved-for-exec mod is refused at the call).
 
 ## Known limits (not fixed here)
@@ -118,13 +121,16 @@ runtime gate denies any other kind (`exec` from an unapproved-for-exec mod is re
 - **Native recursion at run time**: `flat(Infinity)` of a 10⁴-deep value (and `JSON.stringify` in herdr mods),
   a 10⁵-long prototype or Proxy chain, `eval` / `new Function` of deeply nested source: Boa recurses natively
   (no limit) and overflows the stack (abort). The 64 MiB JS stack raises the bar; a real fix is in Boa.
-- **One realm for all herdr mods** (by design): a mod can patch `Array.prototype.*` and run inside another
-  mod's calls, attributed to that mod by the gate (a confused deputy if a first-party mod builds `exec`
-  arguments with patched built-ins). Freezing intrinsics (SES-style lockdown) would close it and may break mods.
+- **Realms are per bundle, not per mod** (F11): mods of one bundle share built-ins and globals (mmux's own
+  `files` / `changes` share a `globalThis` cache this way). Host objects a mod gets (herdr data, elements, the
+  Context) are frozen-prototype objects of the host realm: assigning a read-only inherited name on one (other
+  than the `toString` / `constructor` / `message` / `name` enablements) throws in strict code, and
+  `x.constructor === Object` is false for them (`instanceof` works: bridged).
 - **Warm JS context** (by design): a binding that patches built-ins changes later bindings until the context
   is rebuilt (config reload, a killed / cancelled run).
 - Plugins: no in-flight / rate cap on plugin → host requests (each spawns a task); the app socket has both.
 - `hookproc`: background children a hook leaves running after a *normal* exit keep running (intended: hooks may
   start daemons); a child that leaves the process group escapes a timeout kill.
-- The audit scanner is static analysis of JS: computed keys reaching the Function constructor
-  (`f[k]` with `k = "constr" + "uctor"`) are not seen. The runtime gate is the enforcement.
+- The audit scanner is static analysis of JS: a key it cannot fold on a value it does not know is a function
+  (`obj[await fetchKey()]`) is not flagged (S3 covers literals, folds and function / class targets). The
+  runtime gate is the enforcement.

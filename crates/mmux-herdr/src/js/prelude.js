@@ -8,6 +8,10 @@
   const timerCbs = new Map(); // timer id -> () => void
   const fetches = new Map(); // fetch id -> { res, rej }
   const viewCopy = new WeakMap(); // View instance -> copy id
+  // Mods run in realms of their own (js/realms.rs): `instanceof` a host constructor is false for their values,
+  // so built-in types are told apart by their brand.
+  const objToString = Object.prototype.toString;
+  const tag = (v) => objToString.call(v).slice(8, -1);
 
   function stale(msg) {
     const e = new Error(msg);
@@ -247,7 +251,7 @@
   // ---------------- console ----------------
   function fmt(v) {
     if (typeof v === "string") return v;
-    if (v instanceof Error) return v.stack || String(v);
+    if (tag(v) === "Error") return v.stack || String(v);
     if (v === undefined) return "undefined";
     if (typeof v === "function") return `[Function ${v.name || "anonymous"}]`;
     if (typeof v === "object" && v !== null) {
@@ -302,7 +306,7 @@
     return new Promise((res, rej) => {
       const o = opts || {};
       let body = o.body;
-      if (body instanceof Uint8Array) body = String.fromCharCode(...body);
+      if (tag(body) === "Uint8Array") body = String.fromCharCode(...body);
       const id = host.fetch_start(String(url), String(o.method || "GET"), JSON.stringify(o.headers || {}), body);
       fetches.set(id, { res, rej });
     });
@@ -366,7 +370,7 @@
   // A string stays a string (UTF-8 on the Rust side); bytes go over as a plain array.
   function bytesArg(v) {
     if (typeof v === "string") return v;
-    if (v instanceof ArrayBuffer) return Array.from(new Uint8Array(v));
+    if (tag(v) === "ArrayBuffer") return Array.from(new Uint8Array(v));
     if (ArrayBuffer.isView(v)) return Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
     if (v != null && typeof v.length === "number") return Array.from(v, (b) => Number(b) & 255);
     return String(v);
@@ -462,7 +466,7 @@
           : utf8Bytes(value);
         return new Buffer(bytes);
       }
-      if (value instanceof ArrayBuffer) return new Buffer(new Uint8Array(value));
+      if (tag(value) === "ArrayBuffer") return new Buffer(new Uint8Array(value));
       if (ArrayBuffer.isView(value)) return new Buffer(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
       if (value != null && typeof value.length === "number") return new Buffer(Array.from(value, (b) => Number(b) & 255));
       throw new TypeError("Buffer.from: expected a string, an ArrayBuffer or an array-like of bytes");
@@ -510,7 +514,7 @@
   }
   const webcrypto = Object.freeze({
     getRandomValues(arr) {
-      if (!ArrayBuffer.isView(arr) || arr instanceof Float32Array || arr instanceof Float64Array)
+      if (!ArrayBuffer.isView(arr) || tag(arr) === "Float32Array" || tag(arr) === "Float64Array")
         throw new TypeError("getRandomValues: expected an integer typed array");
       const bytes = host.random(arr.byteLength);
       new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).set(bytes);

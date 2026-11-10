@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-use boa_engine::Source;
 use mmux_herdr::events::{Events, Layer, Outcome};
 use mmux_herdr::js::runtime::Runtime;
 use mmux_herdr::kit::element::take_root;
@@ -23,6 +22,10 @@ struct Fx {
     assets: Assets,
     ev: Events,
     text: TextDefaults,
+    /// The mod last opened: its realm holds `globalThis.log`.
+    last: String,
+    /// Mods opened so far: one test bundle, so they share a realm (and `globalThis.log`).
+    opened: Vec<String>,
 }
 
 impl Fx {
@@ -38,6 +41,8 @@ impl Fx {
             home,
             rt,
             ev: Events::new(),
+            last: String::new(),
+            opened: Vec::new(),
             text: TextDefaults {
                 color: Rgba(200, 200, 200, 255),
                 size: 10.0,
@@ -55,6 +60,15 @@ impl Fx {
              export default class M extends View {{\n  init(props, cx) {{ globalThis.log = []; globalThis.__view = this; {init} }}\n  render(cx) {{\n{body}\n  }}\n}}\n"
         );
         write(&self.home, &format!("mods/{name}/main.js"), &src);
+        self.last = name.to_string();
+        self.opened.push(name.to_string());
+        let mods: serde_json::Map<String, Value> =
+            self.opened.iter().map(|m| (m.clone(), json!(""))).collect();
+        write(
+            &self.home,
+            ".state/approvals.json",
+            &json!({"version": 1, "bundles": {"test": {"status": "approved", "mods": mods}}}).to_string(),
+        );
         let copy = self
             .rt
             .open(name, json!({}))
@@ -111,10 +125,10 @@ impl Fx {
     }
 
     fn js(&mut self, code: &str) -> Value {
+        let last = self.last.clone();
         let v = self
             .rt
-            .context()
-            .eval(Source::from_bytes(code.as_bytes()))
+            .eval_in_mod(&last, code)
             .unwrap_or_else(|e| panic!("{code}: {e}"));
         norm(v.to_json(self.rt.context()).unwrap().unwrap_or(Value::Null))
     }
