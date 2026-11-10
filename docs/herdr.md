@@ -239,6 +239,15 @@ the full list with counts. It happens once per home; anything added later goes t
 change to a grandfathered bundle needs `approve` like any other. A store of `{"quiet": true}` grandfathers the
 same way without the notice (the UI test fixture homes, which stand for setups migrated earlier).
 
+### Isolation between bundles
+
+Each bundle's mods run in a JS realm of their own: mmux's seeded mods share one, every bundle in
+`.state/approvals.json` gets one, and any other mod its own. A mod that patches `Array.prototype.map`, `JSON` or
+`Object.prototype`, or sets `globalThis.x` / `window.x`, changes only its own bundle. What all realms share (the
+`herdr`, `gpui-kit` and `gpui-base` exports, elements, the Context, `console`, `fetch`, storage, and the built-ins
+behind them) is frozen before the first mod runs: changing it throws in a module (`TypeError`) and does nothing
+in sloppy code. A file imported from another bundle's folder runs as a separate copy in the importer's realm.
+
 ### What it does not protect against
 
 - Code you approved. The gate decides whether a bundle may run commands, not which commands: approved code can

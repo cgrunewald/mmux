@@ -22,6 +22,19 @@ enum Import {
     AwaitImportTemplate,
     ThenImport,
     DestructureImport,
+    /// The namespace through the Function constructor reached by a computed key (S3).
+    Ctor(CtorKey),
+}
+
+#[derive(Arbitrary, Debug)]
+enum CtorKey {
+    Concat,
+    Template,
+    Join,
+    KeyVar,
+    SplitReverse,
+    FromCharCode,
+    Destructure,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -117,6 +130,24 @@ fn program(r: &Recipe) -> String {
         }
         Import::ThenImport => {
             pre.push_str("import('herdr').then((h) => {\n");
+            None
+        }
+        Import::Ctor(ref k) => {
+            let key = match k {
+                CtorKey::Concat => "['constr' + 'uctor']",
+                CtorKey::Template => "[`constr${'uctor'}`]",
+                CtorKey::Join => "[['con', 'structor'].join('')]",
+                CtorKey::KeyVar => "[c0]",
+                CtorKey::SplitReverse => "['rotcurtsnoc'.split('').reverse().join('')]",
+                CtorKey::FromCharCode => "[String.fromCharCode(99, 111, 110, 115, 116, 114, 117, 99, 116, 111, 114)]",
+                CtorKey::Destructure => "",
+            };
+            match k {
+                CtorKey::KeyVar => pre.push_str("const c0 = 'constr' + 'uctor';\n"),
+                CtorKey::Destructure => pre.push_str("const { ['constr' + 'uctor']: F0 } = async () => {};\n"),
+                _ => pre.push_str(&format!("const F0 = (async () => {{}}){key};\n")),
+            }
+            pre.push_str("const h = await F0(\"return import('her' + 'dr')\")();\n");
             None
         }
     };
