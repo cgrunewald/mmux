@@ -374,7 +374,7 @@ impl Rt {
                 match Live::start(i) {
                     Ok(l) => Some(l),
                     Err(e) => {
-                        tracing::warn!("apps: controller: {e}");
+                        tracing::error!(err = %e, "apps: fleet controller did not start");
                         None
                     }
                 }
@@ -502,8 +502,12 @@ impl Live {
         }
         let Some(conn) = self.mac_conn() else { return };
         let p = mmux_proto::relay::BusListenParams { patterns: want.clone() };
-        if conn.call::<mmux_proto::methods::m::BusListen>(&p).await.is_ok() {
-            *self.listening.lock().unwrap() = want;
+        match conn.call::<mmux_proto::methods::m::BusListen>(&p).await {
+            Ok(_) => {
+                tracing::debug!(patterns = want.len(), "apps: bus.listen set on the Mac's daemon");
+                *self.listening.lock().unwrap() = want;
+            }
+            Err(e) => tracing::warn!(patterns = want.len(), err = %e, "apps: bus.listen on the Mac's daemon failed"),
         }
     }
 
@@ -587,7 +591,10 @@ fn watch_status(i: &Arc<Inner>, live: &Arc<Live>) {
                 Ok(StatusEvent::Instance { node, status }) => i.apply(Intent::AppInstance { node, ev: status }),
                 Ok(StatusEvent::Snapshot(s)) => apply_snapshot(&i, &live, &s),
                 Ok(StatusEvent::NodeReachable { .. }) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => live.refresh().await,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!(dropped = n, "apps: status feed lagged; resyncing");
+                    live.refresh().await
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             }
         }
@@ -606,11 +613,12 @@ fn tick_loop(i: &Arc<Inner>, live: &Arc<Live>) {
             }
             match live.ctl.tick(now_wall()).await {
                 Ok(ev) if !ev.is_empty() => {
+                    tracing::info!(changes = ev.len(), "apps: controller tick acted (failover / re-push)");
                     live.sync(&i).await;
                     live.refresh().await;
                 }
                 Ok(_) => {}
-                Err(e) => tracing::debug!("apps: tick: {e}"),
+                Err(e) => tracing::debug!(err = %e, "apps: tick failed"),
             }
         }
     });
@@ -641,7 +649,7 @@ fn sync_polls(i: &Arc<Inner>) {
                 if let Some(role) = role {
                     match live.ui_request(&poll.app, &role, &poll.topic, &Value::Null, 5_000, "").await {
                         Ok(v) => i.apply(Intent::AppStatusText { app: poll.app.clone(), text: reply_text(&v) }),
-                        Err(e) => tracing::debug!(app = %poll.app, "apps: [ui] status: {}", e.message),
+                        Err(e) => tracing::debug!(app = %poll.app, role = %role, err = %e.message, "apps: [ui] status poll failed"),
                     }
                 }
                 drop((i, live));
@@ -697,8 +705,9 @@ pub fn on_connect(i: &Arc<Inner>, h: &Arc<HostHandle>) {
         let roster = live.ctl.roster().map(|r| r.1).unwrap_or_default();
         let refresh = roster.machines.contains_key(&name) || (local && !roster.machines.is_empty());
         if fleet && refresh {
-            if let Err(e) = live.ctl.enroll(&name).await {
-                tracing::info!(node = %name, "apps: enroll: {e}");
+            match live.ctl.enroll(&name).await {
+                Ok(_) => tracing::debug!(node = %name, "apps: enrollment refreshed"),
+                Err(e) => tracing::warn!(node = %name, err = %e, "apps: enrollment refresh failed"),
             }
         }
         let Some(i) = w.upgrade() else { return };
@@ -748,7 +757,7 @@ pub fn load_fixture(i: &Arc<Inner>, apps: Option<&Value>) {
     let list = match parse_fixture(apps) {
         Ok(l) => l,
         Err(e) => {
-            tracing::warn!("{e}");
+            tracing::warn!(err = %e, "apps: fixture apps did not parse");
             return;
         }
     };
@@ -812,6 +821,14 @@ fn split_at(target: Option<&str>) -> Option<(String, String)> {
 
 /// One `Effect::AppAction`.
 async fn action_run(i: &Arc<Inner>, app: &str, action: &str, target: Option<&str>) {
+    use tracing::Instrument;
+    let span = tracing::info_span!("app_action", app = %app, action = %action);
+    action_run_in(i, app, action, target).instrument(span).await
+}
+
+async fn action_run_in(i: &Arc<Inner>, app: &str, action: &str, target: Option<&str>) {
+    let t0 = std::time::Instant::now();
+    tracing::debug!(app = %app, action = %action, target = target.unwrap_or(""), "app action");
     let r = rt(i);
     let res: Result<String, String> = match action {
         "open_panel" => {
@@ -847,6 +864,12 @@ async fn action_run(i: &Arc<Inner>, app: &str, action: &str, target: Option<&str
             None => fixture_action(i, &r, app, action, target),
         },
     };
+    let dur_ms = t0.elapsed().as_millis() as u64;
+    match &res {
+        Ok(_) if matches!(action, "restart" | "rollback" | "rm" | "consent") => tracing::info!(app = %app, action = %action, dur_ms, "app action done"),
+        Ok(_) => tracing::debug!(app = %app, action = %action, dur_ms, "app action done"),
+        Err(e) => tracing::error!(app = %app, action = %action, err = %e, dur_ms, "app action failed"),
+    }
     match res {
         Ok(t) if !t.is_empty() => i.toast_pub(t, "info"),
         Ok(_) => {}
@@ -864,7 +887,11 @@ async fn consent(i: &Arc<Inner>, r: &Rt, app: &str, approved: bool, deselected: 
         { use std::io::Write; let _ = std::io::stderr().write_all(format!("\nmmux: apps consent answer (fixture) {out}\n").as_bytes()); } // f37: one write (the drive log interleaves stdout)
         return Ok(out);
     };
-    let plan = live.pending.lock().unwrap().remove(app).ok_or_else(|| format!("no install of {app} is waiting for consent"))?;
+    let plan = live.pending.lock().unwrap().remove(app).ok_or_else(|| {
+        tracing::warn!(app = %app, "apps consent: no install is waiting for consent");
+        format!("no install of {app} is waiting for consent")
+    })?;
+    tracing::info!(app = %app, approved, deselected = deselected.len(), "apps consent answered");
     let out = if approved {
         let deselected: Vec<(String, Grant)> = deselected.iter().filter_map(|ng| ng.split_once(':')).filter_map(|(n, g)| g.parse::<Grant>().ok().map(|g| (n.to_owned(), g))).collect();
         live.ctl.apply(&plan, Approval { approved: true, deselected }).await.map(|rep| serde_json::to_value(&rep).unwrap_or_default()).map_err(|e| e.to_string())
@@ -1206,16 +1233,28 @@ pub async fn ctl_apps(i: &Arc<Inner>, a: &Value) -> Result<Value, String> {
                 Ok(p) if !src.starts_with("git+") => p.display().to_string(),
                 _ => src,
             };
-            let staged = live.ctl.stage_with(&src, &sets).await.map_err(|e| e.to_string())?; // fu-agents: the sheet's plan carries the --set values
-            let plan = live.ctl.plan(&staged).await.map_err(|e| e.to_string())?;
+            let staged = live.ctl.stage_with(&src, &sets).await.map_err(|e| {
+                tracing::error!(err = %e, sets = sets.len(), "apps install: staging failed");
+                e.to_string()
+            })?; // fu-agents: the sheet's plan carries the --set values
+            let plan = live.ctl.plan(&staged).await.map_err(|e| {
+                tracing::error!(err = %e, "apps install: planning failed");
+                e.to_string()
+            })?;
             let app = plan.consent.app.clone();
             if yes || !plan.consent.needs_prompt {
+                let t0 = std::time::Instant::now();
                 let out = live.ctl.apply(&plan, Approval { approved: true, deselected: Vec::new() }).await.map_err(|e| e.to_string());
+                match &out {
+                    Ok(_) => tracing::info!(app = %app, dur_ms = t0.elapsed().as_millis() as u64, "apps install applied"),
+                    Err(e) => tracing::error!(app = %app, err = %e, dur_ms = t0.elapsed().as_millis() as u64, "apps install failed"),
+                }
                 live.sync(i).await;
                 live.refresh().await;
                 return out.map(|rep| serde_json::to_value(rep).unwrap_or_default());
             }
             let consent = consent_json(&plan); // f37: + source, exposes
+            tracing::info!(app = %app, "apps install: waiting for consent");
             live.pending.lock().unwrap().insert(app.clone(), plan);
             i.apply(Intent::AppConsent { plan: consent.clone() });
             Ok(json!({"app": app, "pending": true, "consent": consent}))

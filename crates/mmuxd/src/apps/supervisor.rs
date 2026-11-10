@@ -446,7 +446,8 @@ impl Instance {
                 s.pid = pid;
             });
         }
-        tokio::spawn(run(self.clone(), spec, stop_rx, done_tx, Some((child, started))));
+        let span = tracing::info_span!("app_instance", app = %spec.app, role = %spec.role, version = %spec.version);
+        tokio::spawn(tracing::Instrument::instrument(run(self.clone(), spec, stop_rx, done_tx, Some((child, started))), span));
     }
 
     /// Stop the runner (SIGTERM → SIGKILL) and wait for it.
@@ -560,7 +561,9 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
         let out = match child {
             Ok(child) => supervise(&inst, &spec, child, &mut stop).await,
             Err(e) => {
-                let why = format!("spawn {}: {e}", spec.service.exec.first().map_or("", |s| s.as_str()));
+                let argv0 = spec.service.exec.first().map_or("", |s| s.as_str());
+                tracing::error!(argv0, args = spec.service.exec.len().saturating_sub(1), err = %e, "service spawn failed");
+                let why = format!("spawn {argv0}: {e}");
                 inst.log(LogStream::Sup, &why);
                 Outcome { pid: None, status: None, cause: Some(why), stopped: false }
             }
@@ -568,7 +571,9 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
         let ran = started.elapsed();
         let mut rec = RunRecord { pid: out.pid, version: spec.version.clone(), started_ms, exited_ms: Some(crate::now_ms()), exit: out.exit(), cause: out.cause.clone(), backoff_ms: None };
         let last_exit = out.exit();
+        let dur_ms = ran.as_millis() as u64;
         if out.stopped {
+            tracing::info!(pid = out.pid, exit = last_exit, dur_ms, "service stopped");
             rec.cause = Some("stopped".into());
             inst.push_run(rec);
             inst.set(|s| {
@@ -584,7 +589,13 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
             Restart::OnFailure => failure,
             Restart::Never => false,
         };
+        if failure {
+            tracing::warn!(pid = out.pid, exit = last_exit, cause = out.cause.as_deref().unwrap_or(""), dur_ms, "service exited");
+        } else {
+            tracing::info!(pid = out.pid, exit = last_exit, dur_ms, "service exited");
+        }
         if !again {
+            tracing::info!(restart = ?spec.service.restart, "service not restarting");
             inst.push_run(rec);
             inst.log(LogStream::Sup, &format!("not restarting (restart = {:?})", spec.service.restart));
             inst.set(|s| {
@@ -616,6 +627,7 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
         };
         let Some(delay) = delay else {
             inst.push_run(rec);
+            tracing::error!(crashes = o.crash_limit, window_ms = o.crash_window_ms, "service crash loop; failed until app.restart or a new version");
             inst.log(LogStream::Sup, &format!("crash loop: {} crashes in {}; failed until app.restart or a new version", o.crash_limit, fmt_ms(o.crash_window_ms)));
             inst.set(|s| {
                 s.state = InstanceState::Failed;
@@ -627,6 +639,7 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
         };
         rec.backoff_ms = Some(delay);
         inst.push_run(rec);
+        tracing::warn!(backoff_ms = delay, "service restarting after backoff");
         let msg = format!("restart in {}", fmt_ms(delay));
         inst.log(LogStream::Sup, &msg);
         inst.set(|s| {
@@ -649,7 +662,7 @@ fn spawn_instance(inst: &Instance, spec: &InstanceSpec) -> std::io::Result<Child
 /// process group, rlimits; stdout/stderr piped. Also the job runner's spawn (jobs.rs).
 pub(crate) fn spawn_contained(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path, extra: &[(String, String)]) -> std::io::Result<Child> {
     if let Err(e) = crate::paths::ensure_private_dir(&spec.state_dir) {
-        tracing::warn!(app = %spec.app, "state dir {}: {e}", spec.state_dir.display());
+        tracing::warn!(app = %spec.app, role = %spec.role, dir = %spec.state_dir.display(), err = %e, "app state dir");
     }
     let Some((prog, args)) = spec.service.exec.split_first() else { return Err(std::io::Error::other("service.exec is empty")) };
     let mut env = instance_env(spec, node, mmuxd_socket);
@@ -697,6 +710,7 @@ async fn terminate(inst: &Instance, pg: Option<i32>, child: &mut Child) -> Optio
         Ok(st) => st.ok(),
         Err(_) => {
             inst.log(LogStream::Sup, &format!("did not stop in {} (SIGKILL)", fmt_ms(grace.as_millis() as u64)));
+            tracing::warn!(pg, grace_ms = grace.as_millis() as u64, "service did not stop in its grace (SIGKILL)");
             if let Some(pg) = pg {
                 unsafe { libc::killpg(pg, libc::SIGKILL) };
             }
@@ -712,6 +726,7 @@ async fn supervise(inst: &Arc<Instance>, spec: &InstanceSpec, mut child: Child, 
     let pid = child.id();
     let pg = pid.map(|p| p as i32);
     inst.log(LogStream::Sup, &format!("started pid {} (version {})", pid.unwrap_or(0), spec.version));
+    tracing::info!(app = %spec.app, role = %spec.role, version = %spec.version, pid, "service started");
     *inst.push_ok.lock().unwrap() = Instant::now();
     let state = inst.live_state(spec); // f41
     inst.set(|s| {
@@ -759,6 +774,7 @@ async fn supervise(inst: &Arc<Instance>, spec: &InstanceSpec, mut child: Child, 
             }
             Some(why) = kill_rx.recv() => {
                 inst.log(LogStream::Sup, &format!("{why}: restarting (SIGTERM)"));
+                tracing::warn!(why = %why, "service unhealthy; restarting");
                 break (terminate(inst, pg, &mut child).await, Some("unhealthy".to_owned()), false);
             }
             _ = rss_tick.tick() => {
@@ -766,6 +782,7 @@ async fn supervise(inst: &Arc<Instance>, spec: &InstanceSpec, mut child: Child, 
                 let Some(rss) = group_rss(pg) else { continue };
                 if rss > limit_mb.saturating_mul(1024 * 1024) {
                     inst.log(LogStream::Sup, &format!("memory {} MB over the {limit_mb} MB limit (SIGKILL)", rss / (1024 * 1024)));
+                    tracing::warn!(bytes = rss, limit_mb, "service over its memory limit (SIGKILL)");
                     unsafe { libc::killpg(pg, libc::SIGKILL) };
                     let st = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|r| r.ok());
                     break (st, Some("memory".to_owned()), false);
@@ -842,6 +859,7 @@ async fn health_loop(inst: Arc<Instance>, spec: InstanceSpec, kill: mpsc::Sender
             Ok(()) => {
                 if fails >= o.health_failures {
                     inst.log(LogStream::Sup, &format!("health {}: ok again", spec.service.health));
+                    tracing::info!(app = %spec.app, role = %spec.role, "service healthy again");
                 }
                 fails = 0;
                 let live = inst.live_state(&spec); // f41
@@ -856,8 +874,10 @@ async fn health_loop(inst: Arc<Instance>, spec: InstanceSpec, kill: mpsc::Sender
             Err(why) => {
                 fails += 1;
                 inst.log(LogStream::Sup, &format!("health {}: {why} ({fails}/{})", spec.service.health, o.health_failures));
+                tracing::debug!(app = %spec.app, role = %spec.role, fails, err = %why, "service health check failed");
                 if fails >= o.health_failures {
                     if fails == o.health_failures {
+                        tracing::warn!(app = %spec.app, role = %spec.role, fails, err = %why, "service unhealthy");
                         inst.set(|s| {
                             s.state = InstanceState::Unhealthy;
                             s.reason = Some(format!("unhealthy: {why}"));
@@ -1035,11 +1055,13 @@ impl Supervisor {
         if !same {
             let old = std::mem::take(&mut inst.spec.lock().unwrap().version);
             inst.log(LogStream::Sup, &format!("version {old} → {}", spec.version));
+            tracing::info!(app = %spec.app, role = %spec.role, from = %old, version = %spec.version, "service version change");
             inst.reset_life();
         }
         *inst.spec.lock().unwrap() = spec.clone();
         if spec.service.exec.is_empty() {
             inst.log(LogStream::Sup, "no service.exec");
+            tracing::error!(app = %spec.app, role = %spec.role, "service has no service.exec");
             inst.set(|s| {
                 s.state = InstanceState::Failed;
                 s.version = spec.version.clone();
@@ -1059,6 +1081,7 @@ impl Supervisor {
         let lock = self.lock_of(&key);
         let _g = lock.lock().await;
         let inst = self.get(app, role).ok_or_else(|| no_instance(app, role))?;
+        tracing::info!(app, role, "service stop requested");
         inst.stop_runner().await;
         inst.set(|s| {
             s.state = InstanceState::Stopped;
@@ -1080,6 +1103,7 @@ impl Supervisor {
         }
         inst.reset_life();
         inst.log(LogStream::Sup, "restart requested");
+        tracing::info!(app, role, "service restart requested");
         inst.set(|s| {
             s.restarts += 1;
             s.reason = None;

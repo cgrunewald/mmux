@@ -350,7 +350,7 @@ impl Daemon {
                     prepare_dir(&d)?;
                     let c = cleanup(&d, SystemTime::now(), keep, MAX_DIR_BYTES);
                     if c != Cleaned::default() {
-                        tracing::info!("paste dir cleanup: {} expired, {} trimmed, {} partials", c.expired.len(), c.trimmed.len(), c.partials.len());
+                        tracing::info!(expired = c.expired.len(), trimmed = c.trimmed.len(), partials = c.partials.len(), "paste dir cleanup");
                     }
                     Ok::<(), std::io::Error>(())
                 })
@@ -358,7 +358,7 @@ impl Daemon {
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.to_string()));
                 if let Err(e) = &r {
-                    tracing::warn!("paste dir {}: {e}", dir.display());
+                    tracing::warn!(dir = %dir.display(), err = %e, "paste dir cleanup failed");
                     return r;
                 }
                 let weak = Arc::downgrade(self);

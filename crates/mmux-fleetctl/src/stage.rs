@@ -400,7 +400,13 @@ pub(crate) fn record_path(state: &Path, app: &str) -> PathBuf { state.join(INSTA
 
 pub(crate) fn stage_dir(state: &Path, app: &str, tree: &str) -> PathBuf { state.join(STAGE_DIR).join(app).join(tree) }
 
-pub(crate) fn load_record(state: &Path, app: &str) -> InstallRecord { std::fs::read(record_path(state, app)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+pub(crate) fn load_record(state: &Path, app: &str) -> InstallRecord {
+    let Ok(b) = std::fs::read(record_path(state, app)) else { return InstallRecord::default() };
+    serde_json::from_slice(&b).unwrap_or_else(|e| {
+        tracing::warn!(%app, err = %e, "fleetctl: install record unreadable; treating as empty");
+        InstallRecord::default()
+    })
+}
 
 /// Write the record (0600, atomic) and drop cached trees nothing refers to
 /// (`keep` = trees still placed somewhere).

@@ -178,13 +178,13 @@ struct Durable {
 fn write_json(path: &Path, d: &Durable) {
     let Some(dir) = path.parent() else { return };
     if let Err(e) = crate::paths::ensure_private_dir(dir) {
-        tracing::warn!("jobs: {}: {e}", dir.display());
+        tracing::warn!(dir = %dir.display(), err = %e, "jobs: state dir");
         return;
     }
     let tmp = path.with_extension("json.tmp");
     let r = serde_json::to_vec_pretty(d).map_err(std::io::Error::other).and_then(|b| std::fs::write(&tmp, b)).and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = r {
-        tracing::warn!("jobs: write {}: {e}", path.display());
+        tracing::warn!(path = %path.display(), err = %e, "jobs: write state");
     }
 }
 
@@ -417,6 +417,7 @@ impl Jobs {
                 let mut d = j.d.lock().unwrap();
                 if d.cron != sch.cron || d.tz != plan.tz_name {
                     j.log(&format!("schedule {} ({}) → {} ({})", d.cron, d.tz, sch.cron, plan.tz_name));
+                    tracing::info!(app = %key.0, role = %key.1, cron = %sch.cron, tz = %plan.tz_name, "job schedule changed");
                     d.cron.clone_from(&sch.cron);
                     d.tz.clone_from(&plan.tz_name);
                     d.last_slot_ms = Some(now);
@@ -451,6 +452,10 @@ impl Jobs {
             ticked: AtomicBool::new(false),
             run_log: Mutex::new(None),
         });
+        match &err {
+            Some(e) => tracing::warn!(app = %key.0, role = %key.1, version = %spec.version, err = %e, "job not scheduled"),
+            None => tracing::info!(app = %key.0, role = %key.1, version = %spec.version, cron = %sch.cron, resumed = !fresh, "job scheduled"),
+        }
         match err {
             Some(e) => job.log(&format!("not scheduled: {e}")),
             None => job.log(&format!("scheduled {} (version {}){}", job.plan.lock().unwrap().text, spec.version, if fresh { "" } else { "; resumed from its saved state" })),
@@ -477,6 +482,7 @@ impl Jobs {
     /// version set up next resumes it).
     pub async fn stop(&self, app: &str, role: &str, why: &str) {
         let Some(job) = self.inner.jobs.lock().unwrap().remove(&(app.to_owned(), role.to_owned())) else { return };
+        tracing::info!(app, role, why, "job stopped");
         self.inner.end_run(&job, KillWhy { result: "interrupted", why: why.to_owned() }).await;
         {
             let mut d = job.d.lock().unwrap();
@@ -495,6 +501,7 @@ impl Jobs {
         job.persist();
         self.inner.rings.lock().unwrap().remove(&job.key);
         job.log("removed from this machine");
+        tracing::info!(app, role, "job removed from this machine");
     }
 
     /// Daemon shutdown / handoff: end every run (`interrupted`), keep every schedule on disk.
@@ -570,7 +577,7 @@ impl Jobs {
         }
         let dir = jobruns::jobs_dir(&self.inner.apps_state, app);
         match std::fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!("jobs: rm {}: {e}", dir.display()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!(app, dir = %dir.display(), err = %e, "jobs: purge state"),
             _ => {}
         }
     }
@@ -594,6 +601,7 @@ impl Jobs {
             return Err(fleet_error(ErrorCode::InvalidParams, reason::NO_INSTANCE, format!("{app}/{role} is not scheduled here: {e}")));
         }
         let now = self.inner.clock().wall_ms();
+        tracing::info!(app, role, "job fired manually");
         Ok(self.inner.fire(&job, "manual", now, Some("asked for (mmux apps run)".into())))
     }
 
@@ -615,7 +623,7 @@ impl Inner {
         let ret = *self.retention.read().unwrap();
         let path = jobruns::history_path(&self.apps_state, &job.key.0, &job.key.1);
         if let Err(e) = jobruns::append(&path, r, &ret) {
-            tracing::warn!("jobs: history {}: {e}", path.display());
+            tracing::warn!(app = %job.key.0, role = %job.key.1, run = %r.id, path = %path.display(), err = %e, "jobs: history append failed");
         }
     }
 
@@ -690,6 +698,9 @@ impl Inner {
         };
         job.persist();
         let runs = if due == 1 { "1 run".to_owned() } else { format!("{due} runs") };
+        if late {
+            tracing::info!(app = %job.key.0, role = %job.key.1, due, catch_up = ?catch_up, why = %why, "job missed scheduled runs");
+        }
         if !late {
             self.fire(job, "scheduled", latest, None);
         } else {
@@ -710,6 +721,7 @@ impl Inner {
     /// A fire that does not run.
     fn skip(&self, job: &Arc<Job>, slot: u64, trigger: &str, why: String) {
         let now = self.clock().wall_ms();
+        tracing::debug!(app = %job.key.0, role = %job.key.1, trigger, why = %why, "job run skipped");
         let mut r = self.new_run(job, ulid::Ulid::new().to_string(), trigger, slot, Some(why));
         (r.started_ms, r.result, r.finished_ms, r.duration_ms) = (now, "skipped".into(), Some(now), Some(0));
         self.record(job, &r);
@@ -740,6 +752,7 @@ impl Inner {
                 job.persist();
                 let why = format!("run {running} is still going; this one starts when it ends (overlap = queue{})", if first { "" } else { ", already one waiting" });
                 job.log(&format!("{trigger} fire queued: {why}"));
+                tracing::debug!(app = %job.key.0, role = %job.key.1, trigger, running = %running, "job fire queued behind a running run");
                 self.publish(job);
                 out("queued", String::new(), Some(why))
             }
@@ -748,6 +761,7 @@ impl Inner {
                 let me = self.clone();
                 let (job, trigger, id) = (job.clone(), trigger.to_owned(), ulid::Ulid::new().to_string());
                 job.log(&format!("{trigger} fire: stopping run {running} first (overlap = kill)"));
+                tracing::info!(app = %job.key.0, role = %job.key.1, trigger = %trigger, running = %running, "job run replaced (overlap = kill)");
                 let id2 = id.clone();
                 rt.spawn(async move {
                     me.end_run(&job, KillWhy { result: "killed", why: format!("replaced by run {id2} (overlap = kill)") }).await;
@@ -777,7 +791,9 @@ impl Inner {
         let child = match child {
             Ok(c) => c,
             Err(e) => {
-                let msg = format!("run {id}: spawn {}: {e}", spec.service.exec.first().map_or("", String::as_str));
+                let argv0 = spec.service.exec.first().map_or("", String::as_str);
+                tracing::error!(app = %job.key.0, role = %job.key.1, run = %id, trigger, argv0, err = %e, "job run spawn failed");
+                let msg = format!("run {id}: spawn {argv0}: {e}");
                 job.log(&msg);
                 rec.result = "failed".into();
                 rec.finished_ms = Some(started);
@@ -795,6 +811,7 @@ impl Inner {
             }
         };
         let pid = child.id();
+        tracing::info!(app = %job.key.0, role = %job.key.1, run = %id, trigger, pid, version = %spec.version, "job run started");
         let ret = *self.retention.read().unwrap();
         *job.run_log.lock().unwrap() = Some(Arc::new(Mutex::new(RunLog::create(&jobruns::runs_dir(&self.apps_state, &job.key.0, &job.key.1), &id, ret.run_log_bytes))));
         job.log(&format!("run {id} started pid {} ({trigger}{}; version {})", pid.unwrap_or(0), rec.reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default(), spec.version));
@@ -810,7 +827,8 @@ impl Inner {
         self.publish(job);
         let timeout = job.plan.lock().unwrap().timeout_ms;
         let limit_mb = spec.service.limits.memory_mb.unwrap_or(Limits::DEFAULT_MEMORY_MB);
-        tokio::spawn(watch_run(self.clone(), job.clone(), child, kill_rx, done_tx, clock, started_mono, timeout, limit_mb));
+        let span = tracing::info_span!("job_run", app = %job.key.0, role = %job.key.1, run = %id);
+        tokio::spawn(tracing::Instrument::instrument(watch_run(self.clone(), job.clone(), child, kill_rx, done_tx, clock, started_mono, timeout, limit_mb), span));
     }
 
     /// Stop the job's run (SIGTERM its group, SIGKILL after the grace) and wait for its watcher.
@@ -843,7 +861,7 @@ async fn run_loop(w: Weak<Inner>, wake: Arc<Notify>) {
                 (d.abs() > JUMP_MS).then_some(d)
             });
             if let Some(j) = jump {
-                tracing::info!("jobs: wall clock moved {j} ms more than monotonic time (sleep or clock change)");
+                tracing::info!(jump_ms = j, "jobs: wall clock moved more than monotonic time (sleep or clock change)");
             }
             prev = Some((gen, wall, mono));
             let jobs: Vec<Arc<Job>> = inner.jobs.lock().unwrap().values().cloned().collect();
@@ -902,18 +920,21 @@ async fn watch_run(inner: Arc<Inner>, job: Arc<Job>, mut child: Child, kill_rx: 
             st = child.wait() => break (st.ok(), None),
             _ = &mut deadline => {
                 let t = timeout.unwrap_or_default();
+                tracing::warn!(timeout_ms = t, "job run timed out; stopping its process group");
                 job.log(&format!("timeout after {}: stopping its process group (SIGTERM, SIGKILL after {})", schedule::dur_words(t), supervisor::fmt_ms(grace.as_millis() as u64)));
                 break (terminate(pg, &mut child, grace).await, Some(("timeout", format!("timed out after {}", schedule::dur_words(t)))));
             }
             w = &mut kill_rx => {
                 let w = w.unwrap_or(KillWhy { result: "interrupted", why: "stopped".into() });
                 job.log(&format!("stopping it: {}", w.why));
+                tracing::info!(result = w.result, why = %w.why, "job run being stopped");
                 break (terminate(pg, &mut child, grace).await, Some((w.result, w.why)));
             }
             _ = rss.tick() => {
                 let Some(pg) = pg else { continue };
                 if supervisor::group_rss(pg).is_some_and(|b| b > limit_mb.saturating_mul(1024 * 1024)) {
                     job.log(&format!("memory over the {limit_mb} MB limit (SIGKILL)"));
+                    tracing::warn!(limit_mb, "job run over its memory limit (SIGKILL)");
                     unsafe { libc::killpg(pg, libc::SIGKILL) };
                     let st = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|r| r.ok());
                     break (st, Some(("failed", format!("memory over the {limit_mb} MB limit"))));
@@ -936,6 +957,11 @@ async fn watch_run(inner: Arc<Inner>, job: Arc<Job>, mut child: Child, kill_rx: 
         None => ("failed".to_owned(), None),
     };
     let dur = clock.mono_ms().saturating_sub(started_mono);
+    if matches!(result.as_str(), "ok" | "interrupted" | "killed") {
+        tracing::info!(app = %job.key.0, role = %job.key.1, result = %result, exit, signal, dur_ms = dur, "job run finished");
+    } else {
+        tracing::warn!(app = %job.key.0, role = %job.key.1, result = %result, exit, signal, dur_ms = dur, why = why.as_deref().unwrap_or(""), "job run finished");
+    }
     job.log(&format!("run {} {} after {}: {result}", job.active.lock().unwrap().as_ref().map(|a| a.id.clone()).unwrap_or_default(), supervisor::exit_text(status), supervisor::fmt_ms(dur)));
     let now = clock.wall_ms();
     let stored = job.run_log.lock().unwrap().take().map(|l| l.lock().unwrap().finish(now));

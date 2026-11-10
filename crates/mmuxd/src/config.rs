@@ -213,7 +213,7 @@ impl DaemonConfig {
         let path = Self::path();
         match std::fs::read_to_string(&path) {
             Ok(s) => Self::parse(&s).unwrap_or_else(|e| {
-                tracing::warn!("{}: {e}; using defaults", path.display());
+                tracing::warn!(path = %path.display(), err = %e, "daemon.toml invalid; using defaults");
                 Self::default()
             }),
             Err(_) => Self::default(),

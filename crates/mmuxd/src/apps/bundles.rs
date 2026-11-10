@@ -292,6 +292,15 @@ impl BundleStore {
     /// `bundle.put{sha, bytes}`: ≤ [`CHUNK`], sha256 verified before anything
     /// is written; tmp + fsync + rename; a stored chunk is a no-op.
     pub fn put(&self, p: &BundlePutParams) -> Result<(), RpcError> {
+        let r = self.put_inner(p);
+        match &r {
+            Ok(()) => tracing::trace!(bytes = p.bytes.len(), "bundle chunk stored"),
+            Err(e) => tracing::warn!(bytes = p.bytes.len(), err = %e, "bundle chunk put failed"),
+        }
+        r
+    }
+
+    fn put_inner(&self, p: &BundlePutParams) -> Result<(), RpcError> {
         self.recover_once();
         if !sha_valid(&p.sha) {
             return Err(rpc(ErrorCode::InvalidParams, format!("bad chunk sha {:?}", p.sha)));
@@ -367,6 +376,17 @@ impl BundleStore {
     /// sha matches, then the files are materialized (staging dir + rename).
     /// A tree already committed is not materialized again.
     pub fn commit(&self, p: &BundleCommitParams) -> Result<BundleInfo, RpcError> {
+        let t0 = std::time::Instant::now();
+        let r = self.commit_inner(p);
+        let dur_ms = t0.elapsed().as_millis() as u64;
+        match &r {
+            Ok(i) => tracing::info!(app = %p.app, version = %p.version, tree = tree8(&p.tree), files = i.files, bytes = i.bytes, dur_ms, "bundle committed"),
+            Err(e) => tracing::warn!(app = %p.app, version = %p.version, tree = tree8(&p.tree), files = p.files.len(), err = %e, dur_ms, "bundle commit failed"),
+        }
+        r
+    }
+
+    fn commit_inner(&self, p: &BundleCommitParams) -> Result<BundleInfo, RpcError> {
         self.recover_once();
         self.check_commit(p)?;
         let info = {
@@ -423,7 +443,9 @@ impl BundleStore {
             Ok(())
         })();
         if res.is_err() {
-            let _ = std::fs::remove_dir_all(&staging);
+            if let Err(e) = std::fs::remove_dir_all(&staging) {
+                tracing::debug!(app = %rec.app, dir = %staging.display(), err = %e, "bundle: remove staging dir");
+            }
         }
         res
     }
@@ -449,6 +471,7 @@ impl BundleStore {
                 .map_err(|_| fleet_error(ErrorCode::NotFound, reason::BUNDLE_MISSING, format!("1 chunk(s) missing: {c}")))?;
             if sha256_hex(&buf) != *c {
                 // a damaged chunk: drop it so the next `have` asks for it again
+                tracing::warn!(chunk = %c, "bundle: chunk damaged on disk; dropping it");
                 let _ = std::fs::remove_file(&path);
                 return Err(fleet_error(ErrorCode::NotFound, reason::BUNDLE_MISSING, format!("1 chunk(s) missing: {c} (damaged on disk)")));
             }
@@ -469,6 +492,16 @@ impl BundleStore {
     /// `bundle.activate{app, tree}`: atomic swap of `current → bundles/<tree8>`.
     /// Rollback = activate an older kept tree. The caller re-plans (`Apps::reconcile`).
     pub fn activate(&self, p: &BundleActivateParams) -> Result<BundleInfo, RpcError> {
+        let before = self.active(&p.app);
+        let r = self.activate_inner(p);
+        match &r {
+            Ok(i) => tracing::info!(app = %p.app, version = %i.version, tree = tree8(&p.tree), from = before.as_deref().map_or("", tree8), "bundle activated"),
+            Err(e) => tracing::warn!(app = %p.app, tree = tree8(&p.tree), err = %e, "bundle activate failed"),
+        }
+        r
+    }
+
+    fn activate_inner(&self, p: &BundleActivateParams) -> Result<BundleInfo, RpcError> {
         self.recover_once();
         if !app_ok(&p.app) || !sha_valid(&p.tree) {
             return Err(rpc(ErrorCode::InvalidParams, "bad app name or tree sha"));
@@ -510,6 +543,16 @@ impl BundleStore {
     /// `bundle.remove{app, tree?}`: one version (never the active one), or
     /// with `tree: None` the whole app (uninstall). Its chunks are swept.
     pub fn remove(&self, p: &BundleRemoveParams) -> Result<(), RpcError> {
+        let r = self.remove_inner(p);
+        let tree = p.tree.as_deref().map_or("", tree8);
+        match &r {
+            Ok(()) => tracing::info!(app = %p.app, tree, whole_app = p.tree.is_none(), "bundle removed"),
+            Err(e) => tracing::warn!(app = %p.app, tree, err = %e, "bundle remove failed"),
+        }
+        r
+    }
+
+    fn remove_inner(&self, p: &BundleRemoveParams) -> Result<(), RpcError> {
         self.recover_once();
         if !app_ok(&p.app) {
             return Err(rpc(ErrorCode::InvalidParams, format!("bad app name {:?}", p.app)));
@@ -564,7 +607,7 @@ impl BundleStore {
                 let _app = lock.lock().unwrap();
                 if let Ok(d) = std::fs::read_dir(self.versions_dir(&app)) {
                     for e in d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(STAGING_PREFIX)) {
-                        tracing::info!("bundles: removing stale staging dir {}", e.path().display());
+                        tracing::info!(dir = %e.path().display(), "bundles: removing stale staging dir");
                         let _ = std::fs::remove_dir_all(e.path());
                     }
                 }
@@ -617,7 +660,7 @@ impl BundleStore {
                 if i + lim.keep >= n || active.as_deref() == Some(rec.tree.as_str()) {
                     referenced.extend(rec.chunks().cloned());
                 } else {
-                    tracing::info!("bundles: dropping {} {} (keep {} + active)", app, tree8(&rec.tree), lim.keep);
+                    tracing::info!(app = %app, tree = tree8(&rec.tree), keep = lim.keep, "bundles: dropping old version (keep + active)");
                     if std::fs::remove_dir_all(&dir).is_ok() {
                         dropped.extend(rec.chunks().cloned());
                     }
@@ -718,6 +761,7 @@ impl BusSink for BundleSink {
     async fn request(&self, msg: &BusMsg) -> Result<Value, RpcError> {
         if !msg.app.is_empty() || !(self.is_control)(&msg.from) {
             let who = if msg.app.is_empty() { msg.from.clone() } else { format!("app {} on {}", msg.app, msg.from) };
+            tracing::warn!(topic = %msg.topic, peer = %who, "bundle op denied: not from the control node");
             return Err(fleet_error(ErrorCode::PermissionDenied, reason::DENIED, format!("{}: only the control node may install bundles (from {who})", msg.topic)));
         }
         let (store, topic, data) = (self.store.clone(), msg.topic.clone(), msg.data.clone());

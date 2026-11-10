@@ -294,6 +294,7 @@ impl Apps {
         let mut placed = self.placed.lock().await;
         let node = self.bus.node();
         let want = if node.is_empty() { BTreeMap::new() } else { self.planned(&node) };
+        tracing::debug!(node = %node, wanted = want.len(), placed = placed.len(), "apps: reconcile");
         let gone: Vec<InstanceKey> = placed.iter().filter(|(k, p)| want.get(*k).is_none_or(|w| w.spec.version != p.version)).map(|(k, _)| k.clone()).collect();
         for key in gone {
             if self.jobs.has(&key.0, &key.1) {
@@ -308,7 +309,7 @@ impl Apps {
             }
             tracing::info!(app = %key.0, role = %key.1, "apps: stopping (no longer placed here)");
             if let Err(e) = self.supervisor.stop(&key.0, &key.1).await {
-                tracing::debug!(app = %key.0, role = %key.1, "apps: stop: {}", e.message);
+                tracing::debug!(app = %key.0, role = %key.1, err = %e, "apps: stop");
             }
             placed.remove(&key); // drops the socket + bus sink
         }
@@ -325,7 +326,7 @@ impl Apps {
                 let socket = match appsock::AppSocket::bind(Arc::downgrade(d), plan.ident, &plan.spec.socket) {
                     Ok(s) => s,
                     Err(e) => {
-                        tracing::warn!(app = %key.0, role = %key.1, "apps: app socket {}: {e}", plan.spec.socket.display());
+                        tracing::warn!(app = %key.0, role = %key.1, socket = %plan.spec.socket.display(), err = %e, "apps: app socket bind failed");
                         continue;
                     }
                 };
@@ -338,7 +339,7 @@ impl Apps {
             }
             tracing::info!(app = %key.0, role = %key.1, version = %plan.spec.version, "apps: starting");
             if let Err(e) = self.supervisor.ensure(plan.spec).await {
-                tracing::warn!(app = %key.0, role = %key.1, "apps: start: {}", e.message);
+                tracing::warn!(app = %key.0, role = %key.1, err = %e, "apps: start failed");
             }
         }
     }
@@ -369,7 +370,7 @@ impl Apps {
             let manifest = match compat::load_any(&dir) {
                 Ok(m) => m,
                 Err(diags) => {
-                    tracing::warn!(%app, "apps: active bundle manifest: {}", diags.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "));
+                    tracing::warn!(%app, tree = &tree[..tree.len().min(8)], err = %diags.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "), "apps: active bundle manifest invalid");
                     continue;
                 }
             };
@@ -465,6 +466,7 @@ impl Apps {
                 ok(&r.ok_or_else(|| fleet_error(ErrorCode::NotFound, reason::NO_INSTANCE, what))?)
             }
             FleetCall::AppRestart(p) => {
+                tracing::info!(app = %p.app, role = p.role.as_deref().unwrap_or("*"), "apps: app.restart");
                 for role in self.roles_of(&p) {
                     if self.jobs.has(&p.app, &role) {
                         continue; // a job has no process to restart (`app.run` fires it)
@@ -474,6 +476,7 @@ impl Apps {
                 ok(&Empty {})
             }
             FleetCall::AppStop(p) => {
+                tracing::info!(app = %p.app, role = p.role.as_deref().unwrap_or("*"), "apps: app.stop (held until app.start)");
                 for role in self.roles_of(&p) {
                     self.held.lock().unwrap().insert((p.app.clone(), role.clone()));
                     if self.jobs.has(&p.app, &role) {
@@ -486,6 +489,7 @@ impl Apps {
             }
             FleetCall::AppStart(p) => {
                 // start = un-hold, then reconcile (only placed instances start)
+                tracing::info!(app = %p.app, role = p.role.as_deref().unwrap_or("*"), "apps: app.start");
                 self.held.lock().unwrap().retain(|(a, r)| *a != p.app || p.role.as_ref().is_some_and(|role| role != r));
                 self.reconcile_now(d).await;
                 ok(&Empty {})
@@ -519,6 +523,7 @@ impl Apps {
             FleetCall::BundleRemove(p) => {
                 self.bundles.remove(&p)?;
                 if p.tree.is_none() {
+                    tracing::info!(app = %p.app, "apps: app removed (apps rm)");
                     self.jobs.purge(&p.app).await; // apps rm: job state, run history and stored output go too (rollback keeps them)
                 }
                 ok(&Empty {})
@@ -556,6 +561,10 @@ impl Daemon {
         if !self.apps.enabled() {
             return Some(Err(fleet_error(ErrorCode::UnknownMethod, reason::OLD_DAEMON, format!("{} is not served: [apps] enabled = false on this mmuxd", call.method()))));
         }
-        Some(self.apps.call(self, conn, fc).await)
+        let r = self.apps.call(self, conn, fc).await;
+        if let Err(e) = &r {
+            tracing::debug!(method = call.method(), conn = conn.id, err = %e, "apps: fleet call failed");
+        }
+        Some(r)
     }
 }

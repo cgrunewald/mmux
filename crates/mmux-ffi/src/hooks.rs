@@ -198,6 +198,7 @@ fn enqueue_checked(i: &Arc<Inner>, name: &str, event: HookEvent, host: Option<St
     let Some(h) = spec(i, name) else { return };
     let ok = mh::when_ok(&i.st.lock().unwrap().app, &h, event, host.as_deref(), away_ms);
     if !ok {
+        tracing::debug!(target: "mmux_hooks", hook = %name, event = event.as_str(), host = host.as_deref().unwrap_or(""), "hook skipped (when)");
         i.emit_event(json!({"type": "hooks", "hook": name, "event": event.as_str(), "host": host, "skip": "when"}));
         return;
     }
@@ -214,6 +215,7 @@ fn enqueue(i: &Arc<Inner>, h: &HookSpec, job: Job, waiter: Option<oneshot::Sende
         }
         if !st.pending.insert(k.clone()) {
             drop(st);
+            tracing::debug!(target: "mmux_hooks", hook = %job.name, event = job.event.as_str(), "hook coalesced (already queued)");
             i.emit_event(json!({"type": "hooks", "hook": job.name, "event": job.event.as_str(), "coalesced": true}));
             return;
         }
@@ -243,7 +245,8 @@ fn enqueue(i: &Arc<Inner>, h: &HookSpec, job: Job, waiter: Option<oneshot::Sende
                         }
                     }
                 };
-                run_job(&i, job).await;
+                let span = tracing::info_span!("hook_run", hook = %job.name, event = job.event.as_str(), host = job.host.as_deref().unwrap_or(""));
+                tracing::Instrument::instrument(run_job(&i, job), span).await;
             }
         });
     }
@@ -303,6 +306,7 @@ pub async fn before_connect(i: &Arc<Inner>, host: &str, automatic: bool) {
         let Some(by) = b else { break };
         if !said {
             said = true;
+            tracing::info!(target: "mmux_hooks", host = %host, by = %by, "connect held by a pre-connect hook");
             i.emit_event(json!({"type": "hooks", "gate": "wait", "host": host, "by": by}));
         }
         wait.await;
@@ -311,6 +315,7 @@ pub async fn before_connect(i: &Arc<Inner>, host: &str, automatic: bool) {
         }
     }
     if said {
+        tracing::info!(target: "mmux_hooks", host = %host, "connect gate open");
         i.emit_event(json!({"type": "hooks", "gate": "open", "host": host}));
     }
 }
@@ -591,6 +596,7 @@ async fn run_job(i: &Arc<Inner>, job: Job) {
     let started = Instant::now();
     let at_ms = now_unix_ms();
     let title = h.display_title();
+    tracing::info!(target: "mmux_hooks", hook = %h.name, event = job.event.as_str(), host = job.host.as_deref().unwrap_or(""), manual = job.manual, timeout_s = h.timeout, "hook started");
     i.emit_event(json!({"type": "hooks", "hook": h.name, "event": job.event.as_str(), "host": job.host, "start": true, "manual": job.manual}));
     let sheet = (h.ui == HookUi::Sheet && h.action != HookAction::Commands).then(|| open_sheet(i, &h.name, &title, &h.message, None));
     let toast_key = format!("hook:{}", h.name);
@@ -613,7 +619,9 @@ async fn run_job(i: &Arc<Inner>, job: Job) {
             let k2 = toast_key.clone();
             i.mutate(move |s| _ = s.push_toast_action(t, "info", Some(k2), Some(a)));
         }
+        let t_attempt = Instant::now();
         let (result, code) = execute(i, &h, &job, cancel).await;
+        tracing::debug!(target: "mmux_hooks", hook = %h.name, attempt = attempts, result = result.as_str(), code = ?code, dur_ms = t_attempt.elapsed().as_millis() as u64, "hook attempt done");
         let (tail, sheet_now) = {
             let mut st = i.hooks.st.lock().unwrap();
             let r = st.running.take();
@@ -688,7 +696,16 @@ async fn run_job(i: &Arc<Inner>, job: Job) {
     let cmds = if result == HookResult::Ok { &h.then } else if matches!(result, HookResult::Failed | HookResult::Timeout) { &h.on_fail } else { &vec![] };
     run_commands(i, &h.name, cmds);
     let rec = RunRecord { hook: h.name.clone(), event: job.event.as_str().into(), host: job.host.clone(), at_ms, duration_ms: started.elapsed().as_millis() as u64, result, code, attempts };
-    tracing::info!(target: "mmux_hooks", hook = %rec.hook, event = %rec.event, result = rec.result.as_str(), code = ?rec.code, ms = rec.duration_ms, "hook ran");
+    match rec.result {
+        HookResult::Failed | HookResult::Timeout => tracing::warn!(
+            target: "mmux_hooks", hook = %rec.hook, event = %rec.event, host = rec.host.as_deref().unwrap_or(""), result = rec.result.as_str(),
+            code = ?rec.code, ms = rec.duration_ms, dur_ms = rec.duration_ms, attempts = rec.attempts, "hook ran"
+        ),
+        _ => tracing::info!(
+            target: "mmux_hooks", hook = %rec.hook, event = %rec.event, host = rec.host.as_deref().unwrap_or(""), result = rec.result.as_str(),
+            code = ?rec.code, ms = rec.duration_ms, dur_ms = rec.duration_ms, attempts = rec.attempts, "hook ran"
+        ),
+    }
     finish(i, &job, &k, Some(&h), Some(rec));
 }
 
@@ -696,7 +713,10 @@ fn run_commands(i: &Arc<Inner>, name: &str, cmds: &[mmux_model::config::Spanned]
     for c in cmds {
         match command::parse_chain(&c.value) {
             Ok(v) => i.apply(Intent::Commands { commands: v }),
-            Err(e) => i.toast_pub(format!("hook {name}: {}", e.message), "error"),
+            Err(e) => {
+                tracing::warn!(target: "mmux_hooks", hook = %name, err = %e.message, "hook command did not parse");
+                i.toast_pub(format!("hook {name}: {}", e.message), "error")
+            }
         }
     }
 }
@@ -780,6 +800,7 @@ async fn execute(i: &Arc<Inner>, h: &HookSpec, job: &Job, cancel: CancellationTo
             i.hooks.st.lock().unwrap().pgids.remove(&p);
             match r {
                 Err(e) => {
+                    tracing::error!(target: "mmux_hooks", hook = %h.name, err = %e, "hook: could not start the shell");
                     output(i, None, &format!("could not start the shell: {e}\n"));
                     (HookResult::Failed, None)
                 }
@@ -815,6 +836,7 @@ async fn execute(i: &Arc<Inner>, h: &HookSpec, job: &Job, cancel: CancellationTo
                 i.rt.spawn(async move {
                     tokio::select! {
                         _ = tokio::time::sleep(l) => {
+                            tracing::warn!(target: "mmux_hooks", dur_ms = l.as_millis() as u64, "hook script timed out; cancelling");
                             t2.store(true, Ordering::SeqCst);
                             if let (Some(i), true) = (w.upgrade(), true) {
                                 if let Some(rt) = crate::js::engine(&i) { rt.engine().cancel_run(run); }
@@ -835,10 +857,14 @@ async fn execute(i: &Arc<Inner>, h: &HookSpec, job: &Job, cancel: CancellationTo
                 Some(Outcome::Cancelled) if timed_out.load(Ordering::SeqCst) => (HookResult::Timeout, None),
                 Some(Outcome::Cancelled) => (HookResult::Cancelled, None),
                 Some(o) => {
+                    tracing::warn!(target: "mmux_hooks", hook = %h.name, err = %o.toast().unwrap_or_default(), "hook script failed");
                     output(i, None, &format!("{}\n", o.toast().unwrap_or_default()));
                     (HookResult::Failed, None)
                 }
-                None => (HookResult::Failed, None),
+                None => {
+                    tracing::warn!(target: "mmux_hooks", hook = %h.name, "hook script ended without an outcome");
+                    (HookResult::Failed, None)
+                }
             }
         }
     }
