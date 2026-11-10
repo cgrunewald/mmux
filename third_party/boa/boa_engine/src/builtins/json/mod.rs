@@ -1029,6 +1029,9 @@ impl Json {
                     return Err(e);
                 }
             };
+            // mmux patch: also on the way back up: each level copies the whole text below it (an indented
+            // 5000-deep object is seconds per level with no other check point)
+            context.check_interrupt()?;
 
             // b. If strP is not undefined, then
             if let Some(str_p) = str_p {
@@ -1168,6 +1171,9 @@ impl Json {
                     return Err(e);
                 }
             };
+            // mmux patch: also on the way back up: each level copies the whole text below it (an indented
+            // 5000-deep object is seconds per level with no other check point)
+            context.check_interrupt()?;
 
             // b. If strP is undefined, then
             if let Some(str_p) = str_p {

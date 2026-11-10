@@ -8,12 +8,16 @@
 //!  Boa, at every loop back edge / JS call / builtin loop:   flag set? or every CHECK_EVERY points:
 //!        poll ─► cancel()? → Cancelled · past the deadline? → Budget · heap over the cap after a GC? → Memory
 //!              └─ a stop is sticky (uncatchable `RuntimeLimitError::Interrupted` until `end`)
+//!  the flag is also set from outside: by the watchdog thread when a deadline passes, by the heap meter, by the
+//!  host (`Limiter::flag`, e.g. Esc), so a native step that is slow between check points (a huge string
+//!  copy in `JSON.stringify`) is stopped at the next point, not 1024 points later
 //! ```
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
 use boa_engine::Context;
@@ -69,6 +73,60 @@ impl State {
 pub struct Limiter {
     flag: Arc<AtomicBool>,
     st: Rc<State>,
+    id: u64,
+}
+
+/// One thread for the whole process: sets a limiter's flag when its deadline passes.
+struct Watchdog {
+    armed: Mutex<HashMap<u64, (Instant, Arc<AtomicBool>)>>,
+    wake: Condvar,
+}
+
+fn watchdog() -> &'static Watchdog {
+    static W: OnceLock<&'static Watchdog> = OnceLock::new();
+    W.get_or_init(|| {
+        let w: &'static Watchdog = Box::leak(Box::new(Watchdog { armed: Mutex::new(HashMap::new()), wake: Condvar::new() }));
+        let spawned = std::thread::Builder::new().name("mmux-js-watchdog".into()).spawn(move || {
+            let mut armed = w.armed.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                let now = Instant::now();
+                armed.retain(|_, (d, f)| {
+                    let due = *d <= now;
+                    if due {
+                        f.store(true, Ordering::Relaxed);
+                    }
+                    !due
+                });
+                armed = match armed.values().map(|(d, _)| *d).min() {
+                    Some(d) => w.wake.wait_timeout(armed, d - now).unwrap_or_else(|e| e.into_inner()).0,
+                    None => w.wake.wait(armed).unwrap_or_else(|e| e.into_inner()),
+                };
+            }
+        });
+        // no thread: deadlines are still enforced by the poll every CHECK_EVERY points
+        if let Err(e) = spawned {
+            tracing::warn!(target: "mmux_js", "js watchdog thread: {e}");
+        }
+        w
+    })
+}
+
+impl Watchdog {
+    fn arm(&self, id: u64, d: Option<Instant>, flag: &Arc<AtomicBool>) {
+        let mut armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+        match d {
+            Some(d) => {
+                let earliest = armed.values().all(|(e, _)| d < *e);
+                armed.insert(id, (d, flag.clone()));
+                if earliest {
+                    self.wake.notify_one();
+                }
+            }
+            None => {
+                armed.remove(&id);
+            }
+        }
+    }
 }
 
 impl Limiter {
@@ -80,7 +138,14 @@ impl Limiter {
         let s2 = st.clone();
         ctx.set_interrupt(flag.clone(), CHECK_EVERY, move |flagged| s2.poll(flagged));
         ctx.set_native_stack_floor(stack_floor());
-        Limiter { flag, st }
+        static IDS: AtomicU64 = AtomicU64::new(1);
+        Limiter { flag, st, id: IDS.fetch_add(1, Ordering::Relaxed) }
+    }
+
+    /// The interrupt flag: setting it (from any thread) makes the running JS poll at its next check point,
+    /// e.g. right after a cancel request.
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        self.flag.clone()
     }
 
     /// Starts a run (or an entry into JS): meters the heap up to `memory_bytes` of growth. Nested calls only
@@ -100,6 +165,7 @@ impl Limiter {
     /// The CPU deadline of the JS about to run (`None`: no CPU limit, e.g. while waiting).
     pub fn set_deadline(&self, d: Option<Instant>) {
         self.st.deadline.set(d);
+        watchdog().arm(self.id, d, &self.flag);
     }
 
     /// The stop decided so far (the run is unwinding / unwound).
@@ -115,7 +181,7 @@ impl Limiter {
             return None;
         }
         self.st.meter.borrow_mut().take();
-        self.st.deadline.set(None);
+        self.set_deadline(None);
         self.flag.store(false, Ordering::Relaxed);
         self.st.stop.take()
     }
@@ -124,6 +190,14 @@ impl Limiter {
     pub fn clear(&self) {
         self.st.stop.set(None);
         self.flag.store(false, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Limiter {
+    fn drop(&mut self) {
+        if self.st.deadline.get().is_some() {
+            watchdog().arm(self.id, None, &self.flag);
+        }
     }
 }
 
