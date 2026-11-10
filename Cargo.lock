@@ -2848,6 +2848,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "clap",
  "libc",
@@ -2868,6 +2869,7 @@ dependencies = [
  "mmuxd",
  "nix",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "toml_edit 0.22.27",
@@ -2908,6 +2910,7 @@ dependencies = [
  "mmux-fleet",
  "mmux-fleetctl",
  "mmux-link",
+ "mmux-log",
  "mmux-proto",
  "mmux-relay",
  "mmuxd",

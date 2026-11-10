@@ -11,6 +11,13 @@
 //!     daemon: control socket `logs.level{filter}` · app: ctl `log-level{filter}`
 //! mmux logs bundle [-o FILE]           .tar.gz: logs, mmuxd.log, version, net status, hosts,
 //!                                      redacted config.toml / daemon.toml, OS info
+//!
+//! other machines (docs/logging.md §8): --node N… | --all-nodes
+//!     Headless (config.toml hosts direct, else the bus via the local daemon: control node only)
+//!     read    `logs.read{filter, n}` per node (a range: `from_start` + cursor pages) ─► merged by ts,
+//!             `[node]` first (this machine: its files, `[local]`; a node that is this machine is skipped)
+//!     -f      `logs.read{filter, cursor, wait_ms}` per node (long poll, bounded pages, retry)
+//!     level   `logs.level{filter}` on each node · bundle `logs.bundle{create, chunk…, delete}` ─► local file
 //! ```
 
 use std::{
@@ -30,9 +37,10 @@ use serde_json::{json, Value};
 pub const USAGE: &str = "\
 usage: mmux logs [mmuxd|app|cli|relay …] [-f] [--since 10m|2h|ISO] [--until …] [--level L]
                  [--grep REGEX] [--target T] [-n N] [--json] [--color|--no-color]
+                 [--node N]… | --all-nodes
        mmux logs path
-       mmux logs level [FILTER] [--daemon|--app]
-       mmux logs bundle [-o FILE]
+       mmux logs level [FILTER] [--daemon|--app] [--node N]…
+       mmux logs bundle [-o FILE] [--node N]
 
   read      every component merged by time; default the last 200 records (-n 0: all;
             with --since/--until: all in range). -f follows new records.
@@ -40,6 +48,9 @@ usage: mmux logs [mmuxd|app|cli|relay …] [-f] [--since 10m|2h|ISO] [--until �
   level     show or change the running daemon's and app's log filter (EnvFilter syntax:
             debug, info,mmuxd::apps=trace) without a restart; MMUX_LOG sets it at start
   bundle    a .tar.gz for a bug report (logs + version, net status, hosts, redacted config, OS)
+  --node    another machine (config.toml host or fleet node; repeat for several);
+            --all-nodes: this machine and every fleet / config.toml machine, merged by time
+  exit: 0 ok · 1 error · 2 usage · 3 denied · 4 unreachable · 5 timeout
 
   docs/logging.md";
 
@@ -58,7 +69,13 @@ struct Args {
     out: Option<PathBuf>,
     daemon_only: bool,
     app_only: bool,
+    nodes: Vec<String>,
+    all_nodes: bool,
     words: Vec<String>,
+}
+
+impl Args {
+    fn remote(&self) -> bool { !self.nodes.is_empty() || self.all_nodes }
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -84,12 +101,18 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "-n" | "--lines" => a.n = Some(val("-n")?.parse().map_err(|_| "-n wants a number".to_owned())?),
             "-o" | "--out" | "--output" => a.out = Some(PathBuf::from(val("-o")?)),
             "--daemon" => a.daemon_only = true,
+            "--node" | "--on" | "-N" => a.nodes.extend(val("--node")?.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned)),
+            "--all-nodes" => a.all_nodes = true,
             "--app" => a.app_only = true,
             "-h" | "--help" => return Err(String::new()),
             f if f.starts_with('-') && f.len() > 1 && f.parse::<i64>().is_err() => return Err(format!("unknown flag {f}")),
             _ => a.words.push(arg),
         }
     }
+    if a.all_nodes && !a.nodes.is_empty() {
+        return Err("--all-nodes and --node name different machines: pass one".into());
+    }
+    a.nodes.dedup();
     Ok(a)
 }
 
@@ -114,8 +137,17 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         Some("path") => path(),
+        Some("level") if a.remote() => with_runtime(remote::level(a)),
         Some("level") => with_runtime(level(a)),
+        Some("bundle") if a.remote() => with_runtime(remote::bundle(a)),
         Some("bundle") => with_runtime(bundle(a)),
+        _ if a.remote() => {
+            if a.follow {
+                // a follow runs until Ctrl-C: no headless command deadline (apps/ctx.rs f58)
+                std::env::set_var("MMUX_CTL_DEADLINE", "0");
+            }
+            with_runtime(remote::read(a))
+        }
         _ => read_local(a),
     }
 }
@@ -405,6 +437,303 @@ async fn bundle(a: Args) -> i32 {
     }
 }
 
+// ------------------------------------------------------------------ other machines
+
+mod remote {
+    use std::collections::BTreeMap;
+
+    use mmux_fleetctl::{CtlError, FleetLink};
+    use mmux_proto::fleet::exit;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::apps::ctx::{fail, Headless};
+
+    const NOUN: &str = "logs";
+    /// One follow long poll (under every link's call timeout).
+    const WAIT_MS: u64 = 2_000;
+    /// Range pages before giving up (a runaway cursor).
+    const MAX_PAGES: usize = 100_000;
+    /// The label of this machine's own records with --all-nodes.
+    pub const LOCAL: &str = "local";
+
+    /// This machine's daemon host id (`<state>/host_id`), to skip it when the fleet lists it too.
+    fn local_host_id() -> Option<String> { std::fs::read_to_string(mmux_log::state_dir().join("host_id")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) }
+
+    /// The machines to ask: --node, or every roster machine and config.toml host.
+    fn targets(h: &Headless, a: &Args) -> Vec<String> {
+        if !a.all_nodes {
+            return a.nodes.clone();
+        }
+        let mut v: Vec<String> = h.ctl.roster().map(|(_, r)| r.machines.keys().cloned().collect()).unwrap_or_default();
+        if let Ok(reg) = mmux_core::connector::Registry::load_default() {
+            for host in reg.hosts() {
+                if !v.contains(&host.name) {
+                    v.push(host.name);
+                }
+            }
+        }
+        v.retain(|n| n != LOCAL);
+        v
+    }
+
+    async fn open(a: &Args) -> Result<(Headless, Vec<String>), i32> {
+        let h = match Headless::open(false) {
+            Ok(h) => h,
+            Err(e) => return Err(fail(NOUN, &e)),
+        };
+        let nodes = targets(&h, a);
+        h.connect(nodes.clone()).await;
+        Ok((h, nodes))
+    }
+
+    async fn call(link: &Arc<dyn FleetLink>, node: &str, method: &str, p: Value) -> Result<Value, CtlError> { link.call(node, method, p).await }
+
+    fn records(v: &Value) -> Vec<Record> { v.get("records").and_then(Value::as_array).into_iter().flatten().filter_map(|r| r.as_object().cloned()).collect() }
+
+    fn cursor(v: &Value) -> Cursor { v.get("cursor").cloned().and_then(|c| serde_json::from_value(c).ok()).unwrap_or_default() }
+
+    /// Everything one node has for the query (a range pages through it; else its tail).
+    async fn read_node(link: Arc<dyn FleetLink>, node: String, filter: Filter, n: usize) -> Result<(Vec<Record>, Cursor, Option<String>), CtlError> {
+        let ranged = n == 0;
+        let first = if ranged { json!({"filter": filter, "from_start": true}) } else { json!({"filter": filter, "n": n}) };
+        let v = call(&link, &node, "logs.read", first).await?;
+        let host_id = v.get("host_id").and_then(Value::as_str).map(str::to_owned);
+        if v.get("truncated").and_then(Value::as_bool) == Some(true) {
+            eprintln!("mmux logs: {node}: only the newest records fit in one reply (use --since/--until for all)");
+        }
+        let mut recs = records(&v);
+        let mut cur = cursor(&v);
+        let mut more = v.get("more").and_then(Value::as_bool).unwrap_or(false);
+        let mut pages = 0;
+        while ranged && more && pages < MAX_PAGES {
+            let v = call(&link, &node, "logs.read", json!({"filter": filter, "cursor": cur})).await?;
+            recs.extend(records(&v));
+            cur = cursor(&v);
+            more = v.get("more").and_then(Value::as_bool).unwrap_or(false);
+            pages += 1;
+        }
+        Ok((recs, cur, host_id))
+    }
+
+    /// `mmux logs … --node N… | --all-nodes [-f]`.
+    pub async fn read(mut a: Args) -> i32 {
+        if let Err(e) = components(&mut a) {
+            eprintln!("mmux logs: {e}");
+            return exit::USAGE;
+        }
+        let m = match a.filter.compile() {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("mmux logs: {e}");
+                return exit::USAGE;
+            }
+        };
+        let (h, nodes) = match open(&a).await {
+            Ok(x) => x,
+            Err(c) => return c,
+        };
+        h.warn_failures(NOUN);
+        let link = h.ctl.link().clone();
+        let n = tail_n(&a);
+        let mut set = tokio::task::JoinSet::new();
+        for node in nodes.iter().cloned() {
+            let (link, f) = (link.clone(), a.filter.clone());
+            set.spawn(async move {
+                let r = read_node(link, node.clone(), f, n).await;
+                (node, r)
+            });
+        }
+        let local_id = local_host_id();
+        let mut merged: Vec<(String, Record)> = Vec::new();
+        let mut cursors: BTreeMap<String, Cursor> = BTreeMap::new();
+        let mut code = exit::OK;
+        while let Some(j) = set.join_next().await {
+            let Ok((node, r)) = j else { continue };
+            match r {
+                Ok((_, _, Some(id))) if a.all_nodes && local_id.as_deref() == Some(id.as_str()) => {} // this machine: its files are read below
+                Ok((recs, cur, _)) => {
+                    merged.extend(recs.into_iter().map(|r| (node.clone(), r)));
+                    cursors.insert(node, cur);
+                }
+                Err(e) => code = code.max(fail(NOUN, &e)),
+            }
+        }
+        let mut local_cur = None;
+        if a.all_nodes {
+            let dir = mmux_log::logs_dir();
+            let (recs, cur) = read::tail(&dir, &m, n);
+            merged.extend(recs.into_iter().map(|r| (LOCAL.to_owned(), r)));
+            local_cur = Some(cur);
+        }
+        merged.sort_by(|x, y| x.1.get("ts").and_then(Value::as_str).unwrap_or("").cmp(y.1.get("ts").and_then(Value::as_str).unwrap_or("")));
+        if n > 0 && merged.len() > n {
+            merged.drain(..merged.len() - n);
+        }
+        let out = Out::new(&a);
+        for (node, r) in &merged {
+            if !out.print(std::slice::from_ref(r), Some(node)) {
+                return code;
+            }
+        }
+        if !a.follow {
+            h.close();
+            return code;
+        }
+        follow(link, &a, m, cursors, local_cur, &out).await;
+        h.close();
+        code
+    }
+
+    /// Follow every node that answered (and this machine's files with --all-nodes) until Ctrl-C.
+    async fn follow(link: Arc<dyn FleetLink>, a: &Args, m: Matcher, cursors: BTreeMap<String, Cursor>, local: Option<Cursor>, out: &Out) {
+        let (tx, mut rx) = mpsc::channel::<(String, Vec<Record>)>(64);
+        for (node, mut cur) in cursors {
+            let (link, tx, f) = (link.clone(), tx.clone(), a.filter.clone());
+            tokio::spawn(async move {
+                let mut fails = 0u32;
+                loop {
+                    match call(&link, &node, "logs.read", json!({"filter": f, "cursor": cur, "wait_ms": WAIT_MS})).await {
+                        Ok(v) => {
+                            if fails > 0 {
+                                eprintln!("mmux logs: {node}: back");
+                            }
+                            fails = 0;
+                            cur = cursor(&v);
+                            let recs = records(&v);
+                            if !recs.is_empty() && tx.send((node.clone(), recs)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) => {
+                            if fails == 0 {
+                                eprintln!("mmux logs: {node}: {e}; retrying");
+                            }
+                            fails += 1;
+                            tokio::time::sleep(Duration::from_millis(500 * u64::from(fails.min(10)))).await;
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(mut cur) = local {
+            let tx = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                let dir = mmux_log::logs_dir();
+                loop {
+                    let (recs, more) = read::poll(&dir, &m, &mut cur, 1000, 1 << 20);
+                    if !recs.is_empty() && tx.blocking_send((LOCAL.to_owned(), recs)).is_err() {
+                        return;
+                    }
+                    if !more {
+                        std::thread::sleep(FOLLOW_EVERY);
+                    }
+                }
+            });
+        }
+        drop(tx);
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => return,
+                b = rx.recv() => match b {
+                    Some((node, recs)) => {
+                        if !out.print(&recs, Some(&node)) {
+                            return;
+                        }
+                    }
+                    None => return,
+                },
+            }
+        }
+    }
+
+    /// `mmux logs level [FILTER] --node N…`.
+    pub async fn level(a: Args) -> i32 {
+        if a.words.len() > 1 {
+            eprintln!("mmux logs level: one filter (quote it: 'info,mmuxd::apps=debug')\n{USAGE}");
+            return exit::USAGE;
+        }
+        let filter = a.words.first().cloned().unwrap_or_default();
+        let (h, nodes) = match open(&a).await {
+            Ok(x) => x,
+            Err(c) => return c,
+        };
+        h.warn_failures(NOUN);
+        let link = h.ctl.link().clone();
+        let mut code = exit::OK;
+        for node in nodes {
+            match call(&link, &node, "logs.level", json!({"filter": filter})).await {
+                Ok(v) => print_level(&node, &v),
+                Err(e) => code = code.max(fail(NOUN, &e)),
+            }
+        }
+        h.close();
+        code
+    }
+
+    /// `mmux logs bundle --node N [-o FILE]`: the node builds it, this machine fetches it in chunks.
+    pub async fn bundle(a: Args) -> i32 {
+        if a.nodes.len() != 1 || a.all_nodes {
+            eprintln!("mmux logs bundle: one --node at a time\n{USAGE}");
+            return exit::USAGE;
+        }
+        let (h, nodes) = match open(&a).await {
+            Ok(x) => x,
+            Err(c) => return c,
+        };
+        let node = nodes[0].clone();
+        let link = h.ctl.link().clone();
+        let r = fetch_bundle(&link, &node, a.out.clone()).await;
+        h.close();
+        match r {
+            Ok((out, size)) => {
+                println!("{} ({} KiB, from {node})", out.display(), size.div_ceil(1024));
+                exit::OK
+            }
+            Err(e) => fail(NOUN, &e),
+        }
+    }
+
+    async fn fetch_bundle(link: &Arc<dyn FleetLink>, node: &str, out: Option<PathBuf>) -> Result<(PathBuf, u64), CtlError> {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let v = call(link, node, "logs.bundle", json!({"op": "create"})).await?;
+        let id = v.get("id").and_then(Value::as_str).ok_or_else(|| CtlError::Other(format!("{node}: logs.bundle gave no id")))?.to_owned();
+        let size = v.get("size").and_then(Value::as_u64).unwrap_or(0);
+        let want_sha = v.get("sha256").and_then(Value::as_str).unwrap_or("").to_owned();
+        let out = out.unwrap_or_else(|| default_bundle_name(node));
+        let r = async {
+            let mut bytes = Vec::with_capacity(size as usize);
+            loop {
+                let c = call(link, node, "logs.bundle", json!({"op": "chunk", "id": id, "offset": bytes.len()})).await?;
+                let data = base64::engine::general_purpose::STANDARD.decode(c.get("data").and_then(Value::as_str).unwrap_or("")).map_err(|e| CtlError::Other(format!("{node}: bundle chunk: {e}")))?;
+                let eof = c.get("eof").and_then(Value::as_bool).unwrap_or(true);
+                if data.is_empty() && !eof {
+                    return Err(CtlError::Other(format!("{node}: bundle chunk was empty")));
+                }
+                bytes.extend_from_slice(&data);
+                if eof {
+                    break;
+                }
+            }
+            let got = format!("{:x}", sha2::Sha256::digest(&bytes));
+            if !want_sha.is_empty() && got != want_sha {
+                return Err(CtlError::Other(format!("{node}: bundle sha256 mismatch ({got} != {want_sha})")));
+            }
+            if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(d)?;
+            }
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&out)?;
+            f.write_all(&bytes)?;
+            Ok((out.clone(), bytes.len() as u64))
+        }
+        .await;
+        let _ = call(link, node, "logs.bundle", json!({"op": "delete", "id": id})).await;
+        r
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +755,10 @@ mod tests {
         assert!(parse(&s(&["-n"])).is_err());
         let mut a = parse(&s(&["nope"])).unwrap();
         assert!(components(&mut a).is_err());
+        let a = parse(&s(&["--node", "forge,atlas", "--node=gamma"])).unwrap();
+        assert_eq!(a.nodes, ["forge", "atlas", "gamma"]);
+        assert!(a.remote());
+        assert!(parse(&s(&["--all-nodes", "--node", "a"])).is_err());
+        assert!(parse(&s(&["--all-nodes"])).unwrap().remote());
     }
 }

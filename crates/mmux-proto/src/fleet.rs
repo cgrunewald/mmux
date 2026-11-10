@@ -249,6 +249,11 @@ pub mod topics {
     pub const NET_STATUS: &str = "mmux.net.status";
     pub const NET_PATH: &str = "mmux.net.path";
 
+    /// docs/logging.md §8: a node's logs, level and bug-report bundle, for the control node.
+    pub const LOGS_READ: &str = "mmux.logs.read";
+    pub const LOGS_LEVEL: &str = "mmux.logs.level";
+    pub const LOGS_BUNDLE: &str = "mmux.logs.bundle";
+
     pub const KV_GET: &str = "mmux.kv.get";
     pub const KV_PUT: &str = "mmux.kv.put";
     pub const KV_DEL: &str = "mmux.kv.del";
@@ -295,6 +300,9 @@ pub mod topics {
         APP_JOB_RUNS,
         NET_STATUS,
         NET_PATH,
+        LOGS_READ,
+        LOGS_LEVEL,
+        LOGS_BUNDLE,
         KV_GET,
         KV_PUT,
         KV_DEL,

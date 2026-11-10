@@ -255,7 +255,7 @@ segments, then most segments) answers.
 
 ## 10. Troubleshooting
 
-Logs first: `mmux logs --since 10m --level warn` (every process on this machine; `mmux logs level debug` turns detail up without a restart). See [logging.md](logging.md).
+Logs first: `mmux logs --since 10m --level warn` (every process on this machine; `mmux logs level debug` turns detail up without a restart); another machine's with `--node forge`, the whole fleet's with `--all-nodes`. See [logging.md](logging.md).
 
 | Symptom | Cause → fix |
 | --- | --- |

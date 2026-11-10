@@ -119,7 +119,7 @@ blocks = "connect"
 2. Label: `mmux fleet label forge gh` (`--rm` removes). Apps place roles with `where`/`prefer = ["label:gh"]`.
 3. Inspect: `mmux fleet docs [--json]` (roster, policy, placement, network).
 4. Network (optional; default = every machine reaches the Mac relay): write `network.toml`, then `mmux fleet network network.toml` (validates with file:line:col, signs, pushes).
-5. Diagnose: `mmux net status [--on a,b] [--json]`, `mmux net path omarchy beads-hub`. Wait until a node routes: `mmux net wait devbox-7 [--fabric devboxes] [--timeout 30s]` (exit 0 = attached, 4 = not in time).
+5. Diagnose: `mmux logs --node <machine> --since 10m --level warn` (that machine's daemon, app and CLI logs; `--all-nodes -f` for the whole fleet; `mmux logs level debug --node <machine>` for detail; `mmux logs bundle --node <machine>` for a report; docs/logging.md §8), `mmux net status [--on a,b] [--json]`, `mmux net path omarchy beads-hub`. Wait until a node routes: `mmux net wait devbox-7 [--fabric devboxes] [--timeout 30s]` (exit 0 = attached, 4 = not in time).
 6. Hub on a machine: `mmux hub run --fabric devboxes --listen wss://0.0.0.0:8443/bus --self-signed <dir>`.
 - `--headless` = never use the running app's controller (keys `$XDG_CONFIG_HOME/mmux/fleet/`, state `$XDG_DATA_HOME/mmux/fleet/`).
 

@@ -180,7 +180,7 @@ async fn only_the_control_node_and_never_apps_or_enroll() {
         topics::APP_RUN => to_value(&AppRunParams { app: "demo".into(), role: "nightly".into() }).unwrap(), // scheduled jobs: fire now
         _ => Value::Map(vec![]),
     };
-    assert_eq!(SINK_TOPICS.len(), 10);
+    assert_eq!(SINK_TOPICS.len(), 13); // + mmux.logs.read|level|bundle (docs/logging.md §8)
     for t in SINK_TOPICS {
         let beta = over_bus(&mut relay, msg("beta", t, data(t))).await;
         if t == topics::FLEET_IDENTITY {

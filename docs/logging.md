@@ -109,6 +109,7 @@ mmux logs [mmuxd|app|cli|relay …] [-f] [--since 10m|2h|1d|ISO] [--until …] [
 mmux logs path
 mmux logs level [FILTER] [--daemon|--app]
 mmux logs bundle [-o FILE]
+mmux logs … --node N | --all-nodes              other machines (§8)
 ```
 
 - Reads every component (or the ones named), live and rotated files, merged by time.
@@ -125,14 +126,58 @@ mmux logs bundle [-o FILE]
   `config.toml` and `daemon.toml` with secret-named values masked, `os.txt`. Default name
   `mmux-logs-<node>-<time>.tar.gz` in the current directory.
 
-## 8. Swift
+## 8. Other machines (`--node`, `--all-nodes`)
+
+```text
+mmux logs [component…] --node forge[,atlas…] [-f] [filters…]   one or more machines, merged by time
+mmux logs [component…] --all-nodes [-f] [filters…]             every config.toml host + the fleet roster + this machine
+mmux logs level [FILTER] --node forge                           read / change forge's daemon filter
+mmux logs bundle --node forge [-o FILE]                         forge's bundle, built there, fetched here
+```
+
+- Lines from several machines start with `[node] ` (`[local]` = this machine's own files);
+  `--json` adds nothing: every record already carries its `node`.
+- A machine that does not answer is reported on stderr and the others still print (exit != 0).
+- Each machine's daemon serves three methods, the same ones the CLI uses locally:
+
+| Method (bus topic) | Params → reply |
+| --- | --- |
+| `logs.read` (`mmux.logs.read`) | `{filter, n}` → newest `n` (`truncated` if they would not fit) · `{filter, from_start}` / `{filter, cursor}` → the next page (`more`) · `{filter, cursor, wait_ms ≤ 5000}` → long poll. Every reply: `{records, cursor, more, node, host_id, hostname}`, at most 500 records and half a bus message |
+| `logs.level` (`mmux.logs.level`) | `{filter?}` → `{filter, previous?, node}` (the daemon's filter only; the app's goes over its ctl socket) |
+| `logs.bundle` (`mmux.logs.bundle`) | `{op: create}` → `{id, size, sha256}` · `{op: chunk, id, offset}` → `{data (base64, ≤ 96 KiB), len, eof, size}` · `{op: delete, id}`. Bundles live in `<state>/bundles/` and expire after 15 min |
+
+- Follow = one long poll per machine: no stream to leak, nothing buffered on the remote side
+  (backpressure is the poll itself), and a disconnect cancels nothing because nothing was
+  open. A machine that drops out is retried with back-off and reports `back` when it returns.
+- Ranges (`--since` / `--until`, `-n 0`) are paged by cursor, so any range fits the bus limit.
+
+### Trust model
+
+```text
+ mmux logs --node forge
+   ├─ config.toml host forge ── ssh / connector ── `mmux daemon bridge` ── forge's socket
+   │     same user on forge (whoever can ssh in could read the files anyway)
+   └─ else the bus: local daemon ── relay / hubs ── forge's daemon ── ControlSink
+         a signed fleet message from the roster's control node only; app messages refused
+```
+
+1. Direct (config.toml hosts): the daemon socket is the user's own (`0600`); reaching it needs the
+   same ssh access that already reads `~/.local/state/mmux/logs` on that machine.
+2. Bus: `mmux.logs.*` go through the control sink, like `mmux.app.logs` (`apps logs --node`):
+   the sender must be the fleet's control node (`mmux fleet docs`), signed with its roster key.
+   Other roster machines and strangers get `PermissionDenied` (`denied`); app messages
+   (`msg.app` set) never reach it, whoever sends them.
+3. What leaves the machine is what the files hold: redacted on write (§5). A bundle's
+   `config.toml` / `daemon.toml` are masked again when built.
+
+## 9. Swift
 
 `CoreLog.bootstrap()` (MmuxCore wrapper of `mmux_log_init`) runs first in
 `applicationDidFinishLaunching`; `Log.info/warn/error(category, message)` (MmuxUI `Log`) sends
 records through `mmux_log`. `warn` and `error` are also echoed to stderr as `mmux: <message>`,
 as the app printed before. Fixture runs log into their temp data dir, never the user's.
 
-## 9. Debugging recipes
+## 10. Debugging recipes
 
 | Question | Command |
 | --- | --- |
@@ -144,3 +189,7 @@ as the app printed before. Fixture runs log into their temp data dir, never the 
 | App UI errors | `mmux logs app --level warn` |
 | Connect problems from the CLI | `mmux -v ls forge; mmux logs cli -n 50` |
 | Send a bug report | `mmux logs bundle` and attach the file |
+| What is forge doing? | `mmux logs --node forge --since 10m --level warn` |
+| Watch the whole fleet | `mmux logs --all-nodes -f --level warn` |
+| Debug forge's daemon | `mmux logs level debug --node forge; mmux logs mmuxd --node forge -f` |
+| Bug report from forge | `mmux logs bundle --node forge` |
