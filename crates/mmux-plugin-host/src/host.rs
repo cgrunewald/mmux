@@ -9,6 +9,10 @@
 //!  plugin ─ bus.publish ─► access_for → `bus.publish` permission ─► PluginRequest → daemon (Bus::call)
 //!  install / enable / disable / crash-disable / load_dir ─► changed() bumps → sinks rebuilt
 //! ```
+//!
+//! Plugin → host (requests and notifications, `bus.publish` included) pass [`crate::limits`] first: over the
+//! in-flight cap or the token bucket → `Busy` (a notification is dropped), one warning per window; over the
+//! limit for `abuse_after` → the plugin is stopped and disabled ("plugin X stopped: too many requests").
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -33,6 +37,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::convert::{json_to_mp, mp_to_json};
+use crate::limits::{Admit, Limiter, Over, RequestLimits, RequestStats};
 use crate::manifest::{Manifest, Runtime};
 use crate::policy::{access_for, activation_matches, event_allowed, implied_subscriptions, Access, Trigger};
 use crate::process::{self, ProcLimits};
@@ -70,6 +75,16 @@ pub struct HostConfig {
     /// Crash-loop rule: `crash_limit` crashes within `crash_window` disables the plugin.
     pub crash_limit: usize,
     pub crash_window: Duration,
+    /// Plugin→host requests: token bucket rate per second and size, in-flight cap per plugin (a plugin's
+    /// `[limits]` may change them up to the `max_*` ceilings), and how long a plugin may stay over the limit
+    /// before it is stopped and disabled (docs/fuzzing.md F12).
+    pub request_rate: u32,
+    pub request_burst: u32,
+    pub max_in_flight: u32,
+    pub max_request_rate: u32,
+    pub max_request_burst: u32,
+    pub max_in_flight_ceiling: u32,
+    pub abuse_after: Duration,
     /// Extra environment for every plugin process.
     pub env: Vec<(String, String)>,
     pub host_name: String,
@@ -77,6 +92,17 @@ pub struct HostConfig {
 }
 
 impl HostConfig {
+    /// The request limits of a plugin with manifest `m`.
+    pub fn request_limits(&self, m: &Manifest) -> RequestLimits {
+        let pick = |own: Option<u32>, default: u32, ceiling: u32| own.unwrap_or(default).clamp(1, ceiling.max(1));
+        RequestLimits {
+            rate: f64::from(pick(m.limits.requests_per_sec, self.request_rate, self.max_request_rate)),
+            burst: f64::from(pick(m.limits.request_burst, self.request_burst, self.max_request_burst)),
+            max_in_flight: pick(m.limits.max_in_flight, self.max_in_flight, self.max_in_flight_ceiling) as usize,
+            abuse_after: self.abuse_after,
+        }
+    }
+
     pub fn new(plugins_dir: impl Into<PathBuf>) -> Self {
         let plugins_dir = plugins_dir.into();
         HostConfig {
@@ -91,6 +117,13 @@ impl HostConfig {
             watchdog_interval: Duration::from_millis(250),
             crash_limit: 3,
             crash_window: Duration::from_secs(60),
+            request_rate: 200,
+            request_burst: 400,
+            max_in_flight: 64,
+            max_request_rate: 2000,
+            max_request_burst: 4000,
+            max_in_flight_ceiling: 512,
+            abuse_after: Duration::from_secs(10),
             env: vec![],
             host_name: "mmuxd".into(),
             host_version: env!("CARGO_PKG_VERSION").into(),
@@ -210,6 +243,10 @@ struct Running {
     /// Set while the plugin is dropping events (cleared once it catches up).
     lagging: AtomicBool,
     write_timeout: Duration,
+    /// Plugin→host request limits.
+    limiter: Limiter,
+    /// Stopped for too many requests (once).
+    abuse_stopped: AtomicBool,
 }
 
 fn rpc(code: ErrorCode, m: impl Into<String>) -> RpcError { RpcError::new(code, m) }
@@ -695,6 +732,12 @@ impl PluginHost {
         })
     }
 
+    /// Plugin→host request counters of the running plugin (None if not running).
+    pub fn request_stats(&self, name: &str) -> Option<RequestStats> {
+        let r = self.slot(name).ok().and_then(|s| s.current.lock().unwrap().clone()).filter(|r| r.live())?;
+        Some(r.limiter.stats())
+    }
+
     // --------------------------------------------------------------- bus
 
     /// Enabled plugins with `signal:` activations or `[bus] serve` patterns.
@@ -873,6 +916,8 @@ impl PluginHost {
             dropped: AtomicU64::new(0),
             lagging: AtomicBool::new(false),
             write_timeout: cfg.write_timeout,
+            limiter: Limiter::new(cfg.request_limits(m), Instant::now()),
+            abuse_stopped: AtomicBool::new(false),
         });
         (r, out_rx, exit_tx)
     }
@@ -1102,24 +1147,74 @@ impl PluginHost {
         match Message::from_slice(body) {
             Ok(Message::Response { id, result }) => r.resolve(&id, result),
             Ok(Message::Request { id, method, params }) => {
+                let slot = match self.admit(r, &method) {
+                    Ok(slot) => slot,
+                    Err(e) => {
+                        let _ = r.send(&Message::err(id, e));
+                        return;
+                    }
+                };
                 let (host, r) = (self.clone(), r.clone());
                 tokio::spawn(async move {
                     let result = host.plugin_call(&r, &method, params).await;
                     let _ = r.send(&Message::Response { id, result });
+                    drop(slot);
                 });
             }
             Ok(Message::Notification { method, params }) => {
+                let Ok(slot) = self.admit(r, &method) else { return };
                 let (host, r) = (self.clone(), r.clone());
                 tokio::spawn(async move {
                     if let Err(e) = host.plugin_call(&r, &method, params).await {
                         tracing::debug!("plugin {} notification {method}: {e}", r.plugin);
                     }
+                    drop(slot);
                 });
             }
             Err(e) => {
                 let _ = r.send(&Message::err(Json::Null, e));
             }
         }
+    }
+
+    /// The request limits (crate::limits): an in-flight slot, or `Busy` for the plugin. Logs one warning per
+    /// window; a plugin over the limit for `abuse_after` is stopped and disabled.
+    fn admit(&self, r: &Arc<Running>, method: &str) -> Result<crate::limits::InFlight, JsonRpcError> {
+        let (over, warn, abusive) = match r.limiter.admit(Instant::now()) {
+            Admit::Ok(slot) => return Ok(slot),
+            Admit::Busy { over, warn, abusive } => (over, warn, abusive),
+        };
+        let l = r.limiter.limits();
+        let why = match over {
+            Over::Rate => format!("over {} requests/s (burst {})", l.rate, l.burst),
+            Over::InFlight => format!("{} requests already in flight", l.max_in_flight),
+        };
+        if let Some(w) = warn {
+            tracing::warn!(plugin = %r.plugin, method, rejected = w.rejected, "plugin request refused: {why}");
+        }
+        if abusive && !r.abuse_stopped.swap(true, Ordering::SeqCst) {
+            let (host, name) = (self.clone(), r.plugin.clone());
+            let secs = l.abuse_after.as_secs();
+            tokio::spawn(async move { host.stop_for_abuse(&name, secs).await });
+        }
+        Err(JsonRpcError::new(jsonrpc::BUSY, format!("plugin `{}` is sending too many requests: {why}", r.plugin)))
+    }
+
+    /// Over the request limit for `abuse_after`: stop the plugin, disable it (like a crash loop), tell the user.
+    async fn stop_for_abuse(&self, name: &str, secs: u64) {
+        let why = format!("too many requests (over the request limit for {secs} s)");
+        tracing::error!(plugin = %name, "plugin stopped: {why}");
+        if let Err(e) = self.update_state(name, |st| {
+            st.enabled = false;
+            st.disabled_reason = Some(why.clone());
+        }) {
+            tracing::warn!(plugin = %name, err = %e, "plugin state: could not persist the disable");
+        }
+        if let Ok(s) = self.slot(name) {
+            self.stop_slot(&s).await;
+        }
+        self.bump();
+        self.emit_notify(name, NotifyLevel::Error, format!("plugin {name} stopped: too many requests"));
     }
 
     /// Permission check, then serve host-local methods or forward to the daemon.

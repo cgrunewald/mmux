@@ -3,7 +3,8 @@
 //! patterns. Signals arrive as `event{topic:"bus.message"}`, requests as the
 //! JSON-RPC request `bus.request{msg}` (see `mmux_plugin_host::PluginHost`'s
 //! bus methods). Publishing (`bus.publish`, permission `bus.publish`) goes the
-//! ordinary plugin→daemon request path, so it needs nothing here.
+//! ordinary plugin→daemon request path, so it needs nothing here; the host's
+//! request limits (`mmux_plugin_host::limits`: in flight + rate) apply to it.
 //!
 //! ```text
 //!  Bus ─ sink.signal(msg) ─► PluginSink ─► host.bus_signal  ─► (lazy start) event bus.message
