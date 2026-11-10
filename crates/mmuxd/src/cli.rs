@@ -158,9 +158,32 @@ enum Cmd {
     },
 }
 
+/// Short-lived commands (`selftest`, `upgrade`): human stderr at `$MMUX_LOG` (default info), no file.
 fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_env("MMUX_LOG").unwrap_or_else(|_| "info".into());
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).try_init();
+    let mut o = mmux_log::Options::new(mmux_log::Component::Mmuxd);
+    o.file = false;
+    o.panic_hook = false;
+    mmux_log::init(o);
+}
+
+/// `serve`: stderr as always (the daemonized daemon's `mmuxd.log`; ANSI only on a tty) and
+/// `<state>/logs/mmuxd.jsonl` (docs/logging.md), the panic hook, and a runtime-changeable filter.
+fn init_daemon_logging() {
+    let mut o = mmux_log::Options::new(mmux_log::Component::Mmuxd);
+    o.version = crate::VERSION.to_owned();
+    mmux_log::init(o);
+}
+
+/// Client commands of this binary (`bridge`, `open`, `signal`, …): warnings and errors to
+/// `cli.jsonl` only; stderr stays theirs unless `$MMUX_LOG` asks for it.
+fn init_client_logging() {
+    let mut o = mmux_log::Options::new(mmux_log::Component::Cli);
+    o.default_filter = "warn".into();
+    o.version = crate::VERSION.to_owned();
+    if std::env::var_os("MMUX_LOG").is_none() {
+        o.stderr = mmux_log::Stderr::Off;
+    }
+    mmux_log::init(o);
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -190,6 +213,9 @@ pub fn run(args: Vec<String>) -> i32 {
             }
         }
     } else {
+        if !matches!(cli.cmd, Some(Cmd::Serve { .. } | Cmd::Upgrade { .. }) | None) {
+            init_client_logging();
+        }
         match cli.cmd {
             Some(Cmd::Serve { daemonize, socket, handoff_fd, quic }) => serve(daemonize, socket.unwrap_or_else(paths::default_socket), handoff_fd, quic),
             Some(Cmd::QuicPair { client, authorize, label, revoke, dir }) => {
@@ -303,6 +329,7 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
     }
     if daemonize {
         let log = paths::state_dir().join("mmuxd.log");
+        rotate_stderr_log(&log);
         return match bridge::daemonize(&socket, &log) {
             Ok(()) => 0,
             Err(e) => {
@@ -311,7 +338,7 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
             }
         };
     }
-    init_tracing();
+    init_daemon_logging();
     let dir = socket.parent().map(PathBuf::from).unwrap_or_else(paths::runtime_dir);
     if let Err(e) = paths::ensure_private_dir(&dir) {
         eprintln!("mmuxd: {}: {e}", dir.display());
@@ -372,6 +399,7 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
         }
         cfg.handoff = handoff.map(Arc::new);
         let daemon = Daemon::new(cfg);
+        mmux_log::set_node(&daemon.bus.node()); // records carry the fleet node name (else the host name)
         let listener = match inherited {
             Some(fd) => adopt_listener(fd),
             None => server::bind(&socket),
@@ -494,6 +522,14 @@ fn quic_status(socket: &std::path::Path, l: Option<&mmux_quic::Listener>, cfg: &
         fingerprint,
     }
     .write(socket);
+}
+
+/// The daemonized daemon's stderr file (`mmuxd.log`) is appended to across starts: past
+/// [`mmux_log::rotate::DEFAULT_MAX_BYTES`] it moves to `mmuxd.log.1` (one kept) before the next start.
+fn rotate_stderr_log(log: &std::path::Path) {
+    if std::fs::metadata(log).is_ok_and(|m| m.len() > mmux_log::rotate::DEFAULT_MAX_BYTES) {
+        let _ = std::fs::rename(log, mmux_log::rotate::numbered(log, 1));
+    }
 }
 
 /// Listener inherited across a re-exec (H1).

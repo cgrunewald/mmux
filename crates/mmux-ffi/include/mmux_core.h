@@ -49,6 +49,17 @@ void mmux_bytes_free(MmuxBytes b);
 /* Static string, do not free. e.g. "0.1.0 (ffi 1)". */
 const char *mmux_core_version(void);
 
+/* ---------------------------------------------------------------- logging (docs/logging.md) */
+/* Install the app's logger (call once, before mmux_core_new): JSON lines in <logs_dir>/app.jsonl
+ * (NULL = ~/.local/state/mmux/logs), rotated 10 MB x 5, redacted; panic hook; filter $MMUX_LOG
+ * (default info). 0 = ok, MMUX_ERR_INVALID_ARG = already installed. */
+int32_t mmux_log_init(const char *logs_dir);
+/* One record from Swift. level: 0 trace, 1 debug, 2 info, 3 warn, 4 error. category: "launch", "connect", ... */
+void mmux_log(int32_t level, const char *category, const char *msg);
+/* Change the log filter at runtime (EnvFilter syntax: "debug", "info,mmux_ffi=trace"). Returns the
+ * previous filter (free it); NULL + *err_out on a bad filter. filter NULL/"" = return the current one. */
+char *mmux_log_set_filter(const char *filter, char **err_out);
+
 /* ---------------------------------------------------------------- observer */
 /*
  * on_state(diff_json)            StateDiff JSON: {"seq":N,"full":bool,"changed":{"<section>":<json>,...}}

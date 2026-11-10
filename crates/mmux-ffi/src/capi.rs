@@ -187,6 +187,54 @@ pub extern "C" fn mmux_core_version() -> *const c_char {
     VERSION.as_ptr() as *const c_char
 }
 
+// ---------------------------------------------------------------- logging (docs/logging.md)
+
+/// Install the app's logger: `<logs_dir>/app.jsonl` (NULL = the default `~/.local/state/mmux/logs`),
+/// the panic hook, `$MMUX_LOG` (default `info`). stderr only when `$MMUX_LOG` is set. Call once,
+/// before `mmux_core_new`; later calls return `MMUX_ERR_INVALID_ARG` and change nothing.
+#[no_mangle]
+pub unsafe extern "C" fn mmux_log_init(logs_dir: *const c_char) -> i32 {
+    let dir = s(logs_dir).filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    guard(MMUX_ERR_INTERNAL, || {
+        let mut o = mmux_log::Options::new(mmux_log::Component::App);
+        o.dir = dir;
+        if std::env::var_os("MMUX_LOG").is_none() {
+            o.stderr = mmux_log::Stderr::Off;
+        }
+        if mmux_log::init(o) {
+            tracing::info!(version = env!("CARGO_PKG_VERSION"), "app core logging started");
+            MMUX_OK
+        } else {
+            MMUX_ERR_INVALID_ARG
+        }
+    })
+}
+
+/// One record from Swift: `level` 0 trace … 4 error, `category` (e.g. "launch", "connect").
+#[no_mangle]
+pub unsafe extern "C" fn mmux_log(level: i32, category: *const c_char, msg: *const c_char) {
+    let Some(lv) = mmux_log::parse_level(&level.clamp(0, 4).to_string()) else { return };
+    let (cat, m) = (s(category).unwrap_or(""), s(msg).unwrap_or(""));
+    guard((), || mmux_log::foreign(lv, cat, m));
+}
+
+/// Change the app's log filter (EnvFilter syntax). Returns the previous filter (free it), or NULL
+/// with `*err_out` set. `filter` NULL or "" = read only (returns the current one).
+#[no_mangle]
+pub unsafe extern "C" fn mmux_log_set_filter(filter: *const c_char, err_out: *mut *mut c_char) -> *mut c_char {
+    let f = s(filter).unwrap_or("").to_owned();
+    if f.trim().is_empty() {
+        return cs(&mmux_log::filter()).into_raw();
+    }
+    match guard(Err("panic".to_owned()), || mmux_log::set_filter(&f)) {
+        Ok(prev) => cs(&prev).into_raw(),
+        Err(e) => {
+            set_err(err_out, &e);
+            ptr::null_mut()
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn mmux_core_new(
     config_dir: *const c_char,

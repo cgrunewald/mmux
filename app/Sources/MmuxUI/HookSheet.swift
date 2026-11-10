@@ -54,7 +54,13 @@ public enum HookSheet {
 
 /// The sheet, drawn over the window (top-anchored like the connect sheet).
 public final class HookOverlay: ChromeView {
-    public var model: HookSheetModel? { didSet { if oldValue != model { if model == nil { elements = [] }; stale = model != nil; needsDisplay = true } } }
+    public var model: HookSheetModel? { didSet { if oldValue != model { if model == nil { elements = [] }; stale = model != nil; needsDisplay = true; logFailure(oldValue) } } }
+
+    /// docs/logging.md: a sheet that turned `failed` is recorded once (app.jsonl), with its status line.
+    private func logFailure(_ old: HookSheetModel?) {
+        guard let m = model, m.state == "failed", old?.state != "failed" || old?.id != m.id else { return }
+        Log.warn("sheet", "hook sheet \(m.hook ?? m.id) failed: \(m.status ?? m.message ?? m.title)", echo: false)
+    }
     /// The element rects predate the model (they come from draw). `needsDisplay` doesn't stick without a window
     /// (offscreen, or before the display pass), so frame reports / hit tests check this and draw first.
     public private(set) var stale = false

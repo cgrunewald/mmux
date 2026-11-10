@@ -467,6 +467,11 @@ async fn run(
         "apps" => crate::apps::ctl_apps(i, a).await, // f34: async (install / consent / panel calls)
         c if c.starts_with("apps.") => crate::apps::ctl_verb(i, c, a).await, // f34: f30's `mmux apps|net|fleet` ctl verbs
         "paste-image" => paste_image(i, a).await,
+        // docs/logging.md: `log-level {filter?}` (`mmux logs level …`): the app core's log filter
+        "log-level" => match a.get("filter").and_then(Value::as_str).filter(|f| !f.trim().is_empty()) {
+            None => Ok(json!({"filter": mmux_log::filter()})),
+            Some(f) => mmux_log::set_filter(f).map(|previous| json!({"filter": f.trim(), "previous": previous})),
+        },
         // docs/hooks.md: `hooks {op: list|log|run, name}` (`mmux hooks …`)
         "hooks" => crate::hooks::ctl(i, a).await,
         // test-only (fixture mode): approve a `[ctl] require_approval` group up front, so a

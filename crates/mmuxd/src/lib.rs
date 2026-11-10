@@ -44,6 +44,7 @@ pub mod hooks;
 pub mod journal;
 pub mod labels;
 pub mod lifecycle;
+pub mod logs; // docs/logging.md: logs.level (runtime filter)
 pub mod net;
 pub mod nvim;
 pub mod open;

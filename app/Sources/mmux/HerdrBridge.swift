@@ -19,7 +19,7 @@ extension CoreBridge: HerdrHost {
         do {
             try core.herdrStart(options: opts, measure: HerdrText.measure)
         } catch {
-            fputs("mmux: herdr engine did not start: \(error)\n", stderr)
+            Log.error("herdr", "herdr engine did not start: \(error)")
             return
         }
         HerdrCanvasView.install(in: root, host: self, fixedClock: clock != nil)

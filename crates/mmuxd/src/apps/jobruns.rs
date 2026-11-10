@@ -107,15 +107,7 @@ pub fn read(path: &Path, limit: usize) -> Vec<JobRun> {
 
 /// Replace every exact occurrence of a secret value with `***` (values under 4 bytes are left:
 /// they would mangle ordinary output and are not worth hiding).
-pub fn redact(text: &str, secrets: &[String]) -> String {
-    let mut out = text.to_owned();
-    for s in secrets.iter().filter(|s| s.len() >= 4) {
-        if out.contains(s.as_str()) {
-            out = out.replace(s.as_str(), "***");
-        }
-    }
-    out
-}
+pub fn redact(text: &str, secrets: &[String]) -> String { mmux_log::redact::exact(text, secrets) }
 
 fn tag(s: LogStream) -> &'static str {
     match s {

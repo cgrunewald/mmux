@@ -112,7 +112,12 @@ impl Secrets {
         move |app: &str| h.lock().unwrap().get(app).map(|s| s.iter().cloned().collect()).unwrap_or_default()
     }
 
-    fn hand(&self, app: &str, value: &str) { self.handed.lock().unwrap().entry(app.to_owned()).or_default().insert(value.to_owned()); }
+    /// Remember a value handed to `app` (job output redaction) and register it with the
+    /// logger, so no log record of any process component here ever carries it (docs/logging.md).
+    fn hand(&self, app: &str, value: &str) {
+        mmux_log::redact::add_secret(value);
+        self.handed.lock().unwrap().entry(app.to_owned()).or_default().insert(value.to_owned());
+    }
 
     /// `mmux.secret.get` requests sent so far.
     pub fn requests(&self) -> u64 { self.requests.load(Ordering::SeqCst) }
