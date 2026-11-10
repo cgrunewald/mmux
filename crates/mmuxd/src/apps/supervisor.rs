@@ -215,9 +215,9 @@ pub fn instance_env(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path) -> Vec
 
 // ------------------------------------------------------------------ log ring
 
-/// One instance's log ring (kept across restarts and versions).
+/// One instance's log ring (kept across restarts and versions; a job role's across its runs).
 #[derive(Debug, Default)]
-struct LogRing {
+pub(crate) struct LogRing {
     lines: VecDeque<LogLine>,
     bytes: usize,
     last_seq: u64,
@@ -237,7 +237,7 @@ fn cut_line(text: &mut String) {
 
 impl LogRing {
     /// Append one line; `cut` = the reader already dropped the rest of it.
-    fn push(&mut self, stream: LogStream, text: &str, cut: bool) {
+    pub(crate) fn push(&mut self, stream: LogStream, text: &str, cut: bool) {
         let mut text = text.trim_end_matches(['\r', '\n']).to_owned();
         if cut || text.len() > MAX_LINE {
             cut_line(&mut text);
@@ -252,7 +252,7 @@ impl LogRing {
         }
     }
 
-    fn read(&self, since_seq: u64, max_bytes: u64) -> AppLogsResult {
+    pub(crate) fn read(&self, since_seq: u64, max_bytes: u64) -> AppLogsResult {
         let max = if max_bytes == 0 { DEFAULT_LOG_PAGE } else { max_bytes as usize };
         let truncated = self.lines.front().is_some_and(|l| l.seq > since_seq + 1);
         let (mut lines, mut used) = (Vec::new(), 0usize);
@@ -264,7 +264,7 @@ impl LogRing {
             lines.push(l.clone());
         }
         let next_seq = lines.last().map_or(since_seq, |l: &LogLine| l.seq);
-        AppLogsResult { lines, next_seq, truncated }
+        AppLogsResult { lines, next_seq, truncated, run: None }
     }
 }
 
@@ -306,7 +306,7 @@ struct Instance {
     hub: Arc<Hub>,
     spec: Mutex<InstanceSpec>,
     status: Mutex<InstanceStatus>,
-    ring: Mutex<LogRing>,
+    ring: Arc<Mutex<LogRing>>,
     emitter: Mutex<Emitter>,
     life: Mutex<Life>,
     /// Last `health.ok` (push health).
@@ -326,7 +326,7 @@ impl Instance {
             hub,
             spec: Mutex::new(spec),
             status: Mutex::new(status),
-            ring: Mutex::new(LogRing::default()),
+            ring: Arc::default(),
             emitter: Mutex::new(Emitter::default()),
             life: Mutex::new(Life { backoff_ms, ..Default::default() }),
             push_ok: Mutex::new(Instant::now()),
@@ -481,7 +481,7 @@ impl Outcome {
     fn exit(&self) -> Option<i32> { self.status.and_then(|s| s.code().or_else(|| s.signal().map(|n| -n))) }
 }
 
-fn fmt_ms(ms: u64) -> String {
+pub(crate) fn fmt_ms(ms: u64) -> String {
     if ms % 1000 == 0 {
         format!("{} s", ms / 1000)
     } else {
@@ -515,7 +515,7 @@ pub fn signal_name(sig: i32) -> String {
     n.to_owned()
 }
 
-fn exit_text(st: Option<ExitStatus>) -> String {
+pub(crate) fn exit_text(st: Option<ExitStatus>) -> String {
     match st {
         Some(s) => match (s.code(), s.signal()) {
             (Some(c), _) => format!("exited with code {c}"),
@@ -643,12 +643,17 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
 }
 
 /// Spawn the service contained (ported from `mmux_plugin_host::process::spawn`).
-fn spawn_instance(inst: &Instance, spec: &InstanceSpec) -> std::io::Result<Child> {
+fn spawn_instance(inst: &Instance, spec: &InstanceSpec) -> std::io::Result<Child> { spawn_contained(spec, &(inst.hub.node)(), &inst.hub.mmuxd_socket, &[]) }
+
+/// Spawn `spec.service.exec` contained: [`instance_env`] (+ `extra`), cwd = the bundle, its own
+/// process group, rlimits; stdout/stderr piped. Also the job runner's spawn (jobs.rs).
+pub(crate) fn spawn_contained(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path, extra: &[(String, String)]) -> std::io::Result<Child> {
     if let Err(e) = crate::paths::ensure_private_dir(&spec.state_dir) {
         tracing::warn!(app = %spec.app, "state dir {}: {e}", spec.state_dir.display());
     }
     let Some((prog, args)) = spec.service.exec.split_first() else { return Err(std::io::Error::other("service.exec is empty")) };
-    let env = instance_env(spec, &(inst.hub.node)(), &inst.hub.mmuxd_socket);
+    let mut env = instance_env(spec, node, mmuxd_socket);
+    env.extend(extra.iter().cloned());
     let mut cmd = Command::new(prog);
     cmd.args(args).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
     if !spec.dir.as_os_str().is_empty() {
@@ -735,10 +740,10 @@ async fn supervise(inst: &Arc<Instance>, spec: &InstanceSpec, mut child: Child, 
     }
     let mut pumps = Vec::new();
     if let Some(out) = child.stdout.take() {
-        pumps.push(tokio::spawn(pump(inst.clone(), out, LogStream::Out)));
+        pumps.push(tokio::spawn(pump(inst.ring.clone(), out, LogStream::Out)));
     }
     if let Some(err) = child.stderr.take() {
-        pumps.push(tokio::spawn(pump(inst.clone(), err, LogStream::Err)));
+        pumps.push(tokio::spawn(pump(inst.ring.clone(), err, LogStream::Err)));
     }
     let (kill_tx, mut kill_rx) = mpsc::channel::<String>(1);
     let health = (spec.service.health != Health::None).then(|| tokio::spawn(health_loop(inst.clone(), spec.clone(), kill_tx)));
@@ -784,7 +789,7 @@ async fn supervise(inst: &Arc<Instance>, spec: &InstanceSpec, mut child: Child, 
 
 /// Resident set of every process in group `pg` (leader alone when the group
 /// cannot be listed).
-fn group_rss(pg: i32) -> Option<u64> {
+pub(crate) fn group_rss(pg: i32) -> Option<u64> {
     let pids = group_pids(pg);
     if pids.is_empty() {
         return mmux_plugin_host::process::rss_bytes(pg as u32);
@@ -1108,7 +1113,11 @@ impl Supervisor {
 /// Copy one output stream into the ring, line by line, holding at most
 /// [`MAX_LINE`] bytes of a line (the rest is dropped and the line ends `…`).
 /// Never logged elsewhere.
-async fn pump(inst: Arc<Instance>, r: impl AsyncRead + Unpin, stream: LogStream) {
+pub(crate) async fn pump(ring: Arc<Mutex<LogRing>>, r: impl AsyncRead + Unpin, stream: LogStream) { pump_with(r, |text, cut| ring.lock().unwrap().push(stream, &text, cut)).await }
+
+/// [`pump`] with each line (`MAX_LINE`-capped; `cut` = the rest was dropped) handed to `f`
+/// (scheduled jobs: redact, then the ring and the run's stored log).
+pub(crate) async fn pump_with(r: impl AsyncRead + Unpin, mut f: impl FnMut(String, bool)) {
     let mut r = BufReader::with_capacity(16 * 1024, r);
     let mut line: Vec<u8> = Vec::with_capacity(256);
     let mut cut = false;
@@ -1129,13 +1138,13 @@ async fn pump(inst: Arc<Instance>, r: impl AsyncRead + Unpin, stream: LogStream)
         };
         r.consume(consumed);
         if end {
-            inst.ring.lock().unwrap().push(stream, &String::from_utf8_lossy(&line), cut);
+            f(String::from_utf8_lossy(&line).into_owned(), cut);
             line.clear();
             cut = false;
         }
     }
     if !line.is_empty() || cut {
-        inst.ring.lock().unwrap().push(stream, &String::from_utf8_lossy(&line), cut);
+        f(String::from_utf8_lossy(&line).into_owned(), cut);
     }
 }
 

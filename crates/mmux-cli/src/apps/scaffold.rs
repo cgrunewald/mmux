@@ -9,6 +9,7 @@
 //!         package.json
 //!  --rust Cargo.toml, src/main.rs, exec bin/<name> (cargo build, copy into bin/)
 //!  .mmuxignore
+//!  --template job               one scheduled job role (app.toml schedule + run, job.sh, README.md)
 //!  --template cli-tool          one role wrapping a CLI (execFile, cache, typed errors), a panel  // f61
 //!                               stub and a test with a fake tool on PATH (templates/cli-tool/) // f61
 //! ```
@@ -42,8 +43,10 @@ const CLI_TOOL: &[(&str, &str)] = &[
     ("web/panel.js", include_str!("templates/cli-tool/web/panel.js")),
     ("test/lib.test.mjs", include_str!("templates/cli-tool/test/lib.test.mjs")),
 ];
+/// `--template job`: one scheduled job role (docs/apps.md §15): `(path, template, executable)`.
+const JOB: &[(&str, &str, bool)] = &[("app.toml", include_str!("templates/job/app.toml"), false), (".mmuxignore", include_str!("templates/mmuxignore"), false), ("job.sh", include_str!("templates/job/job.sh"), true), ("README.md", include_str!("templates/job/README.md"), false)];
 /// f61: the `--template` names.
-pub const TEMPLATES: &[&str] = &["cli-tool"];
+pub const TEMPLATES: &[&str] = &["cli-tool", "job"];
 
 /// `[a-z][a-z0-9-]{0,31}` (the manifest's app / role name rule).
 fn name_ok(s: &str) -> bool {
@@ -101,6 +104,12 @@ pub fn cli_tool_files(name: &str, role: &str) -> Vec<(String, String, bool)> {
     out
 }
 
+/// `--template job`: one scheduled job role `role` running `job.sh` nightly.
+pub fn job_files(name: &str, role: &str) -> Vec<(String, String, bool)> {
+    let vars = [("name", name), ("role", role)];
+    JOB.iter().map(|(p, t, x)| ((*p).to_owned(), fill(t, &vars), *x)).collect()
+}
+
 fn write_all(dir: &Path, files: &[(String, String, bool)]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     for (rel, text, exec) in files {
@@ -117,7 +126,7 @@ fn write_all(dir: &Path, files: &[(String, String, bool)]) -> std::io::Result<()
 }
 
 pub fn run(a: &Args) -> i32 {
-    let usage = "usage: mmux apps new <name> [--role R]… [--ts|--rust] [--template cli-tool] [--dir D]"; // f61
+    let usage = "usage: mmux apps new <name> [--role R]… [--ts|--rust] [--template cli-tool|job] [--dir D]"; // f61
     let [_, name] = a.pos.as_slice() else {
         eprintln!("{usage}");
         return exit::USAGE;
@@ -149,18 +158,18 @@ pub fn run(a: &Args) -> i32 {
             return exit::USAGE;
         }
     };
-    if template.is_some() && a.rust {
+    if template == Some("cli-tool") && a.rust {
         eprintln!("mmux apps new: --template cli-tool is TypeScript only (drop --rust)");
         return exit::USAGE;
     }
-    if template.is_some() && roles.len() > 1 {
-        eprintln!("mmux apps new: --template cli-tool makes one role (got --role {})", roles.join(", --role "));
+    if let Some(t) = template.filter(|_| roles.len() > 1) {
+        eprintln!("mmux apps new: --template {t} makes one role (got --role {})", roles.join(", --role "));
         return exit::USAGE;
     }
     if roles.is_empty() {
-        roles.push(if template.is_some() { "tool" } else { "server" }.into()); // f61: cli-tool's default role
+        roles.push(match template { Some("job") => "nightly", Some(_) => "tool", None => "server" }.into()); // f61: cli-tool's default role
     }
-    let files = if template.is_some() { cli_tool_files(name, &roles[0]) } else { files(name, &roles, a.rust) }; // f61
+    let files = match template { Some("job") => job_files(name, &roles[0]), Some(_) => cli_tool_files(name, &roles[0]), None => files(name, &roles, a.rust) }; // f61
     // the scaffold must load as a valid manifest before anything is written
     if let Err(d) = AppManifest::parse(&files[0].1) {
         eprintln!("mmux apps new: internal error, the generated app.toml does not validate:");
@@ -187,11 +196,13 @@ pub fn run(a: &Args) -> i32 {
         eprintln!("mmux apps new: {}: {e}", dir.display());
         return ERROR;
     }
-    println!("created {} ({}{}, roles {}):", dir.display(), if a.rust { "Rust" } else { "TypeScript" }, template.map(|t| format!(", template {t}")).unwrap_or_default(), roles.join(", ")); // f61
+    println!("created {} ({}{}, roles {}):", dir.display(), match template { Some("job") => "shell", _ if a.rust => "Rust", _ => "TypeScript" }, template.map(|t| format!(", template {t}")).unwrap_or_default(), roles.join(", ")); // f61
     for (rel, _, _) in &files {
         println!("  {rel}");
     }
-    if template.is_some() {
+    if template == Some("job") {
+        println!("next: edit job.sh and the schedule in app.toml, `mmux fleet label <machine> {name}`, then `mmux apps install {}`; `mmux apps jobs {name}` shows its runs", dir.display());
+    } else if template.is_some() {
         // f61
         println!("next: set [config] bin/targets in app.toml, edit toolArgs/parse in lib.mjs, `node --test {}/test/`, then `mmux fleet label <machine> {name}` and `mmux apps dev {}`", dir.display(), dir.display());
     } else if a.rust {
@@ -217,6 +228,16 @@ mod tests {
             }
         }
         assert!(!name_ok("Demo") && !name_ok("") && !name_ok("9x") && name_ok("a-1"));
+    }
+
+    #[test]
+    fn job_template_validates_as_a_scheduled_job() {
+        let f = job_files("backup", "nightly");
+        let m = AppManifest::parse(&f[0].1).unwrap_or_else(|d| panic!("{d:?}\n{}", f[0].1));
+        let r = &m.roles["nightly"];
+        assert!(r.is_job() && r.schedule.as_ref().unwrap().cron == "0 3 * * *", "{r:?}");
+        assert!(f.iter().any(|(p, _, x)| p == "job.sh" && *x));
+        assert!(!f.iter().any(|(_, t, _)| t.contains("{{")), "unfilled placeholder");
     }
 
     #[test]

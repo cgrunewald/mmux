@@ -757,7 +757,7 @@ pub(crate) async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64
             let level = opt_str(&p, "level").unwrap_or_else(|| "info".into());
             let msg = str_param(&p, "msg")?;
             tracing::trace!(app = %ident.app, role = %ident.role, %level, "service log: {msg}");
-            d.apps.supervisor.service_log(&ident.app, &ident.role, &level, &msg); // f43 (f40 note): into the ring app.logs reads
+            if !d.apps.supervisor.service_log(&ident.app, &ident.role, &level, &msg) { d.apps.jobs.service_log(&ident.app, &ident.role, &level, &msg); } // f43 (f40 note): into the ring app.logs reads (a job's run: the job's ring)
             Ok(json!({}))
         }
         m if m.starts_with("kv.") || m.starts_with("queue.") => d.apps.state.call(ident, m, p).await,

@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::types::{AppManifest, AppPlacement, Consent, ConsentPlan, Grant, MachineConsent, PlanWarning, Roster};
+use crate::types::{AppManifest, AppPlacement, CatchUp, Consent, ConsentPlan, Grant, MachineConsent, Overlap, Place, PlanWarning, Role, Roster, ScheduleConsent};
 
 /// `[talk]` lines as shown on the sheet: `worker -> server topic:beads.*`.
 fn talk_lines(m: &AppManifest) -> Vec<(String, String, String)> {
@@ -93,7 +93,70 @@ pub fn plan(m: &AppManifest, placement: &AppPlacement, roster: &Roster, previous
         added.extend(talk.iter().map(|(_, _, line)| format!("talk {line}")));
     }
     let needs_prompt = previous.is_none() || !added.is_empty();
-    ConsentPlan { app: m.name.clone(), version: m.version.clone(), machines, warnings, added, removed, needs_prompt }
+    let schedules = m
+        .roles
+        .iter()
+        .filter(|(_, r)| r.is_job())
+        .map(|(name, r)| {
+            let nodes = placement.roles.get(name).map(|rp| rp.nodes.clone()).unwrap_or_default();
+            let (text, detail) = schedule_words(r, &nodes);
+            ScheduleConsent { role: name.clone(), text, detail, nodes }
+        })
+        .collect();
+    ConsentPlan { app: m.name.clone(), version: m.version.clone(), machines, warnings, added, removed, needs_prompt, schedules }
+}
+
+/// Where a role runs, in words: `on machines labelled devbox (3 now)`, `on every machine (5 now)`,
+/// `on 1 machine labelled gh (now atlas)`.
+pub fn place_words(p: &Place, nodes: &[String]) -> String {
+    let labels: Vec<&str> = p.where_.iter().filter_map(|w| w.strip_prefix("label:")).collect();
+    let others: Vec<&str> = p.where_.iter().filter(|w| !w.starts_with("label:")).map(String::as_str).collect();
+    let mut filt = Vec::new();
+    if !labels.is_empty() {
+        filt.push(format!("labelled {}", labels.join(" and ")));
+    }
+    if !others.is_empty() {
+        filt.push(format!("matching {}", others.join(", ")));
+    }
+    let filt = filt.join(", ");
+    match p.count {
+        Some(c) => {
+            let now = if nodes.is_empty() { "none yet".to_owned() } else { format!("now {}", nodes.join(", ")) };
+            let m = if c == 1 { "machine" } else { "machines" };
+            if filt.is_empty() { format!("on {c} {m} ({now})") } else { format!("on {c} {m} {filt} ({now})") }
+        }
+        None => {
+            let now = if nodes.is_empty() { "none now".to_owned() } else { format!("{} now", nodes.len()) };
+            if filt.is_empty() { format!("on every machine ({now})") } else { format!("on machines {filt} ({now})") }
+        }
+    }
+}
+
+/// A job role in plain words: (`every day at 03:00 local on machines labelled devbox (3 now)`,
+/// `runs ./backup.sh · up to 5m late per machine · stopped after 30m · missed while off: run once · still running: skip`).
+pub fn schedule_words(r: &Role, nodes: &[String]) -> (String, String) {
+    let Some(sch) = &r.schedule else { return (String::new(), String::new()) };
+    let text = format!("{} {}", crate::schedule::describe(&sch.cron, sch.tz.as_deref()), place_words(&r.place, nodes));
+    let mut d = Vec::new();
+    if let Some(run) = &r.run {
+        d.push(format!("runs {}", run.exec.join(" ")));
+    }
+    if let Some(j) = sch.jitter.as_deref().filter(|j| crate::manifest::parse_duration_ms(j).is_some()) {
+        d.push(format!("up to {j} late per machine"));
+    }
+    if let Some(t) = &sch.timeout {
+        d.push(format!("stopped after {t}"));
+    }
+    d.push(match sch.catch_up {
+        CatchUp::Once => "missed while off: run once".to_owned(),
+        CatchUp::Skip => "missed while off: skipped".to_owned(),
+    });
+    d.push(match sch.overlap {
+        Overlap::Skip => "still running: skip".to_owned(),
+        Overlap::Queue => "still running: queue one".to_owned(),
+        Overlap::Kill => "still running: stop it, start again".to_owned(),
+    });
+    (text, d.join(" · "))
 }
 
 /// `[talk]` lines added and removed between two versions of an app

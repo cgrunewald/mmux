@@ -674,6 +674,10 @@ impl AppsModel {
             approve_id: "sheet.consent.approve".into(),
             cancel_id: "sheet.consent.cancel".into(),
             commands: strs(plan.get("commands")).into_iter().map(|t| ConsentLine { added: false, text: t }).collect(), // f63
+            schedules: match plan.get("schedules") { // scheduled jobs: `<role>: every day at 03:00 local on machines labelled devbox (3 now)` + its detail
+                Some(Value::Array(a)) => a.iter().map(|x| ConsentScheduleView { id: format!("sheet.consent.schedule:{}", s(x, "role")), role: s(x, "role"), text: s(x, "text"), detail: s(x, "detail") }).collect(),
+                _ => Vec::new(),
+            },
             machines,
             added,
             removed,
@@ -692,7 +696,7 @@ impl AppsModel {
         let live: Vec<&InstanceRow> = a.instances.iter().filter(|i| !i.old_daemon).collect();
         if live.iter().any(|i| i.state == "failed") {
             "failed"
-        } else if live.is_empty() || live.iter().any(|i| i.state != "running") {
+        } else if live.is_empty() || live.iter().any(|i| i.state != "running" && i.state != "scheduled") { // a job role between runs is up
             "degraded"
         } else {
             "running"
@@ -784,7 +788,7 @@ impl AppsModel {
     fn row_view(&self, a: &AppRow, wall: u64) -> AppRowView {
         let state = Self::health(a);
         let live = a.instances.iter().filter(|i| !i.old_daemon).count();
-        let running = a.instances.iter().filter(|i| !i.old_daemon && i.state == "running").count();
+        let running = a.instances.iter().filter(|i| !i.old_daemon && (i.state == "running" || i.state == "scheduled")).count();
         let mut detail = Vec::new();
         if !a.version.is_empty() {
             detail.push(a.version.clone());
@@ -844,7 +848,7 @@ impl AppsModel {
             label.push("old daemon".into());
         } else {
             label.push(match &i.reason {
-                Some(r) if !r.is_empty() && i.state != "running" => format!("{} ({r})", i.state),
+                Some(r) if !r.is_empty() && i.state != "running" && i.state != "scheduled" => format!("{} ({r})", i.state),
                 _ => i.state.clone(),
             });
             if !age.is_empty() {
@@ -1216,6 +1220,22 @@ pub struct ConsentView {
     /// f43: pinned above the list: the powerful grants (`added` false) and the warnings (`added` true).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub summary: Vec<ConsentLine>, // f43
+    /// Scheduled job roles in plain words (`sheet.consent.schedule:<role>`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<ConsentScheduleView>,
+}
+
+/// One scheduled job on the consent sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConsentScheduleView {
+    /// `sheet.consent.schedule:<role>`.
+    pub id: String,
+    pub role: String,
+    /// `every day at 03:00 local on machines labelled devbox (3 now)`.
+    pub text: String,
+    /// `runs ./backup.sh · up to 5m late per machine · …`.
+    pub detail: String,
 }
 
 /// f43: grants that act for you or reach secrets: agents.approve, agents.tools, pane.write, ui.commands*, secrets:*.

@@ -2950,6 +2950,7 @@ name = "mmux-fleet"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "jiff",
  "mmux-plugin-host",
  "mmux-proto",
  "proptest",
@@ -3194,6 +3195,7 @@ dependencies = [
  "clap",
  "futures",
  "include_dir",
+ "jiff",
  "libc",
  "mmux-app-sdk",
  "mmux-appstate",

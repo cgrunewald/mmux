@@ -28,7 +28,7 @@ use std::{
 use mmux_core::conn::host::{ConnState, HostConn};
 use mmux_fleet::{signed::decode_body, DocKind, FleetPolicy, Placement, Roster};
 use mmux_proto::{
-    fleet::{t::AppInstance, AppLogsParams, AppLogsResult, AppStatusParams, AppStatusResult, Facts, FleetGetParams, FleetGetResult, InstanceState, InstanceStatus, SignedDocWire},
+    fleet::{t::AppInstance, AppJobRunsParams, AppJobRunsResult, AppLogsParams, AppLogsResult, AppRunParams, AppRunResult, JobRun, AppStatusParams, AppStatusResult, Facts, FleetGetParams, FleetGetResult, InstanceState, InstanceStatus, SignedDocWire},
     ErrorCode,
 };
 use serde::de::DeserializeOwned;
@@ -307,10 +307,10 @@ pub fn health(a: &AppStatus) -> AppHealth {
     if a.instances.iter().any(|i| i.state == S::Failed) {
         return AppHealth::Failed;
     }
-    if !a.instances.is_empty() && a.placed_but_missing.is_empty() && a.instances.iter().all(|i| i.state == S::Running) {
+    if !a.instances.is_empty() && a.placed_but_missing.is_empty() && a.instances.iter().all(|i| matches!(i.state, S::Running | S::Scheduled)) {
         return AppHealth::Running;
     }
-    if a.instances.iter().any(|i| matches!(i.state, S::Running | S::Starting | S::Unhealthy | S::Backoff | S::Unknown)) {
+    if a.instances.iter().any(|i| matches!(i.state, S::Running | S::Starting | S::Unhealthy | S::Backoff | S::Unknown | S::Scheduled)) {
         return AppHealth::Degraded;
     }
     AppHealth::Failed
@@ -322,6 +322,32 @@ impl Controller {
 
     /// One instance's log lines after `since_seq` (`max_bytes` 0 = daemon default).
     pub async fn logs(&self, app: &str, role: &str, node: &str, since_seq: u64, max_bytes: u64) -> Result<AppLogsResult> { logs(self.link.as_ref(), app, role, node, since_seq, max_bytes).await }
+
+    /// `app.run` on `node`: fire the scheduled job `app`/`role` now (its `overlap` applies).
+    pub async fn run_job(&self, app: &str, role: &str, node: &str) -> Result<AppRunResult> {
+        let v = call(self.link.as_ref(), node, "app.run", serde_json::json!(AppRunParams { app: app.to_owned(), role: role.to_owned() })).await?;
+        decode(node, "app.run", v)
+    }
+
+    /// `app.job_runs` on `node`: the durable run history of `app`'s jobs there (`role`: one job),
+    /// the newest `limit` per role (0 = 20), oldest first.
+    pub async fn job_history(&self, app: &str, role: Option<&str>, node: &str, limit: u32) -> Result<Vec<JobRun>> {
+        if !self.link.reachable().contains(node) {
+            return Err(CtlError::Unreachable(node.to_owned()));
+        }
+        let v = call(self.link.as_ref(), node, "app.job_runs", serde_json::json!(AppJobRunsParams { app: app.to_owned(), role: role.map(str::to_owned), limit })).await?;
+        Ok(decode::<AppJobRunsResult>(node, "app.job_runs", v)?.runs)
+    }
+
+    /// One job run's stored output on `node` (`run` = a run id or `last`), through `app.logs`;
+    /// `result.run` is the run's history record.
+    pub async fn job_run_log(&self, app: &str, role: &str, node: &str, run: &str) -> Result<AppLogsResult> {
+        if !self.link.reachable().contains(node) {
+            return Err(CtlError::Unreachable(node.to_owned()));
+        }
+        let p = AppLogsParams { app: app.to_owned(), role: role.to_owned(), run: Some(run.to_owned()), ..Default::default() };
+        decode(node, "app.logs", call(self.link.as_ref(), node, "app.logs", serde_json::json!(p)).await?)
+    }
 
     /// Follow one instance's log from `since_seq`, polling every second.
     pub fn follow_logs(&self, app: &str, role: &str, node: &str, since_seq: u64) -> LogFollow {
@@ -340,7 +366,7 @@ async fn logs(link: &dyn FleetLink, app: &str, role: &str, node: &str, since_seq
     if !link.reachable().contains(node) {
         return Err(CtlError::Unreachable(node.to_owned()));
     }
-    let p = AppLogsParams { app: app.to_owned(), role: role.to_owned(), since_seq, max_bytes };
+    let p = AppLogsParams { app: app.to_owned(), role: role.to_owned(), since_seq, max_bytes, run: None };
     decode(node, "app.logs", call(link, node, "app.logs", serde_json::json!(p)).await?)
 }
 
@@ -538,7 +564,7 @@ pub fn format_status_at(s: &FleetStatus, now_ms: u64) -> String {
     let mut rows: Vec<[String; 4]> = Vec::new();
     for a in &s.apps {
         for i in &a.instances {
-            let live = matches!(i.state, InstanceState::Starting | InstanceState::Running | InstanceState::Unhealthy | InstanceState::Backoff);
+            let live = matches!(i.state, InstanceState::Starting | InstanceState::Running | InstanceState::Unhealthy | InstanceState::Backoff | InstanceState::Scheduled);
             let up = if live && i.since_ms > 0 { ago(now_ms.saturating_sub(i.since_ms)) } else { "-".into() };
             let mut tail = format!("restarts {}  v {}", i.restarts, if i.version.is_empty() { "-" } else { &i.version });
             if let Some(r) = &i.reason {
@@ -555,6 +581,166 @@ pub fn format_status_at(s: &FleetStatus, now_ms: u64) -> String {
     let mut out = String::new();
     for r in rows {
         out.push_str(&format!("{:<w0$}  {:<w1$}  {:<w2$}  {}\n", r[0], r[1], r[2], r[3], w0 = w[0], w1 = w[1], w2 = w[2]));
+    }
+    out
+}
+
+/// `in 5h` / `22h ago`.
+fn rel(ms: u64, now: u64) -> String { if ms >= now { format!("in {}", ago(ms - now)) } else { format!("{} ago", ago(now - ms)) } }
+
+/// `12s`, `2m 05s`, `1h 03m`, `340ms`.
+pub fn took(ms: u64) -> String {
+    match ms {
+        0..1000 => format!("{ms}ms"),
+        1000..60_000 => format!("{}s", ms / 1000),
+        60_000..3_600_000 => format!("{}m {:02}s", ms / 60_000, ms / 1000 % 60),
+        _ => format!("{}h {:02}m", ms / 3_600_000, ms / 60_000 % 60),
+    }
+}
+
+/// `mmux apps jobs`: one row per scheduled job instance (job@machine, schedule, next, last,
+/// result, took), then a `skipped:` / `failed:` line when there is one to explain. Times in `tz`.
+pub fn format_jobs_at(s: &FleetStatus, now_ms: u64, tz: &mmux_fleet::schedule::TimeZone) -> String {
+    let mut rows: Vec<[String; 6]> = vec![["JOB".into(), "SCHEDULE".into(), "NEXT".into(), "LAST RUN".into(), "RESULT".into(), "TOOK".into()]];
+    let mut notes: Vec<(usize, String)> = Vec::new();
+    for a in &s.apps {
+        for i in a.instances.iter().filter(|i| i.job.is_some()) {
+            let Some(j) = &i.job else { continue };
+            let next = match (i.state, j.next_ms) {
+                (InstanceState::Unknown, _) => "? (unreachable)".to_owned(),
+                (_, Some(n)) => format!("{} ({})", mmux_fleet::schedule::clock_text(n, tz), rel(n, now_ms)),
+                (_, None) => "never".to_owned(),
+            };
+            let (last, result, dur) = match &j.last {
+                Some(r) => (
+                    format!("{} ({})", mmux_fleet::schedule::clock_text(r.started_ms, tz), rel(r.started_ms, now_ms)),
+                    match (r.result.as_str(), r.exit) {
+                        ("failed", Some(c)) => format!("failed (exit {c})"),
+                        ("failed", None) if r.signal.is_some() => format!("failed (signal {})", r.signal.unwrap_or_default()),
+                        (x, _) if r.trigger == "caught_up" => format!("{x}, caught up"),
+                        (x, _) if r.trigger == "manual" => format!("{x}, manual"),
+                        (x, _) => x.to_owned(),
+                    },
+                    r.duration_ms.map_or_else(|| if r.result == "running" { took(now_ms.saturating_sub(r.started_ms)) } else { "-".into() }, took),
+                ),
+                None => ("never".into(), "-".into(), "-".into()),
+            };
+            let queued = if j.queued { " +1 queued" } else { "" };
+            rows.push([format!("{}/{}@{}", i.app, i.role, i.node), j.text.clone(), next, last, format!("{result}{queued}"), dur]);
+            let row = rows.len() - 1;
+            if let Some(k) = j.last_skip.as_ref().filter(|k| j.last.as_ref().is_none_or(|r| k.started_ms >= r.started_ms)) {
+                notes.push((row, format!("skipped {}: {}", mmux_fleet::schedule::clock_text(k.slot_ms, tz), k.reason.as_deref().unwrap_or("-"))));
+            }
+            if let Some(r) = j.last.as_ref().and_then(|r| r.reason.as_ref().map(|w| (r, w))) {
+                notes.push((row, format!("{} run: {}", r.0.trigger.replace('_', " "), r.1)));
+            }
+            if i.job.is_some() && i.state == InstanceState::Failed && j.last.is_none() {
+                notes.push((row, format!("not scheduled: {}", i.reason.as_deref().unwrap_or("-"))));
+            }
+        }
+    }
+    if rows.len() == 1 {
+        return String::new();
+    }
+    let w: Vec<usize> = (0..5).map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+    let mut out = String::new();
+    for (n, r) in rows.iter().enumerate() {
+        out.push_str(format!("{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {}", r[0], r[1], r[2], r[3], r[4], r[5], w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4]).trim_end());
+        out.push('\n');
+        for (_, t) in notes.iter().filter(|(row, _)| *row == n) {
+            out.push_str(&format!("  └ {t}\n"));
+        }
+    }
+    out
+}
+
+/// `1.2 KB`, `340 B`, `3.4 MB`.
+fn size_text(b: u64) -> String {
+    match b {
+        0..1024 => format!("{b} B"),
+        1024..1_048_576 => format!("{:.1} KB", b as f64 / 1024.0),
+        _ => format!("{:.1} MB", b as f64 / 1_048_576.0),
+    }
+}
+
+/// `mmux apps jobs <app> --history`: one row per run or skip (oldest first), then why for the
+/// ones that have a reason. Times in `tz`.
+pub fn format_history_at(runs: &[JobRun], app: &str, now_ms: u64, tz: &mmux_fleet::schedule::TimeZone) -> String {
+    if runs.is_empty() {
+        return String::new();
+    }
+    let clock = |ms: u64| mmux_fleet::schedule::clock_text(ms, tz);
+    let mut rows: Vec<[String; 8]> = vec![["RUN".into(), "JOB".into(), "WHY".into(), "SLOT".into(), "STARTED".into(), "RESULT".into(), "TOOK".into(), "OUTPUT".into()]];
+    let mut notes: Vec<(usize, String)> = Vec::new();
+    for r in runs {
+        let result = match (r.result.as_str(), r.exit, r.signal) {
+            ("failed", Some(c), _) => format!("failed (exit {c})"),
+            (x, None, Some(sig)) if x != "ok" => format!("{x} (signal {sig})"),
+            (x, _, _) => x.to_owned(),
+        };
+        let took = match r.duration_ms {
+            Some(d) if r.result != "skipped" => took(d),
+            None if r.result == "running" => took(now_ms.saturating_sub(r.started_ms)),
+            _ => "-".into(),
+        };
+        let output = match (&r.log, r.truncated) {
+            (Some(_), true) => format!("{} (cut)", size_text(r.log_bytes)),
+            (Some(_), false) => size_text(r.log_bytes),
+            (None, _) => "-".into(),
+        };
+        let why = match r.trigger.as_str() {
+            "caught_up" => "catch-up",
+            "manual" => "apps run",
+            t => t,
+        };
+        rows.push([r.id.clone(), format!("{app}/{}@{}", r.role, r.node), why.into(), clock(r.slot_ms), clock(r.started_ms), result, took, output]);
+        if let Some(w) = &r.reason {
+            notes.push((rows.len() - 1, w.clone()));
+        }
+    }
+    let w: Vec<usize> = (0..7).map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+    let mut out = String::new();
+    for (n, r) in rows.iter().enumerate() {
+        let line = format!(
+            "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {:<w5$}  {:<w6$}  {}",
+            r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4], w5 = w[5], w6 = w[6]
+        );
+        out.push_str(line.trim_end());
+        out.push('\n');
+        for (_, t) in notes.iter().filter(|(row, _)| *row == n) {
+            out.push_str(&format!("  └ {t}\n"));
+        }
+    }
+    out
+}
+
+/// `mmux apps jobs <app>.<role> --log`: a header about the run, then its stored output
+/// (`err`/`sup` lines tagged). Times in `tz`.
+pub fn format_run_log(res: &AppLogsResult, app: &str, tz: &mmux_fleet::schedule::TimeZone) -> String {
+    let mut out = String::new();
+    if let Some(r) = &res.run {
+        let exit = match (r.exit, r.signal) {
+            (Some(c), _) => format!(", exit {c}"),
+            (None, Some(s)) => format!(", signal {s}"),
+            _ => String::new(),
+        };
+        let took = r.duration_ms.map(|d| format!(", {}", took(d))).unwrap_or_default();
+        let cut = if r.truncated { format!("; {} written, middle dropped", size_text(r.log_bytes)) } else { String::new() };
+        out.push_str(&format!("run {} of {app}/{}@{}: {} ({}) at {}{exit}{took}; version {}{cut}\n", r.id, r.role, r.node, r.result, r.trigger.replace('_', " "), mmux_fleet::schedule::clock_text(r.started_ms, tz), r.version));
+        if let Some(w) = &r.reason {
+            out.push_str(&format!("  └ {w}\n"));
+        }
+    }
+    if res.lines.is_empty() {
+        out.push_str("(no stored output: none written, or pruned by retention)\n");
+    }
+    for l in &res.lines {
+        let tag = match l.stream {
+            mmux_proto::fleet::LogStream::Err => "err| ",
+            mmux_proto::fleet::LogStream::Sup => "sup| ",
+            _ => "",
+        };
+        out.push_str(&format!("{tag}{}\n", l.text));
     }
     out
 }

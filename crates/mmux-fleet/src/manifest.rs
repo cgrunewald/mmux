@@ -420,10 +420,12 @@ impl Cx<'_> {
 // ------------------------------------------------------------------ unknown keys
 
 const TOP_KEYS: &[&str] = &["name", "version", "description", "roles", "talk", "network", "ui", "config", "secrets", "driver", "commands"]; // f63: commands
-const ROLE_KEYS: &[&str] = &["place", "service", "serve", "on", "queue", "kv", "grants", "exposes", "streams", "failover", "failover_after", "agent_tools"]; // f52: agent_tools
+const ROLE_KEYS: &[&str] = &["place", "service", "serve", "on", "queue", "kv", "grants", "exposes", "streams", "failover", "failover_after", "agent_tools", "schedule", "run"]; // f52: agent_tools; jobs: schedule, run
 const PLACE_KEYS: &[&str] = &["count", "every", "where", "prefer"];
 const SERVICE_KEYS: &[&str] = &["exec", "restart", "health", "env", "limits", "runtime"];
 const LIMITS_KEYS: &[&str] = &["memory_mb", "cpu_secs", "nofile"];
+const SCHEDULE_KEYS: &[&str] = &["cron", "tz", "jitter", "catch_up", "overlap", "timeout"];
+const RUN_KEYS: &[&str] = &["exec", "env", "limits"];
 const NETWORK_KEYS: &[&str] = &["needs"];
 const UI_KEYS: &[&str] = &["panel", "status", "commands", "badges", "notifications"];
 const PANEL_KEYS: &[&str] = &["id", "kind", "entry", "where", "title"];
@@ -452,6 +454,13 @@ fn unknown_keys(cx: &mut Cx, root: &Node) {
                                 keys_in(cx, v2, SERVICE_KEYS, &format!("roles.{}.service", r.name));
                                 if let Some((_, l)) = v2.entries().iter().find(|(k3, _)| k3.name == "limits") {
                                     keys_in(cx, &l.node, LIMITS_KEYS, &format!("roles.{}.service.limits", r.name));
+                                }
+                            }
+                            "schedule" => keys_in(cx, v2, SCHEDULE_KEYS, &format!("roles.{}.schedule", r.name)),
+                            "run" => {
+                                keys_in(cx, v2, RUN_KEYS, &format!("roles.{}.run", r.name));
+                                if let Some((_, l)) = v2.entries().iter().find(|(k3, _)| k3.name == "limits") {
+                                    keys_in(cx, &l.node, LIMITS_KEYS, &format!("roles.{}.run.limits", r.name));
                                 }
                             }
                             _ => {}
@@ -666,10 +675,19 @@ fn check_role(cx: &mut Cx, name: &str, role: &Role, roles: &BTreeSet<&str>, secr
             }
         }
     }
+    if role.schedule.is_some() || role.run.is_some() {
+        check_job(cx, name, role);
+    } else {
+        check_service(cx, name, role);
+    }
+    check_role_rest(cx, name, role, secrets);
+}
+
+fn check_service(cx: &mut Cx, name: &str, role: &Role) {
     // service
     let svc = &role.service;
     if svc.exec.is_empty() || svc.exec[0].is_empty() {
-        cx.err(&[K("roles"), K(name), K("service")], At::Key, format!("role `{name}`: service.exec must name a program"));
+        cx.err(&[K("roles"), K(name), K("service")], At::Key, format!("role `{name}`: service.exec must name a program (or make it a scheduled job: schedule = {{ cron = … }} + run = {{ exec = […] }})"));
     }
     match &svc.health {
         Health::Req(t) => {
@@ -694,6 +712,10 @@ fn check_role(cx: &mut Cx, name: &str, role: &Role, roles: &BTreeSet<&str>, secr
             cx.err(&[K("roles"), K(name), K("service"), K("limits"), K(field)], At::Val, format!("role `{name}`: limits.{field} must be > 0"));
         }
     }
+}
+
+fn check_role_rest(cx: &mut Cx, name: &str, role: &Role, secrets: &BTreeSet<&str>) {
+    let rp = |rest: &'static str| [K("roles"), K(name), K(rest)];
     // topics
     for (i, p) in role.serve.iter().enumerate() {
         check_pattern(cx, &[K("roles"), K(name), K("serve"), I(i)], p, "serve");
@@ -730,6 +752,82 @@ fn check_role(cx: &mut Cx, name: &str, role: &Role, roles: &BTreeSet<&str>, secr
     if let Some(d) = &role.failover_after {
         if parse_duration_ms(d).is_none() {
             cx.err(&rp("failover_after"), At::Val, format!("role `{name}`: bad failover_after `{d}` (want e.g. \"90s\", \"2m\")"));
+        }
+    }
+}
+
+fn check_env(cx: &mut Cx, name: &str, section: &'static str, env: &std::collections::BTreeMap<String, String>) {
+    for (k, v) in env {
+        let ok = !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !k.as_bytes()[0].is_ascii_digit();
+        if !ok || v.contains('\0') {
+            cx.err(&[K("roles"), K(name), K(section), K("env"), K(k)], At::Key, format!("role `{name}`: bad env var `{k}`"));
+        }
+    }
+}
+
+/// A scheduled job role: `schedule` + `run`, never `service`; nothing that needs a process
+/// between runs (serve, on, queue, kv, streams, exposes).
+fn check_job(cx: &mut Cx, name: &str, role: &Role) {
+    let sp = |k: &'static str| [K("roles"), K(name), K("schedule"), K(k)];
+    if role.service != Service::default() {
+        cx.err(&[K("roles"), K(name), K("service")], At::Key, format!("role `{name}`: has both service and schedule/run; a role is a long-running service or a scheduled job (schedule + run), not both"));
+    }
+    match (&role.schedule, &role.run) {
+        (Some(_), None) => cx.err(&[K("roles"), K(name), K("schedule")], At::Key, format!("role `{name}`: schedule needs run = {{ exec = [...] }} (what to run)")),
+        (None, Some(_)) => cx.err(&[K("roles"), K(name), K("run")], At::Key, format!("role `{name}`: run needs schedule = {{ cron = \"…\" }} (when to run), or use service for a long-running process")),
+        _ => {}
+    }
+    if let Some(run) = &role.run {
+        if run.exec.is_empty() || run.exec[0].is_empty() {
+            cx.err(&[K("roles"), K(name), K("run")], At::Key, format!("role `{name}`: run.exec must name a program"));
+        }
+        check_env(cx, name, "run", &run.env);
+        for (field, val) in [("memory_mb", run.limits.memory_mb), ("nofile", run.limits.nofile), ("cpu_secs", run.limits.cpu_secs)] {
+            if val == Some(0) {
+                cx.err(&[K("roles"), K(name), K("run"), K("limits"), K(field)], At::Val, format!("role `{name}`: limits.{field} must be > 0"));
+            }
+        }
+    }
+    if let Some(sch) = &role.schedule {
+        let cron = match crate::schedule::parse(&sch.cron) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                cx.err(&sp("cron"), At::Val, format!("role `{name}`: schedule.cron: {e}"));
+                None
+            }
+        };
+        if let Err(e) = crate::schedule::time_zone(sch.tz.as_deref()) {
+            cx.err(&sp("tz"), At::Val, format!("role `{name}`: schedule.tz: {e}"));
+        }
+        if let Some(j) = &sch.jitter {
+            match parse_duration_ms(j) {
+                None if j.trim() == "0s" || j.trim() == "0" => {}
+                None => cx.err(&sp("jitter"), At::Val, format!("role `{name}`: bad schedule.jitter `{j}` (want e.g. \"5m\")")),
+                Some(ms) => {
+                    if let Some(p) = cron.as_ref().map(|c| c.min_period_ms()).filter(|p| ms > *p) {
+                        cx.err(&sp("jitter"), At::Val, format!("role `{name}`: schedule.jitter `{j}` is longer than the schedule's period ({}); runs would pile up", crate::schedule::dur_words(p)));
+                    }
+                }
+            }
+        }
+        if let Some(t) = &sch.timeout {
+            match parse_duration_ms(t) {
+                Some(ms) if ms >= 1_000 => {}
+                _ => cx.err(&sp("timeout"), At::Val, format!("role `{name}`: bad schedule.timeout `{t}` (want a duration ≥ 1s, e.g. \"30m\")")),
+            }
+        }
+    }
+    let not_for_jobs: [(&'static str, bool); 6] = [
+        ("serve", !role.serve.is_empty()),
+        ("on", !role.on.is_empty()),
+        ("queue", role.queue.is_some()),
+        ("kv", role.kv),
+        ("streams", !role.streams.is_empty()),
+        ("exposes", !role.exposes.is_empty()),
+    ];
+    for (k, set) in not_for_jobs {
+        if set {
+            cx.err(&[K("roles"), K(name), K(k)], At::Key, format!("role `{name}`: a scheduled job cannot use `{k}` (nothing runs between its runs); move it to a service role"));
         }
     }
 }

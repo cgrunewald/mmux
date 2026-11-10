@@ -243,6 +243,8 @@ pub mod topics {
     pub const APP_RESTART: &str = "mmux.app.restart";
     pub const APP_START: &str = "mmux.app.start";
     pub const APP_STOP: &str = "mmux.app.stop";
+    pub const APP_RUN: &str = "mmux.app.run";
+    pub const APP_JOB_RUNS: &str = "mmux.app.job_runs";
 
     pub const NET_STATUS: &str = "mmux.net.status";
     pub const NET_PATH: &str = "mmux.net.path";
@@ -289,6 +291,8 @@ pub mod topics {
         APP_RESTART,
         APP_START,
         APP_STOP,
+        APP_RUN,
+        APP_JOB_RUNS,
         NET_STATUS,
         NET_PATH,
         KV_GET,
@@ -469,6 +473,8 @@ pub enum InstanceState {
     #[default]
     Stopped,
     Failed,
+    /// A scheduled job role between runs (`failed` = its last run failed; `running` = a run is going).
+    Scheduled,
     #[serde(other)]
     Unknown,
 }
@@ -482,6 +488,7 @@ impl InstanceState {
             Self::Backoff => "backoff",
             Self::Stopped => "stopped",
             Self::Failed => "failed",
+            Self::Scheduled => "scheduled",
             Self::Unknown => "unknown",
         }
     }
@@ -505,6 +512,113 @@ pub struct InstanceStatus {
     pub reason: Option<String>,
     /// Last health check round trip.
     pub health_ms: Option<u32>,
+    /// A scheduled job role: its schedule, next fire and last run (`None` for a service).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job: Option<Box<JobStatus>>,
+}
+
+/// A job role's schedule and runs on one machine (`InstanceStatus.job`, `mmux apps jobs`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobStatus {
+    pub cron: String,
+    /// `local` or the IANA zone.
+    pub tz: String,
+    /// `every day at 03:00 local`.
+    pub text: String,
+    /// Next fire (wall ms, jitter included); `None` = never (or no zone).
+    pub next_ms: Option<u64>,
+    /// This machine's deterministic jitter.
+    pub jitter_ms: u64,
+    /// A fire waits for the running one (`overlap = "queue"`).
+    pub queued: bool,
+    /// The newest run started.
+    pub last: Option<JobRun>,
+    /// The newest fire that did not run (`overlap = "skip"`, `catch_up = "skip"`).
+    pub last_skip: Option<JobRun>,
+    /// Runs started on this machine since the schedule was set up.
+    pub runs: u64,
+}
+
+/// One fire of a job: a run, or a recorded skip.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobRun {
+    /// ULID; `MMUX_JOB_RUN` in the run's env.
+    pub id: String,
+    /// The schedule slot it is for (wall ms, before jitter; the fire time for a manual run).
+    pub slot_ms: u64,
+    pub started_ms: u64,
+    pub finished_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    /// Exit code (`None` when it ended by a signal or never started).
+    pub exit: Option<i32>,
+    /// `running` | `ok` | `failed` | `timeout` | `killed` | `interrupted` | `skipped`.
+    pub result: String,
+    /// `scheduled` | `caught_up` | `manual` | `queued`.
+    pub trigger: String,
+    /// Why it was skipped / caught up / killed (`missed 3 runs: the machine slept 7h`).
+    pub reason: Option<String>,
+    /// The job role (history lines name it; status rows have it on the instance).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// The machine it ran on.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub node: String,
+    /// The bundle version (tree8) it ran.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    /// The signal that ended it (9 = SIGKILL).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+    /// Its stored output: `<run id>.log` in `jobs/<role>/runs/` (`app.logs` with `run`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// Bytes of output the run wrote (before the per-run cap).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub log_bytes: u64,
+    /// The stored output dropped its middle (head and tail kept).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+fn is_zero(n: &u64) -> bool { *n == 0 }
+
+/// `app.job_runs{app, role?, limit}`: a job's durable run history on this node, oldest first
+/// (`<state>/apps/<app>/jobs/<role>.runs.jsonl`; runs and skips).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppJobRunsParams {
+    pub app: String,
+    /// `None` = every job role of the app here.
+    pub role: Option<String>,
+    /// The newest `limit` per role (0 = 20).
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppJobRunsResult {
+    pub runs: Vec<JobRun>,
+}
+
+/// `app.run{app, role}`: fire a job now on this node (the role's `overlap` applies).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppRunParams {
+    pub app: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppRunResult {
+    pub node: String,
+    /// `started` | `queued` | `skipped` | `restarted` (overlap = kill).
+    pub outcome: String,
+    /// The run started (empty when skipped or queued).
+    pub run: String,
+    pub reason: Option<String>,
 }
 
 /// `app.status{app?}`.
@@ -551,6 +665,9 @@ pub struct AppLogsParams {
     pub since_seq: u64,
     /// 0 = daemon default.
     pub max_bytes: u64,
+    /// A scheduled job's stored run output instead of the live log: a run id or `last`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -561,6 +678,9 @@ pub struct AppLogsResult {
     pub next_seq: u64,
     /// Lines older than `since_seq + 1` were already dropped from the ring.
     pub truncated: bool,
+    /// With `run`: that run's history record (`truncated` then = its output was cut).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<JobRun>,
 }
 
 /// `app.restart` / `app.start` / `app.stop {app, role?}` → `{}`.
@@ -821,6 +941,10 @@ pub mod m {
         AppRestart = "app.restart": AppTargetParams => Empty;
         AppStart = "app.start": AppTargetParams => Empty;
         AppStop = "app.stop": AppTargetParams => Empty;
+        /// Fire a scheduled job role now on this node.
+        AppRun = "app.run": AppRunParams => AppRunResult;
+        /// A scheduled job's durable run history on this node.
+        AppJobRuns = "app.job_runs": AppJobRunsParams => AppJobRunsResult;
         AppUiRequest = "app.ui.request": AppUiRequestParams => AppUiRequestResult;
         BundleHave = "bundle.have": BundleHaveParams => BundleHaveResult;
         BundlePut = "bundle.put": BundlePutParams => Empty;
@@ -885,6 +1009,8 @@ pub enum FleetCall {
     AppRestart(AppTargetParams),
     AppStart(AppTargetParams),
     AppStop(AppTargetParams),
+    AppRun(AppRunParams),
+    AppJobRuns(AppJobRunsParams),
     AppUiRequest(AppUiRequestParams),
     BundleHave(BundleHaveParams),
     BundlePut(BundlePutParams),
@@ -919,6 +1045,8 @@ pub fn decode(call: &crate::methods::Call) -> Option<Result<FleetCall, crate::er
         AppRestart => FleetCall::AppRestart;
         AppStart => FleetCall::AppStart;
         AppStop => FleetCall::AppStop;
+        AppRun => FleetCall::AppRun;
+        AppJobRuns => FleetCall::AppJobRuns;
         AppUiRequest => FleetCall::AppUiRequest;
         BundleHave => FleetCall::BundleHave;
         BundlePut => FleetCall::BundlePut;

@@ -18,6 +18,8 @@
 //! | `mmux.app.restart` | `app.restart` → `Apps::call` AppRestart |
 //! | `mmux.app.start` | `app.start` → `Apps::call` AppStart (un-hold + reconcile) |
 //! | `mmux.app.stop` | `app.stop` → `Apps::call` AppStop (hold + stop) |
+//! | `mmux.app.run` | `app.run` → `Apps::call` AppRun → `Jobs::fire_now` (a scheduled job, now) |
+//! | `mmux.app.job_runs` | `app.job_runs` → `Apps::call` AppJobRuns → `Jobs::history` (durable run history) |
 //! | `mmux.net.status` | `net.status` → `Apps::call` NetStatus → `Net::status` |
 //! | `mmux.net.path` | `net.path` → `Apps::call` NetPath → `Net::path` |
 //! | `mmux.fleet.identity` | `fleet.identity` → `Apps::call` Identity → `FleetDocs::identity` |
@@ -49,7 +51,7 @@ use crate::{
 pub const SINK_SOURCE: &str = "control";
 
 /// The topics served: exactly these, never `mmux.fleet.enroll`.
-pub const SINK_TOPICS: [&str; 8] = [topics::APP_STATUS, topics::APP_LOGS, topics::APP_RESTART, topics::APP_START, topics::APP_STOP, topics::NET_STATUS, topics::NET_PATH, topics::FLEET_IDENTITY];
+pub const SINK_TOPICS: [&str; 10] = [topics::APP_STATUS, topics::APP_LOGS, topics::APP_RESTART, topics::APP_START, topics::APP_STOP, topics::APP_RUN, topics::APP_JOB_RUNS, topics::NET_STATUS, topics::NET_PATH, topics::FLEET_IDENTITY];
 
 /// Serves [`SINK_TOPICS`] for the roster's control node.
 struct ControlSink {

@@ -161,6 +161,15 @@ const BAD: &[(&str, u32, u32, &str)] = &[
     ("ui-status-unknown-role", 10, 45, "no role `db` in this app"),
     ("secret-unknown-role", 11, 10, "secret `DB_TOKEN`: no role `db` in this app"),
     ("syntax-error", 4, 14, "invalid table header"),
+    // scheduled jobs (docs/apps.md §15)
+    ("job-service-and-schedule", 6, 1, "role `backup`: has both service and schedule/run"),
+    ("job-no-run", 6, 1, "role `backup`: schedule needs run = { exec = [...] }"),
+    ("job-bad-cron", 6, 21, "schedule.cron: hour `25` is out of range (0-23)"),
+    ("job-bad-tz", 6, 39, "schedule.tz: unknown time zone `Mars/Olympus`"),
+    ("job-jitter-over-period", 6, 46, "schedule.jitter `1h` is longer than the schedule's period (15 minutes)"),
+    ("job-serve", 8, 1, "role `backup`: a scheduled job cannot use `serve`"),
+    ("job-unknown-schedule-key", 6, 31, "unknown key `timezone` in roles.backup.schedule"),
+    ("job-bad-overlap", 6, 41, "unknown variant `parallel`"),
 ];
 
 #[test]
@@ -358,4 +367,34 @@ fn load_any_plugin_only_and_empty_dirs() {
     let big = tmp();
     std::fs::write(big.path().join("app.toml"), "#".repeat(MAX_MANIFEST + 1)).unwrap();
     assert!(load_any(big.path()).unwrap_err()[0].msg.contains("max 65536"));
+}
+
+/// A scheduled job role parses with its schedule and run; `validate()` (no text) runs the same
+/// job rules: a role with both a service and a schedule is refused.
+#[test]
+fn scheduled_job_role() {
+    use mmux_fleet::{CatchUp, Overlap};
+    let m = AppManifest::parse(&read("good/backup-job.toml")).unwrap();
+    let r = &m.roles["backup"];
+    assert!(r.is_job());
+    let sch = r.schedule.as_ref().unwrap();
+    assert_eq!((sch.cron.as_str(), sch.tz.as_deref(), sch.jitter.as_deref(), sch.timeout.as_deref()), ("0 3 * * *", Some("local"), Some("5m"), Some("30m")));
+    assert_eq!((sch.catch_up, sch.overlap), (CatchUp::Once, Overlap::Skip));
+    assert_eq!(r.run.as_ref().unwrap().exec, s(&["./backup.sh"]));
+    assert_eq!(r.service, Service::default(), "no service on a job role");
+    // defaults: catch_up once, overlap skip
+    let d = AppManifest::parse("name = \"d\"\nversion = \"1\"\n[roles.j]\nplace = { count = 1 }\nschedule = { cron = \"@every 15m\" }\nrun = { exec = [\"x\"] }\n").unwrap();
+    let dj = d.roles["j"].schedule.as_ref().unwrap();
+    assert_eq!((dj.catch_up, dj.overlap, dj.tz.as_deref()), (CatchUp::Once, Overlap::Skip, None));
+    // built in code: both → error, without positions
+    let mut both = m.clone();
+    both.roles.get_mut("backup").unwrap().service = Service { exec: s(&["./server"]), ..Service::default() };
+    let e = both.validate().unwrap_err();
+    assert!(e.iter().any(|d| d.line == 0 && d.msg.contains("has both service and schedule/run")), "{e:?}");
+    // a service role without exec still says so (and how to make it a job)
+    let mut none = m.clone();
+    let rr = none.roles.get_mut("backup").unwrap();
+    rr.schedule = None;
+    rr.run = None;
+    assert!(none.validate().unwrap_err().iter().any(|d| d.msg.contains("service.exec must name a program")));
 }

@@ -21,9 +21,14 @@ Sources: `crates/mmux-fleet/src/{manifest,types,commands}.rs`, `harness/apps/CON
 | `exposes` | `{ ui = 8080 }` named ports · `streams = [names]` |
 | `failover` | `"control"` (default) \| `"app"` \| `"none"` (default for queue/KV roles) · `failover_after = "120s"` |
 | `[[roles.<r>.agent_tools]]` | `name` (`[a-z0-9_]{1,48}`), `description`: declared tools; the daemon refuses others |
+| `schedule` | scheduled job (with `run`, instead of `service`): `{cron = "0 3 * * *" \| "@hourly" \| "@every 15m", tz = "local" \| IANA, jitter = "5m" (≤ period), catch_up = "once"\|"skip", overlap = "skip"\|"queue"\|"kill", timeout = "30m"}` |
+| `run` | the job's one-shot process: `{exec = [argv], env = {}, limits = {…}}`; same env/cwd/secrets/grants/bus as a service; + `MMUX_JOB_RUN`, `MMUX_JOB_TRIGGER`, `MMUX_JOB_SLOT_MS` |
 
 Selectors: `label:x os:linux|macos arch:arm64|x86_64 fabric:<f> node:<n> role:<r> gpu power:ac mem>=<GiB>`, `!` negates.
 Health: `none` · `req:<topic>` (every 10 s) · `tcp:<port>` · `exec:[argv]` · `push` (`app.healthOk()` ≤ 30 s apart).
+A role has `service` XOR (`schedule` + `run`); a job role cannot have `serve`, `on`, `queue`, `kv`, `streams`, `exposes`.
+Job states: `scheduled` · `running` · `failed` (last run). Durable per job (`<state>/apps/<app>/jobs/`): `<role>.json` (schedule state),
+`<role>.runs.jsonl` (history), `<role>/runs/<id>.log` (output, secrets redacted). CLI: `apps jobs [--history|--log]`, `apps run`.
 Restart backoff 1 s → 60 s; ≥ 10 crashes / 10 min → `crash_loop`. Defaults: 1024 MB, nofile 4096.
 Instance env: `MMUX_APP MMUX_ROLE MMUX_NODE MMUX_APP_VERSION MMUX_APP_SOCKET MMUX_APP_STATE MMUXD_SOCKET`,
 `MMUX_CONFIG_<NAME>`; cwd = bundle dir; secrets never in env.

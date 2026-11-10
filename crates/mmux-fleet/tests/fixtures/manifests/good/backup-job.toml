@@ -1,0 +1,13 @@
+# a scheduled job (docs/apps.md §15): every devbox runs ./backup.sh nightly
+name = "backup"
+version = "0.1.0"
+
+[roles.backup]
+place    = { every = true, where = ["label:devbox"] }
+schedule = { cron = "0 3 * * *", tz = "local", jitter = "5m", catch_up = "once", overlap = "skip", timeout = "30m" }
+run      = { exec = ["./backup.sh"], env = { BACKUP_DIR = "/var/backups" } }
+grants   = ["secrets:S3_TOKEN"]
+
+[[secrets]]
+name  = "S3_TOKEN"
+roles = ["backup"]

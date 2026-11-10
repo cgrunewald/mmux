@@ -352,6 +352,22 @@ pub struct ConsentPlan {
     pub removed: Vec<String>,
     /// Anything added → the user must approve again.
     pub needs_prompt: bool,
+    /// Scheduled job roles, in plain words (the sheet and `apps install` show them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<ScheduleConsent>,
+}
+
+/// One scheduled job role on the consent sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleConsent {
+    pub role: String,
+    /// `every day at 03:00 local on machines labelled devbox (3 now)`.
+    pub text: String,
+    /// `runs ./backup.sh · up to 5m later per machine · stopped after 30m · …`.
+    pub detail: String,
+    /// The machines it runs on now.
+    pub nodes: Vec<String>,
 }
 
 /// Context of one message for the fleet policy check (CONTRACTS §9.3.4).
@@ -594,6 +610,66 @@ pub struct Role {
     /// Declared → the consent sheet names them and the daemon refuses any other name. // f52
     #[serde(skip_serializing_if = "Vec::is_empty")] // f52
     pub agent_tools: Vec<AgentToolDecl>, // f52
+    /// Scheduled job: `schedule = { cron, … }` + `run = { exec }` instead of `service` (docs/apps.md §15).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
+    /// What a scheduled job runs (one process per fire).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunDecl>,
+}
+
+/// `schedule = { cron = "0 3 * * *", tz = "local", jitter = "5m", catch_up = "once", overlap = "skip", timeout = "30m" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Schedule {
+    /// 5-field cron, `@daily`…, or `@every <duration>` ([`crate::schedule`]).
+    pub cron: String,
+    /// `local` (default) or an IANA zone name.
+    pub tz: Option<String>,
+    /// Up to this much later per machine, deterministic per (app, role, node); ≤ the period.
+    pub jitter: Option<String>,
+    pub catch_up: CatchUp,
+    pub overlap: Overlap,
+    /// Kill the run's process group after this long (none = no limit).
+    pub timeout: Option<String>,
+}
+
+/// Fires missed while the machine slept, was off or its daemon was down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatchUp {
+    /// Run once on return (however many were missed).
+    #[default]
+    Once,
+    /// Record them as skipped; wait for the next slot.
+    Skip,
+}
+
+/// A fire while the previous run is still going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Overlap {
+    /// Do not start another (recorded as skipped).
+    #[default]
+    Skip,
+    /// Start it when the running one ends (at most one waits).
+    Queue,
+    /// Stop the running one (its process group), then start.
+    Kill,
+}
+
+/// `run = { exec, env, limits }`: one process per fire, with the role's env, cwd, grants and bus.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunDecl {
+    pub exec: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub limits: Limits,
+}
+
+impl RunDecl {
+    /// As a [`Service`] that is never restarted (what the job runner spawns).
+    pub fn as_service(&self) -> Service { Service { exec: self.exec.clone(), restart: Restart::Never, health: Health::None, env: self.env.clone(), limits: self.limits, runtime: Runtime::Process } }
 }
 
 /// `[[roles.<r>.agent_tools]] name = "lookup", description = "…"` (f52). // f52
@@ -607,6 +683,9 @@ pub struct AgentToolDecl { // f52
 } // f52
 
 impl Role {
+    /// A scheduled job (`schedule` + `run`), not a long-running service.
+    pub fn is_job(&self) -> bool { self.schedule.is_some() }
+
     /// `failover`, or `none` for roles hosting a queue or KV, else `control`.
     pub fn effective_failover(&self) -> Failover {
         self.failover.unwrap_or(if self.queue.is_some() || self.kv { Failover::None } else { Failover::Control })
