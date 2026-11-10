@@ -20,8 +20,9 @@ die() { echo "release: $*" >&2; exit 1; }
 valid() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "bad version '$1' (want X.Y.Z or X.Y.Z-pre)"; }
 prerelease() { [[ "$1" == *-* || "$1" == 0.* ]]; }  # v0.1.0 shipped as a pre-release: every 0.x is one
 
-# Version lives in: Cargo.toml [workspace.package] (every crate inherits it), Cargo.lock (the workspace
-# crates' entries), Info.plist CFBundleShortVersionString (+ CFBundleVersion, bumped by one per release).
+# Version lives in: Cargo.toml [workspace.package] (every crate inherits it), every tracked Cargo.lock
+# (the root one and those of fuzz/, plugins/examples/*, … : their path entries for workspace crates; offline,
+# no cargo resolve), Info.plist CFBundleShortVersionString (+ CFBundleVersion, bumped by one per release).
 bump() {
   local ver=$1 build
   python3 - "$ver" <<'PY'
@@ -33,13 +34,16 @@ assert n == 1, "no version in [workspace.package]"
 open("Cargo.toml", "w").write(s)
 meta = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"]))
 names = {p["name"] for p in meta["packages"]}
-out = []
-for block in re.split(r'(?m)^(?=\[\[package\]\]\n)', open("Cargo.lock").read()):
-    m = re.search(r'(?m)^name = "([^"]+)"$', block)
-    if m and m.group(1) in names and not re.search(r'(?m)^source = ', block):
-        block = re.sub(r'(?m)^version = "[^"]*"$', f'version = "{ver}"', block, count=1)
-    out.append(block)
-open("Cargo.lock", "w").write("".join(out))
+locks = subprocess.check_output(["git", "ls-files", "-z", "--", "Cargo.lock", "*/Cargo.lock"]).decode().split("\0")
+for lock in sorted({"Cargo.lock", *filter(None, locks)}):
+    out = []
+    for block in re.split(r'(?m)^(?=\[\[package\]\]\n)', open(lock).read()):
+        m = re.search(r'(?m)^name = "([^"]+)"$', block)
+        # a workspace crate by path (no `source`): registry / git packages of the same name stay
+        if m and m.group(1) in names and not re.search(r'(?m)^source = ', block):
+            block = re.sub(r'(?m)^version = "[^"]*"$', f'version = "{ver}"', block, count=1)
+        out.append(block)
+    open(lock, "w").write("".join(out))
 PY
   [[ "$(plist_ver)" == "$ver" ]] && return 0   # idempotent: CFBundleVersion moves once per version
   build=$(sed -nE 's#.*<key>CFBundleVersion</key><string>([0-9]+)</string>.*#\1#p' "$PLIST")
@@ -110,6 +114,12 @@ VER=${VER#v}; valid "$VER"; TAG="v$VER"
 run() { if [[ $DRY == 1 ]]; then echo "dry-run: $*"; else "$@"; fi; }
 
 echo "== checks"
+# before anything is built or committed: tools package-dmg.sh needs, and the notary profile when one is asked for
+DMGPY=$(scripts/package-dmg.sh --which-dmgbuild) || die "dmgbuild missing (docs/RELEASING.md: .venv-dmg)"
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" ${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"} >/dev/null 2>&1 \
+    || die "notary profile '$NOTARY_PROFILE' missing or not working: xcrun notarytool store-credentials $NOTARY_PROFILE (docs/RELEASING.md)"
+fi
 [[ "$(git rev-parse --abbrev-ref HEAD)" == main ]] || die "not on main"
 [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "tracked changes in the tree; commit or stash them"
 git fetch -q origin main --tags
@@ -122,9 +132,9 @@ CUR=$(plist_ver)
 echo "release: $CUR -> $VER ($TAG, $(prerelease "$VER" && echo pre-release || echo release))"
 
 if [[ $DRY == 1 ]]; then
-  echo "dry-run: would write $VER to Cargo.toml [workspace.package], Cargo.lock (workspace crates), $PLIST"
+  echo "dry-run: would write $VER to Cargo.toml [workspace.package], every tracked Cargo.lock (workspace crates), $PLIST"
   echo "dry-run: git commit -am 'release $TAG' && git tag -a $TAG"
-  echo "dry-run: scripts/package-dmg.sh   (NOTARY_PROFILE=${NOTARY_PROFILE:-<unset: not notarized>})"
+  echo "dry-run: scripts/package-dmg.sh   (dmgbuild $DMGPY, NOTARY_PROFILE=${NOTARY_PROFILE:-<unset: not notarized>})"
   echo "dry-run: git push --atomic origin main $TAG"
   [[ $UPLOAD == 1 ]] && echo "dry-run: gh release create $TAG + upload DMG, tarballs, SHA256SUMS (local assets win over CI's)"
   exit 0
@@ -142,7 +152,7 @@ bump "$VER"
 git commit -qam "release $TAG" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 git tag -a "$TAG" -m "mmux $VER"
 echo "== package"
-scripts/package-dmg.sh
+DMGBUILD="$DMGPY" scripts/package-dmg.sh
 STAGE="$ROOT/dist/release-$VER"; rm -rf "$STAGE"; stage "$VER" "$STAGE"
 echo "== push"
 git push --atomic origin main "$TAG"

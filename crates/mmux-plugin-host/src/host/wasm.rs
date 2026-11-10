@@ -154,7 +154,13 @@ impl mmux::plugin::host::Host for State {
                 .map_err(|e| WitError { code: jsonrpc::INVALID_PARAMS, message: format!("params are not JSON: {e}") })?
         };
         let (host, r) = (self.host.clone(), self.running.clone());
-        match self.rt.block_on(async move { host.plugin_call(&r, &method, params).await }) {
+        let slot = {
+            let _in_rt = self.rt.enter(); // admit may spawn the abuse stop
+            host.admit(&r, &method).map_err(|e| WitError { code: e.code, message: e.message })?
+        };
+        let out = self.rt.block_on(async move { host.plugin_call(&r, &method, params).await });
+        drop(slot);
+        match out {
             Ok(v) => Ok(v.to_string()),
             Err(e) => Err(WitError { code: e.code, message: e.message }),
         }

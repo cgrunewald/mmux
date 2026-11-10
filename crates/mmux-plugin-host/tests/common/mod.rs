@@ -50,7 +50,7 @@ pub fn manifest(s: &Spec<'_>) -> String {
         q(s.activation),
         q(s.permissions)
     );
-    for c in ["init", "echo", "call", "hang", "crash", "notify", "events"] {
+    for c in ["init", "echo", "call", "hang", "crash", "notify", "events", "burst", "flood"] {
         t += &format!("\n[[contributes.commands]]\nid = \"{n}.{c}\"\ntitle = \"{c}\"\n");
     }
     for (v, k) in [("good", "markdown"), ("bad", "tree"), ("wrongkind", "tree")] {

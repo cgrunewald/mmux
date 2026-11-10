@@ -9,6 +9,9 @@
 //! * `.hang` → never answers; `.crash` → exits 7
 //! * `.notify` → sends `notify` + `view.update(<name>.good)`
 //! * `.events` → topics received so far
+//! * `.burst` `{method, params, n, notification}` → writes `n` requests (or notifications) at once without
+//!   waiting for answers, then makes one more call and returns it like `.call` (request limits)
+//! * `.flood` `{method, secs}` → a thread sends `method` notifications as fast as it can for `secs` seconds
 //! * bus signals: recorded in `.events` as `signal:<topic>` + a `notify`
 //!   `signal <topic> from <from> <data>`
 //! * bus requests (any served topic), by first segment: `crash.*` exits 9,
@@ -82,6 +85,44 @@ fn main() {
                 Ok(v) => json!({"ok": v}),
                 Err(e) => json!({"err": {"code": e.code, "message": e.message}}),
             })
+        })
+        .command(&id("burst"), |ctx, p| {
+            use std::io::Write;
+            let m = p.args["method"].as_str().unwrap_or_default().to_owned();
+            let params = p.args["params"].clone();
+            let n = p.args["n"].as_u64().unwrap_or(0);
+            let note = p.args["notification"].as_bool().unwrap_or(false);
+            let mut o = std::io::stdout().lock();
+            for i in 0..n {
+                let msg = if note {
+                    mmux_plugin_sdk::jsonrpc::Message::notification(&m, params.clone())
+                } else {
+                    mmux_plugin_sdk::jsonrpc::Message::request(1_000_000 + i as i64, &m, params.clone())
+                };
+                let _ = o.write_all(&mmux_plugin_sdk::framing::encode(&msg.to_bytes()));
+            }
+            let _ = o.flush();
+            drop(o);
+            Ok(match ctx.call(&m, params) {
+                Ok(v) => json!({"ok": v}),
+                Err(e) => json!({"err": {"code": e.code, "message": e.message}}),
+            })
+        })
+        .command(&id("flood"), |_, p| {
+            let m = p.args["method"].as_str().unwrap_or_default().to_owned();
+            let secs = p.args["secs"].as_u64().unwrap_or(1);
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let body = mmux_plugin_sdk::jsonrpc::Message::notification(&m, json!({"level": "info", "text": "flood"})).to_bytes();
+                let frame = mmux_plugin_sdk::framing::encode(&body);
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+                while std::time::Instant::now() < end {
+                    if std::io::stdout().lock().write_all(&frame).is_err() {
+                        return;
+                    }
+                }
+            });
+            Ok(Value::Null)
         })
         .command(&id("hang"), |_, _| {
             std::thread::sleep(std::time::Duration::from_secs(3600));
