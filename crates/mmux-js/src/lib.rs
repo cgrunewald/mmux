@@ -32,9 +32,12 @@ pub use engine::{Engine, NEVER_SETTLES};
 pub use path::resolve_js_file;
 use serde_json::Value;
 
-/// Array / TypedArray `sort` + `toSorted` in JS, evaluated into every context before user code (Boa's own panic
-/// on a comparator that is not a total order). The herdr engine installs it too.
-pub const SORT_JS: &str = include_str!("sort.js");
+/// Builtins replaced by JS versions, evaluated into every context before user code: Array / TypedArray `sort` +
+/// `toSorted` (Boa's panic on a comparator that is not a total order) and `Array.prototype.join` (Boa's up-front
+/// reservation for a whole array length, native recursion). The herdr engine installs it too.
+pub const BUILTINS_JS: &str = include_str!("builtins.js");
+/// `JSON.stringify` in JS (same reservation / recursion problems), for mmux-js contexts only (slower).
+pub const JSON_JS: &str = include_str!("json.js");
 
 /// `[js] budget_ms` default: CPU time one run may use (waiting on the host is free).
 pub const DEFAULT_BUDGET_MS: u64 = 2000;

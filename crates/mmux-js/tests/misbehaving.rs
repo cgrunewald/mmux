@@ -98,6 +98,9 @@ const CORPUS: &[(&str, &str, &str)] = &[
     ("huge sparse array as a string argument", "const a=[]; a.length=2**32-1; return mmux.sleep(a)", "fail"),
     ("huge sparse array joined", "const a=[]; a.length=2**32-1; return String(a).length", "fail"),
     ("deeply nested array to string", "let o=[]; for(let i=0;i<100000;i++) o=[o]; return String(o).length", "fail"),
+    // fuzz/regressions/js_eval/sparse-stringify: Boa's JSON.stringify reserved 96 GiB up front and aborted
+    ("huge sparse array stringified", "const a=[]; a.length=2**32-1; return JSON.stringify(a).length", "fail"),
+    ("deeply nested object stringified", "let o={}; for(let i=0;i<100000;i++) o={a:o}; return JSON.stringify(o).length", "fail"),
     ("cyclic args into a native", "const o={}; o.o=o; return mmux.machine().call('m', o)", "fail"),
     ("bigint into a native", "return mmux.machine().call('m', {n: 10n})", "fail"),
     ("symbol into a native", "return mmux.machine().call('m', {n: Symbol('x')})", "fail"),
@@ -309,6 +312,11 @@ fn sort_semantics() {
         ("const a = [1, null, undefined, , 'x']; return [a.join(), a.join(undefined), [1, 2].join(null), String([1, [2, 3]])]", json!(["1,,,,x", "1,,,,x", "1null2", "1,2,3"])),
         ("const a = [1, 2]; a.push(a); return [String(a), [].join(), Array.prototype.join.call({length: 2, 0: 'a'}, '-')]", json!(["1,2,", "", "a-"])),
         ("return [Array(5000).fill('ab').join('').length, Array.prototype.join.name, Array.prototype.join.length]", json!([10000, "join", 1])),
+        ("return JSON.stringify({a: [1, 'x', null, undefined, () => 1, NaN, -0, new Number(3), new String('s'), new Boolean(false)], b: undefined, d: new Date(0), n: {}}, null, 2)",
+            json!("{\n  \"a\": [\n    1,\n    \"x\",\n    null,\n    null,\n    null,\n    null,\n    0,\n    3,\n    \"s\",\n    false\n  ],\n  \"d\": \"1970-01-01T00:00:00.000Z\",\n  \"n\": {}\n}")),
+        ("return [JSON.stringify({a: 1, b: [1, {c: 2}]}, ['a', 'b', 'c']), JSON.stringify({a: 1, b: 2}, (k, v) => k === 'a' ? undefined : v), JSON.stringify([[]], null, '--'), JSON.stringify({toJSON(k) { return 'k=' + k }}), JSON.stringify([new Map(), {x: Symbol()}]), JSON.stringify('q\"\\n'), typeof JSON.stringify(undefined)]",
+            json!(["{\"a\":1,\"b\":[1,{\"c\":2}]}", "{\"b\":2}", "[\n--[]\n]", "\"k=\"", "[{},{}]", r#""q\"\n""#, "undefined"])),
+        ("const a = {}; a.a = a; const r = []; try { JSON.stringify(a) } catch (e) { r.push(e instanceof TypeError) } try { JSON.stringify(1n) } catch (e) { r.push(e instanceof TypeError) } return [...r, JSON.stringify.name, JSON.stringify.length]", json!([true, true, "stringify", 3])),
     ];
     for (src, want) in cases {
         assert_eq!(run(&e, src).0, Outcome::Ok(want), "{src}");
