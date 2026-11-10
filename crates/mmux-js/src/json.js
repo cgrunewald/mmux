@@ -134,6 +134,8 @@
       const outer = enter(v);
       const parts = [];
       const len = toLength(v.length);
+      // ≥ 5 bytes per element ("null,"): over 2^27 elements is over 640 MiB of JSON, refuse before walking holes
+      if (len > 134217728) throw new RangeError("Invalid string length");
       for (let k = 0; k < len; k++) parts.push(property(v, `${k}`) ?? "null");
       const out = wrap("[", "]", parts, outer);
       stack.pop();
