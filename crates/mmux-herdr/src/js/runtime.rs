@@ -1,4 +1,4 @@
-//! Boa runtime: one `Context` (one realm) for all mods.
+//! Boa runtime: one `Context`; a frozen host realm plus one realm per bundle ([`super::realms`]).
 //!
 //! [`Runtime`] (h05) is the JS host: module graph ([`super::loader::ModLoader`]), View lifecycle per copy,
 //! host-driven event loop (timers + promise jobs + fetch completions), globals, storage, hot reload.
@@ -214,6 +214,7 @@ impl Runtime {
         ctx.insert_data(host.clone());
         ctx.eval(Source::from_bytes(mmux_js::BUILTINS_JS.as_bytes()).with_path(Path::new("mmux:builtins.js")))
             .map_err(|e| Diag::error("mmux:builtins.js", e.to_string()))?;
+        super::realms::install(&mut ctx).map_err(|e| Diag::error("mmux:lockdown.js", e.to_string()))?;
         let skins: SkinsRef = Rc::new(RefCell::new(crate::skins::Watch::new(&root)));
         ctx.insert_data(skins.clone());
         let hobj = host::host_object(&mut ctx);
@@ -229,6 +230,13 @@ impl Runtime {
                 .ok_or_else(|| boa_engine::js_error!(TypeError: "prelude returned no rt"))
         })()
         .map_err(|e| Diag::error("mmux:prelude.js", e.to_string()))?;
+        // shared with every mod realm: frozen at the lockdown before the first mod runs
+        for key in ["View", "CxProto", "fs", "buffer", "crypto"] {
+            if let Some(o) = get(&rt, key, &mut ctx).ok().and_then(|v| v.as_object()) {
+                super::realms::add_root(o, &mut ctx)
+                    .map_err(|e| Diag::error("mmux:lockdown.js", e.to_string()))?;
+            }
+        }
 
         // Node-style built-ins herdr-app provides (GK:22057-22138): each exports its names plus a default object.
         for (module, key, names) in [
@@ -317,9 +325,22 @@ impl Runtime {
             .expect("prelude defines CxProto")
     }
 
-    /// The shared realm. Do not run JS through it directly without [`Self::host_call`] if the code may use a cx.
+    /// The context, in the host realm (frozen once a mod loaded). Do not run JS through it directly without [`Self::host_call`] if the code may use a cx.
     pub fn context(&mut self) -> &mut Context {
         &mut self.ctx
+    }
+
+    /// Evaluates a script in the realm mod `name` runs in (its bundle's; created if needed). For tests and
+    /// diagnostics: a mod's globals live in its own realm, not in [`Self::context`]'s host realm.
+    pub fn eval_in_mod(&mut self, name: &str, src: &str) -> JsResult<JsValue> {
+        let key = super::realms::key_for(&self.home(), name);
+        let Some(realm) = super::realms::realm_for(&key, &mut self.ctx)? else {
+            return self.ctx.eval(Source::from_bytes(src.as_bytes()));
+        };
+        let saved = self.ctx.enter_realm(realm);
+        let r = self.ctx.eval(Source::from_bytes(src.as_bytes()));
+        self.ctx.enter_realm(saved);
+        r
     }
 
     pub fn loader(&self) -> &Rc<ModLoader> {
@@ -435,9 +456,14 @@ impl Runtime {
             },
         );
         let r = (|| {
+            // the mod's realm (its bundle's); creating the first one locks the host realm down
+            let key = super::realms::key_for(&self.home(), name);
+            let realm = super::realms::realm_for(&key, &mut self.ctx)
+                .map_err(|e| self.file_error(&e))?
+                .unwrap_or_else(|| self.ctx.realm().clone());
             let module: Module = self
                 .loader
-                .load_file(entry, &mut self.ctx)
+                .load_file_in(entry, realm, &mut self.ctx)
                 .map_err(|e| self.file_error(&e))?;
             let p = module.load_link_evaluate(&mut self.ctx);
             self.pump();

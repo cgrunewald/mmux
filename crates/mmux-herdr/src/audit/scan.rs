@@ -12,7 +12,10 @@
 //! 3. Dynamic forms, reported as [`super::Kind::Dynamic`] ("review by hand"): a capability or the herdr
 //!    namespace used as a value (passed, stored, returned), computed member access on it (`herdr[name]`,
 //!    `globalThis[k]`), `eval`, `Function` / `new Function`, `x.constructor` (from a function: the Function
-//!    constructor), `require`, `import()` of a non-literal, `with`, destructuring a namespace with a computed
+//!    constructor), a computed key that spells `constructor` / `__proto__` / `prototype` once constant-folded
+//!    (`f["constr" + "uctor"]`, `` f[`con${"structor"}`] ``, `f[["con", "structor"].join("")]`, a `const` holding
+//!    one: [`fold`]), any other computed key on a function or class value (`g[k]`), `{ constructor: C } = f`,
+//!    `require`, `import()` of a non-literal, `with`, destructuring a namespace with a computed
 //!    key / rest / nested pattern, and a file that does not parse or nests too deeply (`mmux_js::nesting`).
 //!    Static analysis of JS is never complete: the runtime gate ([`super::gate`]) is what enforces approvals.
 //!
@@ -24,9 +27,14 @@ use std::ops::ControlFlow;
 use boa_engine::ast::declaration::{
     Binding, ExportDeclaration, ImportDeclaration, ImportKind, ReExportKind, Variable,
 };
+use boa_engine::ast::function::{
+    AsyncFunctionDeclaration, AsyncGeneratorDeclaration, ClassDeclaration, FunctionDeclaration,
+    GeneratorDeclaration,
+};
 use boa_engine::ast::expression::access::{PropertyAccess, PropertyAccessField};
 use boa_engine::ast::expression::literal::{LiteralKind, PropertyDefinition, TemplateElement};
 use boa_engine::ast::expression::operator::assign::{AssignOp, AssignTarget};
+use boa_engine::ast::expression::operator::binary::{ArithmeticOp, BinaryOp};
 use boa_engine::ast::expression::operator::Assign;
 use boa_engine::ast::expression::{
     Call, Identifier, ImportCall, New, Optional, OptionalOperationKind, TaggedTemplate,
@@ -422,6 +430,7 @@ fn scan_unit(u: &Unit, exports: &Exports) -> Vec<Finding> {
         consumed: b.consumed,
         out: Vec::new(),
         calls: Vec::new(),
+        facts: Facts::collect(m, i),
     };
     let _ = m.visit_with(&mut v);
     v.out
@@ -752,6 +761,7 @@ struct Scan<'a> {
     out: Vec<Finding>,
     /// Callees of the calls being visited (innermost last).
     calls: Vec<String>,
+    facts: Facts,
 }
 
 const DETAIL_MAX: usize = 160;
@@ -1151,6 +1161,9 @@ impl<'ast> Visitor<'ast> for Scan<'_> {
                     return self.visit_expression(inner.target());
                 }
             }
+            if let (None, PropertyAccessField::Expr(k)) = (&field, sp.field()) {
+                self.computed_key(sp.target(), k, sp.span());
+            }
             if field.as_deref() == Some("constructor") {
                 let src = self.u.text(sp.span(), DETAIL_MAX);
                 self.push(
@@ -1223,6 +1236,7 @@ impl<'ast> Visitor<'ast> for Scan<'_> {
                         ObjectPatternElement::SingleName {
                             name, default_init, ..
                         } => {
+                            self.pattern_key(name);
                             self.visit_property_name(name)?;
                             if let Some(d) = default_init {
                                 self.visit_expression(d)?;
@@ -1233,6 +1247,7 @@ impl<'ast> Visitor<'ast> for Scan<'_> {
                             pattern,
                             default_init,
                         } => {
+                            self.pattern_key(name);
                             self.visit_property_name(name)?;
                             self.visit_pattern(pattern)?;
                             if let Some(d) = default_init {
@@ -1292,6 +1307,362 @@ impl<'ast> Visitor<'ast> for Scan<'_> {
             Some("`with` makes every name lookup dynamic: review by hand".into()),
         );
         node.visit_with(self)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- computed keys
+
+/// Keys that reach the Function constructor or rewire prototypes when computed at run time.
+const SPOOKY_KEYS: &[&str] = &["constructor", "__proto__", "prototype"];
+
+/// Global constructors: a computed key on one is as suspect as on any other function.
+const BUILTIN_FUNCTIONS: &[&str] = &[
+    "Function", "Object", "Array", "String", "Number", "Boolean", "Symbol", "BigInt", "Promise", "Map", "Set",
+    "WeakMap", "WeakSet", "Date", "RegExp", "Error", "Proxy",
+];
+
+impl Scan<'_> {
+    /// `target[k]` with a key that is not a plain string literal (S3).
+    fn computed_key(&mut self, target: &Expression, k: &Expression, span: Span) {
+        if is_symbol_key(&PropertyAccessField::Expr(Box::new(k.clone())), self.i) {
+            return;
+        }
+        let folded = fold(k, &self.facts, self.i, 0).and_then(Folded::into_string);
+        let note = match folded.as_deref() {
+            Some(key) if SPOOKY_KEYS.contains(&key) => format!(
+                "a computed key that spells `{key}` (built at run time to hide it from review): review by hand"
+            ),
+            Some(_) => return,
+            None if self.is_function_value(target) => {
+                "computed member access on a function or class (the key could be `constructor`, which runs code built at run time): review by hand".to_string()
+            }
+            None => return,
+        };
+        let src = self.u.text(span, DETAIL_MAX);
+        self.push(Kind::Dynamic, span.start(), "[…]", src, false, Some(note));
+    }
+
+    /// `{ constructor: C } = f` (or a computed key that folds to a spooky one) in a destructuring pattern.
+    fn pattern_key(&mut self, name: &PropertyName) {
+        let (key, start, end) = match name {
+            PropertyName::Literal(id) => (Some(self.name(id.sym())), None, None),
+            PropertyName::Computed(e) => (
+                fold(e, &self.facts, self.i, 0).and_then(Folded::into_string),
+                Some(e.span().start()),
+                Some(e.span()),
+            ),
+        };
+        let Some(key) = key else { return };
+        let spooky = match name {
+            PropertyName::Literal(_) => key == "constructor",
+            PropertyName::Computed(_) => SPOOKY_KEYS.contains(&key.as_str()),
+        };
+        if !spooky {
+            return;
+        }
+        let (at, src) = match (start, end) {
+            (Some(at), Some(sp)) => (at, self.u.text(sp, DETAIL_MAX)),
+            _ => match name {
+                PropertyName::Literal(id) => (id.span().start(), key.clone()),
+                PropertyName::Computed(_) => return,
+            },
+        };
+        self.push(
+            Kind::Dynamic,
+            at,
+            "{ constructor }",
+            src,
+            false,
+            Some(format!(
+                "destructuring `{key}` (of a function: the Function constructor, which runs code built at run time): review by hand"
+            )),
+        );
+    }
+
+    fn is_function_value(&self, e: &Expression) -> bool {
+        match e {
+            Expression::FunctionExpression(_)
+            | Expression::ArrowFunction(_)
+            | Expression::AsyncArrowFunction(_)
+            | Expression::GeneratorExpression(_)
+            | Expression::AsyncFunctionExpression(_)
+            | Expression::AsyncGeneratorExpression(_)
+            | Expression::ClassExpression(_) => true,
+            Expression::Parenthesized(p) => self.is_function_value(p.expression()),
+            Expression::Identifier(id) => {
+                let n = self.name(id.sym());
+                self.facts.fns.contains(&n) || BUILTIN_FUNCTIONS.contains(&n.as_str())
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A value the constant folder knows.
+#[derive(Debug, Clone, PartialEq)]
+enum Folded {
+    Str(String),
+    Num(f64),
+    Arr(Vec<String>),
+}
+
+impl Folded {
+    fn into_string(self) -> Option<String> {
+        match self {
+            Folded::Str(s) => Some(s),
+            Folded::Num(n) => Some(num_str(n)),
+            Folded::Arr(v) => Some(v.join(",")),
+        }
+    }
+}
+
+fn num_str(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+/// Folding stops this deep, and at strings / arrays this long (a key is short).
+const FOLD_DEPTH: usize = 32;
+const FOLD_MAX: usize = 256;
+
+/// What the scanner knows about a file's names, flow-insensitively: `const`/`let`/`var` names initialised with
+/// a foldable value and never assigned again, and names bound to functions or classes.
+#[derive(Default)]
+struct Facts {
+    consts: HashMap<String, Folded>,
+    fns: HashSet<String>,
+}
+
+impl Facts {
+    fn collect(m: &boa_engine::ast::Module, i: &Interner) -> Facts {
+        let mut c = FactCollector {
+            i,
+            inits: HashMap::new(),
+            assigned: HashSet::new(),
+            fns: HashSet::new(),
+        };
+        let _ = m.visit_with(&mut c);
+        let mut facts = Facts {
+            consts: HashMap::new(),
+            fns: c.fns,
+        };
+        // to a fixpoint: `const a = "con"; const b = a + "structor"`
+        for _ in 0..8 {
+            let mut changed = false;
+            for (name, inits) in &c.inits {
+                if c.assigned.contains(name) || facts.consts.contains_key(name) || inits.len() != 1 {
+                    continue;
+                }
+                let Some(init) = inits[0] else { continue };
+                if let Some(v) = fold(init, &facts, i, 0) {
+                    facts.consts.insert(name.clone(), v);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        facts
+    }
+}
+
+struct FactCollector<'a, 'ast> {
+    i: &'a Interner,
+    /// name → initialisers of each declaration (`None`: declared without one)
+    inits: HashMap<String, Vec<Option<&'ast Expression>>>,
+    assigned: HashSet<String>,
+    fns: HashSet<String>,
+}
+
+impl<'ast> Visitor<'ast> for FactCollector<'_, 'ast> {
+    type BreakTy = ();
+    fn visit_variable(&mut self, node: &'ast Variable) -> ControlFlow<()> {
+        if let Binding::Identifier(id) = node.binding() {
+            let n = self.i.resolve_expect(id.sym()).to_string();
+            let init = node.init();
+            if let Some(e) = init {
+                let mut e = e;
+                while let Expression::Parenthesized(p) = e {
+                    e = p.expression();
+                }
+                if matches!(
+                    e,
+                    Expression::FunctionExpression(_)
+                        | Expression::ArrowFunction(_)
+                        | Expression::AsyncArrowFunction(_)
+                        | Expression::GeneratorExpression(_)
+                        | Expression::AsyncFunctionExpression(_)
+                        | Expression::AsyncGeneratorExpression(_)
+                        | Expression::ClassExpression(_)
+                ) {
+                    self.fns.insert(n.clone());
+                }
+            }
+            self.inits.entry(n).or_default().push(init);
+        }
+        node.visit_with(self)
+    }
+    fn visit_assign(&mut self, node: &'ast Assign) -> ControlFlow<()> {
+        if let AssignTarget::Identifier(id) = node.lhs() {
+            self.assigned.insert(self.i.resolve_expect(id.sym()).to_string());
+        }
+        node.visit_with(self)
+    }
+    fn visit_function_declaration(&mut self, node: &'ast FunctionDeclaration) -> ControlFlow<()> {
+        self.fns.insert(self.i.resolve_expect(node.name().sym()).to_string());
+        node.visit_with(self)
+    }
+    fn visit_generator_declaration(&mut self, node: &'ast GeneratorDeclaration) -> ControlFlow<()> {
+        self.fns.insert(self.i.resolve_expect(node.name().sym()).to_string());
+        node.visit_with(self)
+    }
+    fn visit_async_function_declaration(
+        &mut self,
+        node: &'ast AsyncFunctionDeclaration,
+    ) -> ControlFlow<()> {
+        self.fns.insert(self.i.resolve_expect(node.name().sym()).to_string());
+        node.visit_with(self)
+    }
+    fn visit_async_generator_declaration(
+        &mut self,
+        node: &'ast AsyncGeneratorDeclaration,
+    ) -> ControlFlow<()> {
+        self.fns.insert(self.i.resolve_expect(node.name().sym()).to_string());
+        node.visit_with(self)
+    }
+    fn visit_class_declaration(&mut self, node: &'ast ClassDeclaration) -> ControlFlow<()> {
+        self.fns.insert(self.i.resolve_expect(node.name().sym()).to_string());
+        node.visit_with(self)
+    }
+}
+
+/// A small constant folder for property keys: string / number literals, `+`, template literals, a `const` that
+/// holds one, array literals, and `.join` / `.concat` / `.split` / `.reverse` / `.toLowerCase` /
+/// `.toUpperCase` / `.trim`, `String(x)` and `String.fromCharCode(n…)` of those. `None`: not a constant.
+fn fold(e: &Expression, facts: &Facts, i: &Interner, depth: usize) -> Option<Folded> {
+    if depth > FOLD_DEPTH {
+        return None;
+    }
+    let d = depth + 1;
+    let s = |e: &Expression| fold(e, facts, i, d).and_then(Folded::into_string);
+    let cap = |v: Folded| -> Option<Folded> {
+        let len = match &v {
+            Folded::Str(s) => s.len(),
+            Folded::Arr(a) => a.iter().map(String::len).sum::<usize>() + a.len(),
+            Folded::Num(_) => 0,
+        };
+        (len <= FOLD_MAX).then_some(v)
+    };
+    match e {
+        Expression::Literal(l) => match l.kind() {
+            LiteralKind::String(sym) => cap(Folded::Str(i.resolve_expect(*sym).to_string())),
+            LiteralKind::Num(n) => Some(Folded::Num(*n)),
+            LiteralKind::Int(n) => Some(Folded::Num(f64::from(*n))),
+            _ => None,
+        },
+        Expression::Parenthesized(p) => fold(p.expression(), facts, i, d),
+        Expression::Identifier(id) => facts
+            .consts
+            .get(&i.resolve_expect(id.sym()).to_string())
+            .cloned(),
+        Expression::TemplateLiteral(t) => {
+            let mut out = String::new();
+            for el in t.elements() {
+                match el {
+                    TemplateElement::String(sym) => out.push_str(&i.resolve_expect(*sym).to_string()),
+                    TemplateElement::Expr(x) => out.push_str(&s(x)?),
+                }
+            }
+            cap(Folded::Str(out))
+        }
+        Expression::Binary(b) if b.op() == BinaryOp::Arithmetic(ArithmeticOp::Add) => {
+            let l = fold(b.lhs(), facts, i, d)?;
+            let r = fold(b.rhs(), facts, i, d)?;
+            match (l, r) {
+                (Folded::Num(a), Folded::Num(b)) => Some(Folded::Num(a + b)),
+                (l, r) => cap(Folded::Str(l.into_string()? + &r.into_string()?)),
+            }
+        }
+        Expression::ArrayLiteral(a) => {
+            let mut out = Vec::new();
+            for el in a.as_ref() {
+                out.push(s(el.as_ref()?)?);
+            }
+            cap(Folded::Arr(out))
+        }
+        Expression::Call(c) => {
+            let args = c.args();
+            if let Expression::Identifier(id) = c.function() {
+                if i.resolve_expect(id.sym()).to_string() == "String" && args.len() == 1 {
+                    return cap(Folded::Str(s(&args[0])?));
+                }
+                return None;
+            }
+            let Expression::PropertyAccess(PropertyAccess::Simple(sp)) = c.function() else {
+                return None;
+            };
+            let method = field_name(sp.field(), i)?;
+            if method == "fromCharCode" {
+                let Expression::Identifier(id) = sp.target() else { return None };
+                if i.resolve_expect(id.sym()).to_string() != "String" {
+                    return None;
+                }
+                let mut out = String::new();
+                for a in args {
+                    let Folded::Num(n) = fold(a, facts, i, d)? else { return None };
+                    out.push(char::from_u32(n as u32)?);
+                }
+                return cap(Folded::Str(out));
+            }
+            let target = fold(sp.target(), facts, i, d)?;
+            match (method.as_str(), target) {
+                ("join", Folded::Arr(v)) => {
+                    let sep = match args.first() {
+                        Some(a) => s(a)?,
+                        None => ",".into(),
+                    };
+                    cap(Folded::Str(v.join(&sep)))
+                }
+                ("concat", Folded::Str(mut t)) => {
+                    for a in args {
+                        t.push_str(&s(a)?);
+                    }
+                    cap(Folded::Str(t))
+                }
+                ("concat", Folded::Arr(mut v)) => {
+                    for a in args {
+                        match fold(a, facts, i, d)? {
+                            Folded::Arr(more) => v.extend(more),
+                            other => v.push(other.into_string()?),
+                        }
+                    }
+                    cap(Folded::Arr(v))
+                }
+                ("split", Folded::Str(t)) => {
+                    let sep = s(args.first()?)?;
+                    let parts = if sep.is_empty() {
+                        t.chars().map(String::from).collect()
+                    } else {
+                        t.split(sep.as_str()).map(String::from).collect()
+                    };
+                    cap(Folded::Arr(parts))
+                }
+                ("reverse", Folded::Arr(mut v)) => {
+                    v.reverse();
+                    Some(Folded::Arr(v))
+                }
+                ("toLowerCase", Folded::Str(t)) => Some(Folded::Str(t.to_lowercase())),
+                ("toUpperCase", Folded::Str(t)) => Some(Folded::Str(t.to_uppercase())),
+                ("trim", Folded::Str(t)) => Some(Folded::Str(t.trim().to_string())),
+                ("toString", v) => cap(Folded::Str(v.into_string()?)),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

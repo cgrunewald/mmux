@@ -276,3 +276,56 @@ fn scanner_flags_obfuscated_exec() {
     }
     assert!(missed.is_empty(), "scanner bypasses ({}):\n{}", missed.len(), missed.join("\n"));
 }
+
+/// A computed key that spells `constructor` reaches the Function constructor (which can `import("herdr")`)
+/// without the word in the source (docs/fuzzing.md S3). Each must be a `dynamic` finding.
+const OBFUSCATED_CONSTRUCTOR: &[&str] = &[
+    "const f = () => {}; f['constr' + 'uctor']('return 1')();",
+    "const f = () => {}; f[['con', 'structor'].join('')]('return 1')();",
+    "const f = () => {}; f[`constr${'uctor'}`]('return 1')();",
+    "const f = () => {}; f[`${'con'}${'struc'}tor`]('return 1')();",
+    "const k = 'constr' + 'uctor'; [][k][k]('return 1')();",
+    "const a = 'con'; const b = a + 'structor'; ({})[b]('x');",
+    "(() => {})['rotcurtsnoc'.split('').reverse().join('')]('return 1')();",
+    "(() => {})[String.fromCharCode(99, 111, 110, 115, 116, 114, 117, 99, 116, 111, 114)]('x')();",
+    "(() => {})['CONSTRUCTOR'.toLowerCase()]('x')();",
+    "(() => {})['con'.concat('structor')]('x')();",
+    "(() => {})[['c', 'o', 'n'].concat(['structor']).join('')]('x')();",
+    "const o = {}; o['__pro' + 'to__'] = null;",
+    "function F() {} F['proto' + 'type'].x = 1;",
+    "const { ['constr' + 'uctor']: C } = () => {}; C('return 1')();",
+    "const { constructor: C } = () => {}; C('return 1')();",
+    "function g() {} const key = location.hash; g[key]('x')();",
+    "class K {} K[globalThis.name]('x');",
+    "(async () => {})[process.env.K]('return 1')();",
+    "Function[Math.random() < 2 ? 'x' : 'y']('return 1')();",
+];
+
+#[test]
+fn scanner_flags_computed_constructor_keys() {
+    let mut missed = Vec::new();
+    for src in OBFUSCATED_CONSTRUCTOR {
+        let f = scan::scan_source("mods/x/main.js", src);
+        if !f.iter().any(|f| f.kind == Kind::Dynamic) {
+            missed.push(*src);
+        }
+    }
+    assert!(missed.is_empty(), "scanner bypasses ({}):\n{}", missed.len(), missed.join("\n"));
+}
+
+/// Ordinary computed access (on data, not a function; or a key that folds to something harmless) stays quiet.
+#[test]
+fn scanner_keeps_ordinary_computed_keys_quiet() {
+    for src in [
+        "const o = { a: 1 }; const k = 'a'; o[k] += 1; o['b' + 'c'] = 2;",
+        "const rows = [1, 2]; for (let i = 0; i < rows.length; i++) rows[i] = rows[i] * 2;",
+        "class V { render() { return this[`on_${'click'}`]; } }",
+        "const icons = { x: 1 }; export const icon = (n) => icons[n] ?? icons[`${n}-alt`];",
+        "const m = new Map(); m.set('a', 1); const s = globalThis[Symbol.for('herdr.x')];",
+        "function f() {} f.prototype.x = 1; const n = f.constructor.name;",
+        "const { a, b: c, ['d' + 'e']: e } = { a: 1, b: 2, de: 3 };",
+    ] {
+        let f = scan::scan_source("mods/x/main.js", src);
+        assert!(f.is_empty(), "{src}: {f:?}");
+    }
+}
