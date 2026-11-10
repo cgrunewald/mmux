@@ -238,7 +238,8 @@ impl Worker {
             listeners: Default::default(),
         }));
         ctx.insert_data(st.clone());
-        ctx.eval(Source::from_bytes(crate::SORT_JS.as_bytes()).with_path(Path::new("mmux:sort.js"))).map_err(|e| format!("mmux sort: {e}"))?;
+        ctx.eval(Source::from_bytes(crate::BUILTINS_JS.as_bytes()).with_path(Path::new("mmux:builtins.js"))).map_err(|e| format!("mmux builtins: {e}"))?;
+        ctx.eval(Source::from_bytes(crate::JSON_JS.as_bytes()).with_path(Path::new("mmux:json.js"))).map_err(|e| format!("mmux json: {e}"))?;
         let f = ctx
             .eval(Source::from_bytes(PRELUDE.as_bytes()).with_path(Path::new("mmux:prelude.js")))
             .map_err(|e| format!("mmux prelude: {e}"))?;

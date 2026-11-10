@@ -1,4 +1,6 @@
-// Array / TypedArray sort in JS (docs/fuzzing.md, finding F3). Boa 0.22 sorts with Rust's `slice::sort_by`,
+// Builtins mmux replaces in every JS realm (mmux-js, herdr), docs/fuzzing.md findings F3 / F7.
+//
+// Array / TypedArray sort in JS (F3). Boa 0.22 sorts with Rust's `slice::sort_by`,
 // which panics when the comparator is not a total order: `a.sort(() => Math.random() - 0.5)` (the usual shuffle
 // idiom) or a `toString` that returns random strings took down the whole JS thread. This is a stable bottom-up
 // merge sort with the spec's SortCompare (undefined last, holes removed, NaN as 0, ToString order without a

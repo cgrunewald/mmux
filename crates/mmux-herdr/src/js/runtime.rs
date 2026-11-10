@@ -212,8 +212,8 @@ impl Runtime {
             .set_loop_iteration_limit(LOOP_BACKSTOP);
         let host: HostRef = Rc::new(RefCell::new(HostState::new(&root)));
         ctx.insert_data(host.clone());
-        ctx.eval(Source::from_bytes(mmux_js::SORT_JS.as_bytes()).with_path(Path::new("mmux:sort.js")))
-            .map_err(|e| Diag::error("mmux:sort.js", e.to_string()))?;
+        ctx.eval(Source::from_bytes(mmux_js::BUILTINS_JS.as_bytes()).with_path(Path::new("mmux:builtins.js")))
+            .map_err(|e| Diag::error("mmux:builtins.js", e.to_string()))?;
         let skins: SkinsRef = Rc::new(RefCell::new(crate::skins::Watch::new(&root)));
         ctx.insert_data(skins.clone());
         let hobj = host::host_object(&mut ctx);
