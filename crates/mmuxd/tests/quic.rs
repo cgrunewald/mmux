@@ -324,7 +324,8 @@ async fn pair_claim_rejects_wrong_expired_and_reused_tokens() {
     let q = start_quic().await;
     let live = q.token("live", Duration::from_secs(600));
     let expired = q.token("old", Duration::ZERO);
-    for (what, tok) in [("wrong", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()), ("expired", expired)] {
+    // expired first: a later claim attempt prunes expired tokens from the store
+    for (what, tok) in [("expired", expired), ("wrong", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned())] {
         let id = Identity::generate("p").unwrap();
         let mut c = q.raw(&id).await.unwrap();
         let e = claim(&mut c, &tok).await.expect_err(what);
