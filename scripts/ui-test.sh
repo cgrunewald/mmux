@@ -545,7 +545,7 @@ name = "security-key-fail"
 on = "resume"
 title = "Touch your security key"
 message = "Tap the key when it blinks"
-run = "printf 'Confirm user presence for key ED25519-SK SHA256:Qm3x0VrB4bzBw0kq\\n'; echo 'sign_and_send_pubkey: signing failed for ED25519-SK: device not found' >&2; exit 1"
+run = "exec 2>&1; printf 'Confirm user presence for key ED25519-SK SHA256:Qm3x0VrB4bzBw0kq\\n'; echo 'sign_and_send_pubkey: signing failed for ED25519-SK: device not found' >&2; exit 1"
 TOML
       ;;   # hooks: fake commands only (no real key, agent or ~/.ssh)
   esac
