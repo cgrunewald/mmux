@@ -1,8 +1,10 @@
 //! `mmux` CLI (L1, R8): a thin layer over mmux-core.
 //!
 //! ```text
-//! mmux hosts                                list configured hosts
+//! mmux hosts                                list configured hosts (+ transport: quic, or ssh and why)
 //! mmux host test <name> [--no-install]      prepare → probe/bootstrap → stream → handshake, verbose
+//! mmux host unpair <name>                   revoke this Mac's QUIC certificate on the host, forget its pin
+//! mmux quic authorize|revoke|clients …      QUIC client pins on hosts (e.g. a phone), over ssh
 //! mmux ls [host]                            sessions and panes
 //! mmux new [host] [-s name] [-d] [-- cmd…]  new session + pane, then attach (unless -d)
 //! mmux attach <host>[:<pane|session>]       raw-mode attach; detach with C-\ d
@@ -42,6 +44,7 @@ mod hosttest;
 mod hub;
 mod js; // f64: `mmux js` (CONTRACTS §19.5)
 mod net;
+mod quic;
 mod relay;
 
 use std::{sync::Arc, time::Duration};
@@ -78,6 +81,11 @@ enum Cmd {
     Host {
         #[command(subcommand)]
         cmd: HostCmd,
+    },
+    /// QUIC client certificates on hosts (pair a phone: `mmux quic authorize <fp> --label phone --all-hosts`).
+    Quic {
+        #[command(subcommand)]
+        cmd: quic::QuicCmd,
     },
     /// List sessions and panes.
     Ls { host: Option<String> },
@@ -167,6 +175,9 @@ enum HostCmd {
         #[arg(long)]
         no_install: bool,
     },
+    /// Revoke this Mac's QUIC certificate on the host and forget the host's pinned
+    /// QUIC endpoint here (the next connect provisions again unless transport = "ssh").
+    Unpair { name: String },
 }
 
 /// R-SINGLE multi-call dispatch, before the CLI parser: argv[0] `mmuxd` (the link
@@ -283,14 +294,17 @@ async fn run(cli: Cli) -> Result<i32> {
             if hosts.is_empty() {
                 println!("no hosts in {} (any ssh target works: mmux ls <host>)", mmux_core::connector::config::default_path().display());
             }
+            let store = mmux_core::connector::transport::Store::default();
             for h in hosts {
                 let kind = reg.config.connector(&h.connect).map(|c| c.kind()).unwrap_or("?");
                 let via = if h.connect == kind { String::new() } else { format!(" via {}", h.connect) };
-                println!("{:<16} {:<8} {}{}", h.name, kind, h.target, via);
+                println!("{:<16} {:<8} {:<28} {}", h.name, kind, format!("{}{via}", h.target), quic::describe_host(&reg, &h.name, &store));
             }
             Ok(0)
         }
         Cmd::Host { cmd: HostCmd::Test { name, no_install } } => hosttest::run(&reg, &name, !no_install, cli.verbose).await,
+        Cmd::Host { cmd: HostCmd::Unpair { name } } => quic::unpair(&reg, &ui, &name).await,
+        Cmd::Quic { cmd } => quic::run(&reg, &ui, cmd).await,
         Cmd::Ls { host } => {
             let host = host.unwrap_or_else(|| "local".into());
             let hc = connect(&reg, &host, &ui, false).await?;

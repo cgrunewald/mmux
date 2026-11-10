@@ -136,6 +136,10 @@ async fn status(h: &Headless, a: &Args) -> i32 {
     for s in &all {
         let v = if s.network_version == 0 { "no network doc (legacy: the Mac relay only)".to_owned() } else { format!("network v{}", s.network_version) };
         println!("{} · {v} · {} durable queued", s.node, s.queued);
+        // this Mac → the machine: quic, or ssh and why (transport.json, the last connect)
+        if let Some(t) = mmux_core::connector::transport::Store::default().get(&s.node).describe() {
+            println!("  transport: {t}");
+        }
         let text = mmuxd::net::status_text(s, now);
         for l in text.lines() {
             println!("  {l}");

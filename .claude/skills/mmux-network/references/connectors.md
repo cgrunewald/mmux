@@ -1,6 +1,6 @@
 # Hosts and connectors: every key
 
-Sources: `crates/mmux-core/src/connector/{config,ssh,script,quic}.rs`, `crates/mmux-model/src/config.rs`
+Sources: `crates/mmux-core/src/connector/{config,ssh,script,quic,auto,transport}.rs`, `crates/mmuxd/src/quic.rs`, `crates/mmux-model/src/config.rs`
 (`parse_host`, `[ui]`), `crates/mmux-core/src/bootstrap/mod.rs`, README "Quick start".
 
 ## `[hosts.<name>]`
@@ -12,6 +12,11 @@ Sources: `crates/mmux-core/src/connector/{config,ssh,script,quic}.rs`, `crates/m
 | `user` | — | user for the connector |
 | `ssh_args` | `[]` | extra ssh options (after the connector's `args`) |
 | `remote_mmuxd` | `~/.local/bin/mmuxd` | daemon path on the host |
+| `transport` | `"auto"` | ssh hosts: `auto` (QUIC once provisioned, ssh fallback) · `quic` (no ssh fallback for the stream) · `ssh` (opt out, never provisions) |
+| `quic_port` | `7787` | UDP port provisioning enables on the host (a `[quic] listen` already in its daemon.toml wins) |
+| `quic_addr` | `<ssh HostName>:<port>` | dial this instead (`{target}`, `{host.<key>}` expand), e.g. a Tailscale name |
+| `quic_timeout` | `"1500ms"` | QUIC handshake budget before falling back to ssh (`"2s"`, or integer ms) |
+| `quic_retry` | `"10m"` | after QUIC failed on a network, try it there again after this long |
 | `color` | palette slot | machine color (`#rrggbb`, `rgb()`, …) |
 | `auto_connect` | `[ui] auto_connect` | `false`: connect only on click / `host reconnect` |
 | `default_session`, `shell`, `env = {K = "v"}` | — | session defaults on that host |
@@ -52,13 +57,36 @@ prompt timeout 180 s; `MMUX_SSH_ASKPASS=0` disables.
   - `{"open_url":"https://…"}`, `{"notify":"Cert valid until 18:40"}`
 - Exit: 0 ok · 75 retry · 77 reauth · other fatal. Env: `MMUX_HOST`, `MMUX_TARGET`, `MMUX_REMOTE_MMUXD`.
 
-## QUIC
+## QUIC (default for ssh hosts)
 
-1. Host: `mmux daemon quic-pair` → pairing blob / fingerprint. Listen: `mmux daemon serve --quic 0.0.0.0:7787`
-   (or `daemon.toml [quic] listen`, or `$MMUX_QUIC_LISTEN`; kept across re-exec upgrades).
-2. Mac: `mmux daemon quic-pair --client` → this machine's client fingerprint; on the host
-   `mmux daemon quic-pair --authorize sha256:<hex> --label mac` (`--revoke` removes).
-3. Config: `[connectors.q] kind = "quic"`, `fingerprint = "sha256:…"`, `addr = "{target}:7787"`; `[hosts.x] connect = "q"`.
+```text
+first connect:  ssh probe/install → ssh: mmuxd quic-provision --authorize <this Mac> --label <mac>
+                  host: pins the cert (~/.config/mmux/quic/authorized_clients), daemon.toml [quic] listen = "[::]:7787",
+                        SIGHUP → the running daemon starts the listener (older daemon: re-exec handoff); sessions untouched
+                  Mac:  daemon fingerprint + port → $XDG_DATA_HOME/mmux/transport.json (not config.toml)
+every connect:  QUIC <ssh HostName>:7787 within quic_timeout ─ ok ─► stream (Wi-Fi change = migration, no reconnect)
+                  └ UDP blocked / port closed / timeout → ssh bridge now; remembered per host + network (log line)
+                  └ pin mismatch → Fatal error "QUIC pin mismatch": never re-paired silently (`mmux host unpair <host>`)
+                  └ daemon refused our cert (revoked) → ssh now, provision again over ssh
+```
+
+1. Nothing to configure. `mmux hosts` / `mmux host test <h>` / `mmux net status` show `quic <addr>` or `ssh (why)`;
+   the app's sidebar row says `connected · quic|ssh`. Log lines (`tracing`): fields `host`, `transport`, `err`.
+2. Corporate networks that block UDP (e.g. Stripe offices/VPN): automatic ssh fallback; only the label changes.
+   QUIC is tried again on a network change or after `quic_retry`. A live ssh session is not switched to QUIC
+   mid-flight; the next reconnect is.
+3. Opt out: `transport = "ssh"` (per host). Host side: `daemon.toml [quic] provision = false` keeps the listener off.
+4. Pair another client (a phone): `mmux quic authorize sha256:<fp> --label iphone --host atlas` (or `--all-hosts`);
+   `mmux quic clients [--host H]`, `mmux quic revoke sha256:<fp> --host H`. Rust: `mmux_core::connector::transport::
+   {authorize_client, revoke_client, list_clients}` (over the host's connector, i.e. ssh).
+5. `mmux host unpair <host>`: revoke this Mac's cert there + forget the pin (next connect provisions again).
+   A client that still has ssh access re-authorizes itself on its next connect: revoke ssh access to lock it out.
+6. Security: the listener binds every interface (UDP, `[::]` dual-stack, IPv4 fallback). Both sides pin
+   certificates (TLS 1.3 mTLS, ALPN `mmux/1`, no CA, no 0-RTT); a datagram without a pinned client cert never
+   reaches the protocol; nothing listens on TCP. Firewall UDP 7787 to your networks if you want less exposure.
+7. Host side by hand: `mmux daemon quic-provision [--authorize fp --label L] [--revoke fp] [--list] [--no-listen]
+   [--port P]` prints one JSON line. Manual connectors still work: `[connectors.q] kind = "quic"`,
+   `fingerprint = "sha256:…"`, `addr = "{target}:7787"` (pair with `mmux daemon quic-pair [--client|--authorize]`).
 
 ## Bootstrap (remote install)
 

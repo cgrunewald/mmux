@@ -46,6 +46,8 @@ pub struct SshAuth {
     pub store: Option<DynStore>,
     /// `$MMUX_SSH_ASKPASS=0`: plain ssh (no askpass, no ControlMaster).
     pub off: bool,
+    /// `ssh -G`'s `hostname` (what QUIC dials), resolved once.
+    hostname: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for SshAuth {
@@ -163,6 +165,22 @@ impl SshConnector {
         let r = (format!("{user}@{host}"), mux);
         *self.auth.resolved.lock().unwrap() = Some(r.clone());
         r
+    }
+
+    /// The host name ssh actually connects to (`ssh -G`: `HostName` from
+    /// ~/.ssh/config, else the target's host part). QUIC dials it.
+    pub async fn hostname(&self) -> String {
+        if let Some(h) = self.auth.hostname.lock().unwrap().clone() {
+            return h;
+        }
+        let mut c = tokio::process::Command::new(process::program(&self.ssh));
+        c.args(&self.args).arg("-G").arg(&self.target);
+        process::prepare_cmd(&mut c);
+        let g = process::run(c, None, "prepare").await.map(|o| o.stdout_str()).unwrap_or_default();
+        let fallback = self.target.rsplit_once('@').map(|(_, h)| h).unwrap_or(&self.target).to_owned();
+        let h = g.lines().find_map(|l| l.strip_prefix("hostname ")).map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned).unwrap_or(fallback);
+        *self.auth.hostname.lock().unwrap() = Some(h.clone());
+        h
     }
 
     /// The askpass server for this connector (started on first use).

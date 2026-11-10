@@ -58,6 +58,26 @@ fn offline_host_row_shows_retry_note_quietly() {
     assert_eq!(label(&s, "prod-box").0, "corp · signed out");
 }
 
+/// QUIC by default: a live host's row says which transport the connection took;
+/// it follows reconnects (QUIC ↔ ssh fallback) and survives state updates.
+#[test]
+fn connected_host_row_shows_the_transport() {
+    let mut s = AppState::new();
+    let label = |s: &AppState| s.view().sidebar.hosts.iter().find(|h| h.name == "atlas").map(|h| h.label.clone()).unwrap();
+    reduce(&mut s, Intent::HostUpdate { host_id: ATLAS, name: "atlas".into(), state: ConnState::Connecting, latency_ms: None, local: false });
+    reduce(&mut s, Intent::HostTransport { host_id: ATLAS, transport: Some("quic".into()) });
+    reduce(&mut s, Intent::HostUpdate { host_id: ATLAS, name: "atlas".into(), state: ConnState::Connected, latency_ms: None, local: false });
+    assert_eq!(label(&s), "connected · quic");
+    reduce(&mut s, Intent::HostUpdate { host_id: ATLAS, name: "atlas".into(), state: ConnState::Reconnecting, latency_ms: None, local: false });
+    assert_eq!(label(&s), "reconnecting…");
+    reduce(&mut s, Intent::HostTransport { host_id: ATLAS, transport: Some("ssh".into()) });
+    reduce(&mut s, Intent::HostUpdate { host_id: ATLAS, name: "atlas".into(), state: ConnState::Connected, latency_ms: Some(4), local: false });
+    assert_eq!(label(&s), "4 ms · ssh");
+    // no transport known (fixtures, older paths): unchanged
+    reduce(&mut s, Intent::HostTransport { host_id: ATLAS, transport: None });
+    assert_eq!(label(&s), "4 ms");
+}
+
 #[test]
 fn system_command_becomes_an_effect() {
     let mut s = AppState::new();

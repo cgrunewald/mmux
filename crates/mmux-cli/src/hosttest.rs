@@ -1,4 +1,6 @@
 //! `mmux host test <name>` (R8): run every connect phase with verbose output.
+//! Step 5 provisions QUIC over ssh when needed (`transport = "auto"`) and
+//! prints the transport the stream took: `quic <addr>` or `ssh (why)`.
 //! Exit codes (for CI): 0 ok, 2 config, 3 prepare, 4 exec/probe,
 //! 5 bootstrap, 6 stream/handshake.
 
@@ -130,6 +132,11 @@ pub async fn run(reg: &Registry, name: &str, install: bool, verbose: bool) -> Re
     };
     let (io, mut diag) = stream.split();
     println!("      stream: {}", diag.describe);
+    match c.transport() {
+        Some(t) => println!("      transport: {t}"),
+        None if h.transport == mmux_core::connector::Transport::Ssh && c.kind() == "ssh" => println!("      transport: ssh (transport = \"ssh\")"),
+        None => println!("      transport: {}", c.kind()),
+    }
     let hello = Hello::new("mmux-host-test", ClientId::new(), &[caps::RESUME]);
     let res = tokio::time::timeout(std::time::Duration::from_secs(20), Client::connect(io, hello, ClientOpts::default())).await;
     let client = match res {

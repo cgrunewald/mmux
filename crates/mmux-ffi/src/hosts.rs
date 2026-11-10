@@ -363,9 +363,11 @@ fn connect_host_gated(
                 let live = fake.is_none();
                 let h = Arc::new(HostHandle { name: name.clone(), id, local, conn, session: tokio::sync::Mutex::new(None), fake });
                 i.hosts.lock().unwrap().insert(id, h.clone());
+                let transport = h.conn.transport();
+                i.apply(Intent::HostTransport { host_id: id, transport: transport.as_ref().map(|t| t.transport.to_owned()) });
                 i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Connected, latency_ms, local });
                 i.apply(Intent::ConnectDone { host_id: id });
-                i.emit_event(json!({"type": "host", "host": name, "state": "connected", "auto": auto}));
+                i.emit_event(json!({"type": "host", "host": name, "state": "connected", "auto": auto, "transport": transport.map(|t| t.to_string())}));
                 if live {
                     crate::autoconnect::on_state(&i, &name, local, ConnState::Connected);
                 }
@@ -406,6 +408,11 @@ fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
                 return;
             }
             tracing::debug!(host = %h2.name, state = s.name(), "host state");
+            // a reconnect may have moved between QUIC and ssh
+            let transport = (s == ConnState::Connected).then(|| h2.conn.transport()).flatten();
+            if let Some(t) = &transport {
+                i.apply(Intent::HostTransport { host_id: h2.id, transport: Some(t.transport.to_owned()) });
+            }
             i.apply(Intent::HostUpdate {
                 host_id: h2.id,
                 name: h2.name.clone(),
@@ -413,7 +420,10 @@ fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
                 latency_ms,
                 local: h2.local,
             });
-            i.emit_event(json!({"type": "host", "host": h2.name, "state": s.name()}));
+            match &transport {
+                Some(t) => i.emit_event(json!({"type": "host", "host": h2.name, "state": s.name(), "transport": t.to_string()})),
+                None => i.emit_event(json!({"type": "host", "host": h2.name, "state": s.name()})),
+            }
             if h2.fake.is_none() {
                 crate::autoconnect::on_state(&i, &h2.name, h2.local, s);
             }

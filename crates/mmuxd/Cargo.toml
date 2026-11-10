@@ -52,6 +52,7 @@ include_dir = "0.7"
 # no `legacy` (pre-v0.8 frame decoders) or `zdict_builder`: vtstore only round-trips its own level-3 frames
 zstd = { version = "0.13", default-features = false }
 toml = { workspace = true }
+toml_edit = { version = "0.22", features = ["parse", "display"] }
 serde_json = { workspace = true }
 rmpv = { workspace = true }
 
