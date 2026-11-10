@@ -262,8 +262,9 @@ pub fn method_meta(method: &str, params: &Json) -> Option<MethodMeta> { // f55
 // ------------------------------------------------------------------ framing
 
 /// `Content-Length` framing (the `mmux_plugin_sdk::framing` format, with a
-/// bounded header line and body).
-async fn read_frame<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> std::io::Result<Option<Vec<u8>>> {
+/// bounded header line and body). Public for the `appsock_frames` fuzz target (docs/fuzzing.md).
+#[doc(hidden)]
+pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> std::io::Result<Option<Vec<u8>>> {
     let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_owned());
     let mut len = None;
     let mut first = true;

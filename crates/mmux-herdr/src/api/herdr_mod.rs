@@ -133,7 +133,7 @@ fn to_json(v: &JsValue, ctx: &mut Context) -> JsResult<Option<Value>> {
     if v.is_undefined() {
         return Ok(None);
     }
-    v.to_json(ctx)
+    mmux_js::json::to_json(v, ctx)
 }
 
 fn json(v: &Value, ctx: &mut Context) -> JsResult<JsValue> {

@@ -1,6 +1,7 @@
 //! Test fixture plugin for mmux-plugin-host tests (built with the Rust SDK).
 //!
-//! `mmux-plugin-fixture [normal|crash-on-init|memhog|cpuhog]`. Command/view ids are
+//! `mmux-plugin-fixture [normal|crash-on-init|memhog|cpuhog|garbage|flood]` (`garbage`: a malformed frame on
+//! stdout during `initialize`; `flood`: 20 000 `notify` notifications before answering it). Command/view ids are
 //! prefixed with `$MMUX_PLUGIN_NAME.`:
 //! * `.init` → the `initialize` params it received
 //! * `.echo` → its args
@@ -36,6 +37,21 @@ fn main() {
             *i1.borrow_mut() = serde_json::to_value(ctx.init).unwrap();
             match mode.as_str() {
                 "crash-on-init" => std::process::exit(3),
+                "garbage" => {
+                    use std::io::Write;
+                    let mut o = std::io::stdout().lock();
+                    let _ = o.write_all(b"Content-Length: 999999999999999999999\r\n\r\n\xff\xfe{not json");
+                    let _ = o.flush();
+                }
+                "flood" => {
+                    use std::io::Write;
+                    let mut o = std::io::stdout().lock();
+                    let body = br#"{"jsonrpc":"2.0","method":"notify","params":{"level":"info","text":"flood"}}"#;
+                    for _ in 0..20_000 {
+                        let _ = o.write_all(&mmux_plugin_sdk::framing::encode(body));
+                    }
+                    let _ = o.flush();
+                }
                 "memhog" => {
                     std::thread::spawn(|| {
                         let mut hog: Vec<Vec<u8>> = vec![];

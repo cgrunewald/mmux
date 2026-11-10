@@ -23,6 +23,8 @@ Two independent looks. Pick the right one first:
 Layouts and mods are **third-party code**: once approved, a mod's `exec` runs any command with your login
 environment, `hc send` types into your panes, `fetch` reaches the network, `writeTextFile` writes your files.
 Review before install; the app runs these calls only for approved bundles ([references/mod-review.md](references/mod-review.md)).
+A mod that spins, recurses, throws or nests too deeply fails alone with a diag; the others keep rendering
+([docs/fuzzing.md](../../../docs/fuzzing.md) lists what is and is not bounded).
 
 ```text
  audit (read-only, temp clone) ──► read the listed calls via their links ──► add (asks) / add --approve ──► use

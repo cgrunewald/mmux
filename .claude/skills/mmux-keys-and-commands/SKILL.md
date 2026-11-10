@@ -96,6 +96,7 @@ command = 'const s = mmux.state(); mmux.notify("pane", s.pane ? s.pane.cwd : "no
 - Snippet runs as `(async () => { <snippet> })()`: top-level `await` and `return` work.
 - One warm context: `globalThis.x` survives runs; rebuilt on config reload, over-budget, Esc.
 - One run at a time; ≤ 16 keypresses queue. **Esc** = `js-cancel` while `js.running`.
+- Limits (bad snippets fail alone with a toast, [docs/fuzzing.md](../../../docs/fuzzing.md)): source nested deeper than ~128 brackets is refused; return values / API arguments deeper than 128 levels or over 1M values error; `sort` is a JS merge sort (any comparator is fine); one loop may run 10M iterations. The CPU budget is checked between VM steps, so a single huge builtin (`new Array(1e9).fill(0)`) and memory are not bounded: don't.
 - Sandbox: no files, network, timers, `import`; only `mmux`. Processes only via `mmux.sh.run` (your config in the app only: never apps / plugins / herdr mods / headless `mmux js`). Acts as you (= the `mmux` CLI's authority); bus requests to apps still obey their `[talk]`.
 
 Macro: split, then start Claude in the new pane's cwd tagged with the branch:

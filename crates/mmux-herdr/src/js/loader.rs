@@ -50,6 +50,7 @@ impl MemLoader {
             .get(path)
             .cloned()
             .ok_or_else(|| js_error!(TypeError: "module not found: {}", path.display()))?;
+        mmux_js::nesting::check(&src).map_err(|e| js_error!(SyntaxError: "{}: {}", path.display(), e))?;
         let module = Module::parse(
             Source::from_bytes(src.as_bytes()).with_path(path),
             None,
@@ -224,6 +225,8 @@ impl ModLoader {
         let fp = fingerprint(path);
         let src = std::fs::read(path)
             .map_err(|e| js_error!(TypeError: "cannot read module {}: {}", path.display(), e))?;
+        mmux_js::nesting::check(&String::from_utf8_lossy(&src))
+            .map_err(|e| js_error!(SyntaxError: "{}: {}", path.display(), e))?;
         let module = Module::parse(Source::from_bytes(&src).with_path(path), None, context)
             .map_err(|e| with_parse_location(e, path))?;
         self.files

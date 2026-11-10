@@ -28,6 +28,9 @@ use super::storage;
 pub use super::timers::CopyId;
 use crate::{Diag, Home};
 
+/// Iterations one JS frame may loop before Boa throws an uncatchable limit error (same as mmux-js).
+pub const LOOP_BACKSTOP: u64 = mmux_js::LOOP_BACKSTOP;
+
 /// Builds the shared JS context with `loader` as its module loader.
 pub fn new_context(loader: Rc<MemLoader>) -> Result<Context, String> {
     Context::builder()
@@ -114,8 +117,7 @@ pub fn eval_module_smoke() -> Result<SmokeReport, String> {
     ctx.run_jobs().map_err(|e| js_err(&mut ctx, e))?;
     match promise.state() {
         PromiseState::Fulfilled(v) => {
-            let value = v
-                .to_json(&mut ctx)
+            let value = mmux_js::json::to_json(&v, &mut ctx)
                 .map_err(|e| js_err(&mut ctx, e))?
                 .unwrap_or(serde_json::Value::Null);
             Ok(SmokeReport {
@@ -204,8 +206,14 @@ impl Runtime {
             .job_executor(executor.clone())
             .build()
             .map_err(|e| Diag::error("herdr", format!("boa context: {e}")))?;
+        // backstop for a mod that spins (`while (true) {}` in render or a handler): an uncatchable error after this
+        // many iterations of one frame, instead of wedging the engine thread for good (docs/fuzzing.md, F5)
+        ctx.runtime_limits_mut()
+            .set_loop_iteration_limit(LOOP_BACKSTOP);
         let host: HostRef = Rc::new(RefCell::new(HostState::new(&root)));
         ctx.insert_data(host.clone());
+        ctx.eval(Source::from_bytes(mmux_js::BUILTINS_JS.as_bytes()).with_path(Path::new("mmux:builtins.js")))
+            .map_err(|e| Diag::error("mmux:builtins.js", e.to_string()))?;
         let skins: SkinsRef = Rc::new(RefCell::new(crate::skins::Watch::new(&root)));
         ctx.insert_data(skins.clone());
         let hobj = host::host_object(&mut ctx);
