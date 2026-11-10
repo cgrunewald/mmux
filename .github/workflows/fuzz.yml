@@ -47,11 +47,16 @@ jobs:
       - name: cargo fuzz build
         run: cargo +nightly fuzz build --fuzz-dir fuzz -O --debug-assertions
       - id: list
+        env:
+          WANT: ${{ github.event.inputs.targets }}
         run: |
-          if [ -n "${{ github.event.inputs.targets }}" ]; then t="${{ github.event.inputs.targets }}"; else t=$(cargo +nightly fuzz list --fuzz-dir fuzz | tr '\n' ' '); fi
+          if [ -n "$WANT" ]; then t="$WANT"; else t=$(cargo +nightly fuzz list --fuzz-dir fuzz | tr '\n' ' '); fi
+          # shellcheck disable=SC2086 # one target per word
           echo "targets=$(printf '%s\n' $t | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
       - name: pack binaries
-        run: tar czf fuzz-bins.tgz -C fuzz/target/x86_64-unknown-linux-gnu/release $(cargo +nightly fuzz list --fuzz-dir fuzz)
+        run: |
+          # shellcheck disable=SC2046 # one target per word
+          tar czf fuzz-bins.tgz -C fuzz/target/x86_64-unknown-linux-gnu/release $(cargo +nightly fuzz list --fuzz-dir fuzz)
       - uses: actions/upload-artifact@v4
         with:
           name: fuzz-bins
@@ -78,14 +83,14 @@ jobs:
           SECS: ${{ github.event.inputs.seconds || '300' }}
         run: |
           tar xzf fuzz-bins.tgz
-          mkdir -p corpus/$T artifacts/$T
-          seeds=""
-          [ -d fuzz/corpus/$T ] && seeds="$seeds fuzz/corpus/$T"
-          [ -d fuzz/regressions/$T ] && seeds="$seeds fuzz/regressions/$T"
-          dict=""
-          [ -f fuzz/dict/$T.dict ] && dict="-dict=fuzz/dict/$T.dict"
-          ./$T corpus/$T $seeds $dict -max_total_time=$SECS -timeout=60 -rss_limit_mb=4096 -max_len=65536 \
-            -artifact_prefix=artifacts/$T/ -print_final_stats=1
+          fuzz/seed.sh >/dev/null
+          mkdir -p "corpus/$T" "artifacts/$T"
+          args=("corpus/$T")
+          [ -d "fuzz/corpus/$T" ] && args+=("fuzz/corpus/$T")
+          [ -d "fuzz/regressions/$T" ] && args+=("fuzz/regressions/$T")
+          [ -f "fuzz/dict/$T.dict" ] && args+=("-dict=fuzz/dict/$T.dict")
+          "./$T" "${args[@]}" "-max_total_time=$SECS" -timeout=60 -rss_limit_mb=4096 -max_len=65536 \
+            "-artifact_prefix=artifacts/$T/" -print_final_stats=1
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
