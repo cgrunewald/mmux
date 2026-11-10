@@ -167,7 +167,7 @@ pub(crate) fn host_fn(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
     let kind = js_str(&arg(args, 0)).unwrap_or_default();
     let mut a = match arg(args, 1) {
         v if v.is_undefined() => Value::Null,
-        v => v.to_json(ctx)?.unwrap_or(Value::Null),
+        v => crate::json::to_json(&v, ctx)?.unwrap_or(Value::Null),
     };
     int_floats(&mut a);
     let st = state(ctx);

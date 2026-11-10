@@ -164,10 +164,13 @@ impl Unit {
         let src = src.into();
         let mut interner = Interner::default();
         let scope = boa_engine::ast::scope::Scope::new_global();
-        let parsed = Parser::new(Source::from_bytes(src.as_bytes()))
-            .parse_module(&scope, &mut interner)
-            .map(|m| (m, interner))
-            .map_err(|e| e.to_string());
+        // too deep for the parser's native stack: reported like a file that does not parse (review by hand)
+        let parsed = mmux_js::nesting::check(&src).and_then(|()| {
+            Parser::new(Source::from_bytes(src.as_bytes()))
+                .parse_module(&scope, &mut interner)
+                .map(|m| (m, interner))
+                .map_err(|e| e.to_string())
+        });
         let mut line_starts = vec![0];
         line_starts.extend(src.match_indices('\n').map(|(i, _)| i + 1));
         Unit {

@@ -1,0 +1,120 @@
+// Array / TypedArray sort in JS (docs/fuzzing.md, finding F3). Boa 0.22 sorts with Rust's `slice::sort_by`,
+// which panics when the comparator is not a total order: `a.sort(() => Math.random() - 0.5)` (the usual shuffle
+// idiom) or a `toString` that returns random strings took down the whole JS thread. This is a stable bottom-up
+// merge sort with the spec's SortCompare (undefined last, holes removed, NaN as 0, ToString order without a
+// comparator); any comparator result is fine. Loops here count against the engine's loop-iteration limit.
+(function () {
+  "use strict";
+  const mk = (name, len, f) => {
+    Object.defineProperty(f, "name", { value: name });
+    Object.defineProperty(f, "length", { value: len });
+    return f;
+  };
+  const checkFn = (comparefn) => {
+    if (comparefn !== undefined && typeof comparefn !== "function") {
+      throw new TypeError("The comparison function must be either a function or undefined");
+    }
+  };
+  const toLength = (v) => {
+    const n = Math.trunc(Number(v));
+    if (!(n > 0)) return 0;
+    return Math.min(n, Number.MAX_SAFE_INTEGER);
+  };
+  // stable merge sort of `items` (an ordinary array) with `cmp(x, y)` → number
+  const mergeSort = (items, cmp) => {
+    const n = items.length;
+    let a = items;
+    let b = new Array(n);
+    for (let w = 1; w < n; w *= 2) {
+      for (let lo = 0; lo < n; lo += 2 * w) {
+        const mid = Math.min(lo + w, n);
+        const hi = Math.min(lo + 2 * w, n);
+        let i = lo;
+        let j = mid;
+        let k = lo;
+        while (i < mid && j < hi) {
+          b[k++] = cmp(a[j], a[i]) < 0 ? a[j++] : a[i++];
+        }
+        while (i < mid) b[k++] = a[i++];
+        while (j < hi) b[k++] = a[j++];
+      }
+      const t = a;
+      a = b;
+      b = t;
+    }
+    return a;
+  };
+  const arrayCompare = (comparefn) => (x, y) => {
+    if (x === undefined) return y === undefined ? 0 : 1;
+    if (y === undefined) return -1;
+    if (comparefn !== undefined) {
+      const v = Number(comparefn(x, y));
+      return v !== v ? 0 : v;
+    }
+    const xs = String(x);
+    const ys = String(y);
+    return xs < ys ? -1 : xs > ys ? 1 : 0;
+  };
+  const typedCompare = (comparefn) => (x, y) => {
+    if (comparefn !== undefined) {
+      const v = Number(comparefn(x, y));
+      return v !== v ? 0 : v;
+    }
+    if (x !== x) return y !== y ? 0 : 1;
+    if (y !== y) return -1;
+    if (x < y) return -1;
+    if (x > y) return 1;
+    if (x === 0 && y === 0) {
+      const nx = Object.is(x, -0);
+      const ny = Object.is(y, -0);
+      return nx && !ny ? -1 : !nx && ny ? 1 : 0;
+    }
+    return 0;
+  };
+  // the elements of array-like `obj` (holes skipped when `skipHoles`)
+  const collect = (obj, len, skipHoles) => {
+    const items = [];
+    for (let k = 0; k < len; k++) {
+      if (!skipHoles || k in obj) items.push(obj[k]);
+    }
+    return items;
+  };
+  const define = (proto, name, f) =>
+    Object.defineProperty(proto, name, { value: f, writable: true, enumerable: false, configurable: true });
+
+  define(Array.prototype, "sort", mk("sort", 1, function (comparefn) {
+    checkFn(comparefn);
+    const obj = Object(this);
+    const len = toLength(obj.length);
+    const sorted = mergeSort(collect(obj, len, true), arrayCompare(comparefn));
+    let i = 0;
+    for (; i < sorted.length; i++) obj[i] = sorted[i];
+    for (; i < len; i++) {
+      if (i in obj && !delete obj[i]) throw new TypeError(`Cannot delete property ${i}`);
+    }
+    return obj;
+  }));
+  define(Array.prototype, "toSorted", mk("toSorted", 1, function (comparefn) {
+    checkFn(comparefn);
+    const obj = Object(this);
+    const len = toLength(obj.length);
+    if (len > 4294967295) throw new RangeError("Invalid array length");
+    return mergeSort(collect(obj, len, false), arrayCompare(comparefn));
+  }));
+  const TA = Object.getPrototypeOf(Uint8Array.prototype);
+  define(TA, "sort", mk("sort", 1, function (comparefn) {
+    checkFn(comparefn);
+    const len = this.length; // throws for a non-typed-array `this`
+    const sorted = mergeSort(collect(this, len, false), typedCompare(comparefn));
+    for (let i = 0; i < sorted.length && i < this.length; i++) this[i] = sorted[i];
+    return this;
+  }));
+  define(TA, "toSorted", mk("toSorted", 1, function (comparefn) {
+    checkFn(comparefn);
+    const len = this.length;
+    const out = new this.constructor(len);
+    const sorted = mergeSort(collect(this, len, false), typedCompare(comparefn));
+    for (let i = 0; i < len; i++) out[i] = sorted[i];
+    return out;
+  }));
+})();
