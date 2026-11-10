@@ -1,0 +1,12 @@
+[package]
+name = "mmux-testkit"
+description = "Test-only helpers that keep the suites steady under machine load: one time scale (MMUX_TEST_TIME_SCALE), condition waits with a generous cap, process CPU time, and first-exec warm-up of helper binaries"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc = { workspace = true }
+tokio = { workspace = true }

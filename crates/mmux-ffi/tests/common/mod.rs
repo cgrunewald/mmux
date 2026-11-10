@@ -213,7 +213,10 @@ pub fn bin(name: &str) -> PathBuf {
     }
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     let dir = BUILT.get_or_init(build_bins);
-    dir.join(name).canonicalize().unwrap()
+    let b = dir.join(name).canonicalize().unwrap();
+    // a fresh build's first exec waits on macOS's scan (seconds under load): paid here, not in a timed wait
+    mmux_testkit::warm(&b);
+    b
 }
 
 fn build_bins() -> PathBuf {

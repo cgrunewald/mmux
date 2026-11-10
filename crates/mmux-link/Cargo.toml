@@ -27,6 +27,7 @@ tokio-tungstenite = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+mmux-testkit = { path = "../mmux-testkit" }
 # session tests run the real mmux protocol over a link (f13)
 mmuxd = { path = "../mmuxd" }
 mmux-core = { path = "../mmux-core" }

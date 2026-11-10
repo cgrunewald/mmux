@@ -1224,8 +1224,10 @@ mod tests {
         let j = r.jobs();
         j.set_retention(Retention { history_runs: 3, history_bytes: 1 << 20, logs_runs: 2, logs_bytes: 1 << 20, run_log_bytes: 2_000 });
         j.set_secrets(Arc::new(|app: &str| if app == "backup" { vec!["s3cr3t-T0KEN".to_owned()] } else { Vec::new() }));
-        // prints the secret (as a job handed it would), then 200 numbered lines (over the 2 KB cap)
-        j.ensure(r.spec("echo \"token=s3cr3t-T0KEN\" >&2\ni=0; while [ $i -lt 200 ]; do echo \"line $i\"; i=$((i+1)); done\nexit 4\n"), sch("0 3 * * *", |_| ()));
+        // prints the secret (as a job handed it would) on both streams, then 200 numbered lines (over the 2 KB
+        // cap). The two pipes are read concurrently: under load the stderr copy can arrive after the head is
+        // full and fall in the dropped middle, so the kept head is asserted on the stdout copy
+        j.ensure(r.spec("echo \"token=s3cr3t-T0KEN\" >&2\necho \"token=s3cr3t-T0KEN\"\ni=0; while [ $i -lt 200 ]; do echo \"line $i\"; i=$((i+1)); done\nexit 4\n"), sch("0 3 * * *", |_| ()));
         let mut ids = Vec::new();
         for n in 1..=4u64 {
             ids.push(j.fire_now("backup", "nightly").unwrap().run);
