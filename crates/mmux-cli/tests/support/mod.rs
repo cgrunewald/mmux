@@ -18,7 +18,9 @@ use std::{
 pub fn mmux_bin() -> PathBuf {
     static SET: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     SET.get_or_init(|| std::env::set_var("TEST_EXIT_WITH_PID", std::process::id().to_string())); // f43
-    PathBuf::from(env!("CARGO_BIN_EXE_mmux"))
+    let b = PathBuf::from(env!("CARGO_BIN_EXE_mmux"));
+    mmux_testkit::warm(&b); // a fresh build's first-exec scan is paid here, not inside a timed step
+    b
 }
 
 /// A child process on a pseudo-terminal (it is the controlling tty).

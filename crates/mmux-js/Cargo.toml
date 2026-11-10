@@ -13,6 +13,7 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+mmux-testkit = { path = "../mmux-testkit" }
 tempfile = { workspace = true }
 proptest = { workspace = true }
 tracing-subscriber = { workspace = true }

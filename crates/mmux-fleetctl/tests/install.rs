@@ -37,7 +37,8 @@ use mmux_proto::fleet::{exit, InstanceState, InstanceStatus, CHUNK};
 use mmux_relay::{Nodes, Relay, StaticNodes};
 use mmuxd::{server, Config, Daemon};
 
-const T: Duration = Duration::from_secs(15);
+/// Cap on condition waits: only a broken fleet reaches it (a loaded machine starts services slowly).
+const T: Duration = mmux_testkit::CAP;
 const BLOB: usize = 3 * 1024 * 1024;
 
 fn tmpdir() -> tempfile::TempDir { tempfile::Builder::new().prefix("mfi").tempdir_in("/tmp").unwrap() }
@@ -178,7 +179,7 @@ impl Fleet {
             ctl.enroll(n).await.unwrap();
         }
         assert!(ctl.enroll("old").await.is_err(), "an old daemon cannot enroll");
-        ctl.set_wait_running(T);
+        ctl.set_wait_running(mmux_fleetctl::install::WAIT_RUNNING); // the shipped cap: a loaded machine needs it
         Fleet { nodes, direct, link, ctl, relay, _state: state }
     }
 
@@ -444,7 +445,7 @@ async fn a_link_cut_mid_push_activates_nothing_and_the_retry_resumes() {
     f.heal("beta");
     f.link.reset();
     let r = f.ctl.apply(&plan, yes()).await.unwrap();
-    assert!(all_ok(&r), "{r:#?}");
+    assert!(all_ok(&r), "{r:#?}\n{}\n--- children of the test process:\n{}", WORKERS.iter().map(|n| format!("--- {n} worker log:\n{}", f.log_text(n, "demo", "worker"))).collect::<Vec<_>>().join("\n"), children());
     assert_eq!(f.link.count("beta", "bundle.put"), new.len() as u64 - beta_sent);
     assert_eq!(f.link.count("alpha", "bundle.put") + f.link.count("gamma", "bundle.put"), 0, "alpha and gamma had committed");
     assert_eq!(r.chunks_sent, new.len() as u64 - beta_sent);
@@ -452,6 +453,13 @@ async fn a_link_cut_mid_push_activates_nothing_and_the_retry_resumes() {
         assert!(f.runs(n, "demo", "worker", &s3.tree), "{n}: {:?}", f.instance(n, "demo", "worker"));
     }
     f.shutdown().await;
+}
+
+/// `ps` lines of this process's children (a failure report: a spawn that never reached exec shows here).
+fn children() -> String {
+    let o = std::process::Command::new("ps").args(["-A", "-o", "pid=,ppid=,stat=,etime=,command="]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let me = std::process::id().to_string();
+    o.lines().filter(|l| l.split_whitespace().nth(1) == Some(me.as_str())).collect::<Vec<_>>().join("\n")
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

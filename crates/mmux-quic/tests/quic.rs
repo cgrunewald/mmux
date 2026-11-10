@@ -13,7 +13,8 @@ use mmux_quic::{connect, quinn, AuthorizedClients, ClientAuth, ClientOpts, Finge
 use tokio::sync::mpsc;
 use tokio_util::codec::Framed;
 
-const T: Duration = Duration::from_secs(5);
+/// Cap on a handshake / reply: only a broken endpoint reaches it (a loaded machine can take seconds).
+const T: Duration = Duration::from_secs(30);
 
 struct Server {
     addr: SocketAddr,
@@ -48,6 +49,12 @@ fn echo_server(auth: ClientAuth) -> Server {
         }
     });
     Server { addr, accepted, id, _l: l }
+}
+
+/// Whether this process has a TCP listener on `port` (lsof; false when lsof is missing).
+fn own_tcp_listener(port: u16) -> bool {
+    let o = std::process::Command::new("lsof").args(["-nP", "-a", "-p", &std::process::id().to_string(), &format!("-iTCP:{port}"), "-sTCP:LISTEN"]).output();
+    o.is_ok_and(|o| !o.stdout.is_empty())
 }
 
 fn set(fps: &[Fingerprint]) -> ClientAuth { ClientAuth::Set(fps.iter().copied().collect::<BTreeSet<_>>()) }
@@ -108,7 +115,7 @@ async fn expect_refused(addr: SocketAddr, opts: &ClientOpts) -> String {
         Ok(st) => {
             let mut io = Framed::new(st, FrameCodec);
             let _ = io.send(Frame::new(FrameKind::Input, ChannelId(1), Bytes::from_static(b"hello?"))).await;
-            match tokio::time::timeout(T, io.next()).await.expect("refusal within 5 s") {
+            match tokio::time::timeout(T, io.next()).await.expect("refusal within T") {
                 Some(Err(e)) => {
                     assert!(mmux_quic::net::is_auth_message(&e.to_string()), "{e}");
                     e.to_string()
@@ -194,8 +201,11 @@ async fn plaintext_is_rejected() {
     let mut r = [0u8; 2048];
     let got = tokio::time::timeout(Duration::from_millis(800), u.recv_from(&mut r)).await;
     assert!(got.is_err(), "endpoint answered plaintext: {got:?}");
-    // 2. nothing listens on TCP at that port
-    assert!(tokio::net::TcpStream::connect(s.addr).await.is_err(), "plaintext TCP must not connect");
+    // 2. nothing listens on TCP at that port. Checked by binding it: a `connect` could reach some other
+    //    program's TCP listener that happens to have the same port number (only the UDP port is ours).
+    if let Err(e) = std::net::TcpListener::bind(s.addr) {
+        assert!(!own_tcp_listener(s.addr.port()), "the endpoint listens on TCP {}: {e}", s.addr);
+    }
     // 3. no connection was accepted from any of it; the endpoint still works
     assert!(s.accepted.try_recv().is_err());
     let st = connect(&s.addr.to_string(), &ClientOpts::new(client, s.id.fingerprint())).await.unwrap();

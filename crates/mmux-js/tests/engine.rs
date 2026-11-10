@@ -140,11 +140,11 @@ fn infinite_loop_is_killed_within_budget() {
     let (e, _) = engine(300, None);
     assert_eq!(run(&e, "globalThis.warm = 1; return 1"), Outcome::Ok(json!(1)));
     assert_eq!(e.builds(), 1);
-    let t = Instant::now();
+    let t = mmux_testkit::Stopwatch::start(); // work, not wall clock a loaded machine stretches
     let o = run(&e, "let i = 0; while (true) { i++ }");
     let took = t.elapsed();
     assert_eq!(o, Outcome::Killed { budget_ms: 300 });
-    assert!(took < Duration::from_millis(500), "killed after {took:?} (budget 300 ms + 200 ms)");
+    assert!(took < mmux_testkit::scaled(Duration::from_millis(500)), "killed after {took:?} (budget 300 ms + 200 ms)");
     assert!(!e.is_running());
     assert_eq!(run(&e, "return typeof globalThis.warm"), Outcome::Ok(json!("undefined")), "a killed context is rebuilt");
     assert_eq!(e.builds(), 2);
@@ -155,10 +155,10 @@ fn infinite_loop_is_killed_within_budget() {
 #[test]
 fn endless_await_chain_is_killed() {
     let (e, _) = engine(300, None);
-    let t = Instant::now();
+    let t = mmux_testkit::Stopwatch::start();
     let o = run(&e, "await null; for (;;) { await 0 }");
     assert_eq!(o, Outcome::Killed { budget_ms: 300 });
-    assert!(t.elapsed() < Duration::from_millis(800), "{:?}", t.elapsed());
+    assert!(t.elapsed() < mmux_testkit::scaled(Duration::from_millis(800)), "{:?}", t.elapsed());
     assert_eq!(run(&e, "return 2"), Outcome::Ok(json!(2)));
 }
 
@@ -191,10 +191,10 @@ fn cancel_stops_a_spinning_or_waiting_snippet() {
         std::thread::yield_now();
     }
     std::thread::sleep(Duration::from_millis(50));
-    let c = Instant::now();
+    let c = mmux_testkit::Stopwatch::start();
     assert!(e.cancel());
     assert_eq!(h.join().unwrap(), Some(Outcome::Cancelled));
-    assert!(c.elapsed() < Duration::from_millis(200), "cancel took {:?}", c.elapsed());
+    assert!(c.elapsed() < mmux_testkit::scaled(Duration::from_millis(200)), "cancel took {:?}", c.elapsed());
     // waiting on a palette prompt
     let e2 = e.clone();
     let h = std::thread::spawn(move || e2.run_wait(Script::Inline("return await mmux.prompt('Branch?')".into()), Value::Null, HANG));

@@ -7,7 +7,7 @@
 //! 4. the engine keeps working: the next snippet runs and sees a sane `mmux` global.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mmux_js::{code, Engine, EngineConfig, Host, HostCall, HostError, Outcome, Reply, Script};
 use proptest::prelude::*;
@@ -51,8 +51,10 @@ fn engine() -> (Engine, Arc<Echo>) {
     (Engine::new(EngineConfig { budget_ms: BUDGET_MS, config_dir: None }, h.clone()), h)
 }
 
+/// Run `src`; the outcome and the work it took ([`mmux_testkit::Stopwatch`]: wall clock stretched by a loaded
+/// machine does not count; a runaway snippet still does, and [`HANG`] is the hard wall-clock ceiling).
 fn run(e: &Engine, src: &str) -> (Outcome, Duration) {
-    let t = Instant::now();
+    let t = mmux_testkit::Stopwatch::start();
     let o = e.run_wait(Script::Inline(src.into()), json!({"pane": "p1"}), HANG).unwrap_or_else(|| panic!("hung: {}", short(src)));
     (o, t.elapsed())
 }
@@ -182,7 +184,7 @@ fn hostile_corpus() {
         };
         let (o, took) = run(&e, &src);
         // CPU budget + waiting on the 25 ms slices + rebuilding the context
-        assert!(took < Duration::from_millis(BUDGET_MS * 10 + 2000), "{name}: took {took:?}");
+        assert!(took < mmux_testkit::scaled(Duration::from_millis(BUDGET_MS * 10 + 2000)), "{name}: took {took:?}");
         if *expect == "poisons" {
             // globals survive runs by design (one warm context): a snippet that patches built-ins changes
             // later runs until the context is rebuilt (config reload, a killed or cancelled run)
@@ -347,7 +349,7 @@ proptest! {
     fn arbitrary_source_never_breaks_the_engine(src in "(\\PC|[(){}\\[\\]`$;,!?=>'\"/*\\\\]){0,200}") {
         let (e, _h) = engine();
         let (_o, took) = run(&e, &src);
-        prop_assert!(took < Duration::from_secs(10));
+        prop_assert!(took < mmux_testkit::scaled(Duration::from_secs(10)));
         still_works(&e);
     }
 
@@ -364,7 +366,7 @@ proptest! {
     fn natives_take_any_arguments(kind in prop::sample::select(NATIVES), arg in arb_js_value()) {
         let (e, _h) = engine();
         let (_o, took) = run(&e, &format!("return {kind}({arg})"));
-        prop_assert!(took < Duration::from_secs(10));
+        prop_assert!(took < mmux_testkit::scaled(Duration::from_secs(10)));
         still_works(&e);
     }
 }

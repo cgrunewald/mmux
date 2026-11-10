@@ -42,7 +42,9 @@ async fn hello_world_example() {
     // Stage the plugin dir the way build.sh lays it out: plugin.toml + bin/hello-world.
     let src = e.tmp.path().join("hello-src");
     copy(&repo_root().join("plugins/examples/hello-world/plugin.toml"), &src.join("plugin.toml"));
-    copy(&hello_world_bin(), &src.join("bin/hello-world"));
+    // a symlink (install keeps it one): every test runs the one built file, scanned by macOS once, not a fresh
+    // copy whose first exec waits seconds under load inside the timed `initialize`
+    mmux_testkit::link_exec(hello_world_bin(), src.join("bin/hello-world"));
     let info = e.host.install(src.to_str().unwrap()).await.unwrap();
     assert_eq!(info.commands[0].id, "hello-world.greet");
     e.host.enable("hello-world").await.unwrap();

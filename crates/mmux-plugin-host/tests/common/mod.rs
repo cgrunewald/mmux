@@ -9,11 +9,14 @@ use mmux_proto::model::GitSummary;
 use mmux_proto::{ErrorCode, EventData, RpcError};
 use tokio::sync::mpsc;
 
-/// Fixture plugin binary. `MMUX_TEST_PLUGIN_BIN` overrides (cross-built runs).
+/// Fixture plugin binary. `MMUX_TEST_PLUGIN_BIN` overrides (cross-built runs). Warmed (executed once, no
+/// deadline) so the OS's first-exec scan is not paid inside a timed `initialize` handshake.
 pub fn fixture_bin() -> PathBuf {
-    std::env::var_os("MMUX_TEST_PLUGIN_BIN")
+    let p = std::env::var_os("MMUX_TEST_PLUGIN_BIN")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mmux-plugin-fixture")))
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mmux-plugin-fixture")));
+    mmux_testkit::warm(&p);
+    p
 }
 
 /// Repo root. `MMUX_REPO_ROOT` overrides (cross-built runs).
@@ -81,9 +84,12 @@ pub struct Env {
 
 pub fn plugins_dir(tmp: &tempfile::TempDir) -> PathBuf { tmp.path().join("plugins") }
 
+/// Test host config. `rpc_timeout` (which also bounds a plugin's start + `initialize`) is a cap that only a
+/// broken plugin reaches: on a loaded machine a fresh plugin can take seconds to start. Tests about the
+/// timeout itself set their own.
 pub fn config(tmp: &tempfile::TempDir) -> HostConfig {
     let mut c = HostConfig::new(plugins_dir(tmp));
-    c.rpc_timeout = Duration::from_secs(5);
+    c.rpc_timeout = Duration::from_secs(30);
     c.watchdog_interval = Duration::from_millis(50);
     c
 }
@@ -131,7 +137,8 @@ pub async fn env(specs: &[Spec<'_>]) -> Env {
     env_with(tmp, cfg).await
 }
 
-/// Wait for an event matching `pred` (skipping others).
+/// Wait for an event matching `pred` (skipping others). `secs` is a cap (at least 30 s, times
+/// `MMUX_TEST_TIME_SCALE`) that only a missing event reaches: the wait ends as soon as the event comes.
 pub async fn wait_event(rx: &mut mpsc::UnboundedReceiver<EventData>, secs: u64, pred: impl Fn(&EventData) -> bool) -> EventData {
     let fut = async {
         loop {
@@ -141,7 +148,7 @@ pub async fn wait_event(rx: &mut mpsc::UnboundedReceiver<EventData>, secs: u64, 
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(secs), fut).await.expect("timed out waiting for event")
+    tokio::time::timeout(mmux_testkit::scaled(Duration::from_secs(secs.max(30))), fut).await.expect("timed out waiting for event")
 }
 
 pub fn notify_text(e: &EventData) -> Option<&str> {

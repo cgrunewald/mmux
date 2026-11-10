@@ -27,6 +27,8 @@ impl Inst {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::copy(mmux_bin(), bin.join("mmux")).unwrap();
         std::os::unix::fs::symlink("mmux", bin.join("mmuxd")).unwrap();
+        // a copy is a new file to macOS: its first-exec scan (seconds under load) is paid here, not in a test step
+        mmux_testkit::warm(bin.join("mmux"));
         // short: unix socket paths are limited to ~104 bytes on macOS
         let sockdir = tempfile::Builder::new().prefix("mms").tempdir_in("/tmp").unwrap();
         Inst { home, sockdir }

@@ -221,9 +221,9 @@ fn clean(mut c: Command, home: &Path) -> Command {
     c
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
+/// A free port below the ephemeral range, for a port the code under test binds from config
+/// ([`mmux_testkit::free_port`]: never a just-released `:0` port a parallel `connect` can take).
+fn free_port() -> u16 { mmux_testkit::free_port() }
 
 fn relay_toml(rules: &[&str], bridge: Option<(u16, &str, u16)>) -> String {
     let list: Vec<String> = rules.iter().map(|r| format!("  {r:?},")).collect();
