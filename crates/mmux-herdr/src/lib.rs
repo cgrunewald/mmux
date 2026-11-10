@@ -277,6 +277,12 @@ impl Engine {
 
     fn note(&mut self, d: Diag) {
         if self.seen.insert(d.clone()) {
+            // each distinct diag once (deduped by `seen`): the trail for a mod/layout/theme that failed
+            match d.level {
+                Level::Error => tracing::warn!(target: "mmux_herdr", file = %d.file, line = ?d.line, msg = %d.msg, "herdr diag (error)"),
+                Level::Warn => tracing::warn!(target: "mmux_herdr", file = %d.file, line = ?d.line, msg = %d.msg, "herdr diag"),
+                Level::Info => tracing::debug!(target: "mmux_herdr", file = %d.file, line = ?d.line, msg = %d.msg, "herdr diag"),
+            }
             self.diags.push(d.clone());
             self.fresh.push(d);
             if self.diags.len() > MAX_DIAGS {
@@ -347,9 +353,11 @@ impl Engine {
                 skins::off_message(&format!("layout {name}"), skin),
             )]);
         }
+        tracing::info!(target: "mmux_herdr", layout = name, "herdr layout load");
         let parsed = match self.home.load_layout(name) {
             Ok(p) => p,
             Err(ds) => {
+                tracing::warn!(target: "mmux_herdr", layout = name, diags = ds.len(), "herdr layout failed to parse");
                 self.note_all(ds.clone());
                 return Err(ds);
             }
@@ -492,10 +500,16 @@ impl Engine {
         }
         let prev = self.theme_override.replace(name.to_string());
         match self.apply_theme() {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                tracing::info!(target: "mmux_herdr", theme = name, "herdr theme set");
+                Ok(())
+            }
             Err(ds) => {
+                tracing::warn!(target: "mmux_herdr", theme = name, diags = ds.len(), "herdr theme failed; keeping the previous one");
                 self.theme_override = prev;
-                let _ = self.apply_theme();
+                if let Err(e) = self.apply_theme() {
+                    tracing::warn!(target: "mmux_herdr", diags = e.len(), "herdr theme: restoring the previous theme failed too");
+                }
                 Err(ds)
             }
         }
@@ -517,7 +531,9 @@ impl Engine {
 
     /// `herdr reload`: re-reads mods (every copy re-inits), the layout, settings, keys and theme.
     pub fn reload(&mut self) -> Result<(), Vec<Diag>> {
+        let started = std::time::Instant::now();
         let ds = self.rt.reload();
+        tracing::info!(target: "mmux_herdr", diags = ds.len(), dur_ms = started.elapsed().as_millis() as u64, "herdr reload");
         self.note_all(ds);
         match self.layout_name().map(str::to_string) {
             Some(n) => self.set_layout(Some(&n)),
@@ -1203,13 +1219,17 @@ impl EngineHandle {
             .name("herdr".into())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
+                let started = std::time::Instant::now();
                 let mut engine = Engine::new(home, data, measure);
+                tracing::info!(target: "mmux_herdr", dur_ms = started.elapsed().as_millis() as u64, "herdr engine started");
                 while let Ok(job) = rx.recv() {
                     job(&mut engine);
                 }
                 // close every copy (mods' close handlers) before the runtime goes
                 engine.close_views();
-            })?;
+                tracing::info!(target: "mmux_herdr", "herdr engine stopped");
+            })
+            .inspect_err(|e| tracing::error!(target: "mmux_herdr", err = %e, "herdr engine thread failed to spawn"))?;
         Ok(EngineHandle {
             tx: Some(tx),
             thread: Some(thread),
@@ -1231,7 +1251,10 @@ impl EngineHandle {
             }))
             .ok()?;
         match timeout {
-            Some(t) => rrx.recv_timeout(t).ok(),
+            Some(t) => rrx
+                .recv_timeout(t)
+                .inspect_err(|e| tracing::warn!(target: "mmux_herdr", dur_ms = t.as_millis() as u64, err = %e, "herdr engine call got no reply"))
+                .ok(),
             None => rrx.recv().ok(),
         }
     }
@@ -1239,7 +1262,9 @@ impl EngineHandle {
     /// Fire and forget.
     pub fn post(&self, f: impl FnOnce(&mut Engine) + Send + 'static) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Box::new(f));
+            if tx.send(Box::new(f)).is_err() {
+                tracing::debug!(target: "mmux_herdr", "herdr post: the engine thread is gone");
+            }
         }
     }
 

@@ -38,13 +38,14 @@ pub async fn serve(daemon: Arc<Daemon>, l: Arc<Listener>) {
         tokio::spawn(async move {
             match Listener::handshake(inc, HANDSHAKE_TIMEOUT).await {
                 Ok(a) => {
+                    let t0 = std::time::Instant::now();
                     tracing::info!(peer = %a.peer, remote = %a.remote, "QUIC client connected");
                     let watch = tokio::spawn(log_migrations(a.stream.connection().clone(), a.remote));
                     crate::server::handle_conn(d, a.stream).await;
                     watch.abort();
-                    tracing::debug!(remote = %a.remote, "QUIC client gone");
+                    tracing::info!(peer = %a.peer, remote = %a.remote, dur_ms = t0.elapsed().as_millis() as u64, "QUIC client gone");
                 }
-                Err(e) => tracing::warn!("QUIC handshake: {e}"),
+                Err(e) => tracing::warn!(err = %e, "QUIC handshake failed"),
             }
         });
     }

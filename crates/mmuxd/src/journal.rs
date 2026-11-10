@@ -148,15 +148,25 @@ impl Journal {
         crate::paths::ensure_private_dir(dir)?;
         let mut state: State = match std::fs::read(dir.join(SNAP)) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                tracing::error!("state.snap unreadable ({e}); starting from the journal only");
+                tracing::error!(err = %e, "state.snap unreadable; starting from the journal only");
                 State::default()
             }),
-            Err(_) => State::default(),
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!(err = %e, "state.snap unreadable; starting from the journal only");
+                }
+                State::default()
+            }
         };
-        let log = std::fs::read(dir.join(JOURNAL)).unwrap_or_default();
+        let log = std::fs::read(dir.join(JOURNAL)).unwrap_or_else(|e| {
+            if e.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(err = %e, "journal unreadable; starting from state.snap only");
+            }
+            Vec::new()
+        });
         let (recs, bad) = parse_log(&log);
         if bad > 0 {
-            tracing::warn!("journal: discarded {bad} torn/invalid line(s)");
+            tracing::warn!(count = bad, "journal: discarded torn/invalid line(s)");
         }
         for r in &recs {
             state.apply(r);
@@ -164,6 +174,7 @@ impl Journal {
         let f = open_append(&dir.join(JOURNAL), false)?;
         let j = Journal { dir: dir.to_owned(), inner: Mutex::new(Inner { f, size: log.len() as u64, state: state.clone(), dirty: false }) };
         j.compact()?; // start from a clean snapshot (drops any torn tail)
+        tracing::info!(dir = %dir.display(), records = recs.len(), sessions = state.sessions.len(), panes = state.panes.len(), "journal opened");
         Ok((j, state))
     }
 
@@ -178,20 +189,20 @@ impl Journal {
         let mut line = match serde_json::to_vec(&r) {
             Ok(l) => l,
             Err(e) => {
-                tracing::error!("journal encode: {e}");
+                tracing::error!(err = %e, "journal encode");
                 return;
             }
         };
         line.push(b'\n');
         if let Err(e) = g.f.write_all(&line) {
-            tracing::error!("journal write: {e}");
+            tracing::error!(err = %e, "journal write");
             return;
         }
         g.size += line.len() as u64;
         g.dirty = true;
         if g.size > COMPACT_AT {
             if let Err(e) = Self::compact_locked(&self.dir, &mut g) {
-                tracing::error!("journal compaction: {e}");
+                tracing::error!(err = %e, "journal compaction");
             }
         }
     }

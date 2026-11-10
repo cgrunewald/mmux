@@ -295,7 +295,7 @@ async fn run(out: Arc<ConnOut>, ch: ChannelId, listener: UnixListener, rx: mpsc:
                 _ => tracing::warn!(stream = %guard.id, "stream socket: connection from a foreign uid refused"),
             },
             Ok(Err(e)) => {
-                tracing::debug!(stream = %guard.id, "stream socket accept: {e}");
+                tracing::debug!(stream = %guard.id, err = %e, "stream socket accept failed");
                 break None;
             }
             Err(_) => break None,

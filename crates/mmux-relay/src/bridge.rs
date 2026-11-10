@@ -418,6 +418,7 @@ impl Inner {
             b.close_conns();
             b.listening = false;
             if newly {
+                tracing::warn!(bridge = %s.id, from = %s.from_node, to = %s.to_node, port = s.to_port, "bridge denied by policy");
                 self.emit(RelayEvent::Denied {
                     id: s.id.clone(),
                     from: s.from_node.clone(),
@@ -502,10 +503,14 @@ async fn listen(inner: Arc<Inner>, spec: BridgeSpec, epoch: u64) {
     };
     match r {
         Ok(res) if res.port == spec.from_port => {
+            tracing::info!(bridge = %spec.id, node = %spec.from_node, port = spec.from_port, "bridge listening");
             b.listening = true;
             b.listen_error = None;
         }
-        Ok(res) => b.listen_error = Some(format!("bound port {} instead", res.port)),
+        Ok(res) => {
+            tracing::warn!(bridge = %spec.id, node = %spec.from_node, want = spec.from_port, got = res.port, "relay.listen bound a different port");
+            b.listen_error = Some(format!("bound port {} instead", res.port))
+        }
         Err(e) => {
             tracing::warn!(bridge = %spec.id, "relay.listen on {}: {e}", spec.from_node);
             b.listen_error = Some(e.to_string());
@@ -546,7 +551,7 @@ async fn accept(inner: Arc<Inner>, client_a: Client, ev: RelayAccepted, spec: Br
     let b = match b {
         Ok(b) => b,
         Err(e) => {
-            tracing::debug!(bridge = %spec.id, "target unreachable: {e}");
+            tracing::warn!(bridge = %spec.id, node = %spec.to_node, err = %e, "bridge target unreachable; connection dropped");
             a.close().await;
             return finish(&inner, None);
         }
@@ -570,9 +575,11 @@ async fn accept(inner: Arc<Inner>, client_a: Client, ev: RelayAccepted, spec: Br
     }
     // splice CLOSEs both channels, also answering a daemon's EOF-CLOSE (that
     // CLOSE is what frees the daemon's socket and listener slot).
+    let started = std::time::Instant::now();
     if let Err(e) = splice(a, b, counters.clone()).await {
         tracing::debug!(bridge = %spec.id, "splice ended: {e}");
     }
+    tracing::debug!(bridge = %spec.id, conn = conn_id, bytes = counters.bytes_ab.load(Ordering::Relaxed) + counters.bytes_ba.load(Ordering::Relaxed), dur_ms = started.elapsed().as_millis() as u64, "bridge connection closed");
     finish(&inner, Some(&counters));
 }
 

@@ -139,6 +139,11 @@ impl QuicStream {
 
 impl Drop for QuicStream {
     fn drop(&mut self) {
+        // `close_reason` tells an idle timeout / peer close / migration failure apart.
+        match self.conn.close_reason() {
+            Some(r) => tracing::debug!(remote = %self.conn.remote_address(), reason = %r, client = self.endpoint.is_some(), "QUIC connection closed"),
+            None => tracing::trace!(remote = %self.conn.remote_address(), client = self.endpoint.is_some(), "QUIC stream dropped"),
+        }
         if self.endpoint.is_some() {
             // Client: tell the daemon right away instead of letting it idle out.
             self.conn.close(VarInt::from_u32(0), b"closed");
@@ -215,7 +220,13 @@ impl Listener {
             let (send, recv) = conn.accept_bi().await?;
             Ok::<_, QuicError>(Accepted { stream: QuicStream { send, recv, conn, endpoint: None }, peer, remote })
         };
-        tokio::time::timeout(timeout, fut).await.map_err(|_| QuicError::Timeout(timeout))?
+        let r = tokio::time::timeout(timeout, fut).await.map_err(|_| QuicError::Timeout(timeout)).and_then(|r| r);
+        match &r {
+            Ok(a) => tracing::debug!(%remote, peer = %a.peer, "QUIC handshake ok"),
+            Err(e) if e.is_auth() => tracing::warn!(%remote, err = %e, "QUIC handshake rejected (auth)"),
+            Err(e) => tracing::debug!(%remote, err = %e, "QUIC handshake failed"),
+        }
+        r
     }
 
     pub fn close(&self) { self.endpoint.close(VarInt::from_u32(0), b"shutdown") }
@@ -271,16 +282,32 @@ pub async fn connect(addr: &str, opts: &ClientOpts) -> Result<QuicStream, QuicEr
     let endpoint = Endpoint::client(bind)?;
     let (cfg, verifier) = client_config(&opts.identity, opts.pin)?;
     let t = opts.connect_timeout;
+    let started = std::time::Instant::now();
+    tracing::debug!(%remote, addr = %target, "QUIC connecting");
     let fut = async {
         let conn = endpoint.connect_with(cfg, remote, SERVER_NAME)?.await?;
         let (send, recv) = conn.open_bi().await?;
         Ok::<_, QuicError>((conn, send, recv))
     };
-    let r = tokio::time::timeout(t, fut).await.map_err(|_| QuicError::Timeout(t))?;
-    let (conn, send, recv) = r.map_err(|e| match verifier.mismatch.lock().unwrap().take() {
-        Some(got) => QuicError::PinMismatch { pinned: opts.pin, got },
-        None => e,
-    })?;
+    let r = tokio::time::timeout(t, fut).await.map_err(|_| QuicError::Timeout(t)).and_then(|r| {
+        r.map_err(|e| match verifier.mismatch.lock().unwrap().take() {
+            Some(got) => QuicError::PinMismatch { pinned: opts.pin, got },
+            None => e,
+        })
+    });
+    let dur_ms = started.elapsed().as_millis() as u64;
+    let (conn, send, recv) = match r {
+        Ok(c) => c,
+        Err(e) => {
+            if e.is_auth() {
+                tracing::warn!(%remote, err = %e, dur_ms, "QUIC connect rejected (auth / pin)");
+            } else {
+                tracing::debug!(%remote, err = %e, dur_ms, "QUIC connect failed");
+            }
+            return Err(e);
+        }
+    };
+    tracing::debug!(%remote, dur_ms, "QUIC connected");
     Ok(QuicStream { send, recv, conn, endpoint: Some(endpoint) })
 }
 

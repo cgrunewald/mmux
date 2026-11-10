@@ -139,8 +139,12 @@ pub async fn run(c: ShellCmd, cancel: CancellationToken, on_spawn: impl FnOnce(i
     for (k, v) in &c.env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn()?;
+    let t0 = Instant::now();
+    let shell = crate::connector::process::prog_name(std::ffi::OsStr::new(&c.shell));
+    // never the command text or env values (may hold secrets): the caller's span names the hook
+    let mut child = cmd.spawn().inspect_err(|e| tracing::warn!(shell = %shell, err = %e, "hookproc: spawn failed"))?;
     let pgid = child.id().map(|p| p as i32).unwrap_or(0);
+    tracing::debug!(shell = %shell, pgid, timeout_ms = c.timeout.map(|t| t.as_millis() as u64), env = c.env.len(), "hookproc: spawned");
     on_spawn(pgid);
     let (mut so, mut se) = (child.stdout.take(), child.stderr.take());
     let (mut b1, mut b2) = ([0u8; 4096], [0u8; 4096]);
@@ -174,16 +178,19 @@ pub async fn run(c: ShellCmd, cancel: CancellationToken, on_spawn: impl FnOnce(i
                 drain_until = Some(Instant::now() + DRAIN);
             }
             _ = at(deadline), if why.is_none() && status.is_none() => {
+                tracing::debug!(pgid, dur_ms = t0.elapsed().as_millis() as u64, "hookproc: deadline; SIGTERM to group");
                 why = Some(Exit::Timeout);
                 kill_group(pgid, libc::SIGTERM);
                 kill_at = Some(Instant::now() + KILL_GRACE);
             }
             _ = cancel.cancelled(), if why.is_none() && status.is_none() => {
+                tracing::debug!(pgid, dur_ms = t0.elapsed().as_millis() as u64, "hookproc: cancelled; SIGTERM to group");
                 why = Some(Exit::Cancelled);
                 kill_group(pgid, libc::SIGTERM);
                 kill_at = Some(Instant::now() + KILL_GRACE);
             }
             _ = at(kill_at), if kill_at.is_some() => {
+                tracing::warn!(pgid, "hookproc: group ignored SIGTERM; SIGKILL");
                 kill_group(pgid, libc::SIGKILL);
                 kill_at = None;
             }
@@ -203,5 +210,13 @@ pub async fn run(c: ShellCmd, cancel: CancellationToken, on_spawn: impl FnOnce(i
         },
         None => Exit::Code(-1),
     });
+    let dur_ms = t0.elapsed().as_millis() as u64;
+    match exit {
+        Exit::Code(0) => tracing::debug!(pgid, exit = 0, dur_ms, "hookproc: exited"),
+        Exit::Code(code) => tracing::debug!(pgid, exit = code, dur_ms, "hookproc: exited nonzero"),
+        Exit::Signal(sig) => tracing::debug!(pgid, signal = sig, dur_ms, "hookproc: killed by signal"),
+        Exit::Timeout => tracing::warn!(pgid, dur_ms, bytes = out.len() + err.len(), "hookproc: timeout"),
+        Exit::Cancelled => tracing::debug!(pgid, dur_ms, "hookproc: cancelled"),
+    }
     Ok(Done { exit, stdout: out, stderr: err })
 }

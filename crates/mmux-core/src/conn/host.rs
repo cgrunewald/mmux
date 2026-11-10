@@ -30,6 +30,7 @@ use mmux_proto::{
     stream::CloseReason,
 };
 use tokio::sync::{broadcast, mpsc, watch};
+use tracing::Instrument;
 
 use super::{
     backoff::Backoff,
@@ -171,7 +172,11 @@ struct Shared {
     backoff: Mutex<Backoff>,
     /// Proactive `session_ttl` refresher (F9).
     refresher: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// `host_conn{host, connector}`: every task of this connection logs inside it.
+    span: tracing::Span,
 }
+
+fn ms(d: Duration) -> u64 { d.as_millis() as u64 }
 
 /// What to do after a failed connect attempt.
 enum Next {
@@ -204,6 +209,13 @@ pub struct HostConn {
 impl HostConn {
     /// Run the connect flow; returns once the first handshake succeeded.
     pub async fn connect(name: &str, connector: DynConnector, ui: Ui, opts: ConnectOpts) -> Result<HostConn, Failure> {
+        let span = tracing::info_span!(parent: None, "host_conn", host = %name, connector = connector.kind());
+        Self::connect_in(name, connector, ui, opts, span.clone()).instrument(span).await
+    }
+
+    async fn connect_in(name: &str, connector: DynConnector, ui: Ui, opts: ConnectOpts, span: tracing::Span) -> Result<HostConn, Failure> {
+        let t0 = Instant::now();
+        tracing::info!(host = %name, connector = connector.kind(), "host connecting");
         let (events, _) = broadcast::channel(opts.client.event_buffer);
         let opts_backoff = opts.backoff.clone();
         let sh = Arc::new(Shared {
@@ -223,6 +235,7 @@ impl HostConn {
             connected_at: Mutex::new(None),
             backoff: Mutex::new(opts_backoff),
             refresher: Mutex::new(None),
+            span,
         });
         let hc = HostConn { sh };
 
@@ -253,7 +266,9 @@ impl HostConn {
                         Class::Reauth => return Err(hc.fail(f)),
                         Class::Retry if attempt < hc.sh.opts.initial_attempts => {
                             need = Need::Cached;
-                            tokio::time::sleep(backoff.next_delay()).await;
+                            let d = backoff.next_delay();
+                            tracing::debug!(host = %hc.sh.name, attempt, delay_ms = ms(d), "host connect: retrying");
+                            tokio::time::sleep(d).await;
                         }
                         Class::Retry => return Err(hc.fail(f)),
                     }
@@ -261,19 +276,31 @@ impl HostConn {
             }
         };
         hc.install_client(&client).await;
+        tracing::info!(
+            host = %hc.sh.name,
+            version = client.welcome().map(|w| w.daemon_version).unwrap_or_default(),
+            attempts = attempt,
+            dur_ms = ms(t0.elapsed()),
+            "host connected"
+        );
         let me = hc.clone();
+        let span = hc.sh.span.clone();
         let h = if hc.sh.opts.reconnect {
-            tokio::spawn(async move { me.supervise(client, diag).await })
+            tokio::spawn(async move { me.supervise(client, diag).await }.instrument(span))
         } else {
             // Keep the stream's process (ssh, wrapper) alive while connected:
             // dropping its handle kills it.
-            tokio::spawn(async move {
-                let _diag = diag;
-                client.closed().await;
-                if !matches!(*me.sh.state.borrow(), ConnState::Closed) {
-                    let _ = me.sh.state.send_replace(ConnState::Failed("connection closed".into()));
+            tokio::spawn(
+                async move {
+                    let _diag = diag;
+                    let why = client.closed().await;
+                    if !matches!(*me.sh.state.borrow(), ConnState::Closed) {
+                        tracing::warn!(host = %me.sh.name, err = %why, "host connection closed (no reconnect)");
+                        let _ = me.sh.state.send_replace(ConnState::Failed("connection closed".into()));
+                    }
                 }
-            })
+                .instrument(span),
+            )
         };
         *hc.sh.supervisor.lock().unwrap() = Some(h);
         hc.start_refresher();
@@ -287,6 +314,7 @@ impl HostConn {
         let Some(ttl) = self.sh.connector.session_ttl() else { return };
         let margin = (ttl / 10).min(Duration::from_secs(60));
         let weak = Arc::downgrade(&self.sh);
+        let span = self.sh.span.clone();
         let h = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(ttl.saturating_sub(margin).max(Duration::from_millis(10))).await;
@@ -302,13 +330,20 @@ impl HostConn {
                     _ => continue,
                 }
                 sh.ui.log(&format!("{}: session_ttl refresh", sh.name));
+                let t0 = Instant::now();
                 match sh.connector.prepare(&sh.ui, Need::Expiring { within: margin }).await {
-                    Ok(()) => sh.stats.lock().unwrap().refreshes += 1,
+                    Ok(()) => {
+                        tracing::debug!(host = %sh.name, dur_ms = ms(t0.elapsed()), "host session_ttl refresh done");
+                        sh.stats.lock().unwrap().refreshes += 1
+                    }
                     // Not fatal now: the next drop re-prepares (Reauth).
-                    Err(f) => sh.ui.log(&format!("{}: session refresh failed: {f}", sh.name)),
+                    Err(f) => {
+                        tracing::warn!(host = %sh.name, err = %f, dur_ms = ms(t0.elapsed()), "host session_ttl refresh failed");
+                        sh.ui.log(&format!("{}: session refresh failed: {f}", sh.name))
+                    }
                 }
             }
-        });
+        }.instrument(span));
         if let Some(old) = self.sh.refresher.lock().unwrap().replace(h) {
             old.abort();
         }
@@ -324,6 +359,7 @@ impl HostConn {
                 return Next::Class(Class::Fatal);
             }
             *rebootstrapped = true;
+            tracing::warn!(host = %self.sh.name, err = %f, "host daemon incompatible; re-bootstrapping");
             self.sh.ui.log(&format!("{}: {f} → re-bootstrap", self.sh.name));
             self.sh.stats.lock().unwrap().rebootstraps += 1;
             return match self.rebootstrap().await {
@@ -360,11 +396,16 @@ impl HostConn {
             Ok::<(), Failure>(())
         }
         .await;
+        match &r {
+            Ok(()) => tracing::info!(host = %sh.name, "host re-bootstrapped"),
+            Err(e) => tracing::error!(host = %sh.name, err = %e, "host re-bootstrap failed"),
+        }
         sh.ui.step(&step, if r.is_ok() { StepState::Ok } else { StepState::Failed });
         r
     }
 
     fn fail(&self, f: Failure) -> Failure {
+        tracing::error!(host = %self.sh.name, stage = %f.stage, err = %f, "host connect failed");
         let _ = self.sh.state.send_replace(ConnState::Failed(f.to_string()));
         f
     }
@@ -379,6 +420,7 @@ impl HostConn {
             Class::Fatal => {}
         }
         drop(s);
+        tracing::warn!(host = %self.sh.name, stage = %f.stage, exit = f.exit, class = ?class, err = %f, "host connect attempt failed");
         self.sh.ui.log(&format!("{}: {f} → {class:?}", self.sh.name));
     }
 
@@ -396,12 +438,15 @@ impl HostConn {
                 *sh.bootstrapped.lock().unwrap() = true;
             }
         }
+        let t0 = Instant::now();
         let stream = sh.connector.open_stream(&sh.ui).await?;
         let (io, mut diag) = stream.split();
+        tracing::debug!(host = %sh.name, stream = %diag.describe, dur_ms = ms(t0.elapsed()), "host stream opened");
         sh.ui.log(&format!("stream: {}", diag.describe));
         let hello = Hello::new(&sh.opts.client_name, sh.opts.client_id, &[caps::RESUME]);
         match tokio::time::timeout(sh.opts.handshake_timeout, Client::connect(io, hello, sh.opts.client.clone())).await {
             Ok(Ok((c, w))) => {
+                tracing::debug!(host = %sh.name, version = %w.daemon_version, os = %w.os, arch = %w.arch, node = %w.host_id, dur_ms = ms(t0.elapsed()), "host handshake ok");
                 sh.ui.log(&format!("welcome: mmuxd {} {}/{} host_id={}", w.daemon_version, w.os, w.arch, w.host_id));
                 let want = sh.expect_version.lock().unwrap().clone();
                 if let Some(want) = want {
@@ -411,6 +456,7 @@ impl HostConn {
                         sh.ui.step(&l, if ok { StepState::Ok } else { StepState::Failed });
                     }
                     if !ok {
+                        tracing::error!(host = %sh.name, want = %want, version = %have, "host daemon still stale after upgrade");
                         c.shutdown("stale daemon");
                         // Fatal: restarting again would not change the outcome.
                         return Err(Failure::new(
@@ -462,6 +508,7 @@ impl HostConn {
         tokio::spawn(async move {
             while let Ok(e) = ev.recv().await {
                 if e.topic == t::HostEventsLagged::NAME {
+                    tracing::warn!(host = %me.sh.name, "host events lagged; refreshing observers");
                     me.refresh_observers().await;
                 } else if e.topic == t::PaneInputDropped::NAME {
                     if let Ok(d) = e.decode::<t::PaneInputDropped>() {
@@ -482,9 +529,10 @@ impl HostConn {
                 }
                 let _ = me.sh.events.send(e);
             }
-        });
+        }.instrument(self.sh.span.clone()));
         let topics = self.effective_topics();
         if let Err(e) = client.subscribe(&topics).await {
+            tracing::warn!(host = %sh.name, err = %e, "host subscribe failed");
             sh.ui.log(&format!("subscribe failed: {e}"));
         }
         let slots: Vec<Arc<PaneSlot>> = sh.panes.lock().unwrap().values().cloned().collect();
@@ -495,13 +543,17 @@ impl HostConn {
                 Ok((r, ch)) => {
                     let resumed = matches!(r.start, AttachStart::Resumed { .. });
                     self.wire(&slot, r.start, ch).await;
+                    tracing::debug!(host = %sh.name, pane = %slot.pane, resumed, "pane reattached");
                     let size = *slot.size.lock().unwrap();
                     if let Some(sz) = size {
-                        let _ = client.pane_resize(slot.pane, sz.cols, sz.rows).await;
+                        if let Err(e) = client.pane_resize(slot.pane, sz.cols, sz.rows).await {
+                            tracing::debug!(host = %sh.name, pane = %slot.pane, err = %e, "pane resize after reattach failed");
+                        }
                     }
                     let _ = slot.tx.send(PaneOutput::Reconnected { resumed }).await;
                 }
                 Err(e) => {
+                    tracing::warn!(host = %sh.name, pane = %slot.pane, err = %e, "pane reattach failed; closing it");
                     let _ = slot.tx.send(PaneOutput::Closed(CloseReason { code: e.rpc_code(), message: e.to_string() })).await;
                     sh.panes.lock().unwrap().remove(&slot.pane);
                 }
@@ -556,6 +608,8 @@ impl HostConn {
         }
         let _ = self.sh.client.send_replace(None);
         let mut failure = diag.failure("drop", why).await;
+        let up = self.sh.connected_at.lock().unwrap().map(|t| ms(t.elapsed()));
+        tracing::warn!(host = %self.sh.name, err = %failure, up_ms = up, "host connection lost; reconnecting");
         self.sh.ui.log(&format!("{}: connection lost: {failure}", self.sh.name));
         self.broadcast_panes(PaneOutput::Reconnecting(failure.to_string())).await;
         let started = Instant::now();
@@ -598,12 +652,20 @@ impl HostConn {
                         }
                     }
                     let d = self.sh.backoff.lock().unwrap().next_delay();
+                    tracing::debug!(host = %self.sh.name, attempt, delay_ms = ms(d), "host reconnect: backing off");
                     tokio::time::sleep(d).await;
                     Need::Cached
                 }
             } };
             match self.establish(need, false).await {
                 Ok((c, d)) => {
+                    tracing::info!(
+                        host = %self.sh.name,
+                        attempt,
+                        version = c.welcome().map(|w| w.daemon_version).unwrap_or_default(),
+                        dur_ms = ms(started.elapsed()),
+                        "host reconnected"
+                    );
                     self.sh.ui.step(&format!("{}: reconnected", self.sh.name), StepState::Ok);
                     return Some((c, d));
                 }
@@ -620,6 +682,7 @@ impl HostConn {
     }
 
     async fn give_up(&self, f: Failure) {
+        tracing::error!(host = %self.sh.name, err = %f, "host reconnect gave up");
         let _ = self.sh.state.send_replace(ConnState::Failed(f.to_string()));
         self.broadcast_panes(PaneOutput::Failed(f.to_string())).await;
     }
@@ -681,8 +744,11 @@ impl HostConn {
     async fn resync(&self, pane: PaneId) {
         let slot = self.sh.panes.lock().unwrap().get(&pane).cloned();
         let (Some(slot), Some(c)) = (slot, self.client()) else { return };
-        if let Ok(s) = c.pane_snapshot(pane).await {
-            slot.reset(s).await;
+        match c.pane_snapshot(pane).await {
+            Ok(s) => {
+                slot.reset(s).await;
+            }
+            Err(e) => tracing::debug!(host = %self.sh.name, pane = %pane, err = %e, "pane resync snapshot failed"),
         }
     }
 
@@ -782,6 +848,7 @@ impl HostConn {
 
     /// Stop reconnecting and close.
     pub fn close(&self) {
+        tracing::info!(parent: &self.sh.span, host = %self.sh.name, "host closed");
         let _ = self.sh.state.send_replace(ConnState::Closed);
         if let Some(h) = self.sh.refresher.lock().unwrap().take() {
             h.abort();

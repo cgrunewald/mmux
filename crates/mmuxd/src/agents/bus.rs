@@ -161,7 +161,7 @@ fn send_now(bus: &Bus, s: &Slot, ev: &AgentStateEvent) {
     let data = match to_value(ev) {
         Ok(v) => v,
         Err(e) => {
-            tracing::warn!("agent.state: encode: {e}");
+            tracing::warn!(pane = %ev.agent.pane, err = %e, "agent.state: encode failed");
             return;
         }
     };
@@ -219,7 +219,7 @@ async fn pump(slot: Weak<Slot>, mut rx: mpsc::UnboundedReceiver<Cmd>) {
             Some(Cmd::Relay(p)) => {
                 let Some(bus) = slot.upgrade().and_then(|s| s.bus.upgrade()) else { return };
                 if let Err(e) = bus.publish(AGENT_CONN, p).await {
-                    tracing::debug!("agent.state to {TO_MAC}: {}", e.message);
+                    tracing::debug!(to = TO_MAC, err = %e, "agent.state: publish failed");
                 }
             }
         }

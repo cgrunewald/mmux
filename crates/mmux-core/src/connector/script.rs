@@ -67,6 +67,7 @@ pub async fn handle_message(ui: &Ui, line: &str) -> Option<String> {
     let v: Json = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => {
+            tracing::trace!("script: non-JSON fd-4 line");
             ui.log(&format!("script: {line}"));
             return None;
         }
@@ -81,9 +82,14 @@ pub async fn handle_message(ui: &Ui, line: &str) -> Option<String> {
             secret: v.get("secret").and_then(Json::as_bool).unwrap_or(false),
             remember: false,
         };
+        // the prompt id only: never the answer
+        tracing::debug!(prompt = %p.id, masked = p.secret, "script: prompt");
         let ans = match ui.prompt(&p).await {
             Some(value) => json!({"id": p.id, "value": value}),
-            None => json!({"id": p.id, "cancelled": true}),
+            None => {
+                tracing::debug!(prompt = %p.id, "script: prompt cancelled");
+                json!({"id": p.id, "cancelled": true})
+            }
         };
         Some(ans.to_string())
     } else if let Some(url) = v.get("open_url").and_then(Json::as_str) {
@@ -93,6 +99,7 @@ pub async fn handle_message(ui: &Ui, line: &str) -> Option<String> {
         ui.notify(text);
         None
     } else {
+        tracing::debug!("script: unknown fd-4 message");
         ui.log(&format!("script: unknown message {line}"));
         None
     }
@@ -142,7 +149,11 @@ impl ScriptConnector {
                 Ok(())
             });
         }
-        let mut child = c.spawn().map_err(|e| Failure::new(stage, format!("{}: {e}", self.path.display())))?;
+        let mut child = c.spawn().map_err(|e| {
+            tracing::warn!(host = %self.host.name, mode, script = %self.path.display(), err = %e, "script connector: spawn failed");
+            Failure::new(stage, format!("{}: {e}", self.path.display()))
+        })?;
+        tracing::debug!(host = %self.host.name, mode, args = argv.len(), pid = child.id(), "script connector: started");
         drop(spawning); // f58
         drop((r3, w4, r5));
 
@@ -189,9 +200,11 @@ impl ScriptConnector {
             let _ = tokio::io::AsyncReadExt::read_to_end(&mut stdout, &mut v).await;
             v
         });
+        let t0 = std::time::Instant::now();
         let st = h.child.wait().await.map_err(|e| Failure::io(mode, &e))?;
         let stdout = out_task.await.unwrap_or_default();
         let (_, stderr) = h.finish(Duration::from_millis(500)).await;
+        tracing::debug!(host = %self.host.name, mode, status = process::exit_code(&st), dur_ms = t0.elapsed().as_millis() as u64, "script connector: finished");
         Ok(Output { status: process::exit_code(&st), stdout: Bytes::from(stdout), stderr })
     }
 

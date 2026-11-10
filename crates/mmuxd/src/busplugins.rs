@@ -37,7 +37,7 @@ impl BusSink for PluginSink {
 
     async fn signal(&self, msg: &BusMsg) {
         if let Err(e) = self.host.bus_signal(&self.name, msg).await {
-            tracing::warn!(plugin = %self.name, topic = %msg.topic, "bus signal not delivered: {e}");
+            tracing::warn!(plugin = %self.name, topic = %msg.topic, err = %e, "bus signal not delivered");
         }
     }
 

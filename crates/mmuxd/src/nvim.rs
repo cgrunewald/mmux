@@ -78,7 +78,7 @@ impl NvimClient {
                         }
                         Err(e) if incomplete(&e) => break,
                         Err(e) => {
-                            tracing::warn!("nvim rpc decode: {e}");
+                            tracing::warn!(err = %e, "nvim rpc decode");
                             break 'outer;
                         }
                     }
@@ -209,7 +209,7 @@ pub fn plugin_event(pane: PaneId, method: &str, params: &[Value]) -> Option<mmux
     match r {
         Ok(e) => Some(e),
         Err(e) => {
-            tracing::debug!(%pane, "nvim {method}: bad payload: {e}");
+            tracing::debug!(%pane, %method, err = %e, "nvim notification: bad payload");
             None
         }
     }

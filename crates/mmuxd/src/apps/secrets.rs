@@ -124,6 +124,7 @@ impl Secrets {
         let node = Some(d.bus.node()).filter(|n| !n.is_empty()).unwrap_or_else(|| ident.node.clone());
         let path = persisted_path(d.apps.state_dir(), &ident.app, name);
         if !current_grants(d, ident).contains(&grant) {
+            tracing::info!(app = %ident.app, role = %ident.role, %name, "secret.get refused: no grant");
             let _ = std::fs::remove_file(&path);
             return Err(fleet_error(ErrorCode::PermissionDenied, reason::GRANT_MISSING, format!("{}/{} has no `{grant}` grant on {node}", ident.app, ident.role)));
         }
@@ -137,14 +138,14 @@ impl Secrets {
         let data = json_to_mp(&serde_json::to_value(&params).map_err(|e| internal(&e.to_string()))?);
         self.requests.fetch_add(1, Ordering::SeqCst);
         let publish = BusPublishParams { topic: topics::SECRET_GET.into(), kind: BusKind::Request, to: Some(control_node(d)), data, timeout_ms: TIMEOUT.as_millis() as u64, ..Default::default() }; // f41: the roster's control node, not a node named `mac`
-        let r = d.bus.publish(SECRETS_CONN, publish).await.inspect_err(|e| tracing::debug!(app = %ident.app, %name, "secret.get: control node: {}", e.message))?;
+        let r = d.bus.publish(SECRETS_CONN, publish).await.inspect_err(|e| tracing::warn!(app = %ident.app, %name, err = %e, "secret.get: control node request failed"))?;
         let reply: SecretGetReply = serde_json::from_value(r.reply.as_ref().map(mp_to_json).unwrap_or_default()).map_err(|_| internal("secret.get: the control node's reply is not a sealed secret"))?;
         let aad = seal::aad(&ident.app, &node, name);
         let plain = seal::open(key, &reply.sealed, aad.as_bytes()).map_err(|_| internal("secret.get: the sealed reply did not open"))?;
         let value = String::from_utf8(plain).map_err(|_| internal("secret.get: the value is not UTF-8"))?;
         if reply.persist {
             if let Err(e) = write_persisted(&path, &value) {
-                tracing::warn!(app = %ident.app, %name, "secret.get: persisting failed: {e}");
+                tracing::warn!(app = %ident.app, %name, err = %e, "secret.get: persisting failed");
             }
         }
         tracing::debug!(app = %ident.app, %name, persist = reply.persist, "secret.get: delivered");

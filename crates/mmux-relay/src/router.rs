@@ -437,6 +437,7 @@ async fn supervise(inner: Arc<Inner>) {
         for n in gone {
             let was = inner.attached.lock().unwrap().remove(&n).is_some_and(|s| s.attached);
             if was {
+                tracing::info!(node = %n, "relay: node removed while attached; detaching");
                 inner.bridges.on_node_detached(&n);
                 inner.exposes.on_node_detached(&n);
                 inner.emit(RelayEvent::NodeDetached { node: n });
@@ -444,7 +445,8 @@ async fn supervise(inner: Arc<Inner>) {
         }
         for n in names {
             if let std::collections::hash_map::Entry::Vacant(e) = running.entry(n) {
-                let h = tokio::spawn(node_task(inner.clone(), e.key().clone())).abort_handle();
+                let span = tracing::info_span!("relay.node", node = %e.key(), fabric = %inner.fabric);
+                let h = tokio::spawn(tracing::Instrument::instrument(node_task(inner.clone(), e.key().clone()), span)).abort_handle();
                 inner.tasks.lock().unwrap().push(h.clone());
                 e.insert(h);
             }
@@ -463,7 +465,8 @@ async fn node_task(inner: Arc<Inner>, name: String) {
         let mut events = conn.events();
         let client = match conn.wait_client(CLIENT_WAIT).await {
             Ok(c) => c,
-            Err(_) => {
+            Err(e) => {
+                tracing::debug!(node = %name, err = %e, "relay: node connection not ready; retrying");
                 tokio::time::sleep(Duration::from_millis(500)).await; // failed host: don't spin
                 continue;
             }
@@ -476,6 +479,8 @@ async fn node_task(inner: Arc<Inner>, name: String) {
                 continue;
             }
         };
+        tracing::info!(node = %name, queued, "relay attached");
+        let attached_at = std::time::Instant::now();
         inner.set_attached(&name, true, queued);
         inner.emit(RelayEvent::NodeAttached { node: name.clone(), queued });
         inner.bridges.on_node_attached(&name);
@@ -483,6 +488,7 @@ async fn node_task(inner: Arc<Inner>, name: String) {
         inner.sync_push(&name);
         unpark(&inner, &name);
         let replaced = pump(&inner, &name, &client, &mut events).await;
+        tracing::info!(node = %name, replaced, dur_ms = attached_at.elapsed().as_millis() as u64, "relay detached");
         inner.set_attached(&name, false, 0);
         inner.bridges.on_node_detached(&name);
         inner.exposes.on_node_detached(&name);
@@ -606,6 +612,7 @@ fn routed_via(msg: &BusMsg, to: &str, ok: bool, ms: u32, error: Option<String>, 
 fn hint_of(msg: &BusMsg, to: &str, d: &Deny) -> String { d.hint.clone().unwrap_or_else(|| Policy::allow_hint_topic(&msg.from, to, &msg.topic)) }
 
 fn denied(inner: &Inner, msg: &BusMsg, to: &str, d: &Deny) {
+    tracing::debug!(id = %msg.id, from = %msg.from, %to, topic = %msg.topic, reason = %d.reason, "relay: message denied by policy");
     inner.emit(RelayEvent::Denied {
         id: msg.id.clone(),
         from: msg.from.clone(),
@@ -733,6 +740,7 @@ async fn route_msg(inner: &Arc<Inner>, arrival: &str, received: BusMsg, only: Op
     // 1. loop: this relay already routed it (a gateway cycle)
     if inner.looped(&received, arrival) {
         let why = format!("{}: already passed {} ({})", reason::LOOP, inner.name, received.route.join(" → "));
+        tracing::warn!(id = %msg.id, %arrival, %to, "relay: routing loop; refused");
         inner.emit(routed(&msg, &to, false, 0, Some(why.clone())));
         return refuse(inner, arrival, &msg, request, durable, fleet_error(ErrorCode::InvalidParams, reason::LOOP, why)).await;
     }
@@ -740,11 +748,13 @@ async fn route_msg(inner: &Arc<Inner>, arrival: &str, received: BusMsg, only: Op
     msg.hops = msg.hops.saturating_add(1);
     if msg.hops > MAX_HOPS {
         let why = format!("dropped: more than {MAX_HOPS} hops");
+        tracing::warn!(id = %msg.id, %arrival, %to, hops = msg.hops, "relay: hop limit exceeded; dropped");
         inner.emit(routed(&msg, &to, false, 0, Some(why.clone()))); // feed text unchanged (e2e); the error carries reason loop
         return refuse(inner, arrival, &msg, request, durable, fleet_error(ErrorCode::InvalidParams, reason::LOOP, why)).await;
     }
     // 3. expiry
     if durable && msg.sent_ms.saturating_add(msg.effective_ttl_ms()) < crate::now_ms() {
+        tracing::debug!(id = %msg.id, %arrival, %to, "relay: durable message expired");
         inner.emit(routed(&msg, &to, false, 0, Some("expired".into())));
         ack(inner, arrival, &msg.id).await;
         return;
@@ -753,6 +763,7 @@ async fn route_msg(inner: &Arc<Inner>, arrival: &str, received: BusMsg, only: Op
     match inner.verify(&received, arrival) {
         Ok(from) => msg.from = from,
         Err(d) => {
+            tracing::warn!(id = %msg.id, %arrival, %to, reason = %d.reason, "relay: message failed signature/origin verification");
             denied(inner, &msg, &to, &d);
             let message = format!("{}: {}", d.reason, d.hint.as_deref().unwrap_or("message refused"));
             return refuse(inner, arrival, &msg, request, durable, denied_error(message, &d, "")).await;
@@ -832,6 +843,9 @@ async fn route_msg(inner: &Arc<Inner>, arrival: &str, received: BusMsg, only: Op
                 let mut p = inner.parked.lock().unwrap();
                 if p.len() < MAX_PARKED {
                     p.insert((msg.id.clone(), to.clone()), (arrival.to_owned(), received.clone()));
+                    tracing::debug!(id = %msg.id, node = %to, "relay: durable message parked until the node attaches");
+                } else {
+                    tracing::warn!(id = %msg.id, node = %to, max = MAX_PARKED, "relay: parked queue full; the origin keeps redelivering");
                 }
                 all_done = false; // the origin redelivers; the target gets it on attach
             }

@@ -103,7 +103,18 @@ impl Connector for QuicConnector {
     async fn open_stream(&self, _ui: &Ui) -> Result<Stream, Failure> {
         let mut opts = ClientOpts::new(self.identity()?, self.pin);
         opts.connect_timeout = self.connect_timeout;
-        let s = mmux_quic::connect(&self.addr, &opts).await.map_err(failure)?;
+        let t0 = std::time::Instant::now();
+        tracing::debug!(connector = %self.name, addr = %self.addr, "quic: dialing");
+        let s = match mmux_quic::connect(&self.addr, &opts).await {
+            Ok(s) => s,
+            Err(e) => {
+                let auth = e.is_auth();
+                let f = failure(e);
+                tracing::warn!(connector = %self.name, addr = %self.addr, auth, err = %f, dur_ms = t0.elapsed().as_millis() as u64, "quic: dial failed");
+                return Err(f);
+            }
+        };
+        tracing::debug!(connector = %self.name, addr = %self.addr, peer = %s.remote_address(), dur_ms = t0.elapsed().as_millis() as u64, "quic: connected");
         let describe = format!("quic {} ({})", self.addr, s.remote_address());
         Ok(Stream::new(Box::new(s), describe))
     }

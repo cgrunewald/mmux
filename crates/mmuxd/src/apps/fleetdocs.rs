@@ -99,7 +99,7 @@ impl FleetDocs {
             match DocStore::open(&dir) {
                 Ok(s) => Some(Arc::new(s)),
                 Err(e) => {
-                    tracing::warn!("fleet docs at {}: {e}", dir.display());
+                    tracing::warn!(dir = %dir.display(), err = %e, "fleet docs unreadable");
                     None
                 }
             }
@@ -112,7 +112,7 @@ impl FleetDocs {
             match MachineKey::load_or_create(&key_path) {
                 Ok(k) => Some(Arc::new(k)),
                 Err(e) => {
-                    tracing::warn!("machine key at {}: {e}; not enrolled", key_path.display());
+                    tracing::warn!(path = %key_path.display(), err = %e, "machine key unreadable; not enrolled");
                     None
                 }
             }
@@ -187,7 +187,7 @@ impl FleetDocs {
         };
         d.bus.set_signer(Arc::new(KeySigner(key)));
         // stub: f17 (Bus has no node setter yet; the node name comes from relay.attach)
-        tracing::info!(node = %p.node, "enrolled in fleet {}", self.pinned().map(|k| k.fingerprint()).unwrap_or_default());
+        tracing::info!(node = %p.node, fingerprint = %self.pinned().map(|k| k.fingerprint()).unwrap_or_default(), "enrolled in fleet");
         let node = if d.bus.node().is_empty() { p.node } else { d.bus.node() };
         Ok(self.identity(&node, d.advertised_caps()))
     }
@@ -217,12 +217,15 @@ impl FleetDocs {
                 }
                 Err(e) => {
                     let why = e.reason().map(str::to_owned).unwrap_or_else(|| e.to_string());
-                    tracing::info!(kind = doc.kind.as_str(), version = doc.version, "fleet.push refused: {e}");
+                    tracing::info!(kind = doc.kind.as_str(), version = doc.version, err = %e, "fleet.push: doc refused");
                     DocPushOutcome { kind: doc.kind.as_str().to_owned(), version: store.versions().get(&doc.kind).copied().unwrap_or(0), changed: false, error: Some(why) }
                 }
             })
             .collect();
         if !changed.is_empty() {
+            for c in &changed {
+                tracing::info!(kind = %c.kind, version = c.version, "fleet doc updated");
+            }
             self.inner.refresh_view();
             self.inner.changes.fetch_add(1, Ordering::SeqCst);
             d.apps.on_docs_changed();
@@ -366,7 +369,7 @@ impl MsgVerifier for RosterVerifier {
             (None, false) => Err(reason::NOT_IN_ROSTER),
         };
         r.map_err(|why| {
-            tracing::info!(id = %msg.id, from = %msg.from, topic = %msg.topic, %fabric, "bus message refused: {why}");
+            tracing::info!(req = %msg.id, peer = %msg.from, topic = %msg.topic, %fabric, reason = why, "bus message refused");
             denied(why, format!("bus message {} from {:?} on fabric {fabric:?}: {why}", msg.id, msg.from))
         })
     }
@@ -397,7 +400,7 @@ impl BusSink for FleetSink {
 /// Plugins and processes of any pane → `PermissionDenied`.
 pub(crate) fn check_caller(d: &Daemon, conn: &ConnCtx, method: &str) -> Result<(), RpcError> {
     let deny = |who: String, why: String| {
-        tracing::info!("{method} refused: {who} {why}");
+        tracing::info!(method, peer = %who, why = %why, "fleet call refused");
         Err(rpc(ErrorCode::PermissionDenied, format!("{method}: {who} {why}; only the app, tools outside every pane and the attached relay may call it")))
     };
     if conn.internal {

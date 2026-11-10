@@ -226,7 +226,9 @@ fn edit_picks(home: &Path, f: impl FnOnce(&mut Map<String, Value>)) {
     f(&mut m);
     let mut text = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default();
     text.push('\n');
-    let _ = mmux_herdr::api::shared::atomic_write(&path, text.as_bytes());
+    if let Err(e) = mmux_herdr::api::shared::atomic_write(&path, text.as_bytes()) {
+        tracing::warn!(path = %path.display(), err = %e, "herdr: picks.json not written");
+    }
 }
 
 /// The layout to open with when no option names one: `picks.json` (`"off"` = none); with no pick yet (a
@@ -255,6 +257,16 @@ pub fn start_theme(home: &Path, legacy_prefs: &Path) -> Option<String> {
 
 /// Starts (or restarts) the engine for `core`.
 pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> Result<(), String> {
+    let t0 = std::time::Instant::now();
+    let r = start_in(core, opts, measure);
+    match &r {
+        Ok(()) => tracing::info!(dur_ms = t0.elapsed().as_millis() as u64, "herdr: engine started"),
+        Err(e) => tracing::error!(err = %e, dur_ms = t0.elapsed().as_millis() as u64, "herdr: engine did not start"),
+    }
+    r
+}
+
+fn start_in(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> Result<(), String> {
     let i = &core.inner;
     stop_inner(i);
     let root = opts
@@ -293,11 +305,13 @@ pub fn start(core: &Core, opts: StartOptions, measure: Arc<dyn TextMeasure>) -> 
     let theme = opts.theme.clone().or_else(|| start_theme(&root, &legacy));
     if let Some(l) = layout {
         if let Err(ds) = run.handle.set_layout(Some(l.clone())) {
+            tracing::warn!(layout = %l, err = %diag_line(&ds), "herdr: start layout refused");
             i.toast_pub(format!("herdr layout {l}: {}", diag_line(&ds)), "error");
         }
     }
     if let Some(t) = theme {
         if let Err(ds) = run.handle.set_theme(t.clone()) {
+            tracing::warn!(theme = %t, err = %diag_line(&ds), "herdr: start theme refused");
             i.toast_pub(format!("herdr theme {t}: {}", diag_line(&ds)), "warn");
         }
     }
@@ -358,8 +372,10 @@ pub fn on_skins(i: &Arc<Inner>, run: &Arc<Running>, op: &str, arg: Option<&str>)
             _ => !s.enabled,
         };
         if let Err(e) = mmux_herdr::skins::set_enabled(&home, &s.name, on) {
+            tracing::warn!(skin = %s.name, on, err = %e, "herdr: skin state not written");
             return i.toast_pub(format!("herdr {op}: {e}"), "error");
         }
+        tracing::info!(skin = %s.name, on, "herdr: skin toggled");
         note = Some(format!("skin {} {}", s.name, if on { "on" } else { "off" }));
     }
     let wi = Arc::downgrade(i);
@@ -396,6 +412,9 @@ pub fn stop(core: &Core) {
 
 pub fn stop_inner(i: &Inner) {
     let r = i.herdr.lock().unwrap().take();
+    if r.is_some() {
+        tracing::info!("herdr: engine stopped");
+    }
     drop(r);
 }
 
@@ -745,6 +764,11 @@ impl Bridge {
         g.last = Some(std::time::Instant::now());
         drop(g);
         let level = if worst == mmux_herdr::Level::Error { "error" } else { "warn" };
+        if worst == mmux_herdr::Level::Error {
+            tracing::error!(diags = more + 1, "{text}");
+        } else {
+            tracing::warn!(diags = more + 1, "{text}");
+        }
         i.toast_pub(text, level);
     }
 
@@ -1082,12 +1106,15 @@ impl HerdrData for Bridge {
                 let i2 = i.clone();
                 i.rt.spawn(async move {
                     if let Some(h) = i2.host(&host_id) {
-                        let _ = h
+                        if let Err(e) = h
                             .conn
                             .call::<mmux_proto::methods::m::SessionKill>(
                                 &mmux_proto::methods::SessionRef { session: sid },
                             )
-                            .await;
+                            .await
+                        {
+                            tracing::warn!(host = %h.name, session = %sid, err = %e, "herdr: session.kill failed");
+                        }
                     }
                     i2.mutate(move |app| {
                         app.sessions
@@ -1116,6 +1143,7 @@ impl HerdrData for Bridge {
                             )
                             .await;
                         if let Err(e) = r {
+                            tracing::warn!(host = %h.name, pane = %p.pane_id, err = %e, "herdr: pane rename failed");
                             i2.toast_pub(format!("pane rename: {e}"), "error");
                         }
                     }
@@ -1252,6 +1280,7 @@ fn run_with_timeout(cmd: &mut std::process::Command, t: Duration) -> Option<std:
                 std::thread::sleep(Duration::from_millis(10))
             }
             _ => {
+                tracing::warn!(dur_ms = t.as_millis() as u64, "herdr: exec timed out; killed");
                 let _ = child.kill();
                 let s = child.wait().ok()?;
                 let _ = (ro.join(), re.join());
