@@ -1,0 +1,31 @@
+[package]
+name = "mmux-client-ffi"
+description = "Swift/Kotlin bindings for mmux-client (UniFFI, proc-macro mode). Built as a staticlib (iOS xcframework) or cdylib (Android .so) by scripts/build-mobile.sh."
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# Only `lib` here so `cargo build --workspace` stays light; scripts/build-mobile.sh asks for
+# `--crate-type staticlib` (iOS) / `cdylib` (Android, bindgen) with `cargo rustc`.
+[lib]
+name = "mmux_client_ffi"
+
+# `cargo run -p mmux-client-ffi --features cli --bin uniffi-bindgen -- generate --library …`
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+mmux-client = { path = "../mmux-client" }
+# MPL-2.0 (file-level copyleft), used unmodified; never linked into the shipped mmux binaries.
+# See THIRD_PARTY.md and deny.toml (scoped exception).
+uniffi = "0.29"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

@@ -646,7 +646,13 @@ fn git_discard_typed_roundtrip() {
     let rawv = mmux_proto::value::to_value(&p).unwrap();
     assert_eq!(Call::decode("git.discard", &rawv).unwrap(), Call::GitDiscard(p.clone()));
     assert!(Call::decode("git.discard", &mmux_proto::Value::from(3)).is_err());
-    assert!(METHODS.contains(&"git.discard") && methods::raw::METHODS.is_empty());
+    assert!(METHODS.contains(&"git.discard") && !methods::raw::METHODS.contains(&"git.discard"));
+    // raw methods stay out of the typed table (they decode as Call::Unknown)
+    assert_eq!(methods::raw::METHODS, &["pane.list"]);
+    for name in methods::raw::METHODS {
+        assert!(!METHODS.contains(name), "{name} must not be a typed Call");
+        assert!(matches!(Call::decode(name, &mmux_proto::Value::Map(vec![])).unwrap(), Call::Unknown { .. }));
+    }
     let resp = Response::ok::<GitDiscard>(9, &Empty {}).unwrap();
     let Envelope::Response(_) = through_frame(&Envelope::Response(resp)) else { panic!() };
 }

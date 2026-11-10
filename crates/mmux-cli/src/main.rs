@@ -12,6 +12,7 @@
 //! mmux kill <host>:<pane|session> [--signal N]   kill a pane (pane id) or a whole session (name/id)
 //! mmux forget <host>:<session>              delete a session and everything saved for it
 //! mmux snapshot <host>:<pane|session> [--text]  daemon's screen snapshot (raw VT bytes, or rendered text)
+//! mmux pair --qr [--host H] [--json] | --accept <fp> --label L   pair a phone (QR, confirmation code; docs/mobile.md)
 //! mmux skill install [--dir D] [--print]    write SKILL.md for agents (generated from the registry)
 //! mmux commands [--json] [--source S]     the command registry: builtins with typed args + app/plugin/user commands (f62)
 //! mmux open <path|url>                      (inside a pane) open it in the app's inspector (R-OPEN)
@@ -47,6 +48,7 @@ mod js; // f64: `mmux js` (CONTRACTS §19.5)
 mod logs; // `mmux logs …` (docs/logging.md)
 mod net;
 mod quic;
+mod pair; // `mmux pair --qr`: phone pairing QR (docs/mobile.md)
 mod relay;
 
 use std::{sync::Arc, time::Duration};
@@ -131,6 +133,30 @@ enum Cmd {
         /// Render to plain text (visible screen) instead of raw VT bytes.
         #[arg(long)]
         text: bool,
+    },
+    /// Pair a phone (mmux mobile app): `--qr` shows the QR it scans, `--accept <fp>` authorizes it.
+    Pair {
+        /// Print the pairing QR code (per host: tailnet address, daemon fingerprint, one-time token).
+        #[arg(long)]
+        qr: bool,
+        /// Host to include (repeatable; default: this machine).
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// Include every configured host.
+        #[arg(long, conflicts_with = "hosts")]
+        all_hosts: bool,
+        /// Device label stored with the phone's authorization.
+        #[arg(long)]
+        label: Option<String>,
+        /// Token lifetime (default 10m, max 24h).
+        #[arg(long)]
+        ttl: Option<String>,
+        /// Address the phone dials instead of the hosts' own, host:port (repeatable; tests).
+        #[arg(long = "addr", value_name = "HOST:PORT", hide = true)]
+        addrs: Vec<String>,
+        /// Print the payload JSON instead of the QR.
+        #[arg(long)]
+        json: bool,
     },
     /// Every command and herdr action name with its key bindings (defaults + your config).
     Keys {
@@ -327,6 +353,7 @@ async fn run(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
+        Cmd::Pair { qr, hosts, all_hosts, label, ttl, addrs, json } => pair::run(&reg, &ui, pair::PairArgs { qr, hosts, all_hosts, addrs, json, label, ttl }).await,
         Cmd::Host { cmd: HostCmd::Test { name, no_install } } => hosttest::run(&reg, &name, !no_install, cli.verbose).await,
         Cmd::Host { cmd: HostCmd::Unpair { name } } => quic::unpair(&reg, &ui, &name).await,
         Cmd::Quic { cmd } => quic::run(&reg, &ui, cmd).await,

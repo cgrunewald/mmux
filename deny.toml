@@ -5,3 +5,30 @@ confidence-threshold = 0.9
 # Our own crates are not published and carry the mmux LICENSE (not an SPDX id): skip them.
 [licenses.private]
 ignore = true
+
+# UniFFI (MPL-2.0, file-level copyleft): only in crates/mmux-client-ffi, the mobile bindings, never
+# linked into mmux/mmuxd/the Mac app. Unmodified upstream; scoped to these crates (THIRD_PARTY.md).
+[[licenses.exceptions]]
+crate = "uniffi"
+allow = ["MPL-2.0"]
+[[licenses.exceptions]]
+crate = "uniffi_core"
+allow = ["MPL-2.0"]
+[[licenses.exceptions]]
+crate = "uniffi_macros"
+allow = ["MPL-2.0"]
+[[licenses.exceptions]]
+crate = "uniffi_internal_macros"
+allow = ["MPL-2.0"]
+[[licenses.exceptions]]
+crate = "uniffi_meta"
+allow = ["MPL-2.0"]
+[[licenses.exceptions]]
+crate = "uniffi_pipeline"
+allow = ["MPL-2.0"]
+[[licenses.exceptions]]
+crate = "uniffi_bindgen"
+allow = ["MPL-2.0"]
+[[licenses.exceptions]]
+crate = "uniffi_udl"
+allow = ["MPL-2.0"]

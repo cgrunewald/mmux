@@ -720,6 +720,11 @@ pub static ROUTES: &[Route] = &[
     Route { prefix: "sheet.hook.button:", exact: false, commands: &["hooks"], sample: "sheet.hook.button:retry", history: false, resolve: |_, b, _| Some(vec![Command::Hooks(command::HooksCmd::Press(b.to_string()))]) },
     Route { prefix: "toast.hook.show:", exact: false, commands: &["hooks"], sample: "toast.hook.show:security-key", history: false, resolve: |_, n, _| Some(vec![Command::Hooks(command::HooksCmd::Show(n.to_string()))]) },
     Route { prefix: "toast.hook.retry:", exact: false, commands: &["hooks"], sample: "toast.hook.retry:security-key", history: true, resolve: |_, n, _| Some(vec![Command::Hooks(command::HooksCmd::Run(n.to_string()))]) },
+    // the "Pair a phone…" sheet (docs/mobile.md)
+    Route { prefix: "sheet.pair.host:", exact: false, commands: &["pair-phone"], sample: "sheet.pair.host:atlas", history: false, resolve: |_, h, _| Some(vec![Command::PairPhone(command::PairCmd::Toggle(h.to_string()))]) },
+    Route { prefix: "sheet.pair.label", exact: true, commands: &["pair-phone"], sample: "sheet.pair.label", history: false, resolve: |_, _, _| p("pair-phone label") },
+    Route { prefix: "sheet.pair.regenerate", exact: true, commands: &["pair-phone"], sample: "sheet.pair.regenerate", history: false, resolve: |_, _, _| p("pair-phone regenerate") },
+    Route { prefix: "sheet.pair.close", exact: true, commands: &["pair-phone"], sample: "sheet.pair.close", history: false, resolve: |_, _, _| p("pair-phone close") },
     // agents (a10, a11, f52)
     Route { prefix: "insp.agents.filter:", exact: false, commands: &["agents"], sample: "insp.agents.filter:all", history: true, resolve: |_, f, _| crate::agents::AgentFilter::parse(f).map(|_| vec![Command::Agents(command::AgentsCmd::Filter(f.to_string()))]) },
     Route {
@@ -788,6 +793,12 @@ pub static ALLOWED: &[Allowed] = &[
     Allowed { what: "sheet.connect.otp", reason: "text field: typing is text editing", equivalent: None },
     Allowed { what: "sheet.connect.step:", reason: "progress line, not a control", equivalent: None },
     Allowed { what: "sheet.hook.output", reason: "the hook's output text, not a control", equivalent: None },
+    Allowed { what: "sheet.pair", reason: "the pair sheet's frame (container)", equivalent: None },
+    Allowed { what: "sheet.pair.qr", reason: "the QR code (an image to scan, not a control)", equivalent: None },
+    Allowed { what: "sheet.pair.hint", reason: "the pair sheet's help line (text)", equivalent: None },
+    Allowed { what: "sheet.pair.expiry", reason: "the pair sheet's countdown (text; Regenerate is sheet.pair.regenerate)", equivalent: None },
+    Allowed { what: "sheet.pair.failed:", reason: "a machine that issued no token (text)", equivalent: None },
+    Allowed { what: "sheet.pair.error", reason: "why no QR could be made (text)", equivalent: None },
     Allowed { what: "sheet.consent.schedule:", reason: "a scheduled job's plain-words line on the consent sheet, not a control", equivalent: None },
     Allowed { what: "palette", reason: "the popover's frame (clicks inside it that hit no row do nothing)", equivalent: None },
     Allowed { what: "picker", reason: "the popover's frame", equivalent: None },

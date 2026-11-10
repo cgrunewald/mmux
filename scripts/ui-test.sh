@@ -66,12 +66,16 @@ agents_step() {
 }
 # paste states (CONTRACTS §9, §11): a committed PNG > 512 KiB (so the progress toast shows), pasted with ctl
 PASTE_IMG="${PASTE_IMG:-$ROOT/app/Resources/brand/icon-1024.png}"
+# pair-phone: fixtures/pair-tokens.json's tokens expire at 1800000600000; 18 s into their 10 min
+PAIR_CLOCK=1800000018000
 # fixture fake daemon knobs (mmux-core conn/fake.rs, p04): per-chunk delay; MMUX_FAKE_FILES=0 drops the `files` cap
 paste_env() {
   case "$1" in
     *paste-progress) echo "MMUX_FAKE_PUT_DELAY_MS=1500" ;;
     *paste-old-daemon) echo "MMUX_FAKE_FILES=0" ;;
     hook-*) echo "MMUX_HOOK_SHELL=/bin/sh" ;;   # hooks: the fake key flow runs in /bin/sh, never the VM user's login shell
+    # docs/mobile.md: fixed fake tokens (one QR every run) and a pinned clock (the countdown reads 9:42)
+    pair-*) echo "MMUX_PAIR_TOKEN_FIXTURE=$ROOT/crates/mmux-ffi/fixtures/pair-tokens.json MMUX_PAIR_CLOCK_MS=$PAIR_CLOCK" ;;
   esac
 }
 # Relay states run on the fixture with a scripted relay; everything else on three-hosts (relay-free on purpose).
@@ -168,6 +172,11 @@ check_for() {
       ! grep -o '"id":"toast:[^}]*' "$2" | grep -q 'Error' || { echo "engine jargon in a toast"; return 1; } ;;   # fu-ui
     hook-running)   # hooks (docs/hooks.md): the sheet with live output and a drawn Cancel
       grep -q '"id":"sheet.hook.button:cancel","label":"Cancel","rect":{' "$2" || { echo "no drawn Cancel (sheet.hook.button:cancel): $(grep -o '"id":"sheet.hook[^}]*' "$2" | head -4)"; return 1; } ;;
+    pair-phone)   # docs/mobile.md: the QR, every fixture machine's row and both buttons are drawn; the countdown is pinned
+      for id in sheet.pair.qr sheet.pair.host:mbp sheet.pair.host:atlas sheet.pair.host:forge sheet.pair.label sheet.pair.regenerate sheet.pair.close sheet.pair.expiry; do
+        grep -q "\"id\":\"$id\"[^}]*\"rect\":{" "$2" || { echo "no drawn $id: $(grep -o '"id":"sheet.pair[^}]*' "$2" | head -4)"; return 1; }
+      done
+      grep -q '"id":"sheet.pair.qr"[^}]*"label":"mmux://pair?p=' "$2" || { echo "the QR carries no mmux://pair URI: $(grep -o '"id":"sheet.pair.qr[^}]*' "$2" | head -1)"; return 1; } ;;
     hook-failed)   # hooks: a failed run keeps the sheet with Skip and Retry
       for b in retry skip; do grep -q "\"id\":\"sheet.hook.button:$b\",\"label\":\"[^\"]*\",\"rect\":{" "$2" || { echo "no drawn sheet.hook.button:$b: $(grep -o '"id":"sheet.hook[^}]*' "$2" | head -4)"; return 1; }; done ;;
     js-cancel)   # f43: Esc while a snippet runs cancels it (toast)
@@ -384,6 +393,7 @@ steps_for() {
     # hooks (docs/hooks.md): a security-key hook waiting for the touch (live output), and one that failed (Retry / Skip)
     hook-running) echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"hooks run security-key"}'; echo "SLEEP 1.2"; j find '{"query":"id:sheet.hook*"}' ;;
     hook-failed)  echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"hooks run security-key-fail"}'; echo "SLEEP 1.2"; j find '{"query":"id:sheet.hook*"}' ;;
+    pair-phone)   echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"pair-phone"}'; echo "SLEEP 1.2"; j find '{"query":"id:sheet.pair*"}' ;;
     # fu-ui: Remove confirmed: the 6 s undo toast (shot inside the window)
     apps-undo)        echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.8"; j click '{"el":"insp.apps.action:rm:fleet-health"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.8"; j find '{"query":"id:insp.apps.confirm:*"}'; j click '{"el":"insp.apps.confirm:rm:fleet-health"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.8"; j find '{"query":"id:toast*"}' ;;   # fu-ui
     # fu-ui: a spinning snippet stopped by the 2 s budget: the toast in plain words
@@ -612,7 +622,9 @@ APPS="$APPS apps-consent-schedule"   # scheduled jobs
 PASTE="paste-progress paste-old-daemon"
 # hooks (docs/hooks.md): the hook sheet running and failed
 HOOKS="hook-running hook-failed"
-[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $APPS $HERDR $HERDR_EX $HOOKS"
+# docs/mobile.md: the "Pair a phone…" sheet
+PAIR="pair-phone"
+[[ -n "${WAVE7_ONLY:-}" ]] && ALL="$WAVE7" || ALL="$ALL $WAVE7 $A6 $THEMED $RELAY $AGENTS $PASTE $APPS $HERDR $HERDR_EX $HOOKS $PAIR"
 fail=0; n=0
 for s in ${ONLY:-$ALL}; do n=$((n+1)); run_one "$s" || fail=$((fail+1)); done
 echo "ui-test: $((n-fail))/$n passed"
