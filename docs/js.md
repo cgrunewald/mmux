@@ -8,6 +8,7 @@ herdr compatibility layer uses) with a global `mmux`: the mmux SDK, as you.
 # config.toml
 [js]
 budget_ms = 2000            # CPU time one run may use (default 2000; waiting is free)
+memory_mb = 256             # heap growth one run may cause (default 256, 16..=16384)
 
 [mode.main.binding]
 prefix-g = '''js 'await mmux.commands.run(["split right", "split down"])' '''
@@ -25,6 +26,7 @@ command = 'const s = mmux.state(); mmux.notify("pane", s.pane ? s.pane.cwd : "no
             mmux.commands.run(...)  ─▶ the app's commands (palette, keys: same names)
             mmux.machine(n).*       ─▶ machine n's daemon, as you (= the mmux CLI)
           budget: over [js] budget_ms CPU ─▶ stopped, toast · Esc ─▶ cancelled · error ─▶ toast
+          heap: over [js] memory_mb ─▶ stopped, toast ("used more than 256 MiB of memory")
 ```
 
 ## Commands
@@ -81,10 +83,15 @@ running), `internal`. Calls time out after 30 s unless `{timeout}` says otherwis
    `[[hook]]`s). Apps and plugins can't run `js`, `js-file` or `hooks` (`ui.commands` refuses
    them), herdr mods have their own engine without `mmux.sh`, headless `mmux js` gets `ui_only`.
 3. **CPU budget** (`[js] budget_ms`): time spent running JS, not waiting. Over it, the run stops
-   ("over the … CPU budget" toast) and the context is rebuilt (globals reset).
-4. **Backstop**: code in callbacks (`[].forEach(…)`) and after an `await` runs outside the budget
-   check between steps; a frame that loops 10 million times is stopped by the engine.
-5. **Esc** cancels; the context is rebuilt.
+   ("over the … CPU budget" toast) and the context is rebuilt (globals reset). It is checked everywhere JS
+   runs: the top level, callbacks of builtins (`map`, `sort`, getters, `replace(re, fn)` …), promise jobs
+   after an `await`. `try` / `catch` / `finally` cannot catch the stop. A frame that loops 10 million times is
+   also stopped (backstop).
+4. **Memory** (`[js] memory_mb`): heap growth of one run. Over it (after a forced garbage collection), the
+   run stops ("used more than … MiB of memory" toast) and the context is rebuilt. Native recursion that
+   would overflow the stack (`flat(Infinity)` of a deep value, long Proxy / prototype chains) throws
+   `RangeError: Maximum call stack size exceeded`.
+5. **Esc** cancels at once, inside callbacks too; the context is rebuilt.
 6. Logs never contain snippet text, `console.log` text or error messages above `trace`.
 
 ## Examples

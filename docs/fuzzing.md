@@ -18,8 +18,9 @@ apps and their scheduled jobs, plugins, lifecycle hooks and relay bus hooks. A b
 ## Invariants
 
 1. **No panic, no abort** on any input. `catch_unwind` is not a fix: the input must not panic.
-2. **Bounded**: CPU (`[js] budget_ms`, the 10M loop-iteration backstop), wall time (hook / job / plugin
-   timeouts), output (capture caps), recursion (Boa's 512-frame limit, the nesting guard, bounded JS→JSON).
+2. **Bounded**: CPU (`[js] budget_ms`, herdr `mod_budget_ms`, the 10M loop-iteration backstop), memory
+   (`[js] memory_mb`, herdr `mod_memory_mb`), wall time (hook / job / plugin timeouts), output (capture caps),
+   recursion (Boa's 512-frame limit, the native stack guard, the nesting guard, bounded JS→JSON).
 3. **Surfaced**: a failure is an error the user sees (toast, diag, `mmux hooks` / `apps` status, log), never
    silence.
 4. **Isolated**: other extensions and the session keep working; the next run works (a killed / cancelled JS
@@ -91,8 +92,12 @@ builds once, runs each target 5 min, uploads `fuzz-crash-<target>` artifacts on 
 | F6 | `config_keys`: a key spec of one multi-byte char (`ō`) in config.toml | byte slice mid-char: **panic** while loading the config | char-wise `+` check in `keys::split_chord` | `tests/keys.rs::multibyte_keys_do_not_panic`, `fuzz/regressions/config_keys/` |
 | F7 | `js_eval`: `a.length = 2**32-1; mmux.sleep(a)` (any API that stringifies an argument, or `String(a)`) | Boa's native `join` reserves 64 GiB up front: **abort** (OOM); a deep `[[[…]]]` recursed natively | JS `Array.prototype.join` in `builtins.js` (chunked; 1 GiB separator cap; cycles → `""`): loop / recursion limits apply | `misbehaving.rs` corpus + `sort_semantics`, `fuzz/regressions/js_eval/` |
 | F8 | `plugin_manifest`: `activation = ["command:*a*a*a…b"]` | exponential backtracking in `policy::glob` on every trigger: host CPU hang (>70 s per match) | linear wildcard matcher (same fix in `mmux-fleetctl` stage ignore globs) | `policy::globs`, `stage::globs_are_linear`, `fuzz/regressions/plugin_manifest/` |
-| F9 | `js_eval`: `a.length = 2**32-1; JSON.stringify(a)` (or `console.log(a)`, which stringifies) | Boa's native `JSON.stringify` reserves 96 GiB up front: **abort**; a 10⁵-deep object recursed natively | `json.js`: `JSON.stringify` in JS (spec SerializeJSONProperty; strings / numbers to the native one), mmux-js contexts only (~7x slower on MB-sized values: not installed for herdr mods) | `misbehaving.rs` corpus + `sort_semantics`, `fuzz/regressions/js_eval/sparse-stringify` |
+| F9 | `js_eval`: `a.length = 2**32-1; JSON.stringify(a)` (or `console.log(a)`, which stringifies) | Boa's native `JSON.stringify` reserves 96 GiB up front: **abort**; a 10⁵-deep object recursed natively | first `json.js` (a JS `JSON.stringify`, mmux-js only, ~12x slower); since F11–F14 Boa's native one again (vendored patch: no up-front reservation, check points in the walk, native stack guard) | `misbehaving.rs` corpus + `sort_semantics`, `fuzz/regressions/js_eval/sparse-stringify` |
 | F10 | `js_eval`: `" ".repeat(2**28)` (`padStart(1e9)` the same) | Boa builds it through ~24 bytes per char: 6 GiB, **abort** | `repeat` / `padStart` / `padEnd` wrappers in `builtins.js` refuse results over 2^25 chars (`RangeError`) | corpus + `sort_semantics`, `fuzz/regressions/js_eval/repeat-2-28` |
+| F11 | `[...Array(1e4)].map(() => { for (let i = 0; i < 9e6; i++); })` (any JS a builtin calls: `forEach` / `sort` comparator / `.call` / `.apply` / getters / setters / promise jobs / JSON reviver / `replace(re, fn)`), mmux-js and herdr mods | budget and Esc were checked only by the top-level evaluator: ~15 min (more: forever), Esc ignored, every later binding `busy`; a herdr mod hung the UI | vendored Boa **interrupt** (third_party/boa/PATCHES.md §2): a flag + host poll at every loop back edge, JS call and builtin loop, uncatchable; mmux-js budget / Esc / heap cap through `mmux_js::limits`; herdr: per-entry `mod_budget_ms` (default 1000), the mod is **disabled** (Diag → toast) until reload | `budget_kills_inside_callbacks`, `esc_stops_a_callback_loop` (js); `over_the_limits_a_mod_is_disabled_and_others_keep_working`, `spinning_module_top_level_is_disabled`, `engine::spinning_mod_is_disabled_and_frames_keep_coming` (herdr); `fuzz/regressions/{js_eval/callback-spin-map, herdr_mod/render-callback-spin}` |
+| F12 | `let s = "x"; for (;;) s += s` (4 GiB in < 0.5 s), `Array(1e8).fill(0)` (uninterruptible) | no memory limit | metered global allocator (`mmux_js::heap`: per-thread net bytes, a const thread-local) flags growth past `[js] memory_mb` (default 256) / herdr `mod_memory_mb`; the interrupt stops the run after a forced GC confirms it; builtin loops over JS lengths are check points | `heap_cap_stops_runaway_allocation` (js), herdr `heap` / `fill` cases; `fuzz/regressions/{js_eval/string-doubling, js_eval/array-fill-1e8, herdr_mod/render-string-doubling}` |
+| F13 | `flat(Infinity)` of a 10⁶-deep array, a 10⁶-long Proxy / prototype chain, Boa's native `JSON.stringify` of a deep object | native recursion without VM frames: stack overflow, **abort** | vendored Boa **native stack guard** (PATCHES.md §3): internal methods and calls check a stack floor (thread stack bottom + ¼ headroom) and throw a catchable `RangeError` | `native_recursion_is_a_range_error` (js), `native_recursion_in_a_mod_is_an_error` (herdr); `fuzz/regressions/js_eval/{flat-deep, proxy-chain}` |
+| F14 | herdr mod: `a.length = 2**32-1; JSON.stringify(a)` (Boa's native one) | 96 GiB reserved up front: abort (Linux) / a 2³² walk (macOS) | vendored Boa grows those buffers as it goes (PATCHES.md §4, also `join`, `sort`, `repeat`, `padStart`, `CreateListFromArrayLike`); the walk is a check point: budget / heap cap stop it, the mod is disabled | herdr `sparse stringify` case; `fuzz/regressions/herdr_mod/sparse-stringify-native` |
 | S1 | `const { ["ex" + "ec"]: e } = herdr; e(…)`, `const { ...r } = herdr` | **audit scanner bypass**: no finding | opaque destructuring of a namespace is not an alias → reported `dynamic` | `scanner_flags_obfuscated_exec` |
 | S2 | `(() => {}).constructor("…")()`, `[].constructor.constructor(…)` | **audit scanner bypass**: the Function constructor (which can `import("herdr")`) with no finding | `x.constructor` reads are `dynamic` (except `.constructor.name` / `.prototype`) | `scanner_flags_obfuscated_exec` |
 
@@ -104,23 +109,15 @@ runtime gate denies any other kind (`exec` from an unapproved-for-exec mod is re
 
 ## Known limits (not fixed here)
 
-- **Boa memory is unbounded**: `s += s` ×31 allocates 4 GiB in < 0.5 s (`repeat` / `padStart` / `padEnd` are
-  capped at 2^25 chars, F10; concatenation, `Array(n).fill`, typed arrays are not). The CPU
-  budget is checked between VM steps, so one long builtin call is not interrupted (`new Array(1e8).fill(0)`
-  9 s, uninterruptible). herdr mods keep Boa's native `JSON.stringify` (F9 is fixed for mmux-js only). Needs Boa support (heap limit,
-  interruptible builtins) or JS out of process.
-- **JS called from a builtin escapes the budget and Esc (open, high)**: Boa checks the budget only in the
-  top-level run loop; a callback a builtin calls (`map` / `forEach` / `reduce` / `.call` / a getter /
-  `toString` / `replace(re, fn)` …) runs in a nested VM loop that is bounded only by the 10M loop-iteration
-  limit *per call*. `[...Array(1e4)].map(() => { for (let i = 0; i < 9e6; i++); })` runs ~15 min with Esc
-  ignored (`cancel_run` returns true, nothing stops), and larger arrays effectively forever: the JS thread is
-  wedged and every later binding gets `busy`. Same in the herdr engine. Needs an interrupt hook in Boa
-  (budget / cancel in nested runs) or JS out of process; replacing every callback-taking builtin with JS is
-  not a complete fix. Until then `js_eval` can stop on `js run did not end after cancel`: check whether the
-  input is this class (a long loop inside a callback) before treating it as new.
-- **Native recursion at run time**: `flat(Infinity)` of a 10⁴-deep value (and `JSON.stringify` in herdr mods),
-  a 10⁵-long prototype or Proxy chain, `eval` / `new Function` of deeply nested source: Boa recurses natively
-  (no limit) and overflows the stack (abort). The 64 MiB JS stack raises the bar; a real fix is in Boa.
+- **The heap cap is a growth cap, checked at check points**: one allocation bigger than the cap still happens
+  before the next check point stops the run (typed arrays are bounded by Boa's max buffer size); a binary that
+  does not link mmux-js's metered allocator (feature `metered-alloc`) has no memory cap. Native builtin loops
+  that are not check points (TypedArray internals, RegExp matching) are bounded by their input size only.
+- **Interrupt granularity**: the poll runs every 1024 check points; a single native step between check points
+  (one RegExp match, one huge string concat) is not interrupted. herdr: Rust-side reads of a mod's values
+  outside a host call (scroll handles, clipboard) run without a CPU deadline (the loop backstop still applies).
+- `eval` / `new Function` of deeply nested source: refused by the nesting guard (F1); the parser itself has no
+  stack guard.
 - **Realms are per bundle, not per mod** (F11): mods of one bundle share built-ins and globals (mmux's own
   `files` / `changes` share a `globalThis` cache this way). Host objects a mod gets (herdr data, elements, the
   Context) are frozen-prototype objects of the host realm: assigning a read-only inherited name on one (other

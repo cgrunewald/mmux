@@ -1577,9 +1577,11 @@ impl String {
             if r == 0 { q } else { q + 1 }
         };
 
-        let mut truncated_string_filler = Vec::with_capacity(fill_len as usize);
+        // mmux patch: grow as it goes (`padStart(2**32 - 1)` reserved 8 GiB up front: abort).
+        let mut truncated_string_filler = Vec::with_capacity((fill_len as usize).min(1 << 16));
         let filler_slice = filler.to_vec();
         for _ in 0..repetitions {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             let remaining = fill_len as usize - truncated_string_filler.len();
             if remaining >= filler_slice.len() {
                 truncated_string_filler.extend_from_slice(&filler_slice);
