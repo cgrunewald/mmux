@@ -23,10 +23,12 @@ pub mod identity;
 pub mod net;
 pub mod pairing;
 pub mod provision;
+pub mod qr; // phone pairing QR payload (docs/mobile.md)
 pub mod tailnet;
 pub mod verify;
 
 pub use identity::{default_dir, AuthorizedClients, Fingerprint, Identity, ParseFingerprintError, PAIR_PREFIX};
+pub use qr::{HostEndpoint, PairHost, PairingError, PairingPayload};
 pub use net::{connect, server_endpoint, Accepted, ClientOpts, Listener, QuicError, QuicStream};
 pub use quinn;
 pub use provision::{PairTokenReport, ProvisionClient, ProvisionReport};

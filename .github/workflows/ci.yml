@@ -91,7 +91,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin,aarch64-apple-ios-sim
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
@@ -113,6 +113,8 @@ jobs:
         run: cargo nextest run --workspace --no-fail-fast --profile ci
       - name: doctests
         run: cargo test --workspace --doc
+      - name: Mobile client (iOS Simulator build + UniFFI bindings, docs/mobile.md)
+        run: scripts/build-mobile.sh --debug --check-only --targets aarch64-apple-ios-sim
       - name: Build mmux.app (unsigned, ad-hoc)
         env:
           REBUILD_CORE: "1"

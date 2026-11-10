@@ -32,6 +32,8 @@ mmux-js = { path = "../mmux-js" } # f64
 mmux-log = { path = "../mmux-log" }
 base64 = { workspace = true }
 sha2 = "0.10"
+# `mmux pair --qr`: QR encoder, MIT, no dependencies (~25 KB)
+qrcodegen = "1.8"
 anyhow = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
@@ -46,6 +48,7 @@ mmuxd = { path = "../mmuxd" }
 mmux-ffi = { path = "../mmux-ffi" }
 
 [dev-dependencies]
+mmux-quic = { path = "../mmux-quic" }
 mmux-fakefleet = { path = "../mmux-fakefleet" }
 mmux-ffi = { path = "../mmux-ffi" }
 serde_json = { workspace = true }

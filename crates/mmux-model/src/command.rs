@@ -292,6 +292,22 @@ pub enum HooksCmd {
     Show(String),
 }
 
+/// `pair-phone [toggle <host> | label [text] | regenerate | close]`: the "Pair a phone…" sheet (docs/mobile.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairCmd {
+    /// Open the sheet (connected hosts checked, label "iPhone") and ask for tokens.
+    Open,
+    /// Tick / untick a host (`sheet.pair.host:<name>`); new tokens.
+    Toggle(String),
+    /// Rename the phone (new tokens); no text asks in the palette.
+    Label(Option<String>),
+    /// New tokens for the checked hosts.
+    Regenerate,
+    /// Close the sheet (its tokens expire on their own).
+    Close,
+}
+
 /// `plugin action <n> [--values <json>]` · `plugin reload`: the active plugin view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -395,6 +411,8 @@ pub enum Command {
     Js(JsCmd), // f64
     /// `hooks run|press|show …`: lifecycle hooks (docs/hooks.md).
     Hooks(HooksCmd),
+    /// `pair-phone …`: the "Pair a phone…" sheet (docs/mobile.md).
+    PairPhone(PairCmd),
 }
 
 /// f64: the JS commands. The snippet / path is run by the UI process's Boa context (mmux-js).
@@ -1102,6 +1120,15 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["show", n] => Command::Hooks(HooksCmd::Show(n.to_owned())),
             _ => return cerr("usage: hooks run <name> | hooks press cancel|retry|skip|done|<button> | hooks show <name>"),
         },
+        "pair-phone" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            [] => Command::PairPhone(PairCmd::Open),
+            ["toggle", h] => Command::PairPhone(PairCmd::Toggle(h.to_owned())),
+            ["label"] => Command::PairPhone(PairCmd::Label(None)),
+            ["label", ..] => Command::PairPhone(PairCmd::Label(Some(rest[1..].join(" ")))),
+            ["regenerate"] => Command::PairPhone(PairCmd::Regenerate),
+            ["close"] => Command::PairPhone(PairCmd::Close),
+            _ => return cerr("usage: pair-phone | pair-phone toggle <host> | pair-phone label [text] | pair-phone regenerate | pair-phone close"),
+        },
         "repeat" => simple(rest, Command::Repeat)?,
         "talk" if !rest.is_empty() => Command::TalkText(rest.join(" ")),
         "talk" => Command::Talk,
@@ -1320,6 +1347,12 @@ impl fmt::Display for Command {
             Hooks(HooksCmd::Run(n)) => write!(f, "hooks run {}", quote_any(n)),
             Hooks(HooksCmd::Press(b)) => write!(f, "hooks press {}", quote_any(b)),
             Hooks(HooksCmd::Show(n)) => write!(f, "hooks show {}", quote_any(n)),
+            PairPhone(PairCmd::Open) => f.write_str("pair-phone"),
+            PairPhone(PairCmd::Toggle(h)) => write!(f, "pair-phone toggle {}", quote_any(h)),
+            PairPhone(PairCmd::Label(None)) => f.write_str("pair-phone label"),
+            PairPhone(PairCmd::Label(Some(l))) => write!(f, "pair-phone label {}", quote_any(l)),
+            PairPhone(PairCmd::Regenerate) => f.write_str("pair-phone regenerate"),
+            PairPhone(PairCmd::Close) => f.write_str("pair-phone close"),
             Js(JsCmd::Answer { op, text }) => write!(f, "js-answer {op} {}", quote_any(text)), // f64
             About => f.write_str("about"),
             Quit => f.write_str("quit"),
@@ -1463,6 +1496,7 @@ impl Command {
             Js(JsCmd::File(_)) => "js-file", // f64
             Js(JsCmd::Cancel) => "js-cancel", // f64
             Hooks(_) => "hooks",
+            PairPhone(_) => "pair-phone",
             Js(JsCmd::Answer { .. }) => "js-answer", // f64
             PanelToggle(_) => "panel toggle",
             Mode(_) => "mode",
@@ -1495,6 +1529,7 @@ impl Command {
             Session(SessionCmd::Open(_)) | Inspector(InspectorCmd::Tab(_)) | Agents(AgentsCmd::Focus(_) | AgentsCmd::Filter(_)) => false,
             Apps(AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_) | AppsCmd::RmUndoable(_)) => false, // fu-ui: + RmUndoable (the confirm's)
             Hooks(HooksCmd::Press(_) | HooksCmd::Show(_)) => false,
+            PairPhone(c) => matches!(c, PairCmd::Open), // the sheet's own controls are not rows
             _ => registry().iter().find(|s| s.name == self.spec_name()).is_none_or(|s| s.palette),
         }
     }
@@ -1509,6 +1544,7 @@ impl Command {
                 | SayTtl { .. } | NotifySystem(_) | TalkText(_) | SendKeysTo { .. } | Open { .. } | HostReconnect(_) | Session(SessionCmd::Open(_))
                 | Js(JsCmd::Answer { .. } | JsCmd::Cancel) // f64: a prompt answer / Esc
                 | Hooks(HooksCmd::Press(_) | HooksCmd::Show(_)) | System(_) // a sheet button; the Mac's own reports
+                | PairPhone(PairCmd::Toggle(_) | PairCmd::Label(_) | PairCmd::Regenerate | PairCmd::Close) // the pair sheet's controls
         )
     }
 
@@ -1601,6 +1637,11 @@ impl Command {
             Hooks(HooksCmd::Run(n)) => format!("Run hook {n}"),
             Hooks(HooksCmd::Press(b)) => format!("Hook sheet: {b}"),
             Hooks(HooksCmd::Show(n)) => format!("Show hook {n}"),
+            PairPhone(PairCmd::Open) => "Pair a phone…".into(),
+            PairPhone(PairCmd::Toggle(h)) => format!("Pair a phone: toggle {h}"),
+            PairPhone(PairCmd::Label(_)) => "Pair a phone: rename the phone".into(),
+            PairPhone(PairCmd::Regenerate) => "Pair a phone: new code".into(),
+            PairPhone(PairCmd::Close) => "Close Pair a phone".into(),
             Js(JsCmd::Answer { .. }) => "Answer the JS prompt".into(), // f64
             About => "About mmux".into(),
             Quit => "Quit mmux".into(),
@@ -1837,6 +1878,7 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("js-cancel", "js-cancel", Other, "Cancel the running JS snippet (Esc while one runs)", ["js-cancel"], []), // f64
     spec!("js-answer", "js-answer <op> <text>", Other, "Answer a JS snippet's mmux.prompt (the palette runs it)", ["js-answer 1 main"], [arg!("op", Int), arg!("text", String, rest)], hidden), // f64
     spec!("hooks", "hooks run <name> · hooks press cancel|retry|skip|done|<button> · hooks show <name>", Other, "Lifecycle hooks ([[hook]], docs/hooks.md): run one now; the hook sheet's buttons", ["hooks run security-key"], [arg!("op", ["run", "press", "show"]), arg!("name", String)]),
+    spec!("pair-phone", "pair-phone · pair-phone toggle <host> · pair-phone label [text] · pair-phone regenerate · pair-phone close", Other, "Pair a phone: a QR code the mmux phone app scans (one-time tokens from the checked machines, 10 min; docs/mobile.md)", ["pair-phone"], [arg!("op", ["toggle", "label", "regenerate", "close"], opt), arg!("arg", String, optrest)]),
     spec!("about", "about", Other, "Show the About panel", ["about"], [], hidden),
     spec!("quit", "quit", Other, "Quit mmux", ["quit"], [], hidden),
     spec!("run", "<source>.<name> [args]", Other, "A command an app, plugin or the user registered (`mmux commands --source …`)", ["gh-prs.refresh"], [arg!("name", String), arg!("args", String, optrest)], hidden),

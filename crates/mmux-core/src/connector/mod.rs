@@ -18,6 +18,7 @@ pub mod command;
 pub mod config;
 pub mod askpass;
 pub mod local;
+pub mod pair;
 pub mod prepare;
 pub mod process;
 pub mod quic;

@@ -428,6 +428,26 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
         }
         kids.push(Element::new(&h.id, "sheet", format!("{} {}", h.title, h.state)).at(f(&h.id, None)).st(true, &h.state).kids(items));
     }
+    if let Some(pr) = &vm.pair {
+        // the "Pair a phone…" sheet (docs/mobile.md): QR, machines, label, Regenerate / Close
+        let mut items = vec![
+            Element::new("sheet.pair.hint", "text", "Scan with the mmux app on your phone").at(f("sheet.pair.hint", None)),
+            Element::new("sheet.pair.qr", "image", pr.uri.clone().unwrap_or_default()).at(f("sheet.pair.qr", None)).st(pr.busy, "busy"),
+        ];
+        if let Some(ms) = pr.expires_ms.filter(|_| !pr.busy) {
+            items.push(Element::new("sheet.pair.expiry", "text", format!("expires at {ms} (unix ms)")).at(f("sheet.pair.expiry", None)));
+        }
+        items.extend(pr.hosts.iter().map(|h| Element::new(&h.id, "checkbox", h.name.clone()).at(f(&h.id, None)).st(h.checked, "checked")));
+        items.push(Element::new("sheet.pair.label", "button", pr.label.clone()).at(f("sheet.pair.label", None)));
+        items.extend(pr.failed.iter().map(|x| Element::new(&x.id, "text", format!("{}: {}", x.host, x.reason)).at(f(&x.id, None))));
+        if let Some(e) = &pr.error {
+            items.push(Element::new("sheet.pair.error", "text", e.clone()).at(f("sheet.pair.error", None)));
+        }
+        for (id, label) in [("sheet.pair.regenerate", "Regenerate"), ("sheet.pair.close", "Close")] {
+            items.push(Element::new(id, "button", label).at(f(id, None)));
+        }
+        kids.push(Element::new(&pr.id, "sheet", pr.title.clone()).at(f(&pr.id, None)).kids(items));
+    }
     for t in &vm.toasts {
         let id = t.key.as_deref().and_then(crate::paste::toast_element_id).unwrap_or_else(|| format!("toast:{}", t.id));
         let mut el = Element::new(&id, "toast", t.text.clone()).at(f(&id, None)).st(true, &t.level);

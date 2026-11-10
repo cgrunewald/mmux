@@ -88,6 +88,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let install = NSMenuItem(title: "Install Command-Line Tool…", action: #selector(installCommandLineTool(_:)), keyEquivalent: "")
         install.target = self
         app.addItem(install)
+        // docs/mobile.md: the `pair-phone` command (the sheet with the QR the phone app scans)
+        let pairItem = NSMenuItem(title: "Pair a Phone…", action: #selector(pairPhone(_:)), keyEquivalent: "")
+        pairItem.target = self
+        app.addItem(pairItem)
         app.addItem(.separator())
         let quit = NSMenuItem(title: "Quit mmux", action: #selector(quitCommand(_:)), keyEquivalent: "") // ⌘Q stays with the core keymap
         quit.target = self
@@ -98,6 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func aboutCommand(_ sender: Any?) { bridge.dispatch(Intents.about) } // f62
     @objc func quitCommand(_ sender: Any?) { bridge.dispatch(Intents.quit) } // f62
+
+    @objc func pairPhone(_ sender: Any?) {
+        bridge.dispatch(#"{"intent":"command","text":"pair-phone"}"#)
+    }
 
     @objc func installCommandLineTool(_ sender: Any?) {
         bridge.dispatch(#"{"intent":"command","text":"install-cli"}"#)

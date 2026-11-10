@@ -32,6 +32,7 @@ pub mod keymap;
 pub mod keys;
 pub mod layout;
 pub mod layoutsync;
+pub mod pair; // "Pair a phone…" sheet (docs/mobile.md)
 pub mod palette;
 pub mod paste;
 pub mod relay;

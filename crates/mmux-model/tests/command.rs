@@ -42,6 +42,7 @@ fn every_command_in_the_table() {
         "inspector toggle", "inspector picker", "inspector next", "inspector prev", "inspector pin", "inspector close",
         "inspector open page forge:~/src/mmux/docs/design.html", "inspector open diff atlas:/src/app",
         "repeat", "talk", "cancel", "say hello world",
+        "pair-phone", "pair-phone toggle atlas", "pair-phone label", "pair-phone label 'Work phone'", "pair-phone regenerate", "pair-phone close",
     ];
     for s in all {
         let c = p(s);
@@ -62,6 +63,23 @@ fn parsed_shapes() {
     assert_eq!(p("resize smart +50"), Command::Resize { target: ResizeTarget::Smart, amount: 50 });
     assert_eq!(p("workspace --position 10"), Command::Workspace("10".into()));
     assert_eq!(p("workspace focus --position 10"), Command::Workspace("10".into()));
+}
+
+#[test]
+fn pair_phone_shapes() {
+    assert_eq!(p("pair-phone"), Command::PairPhone(PairCmd::Open));
+    assert_eq!(p("pair-phone toggle prod-box"), Command::PairPhone(PairCmd::Toggle("prod-box".into())));
+    assert_eq!(p("pair-phone label"), Command::PairPhone(PairCmd::Label(None)));
+    assert_eq!(p("pair-phone label 'Work phone'"), Command::PairPhone(PairCmd::Label(Some("Work phone".into()))));
+    assert_eq!(p("pair-phone regenerate"), Command::PairPhone(PairCmd::Regenerate));
+    assert_eq!(p("pair-phone close"), Command::PairPhone(PairCmd::Close));
+    assert!(parse("pair-phone toggle").is_err());
+    assert!(parse("pair-phone fly").is_err());
+    assert!(p("pair-phone").in_palette() && p("pair-phone").recordable());
+    for s in ["pair-phone toggle atlas", "pair-phone label x", "pair-phone regenerate", "pair-phone close"] {
+        assert!(!p(s).in_palette() && !p(s).recordable(), "{s}");
+    }
+    assert_eq!(p("pair-phone").title(), "Pair a phone…");
 }
 
 #[test]

@@ -1293,6 +1293,7 @@ impl Inner {
             Effect::RunRegistered { name, handler: mmux_model::registry::Handler::Js { source }, args, context, .. } => crate::js::run_registered(self, name, source, args, context), // f64
             Effect::Js { cmd, context } => crate::js::handle(self, cmd, context), // f64
             Effect::Hooks { cmd } => crate::hooks::handle(self, cmd),
+            Effect::PairPhone { hosts, label, generation } => crate::pair::generate(self, hosts, label, generation),
             Effect::RunRegistered { name, source, handler, .. } => {
                 // stub: f63 (Handler::Bus: the app's role/topic request), f64 (Handler::Js: the Boa runtime)
                 self.emit_event(json!({"type": "command_run", "name": name, "source": source}));

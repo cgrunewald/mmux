@@ -1,0 +1,38 @@
+[
+ {
+  "token": "mmuxFixtureToken0000000000000000000000000000",
+  "host": "mbp",
+  "label": "iPhone",
+  "daemon_fp": "sha256:bd124446731018084a7eb7be0b657685ed43f424c95ad4fda483a793e7025ae2",
+  "addrs": [
+   "100.101.1.10:7787"
+  ],
+  "dns_name": "mbp.tail1234.ts.net",
+  "port": 7787,
+  "expires_ms": 1800000600000
+ },
+ {
+  "token": "mmuxFixtureToken1111111111111111111111111111",
+  "host": "atlas",
+  "label": "iPhone",
+  "daemon_fp": "sha256:375128f0ce9aa92fc1951b5f9e66ba182d0eeeb56515410dbd981f61266ab070",
+  "addrs": [
+   "100.101.2.11:7787"
+  ],
+  "dns_name": "atlas.tail1234.ts.net",
+  "port": 7787,
+  "expires_ms": 1800000600000
+ },
+ {
+  "token": "mmuxFixtureToken2222222222222222222222222222",
+  "host": "forge",
+  "label": "iPhone",
+  "daemon_fp": "sha256:11a1cb2a678e582a5070a6d01e57852bd06591f32ca80f96f5a1550592e859ed",
+  "addrs": [
+   "100.101.3.12:7787"
+  ],
+  "dns_name": "forge.tail1234.ts.net",
+  "port": 7787,
+  "expires_ms": 1800000600000
+ }
+]

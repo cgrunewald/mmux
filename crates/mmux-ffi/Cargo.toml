@@ -42,4 +42,5 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 mmux-fakefleet = { path = "../mmux-fakefleet" }
+mmux-quic = { path = "../mmux-quic" } # tests/pair.rs: decode the pair sheet's QR payload
 tempfile = { workspace = true }

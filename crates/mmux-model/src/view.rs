@@ -650,6 +650,9 @@ pub struct ViewModel {
     /// The hook sheet (`sheet.hook`; docs/hooks.md): a lifecycle hook or a JS `mmux.ui.sheet`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<crate::hooks::HookSheetView>,
+    /// The "Pair a phone…" sheet (`sheet.pair`; docs/mobile.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<crate::pair::PairSheetView>,
     pub theme: Theme,
     pub host_colors: BTreeMap<String, Color>,
     pub focus: String,
@@ -686,6 +689,10 @@ pub fn diff(prev: Option<&ViewModel>, next: &ViewModel, seq: u64) -> StateDiff {
         Some(p) => {
             let pv = serde_json::to_value(p).unwrap_or_default();
             let pm = pv.as_object().cloned().unwrap_or_default();
+            // a section that went away (an `Option` skipped when None: a closed sheet) is sent as null
+            for k in pm.keys().filter(|k| !nm.contains_key(*k)) {
+                changed.insert(k.clone(), serde_json::Value::Null);
+            }
             for (k, v) in nm {
                 if pm.get(&k) != Some(&v) {
                     changed.insert(k, v);

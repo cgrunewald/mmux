@@ -109,6 +109,13 @@ every connect:  host has no Tailscale address → ssh ("no tailscale on <host>")
    Tailscale then has no listener until it joins a tailnet (or set `quic_bind`). A hand-set `0.0.0.0:…` is kept. Manual connectors still work: `[connectors.q] kind = "quic"`,
    `fingerprint = "sha256:…"`, `addr = "{target}:7787"` (pair with `mmux daemon quic-pair [--client|--authorize]`).
 
+### Phones (mmux-client)
+
+- Pairing: `mmux pair --qr [--host H]… [--all-hosts] [--label iPhone] [--ttl 10m] [--json]` or the app's "Pair a phone…" sheet. Per host the QR carries name, tailnet addresses (MagicDNS first), daemon fingerprint, a one-time token (10 min) and its expiry; never a key.
+- The phone dials over Tailscale (the app's VPN), pins the daemon, presents its own cert, sends `pair.claim{token,label}`; the daemon authorizes it and the connection continues.
+- Errors on the phone: `Unreachable` ("is Tailscale connected on this phone?"), `Claim` (token invalid/expired/used/rate limited: Regenerate), `Auth` (pin mismatch, revoked).
+- Revoke/list: `mmux quic revoke <fp|label>`, `mmux quic clients`. Details: docs/mobile.md.
+
 ## Bootstrap (remote install)
 
 1. Probe: `uname -sm; ~/.local/bin/mmuxd --version` + sha256 + service manager.

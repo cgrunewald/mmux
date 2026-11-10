@@ -32,6 +32,7 @@ pub mod hosts;
 pub mod install;
 pub mod journal;
 pub mod js; // f64: the JS engine for key bindings (CONTRACTS §19.5)
+pub mod pair; // the "Pair a phone…" sheet: tokens → QR (docs/mobile.md)
 pub mod panes;
 pub mod paste;
 pub mod relay;
