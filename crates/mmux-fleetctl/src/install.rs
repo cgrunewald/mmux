@@ -86,7 +86,10 @@ fn supervised(m: &AppManifest, role: &str) -> bool { m.roles.get(role).is_some_a
 /// One plugin.toml role (plugin / wasm runtime): installable via `hook.install` on old daemons.
 fn plugin_only(m: &AppManifest) -> bool { m.roles.len() == 1 && m.roles.values().all(|r| r.service.runtime != Runtime::Process) }
 
-fn active(s: InstanceState) -> bool { matches!(s, InstanceState::Starting | InstanceState::Running | InstanceState::Unhealthy | InstanceState::Backoff) }
+fn active(s: InstanceState) -> bool { matches!(s, InstanceState::Starting | InstanceState::Running | InstanceState::Unhealthy | InstanceState::Backoff | InstanceState::Scheduled) }
+
+/// Up as installed: a service `running`, a scheduled job `scheduled` (or already `running` a run).
+fn up(s: InstanceState) -> bool { matches!(s, InstanceState::Running | InstanceState::Scheduled) }
 
 /// `talk_diff` merged into a consent plan (f07 note: Consent has no talk).
 fn merge_talk(cp: &mut ConsentPlan, old: Option<&AppManifest>, new: &AppManifest, previous: Option<&Consent>) {
@@ -401,7 +404,7 @@ impl Controller {
             match last.remove(n) {
                 Some(Ok(is)) => {
                     if !satisfied(want.get(n), &is) {
-                        let missing: Vec<String> = want.get(n).into_iter().flatten().filter(|(r, v)| !is.iter().any(|i| i.role == *r && i.version == *v && i.state == InstanceState::Running)).map(|(r, v)| {
+                        let missing: Vec<String> = want.get(n).into_iter().flatten().filter(|(r, v)| !is.iter().any(|i| i.role == *r && i.version == *v && up(i.state))).map(|(r, v)| {
                             match is.iter().find(|i| i.role == *r) {
                                 Some(i) => format!("{r}: {} at {}{}", i.state.as_str(), i.version, i.reason.as_deref().map(|x| format!(" ({x})")).unwrap_or_default()),
                                 None => format!("{r}: not running (wanted {v})"),
@@ -587,5 +590,5 @@ impl Controller {
 
 /// Every wanted `(role, tree8)` runs.
 fn satisfied(want: Option<&Vec<(String, String)>>, is: &[InstanceStatus]) -> bool {
-    want.is_none_or(|w| w.iter().all(|(r, v)| is.iter().any(|i| i.role == *r && i.version == *v && i.state == InstanceState::Running)))
+    want.is_none_or(|w| w.iter().all(|(r, v)| is.iter().any(|i| i.role == *r && i.version == *v && up(i.state))))
 }

@@ -217,7 +217,7 @@ pub fn fixture_logs(lines: &[String], t0: u64) -> AppLogsResult {
             LogLine { seq: n as u64 + 1, t_ms: t0 + n as u64 * 1000, stream, text: text.to_owned() }
         })
         .collect();
-    AppLogsResult { next_seq: lines.len() as u64, lines, truncated: false }
+    AppLogsResult { next_seq: lines.len() as u64, lines, truncated: false, run: None }
 }
 
 // ---------------------------------------------------------------- keys + secrets (Keychain via Swift)
@@ -765,7 +765,7 @@ pub fn load_fixture(i: &Arc<Inner>, apps: Option<&Value>) {
                 tokio::time::sleep(Duration::from_millis(st.after_ms)).await;
                 let Some(i) = w.upgrade() else { return };
                 // a later wall clock than any fixture instance: the change wins
-                let ev = InstanceStatus { app, role: st.role, node: st.node.clone(), version: tree8, state: st.state, pid: None, since_ms: wall + st.after_ms + n as u64, restarts: st.restarts, last_exit: st.last_exit, reason: st.reason, health_ms: st.health_ms };
+                let ev = InstanceStatus { app, role: st.role, node: st.node.clone(), version: tree8, state: st.state, pid: None, since_ms: wall + st.after_ms + n as u64, restarts: st.restarts, last_exit: st.last_exit, reason: st.reason, health_ms: st.health_ms, job: None };
                 i.apply(Intent::AppInstance { node: st.node, ev });
             });
         }
@@ -1449,6 +1449,55 @@ pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, Str
                 logs.push(json!({"role": role, "node": node, "lines": r.lines, "next_seq": r.next_seq}));
             }
             return Ok(json!({"app": app, "logs": logs}));
+        }
+        "apps.jobs.history" => {
+            // stored run history of an app's jobs (`role` or `<app>.<role>`), per machine
+            let target = need("target")?;
+            let (app, role) = match target.split_once(['.', '/']) {
+                Some((a, r)) => (a.to_owned(), Some(r.to_owned())),
+                None => (target.clone(), arg_str(a, "role")),
+            };
+            let n = a.get("n").and_then(Value::as_u64).unwrap_or(20) as u32;
+            let (app, targets) = log_targets(ctl, &match &role { Some(r) => format!("{app}/{r}"), None => app.clone() }, &arg_list(a, "on"))?;
+            let manifest = ctl.apps().get(&app).cloned();
+            let mut nodes: Vec<String> = targets.into_iter().filter(|(r, _)| manifest.as_ref().is_some_and(|m| m.roles.get(r).is_some_and(|d| d.is_job()))).map(|(_, n)| n).collect();
+            nodes.sort();
+            nodes.dedup();
+            let mut runs = Vec::new();
+            for node in nodes {
+                runs.extend(ctl.job_history(&app, role.as_deref(), &node, n).await.map_err(cerr)?);
+            }
+            runs.sort_by(|x, y| (x.started_ms, &x.id).cmp(&(y.started_ms, &y.id)));
+            return Ok(json!({"app": app, "runs": runs}));
+        }
+        "apps.jobs.log" => {
+            // one run's stored output (`run` = id or `last`): the newest match over the job's machines
+            let target = need("target")?;
+            let run = arg_str(a, "run").unwrap_or_else(|| "last".into());
+            let (app, role) = target.split_once(['.', '/']).filter(|(a, r)| !a.is_empty() && !r.is_empty()).ok_or_else(|| format!("{cmd}: want <app>.<role>, got `{target}`"))?;
+            let (app, targets) = log_targets(ctl, &format!("{app}/{role}"), &arg_list(a, "on"))?;
+            let mut best: Option<mmux_proto::fleet::AppLogsResult> = None;
+            let mut err = None;
+            for (role, node) in targets {
+                match ctl.job_run_log(&app, &role, &node, &run).await {
+                    Ok(r) if best.as_ref().is_none_or(|b| r.run.as_ref().map(|x| x.started_ms) > b.run.as_ref().map(|x| x.started_ms)) => best = Some(r),
+                    Ok(_) => {}
+                    Err(e) => err = Some(cerr(e)),
+                }
+            }
+            let log = best.ok_or_else(|| err.unwrap_or_else(|| format!("{app}/{role}: no stored run {run} ({})", rs::NO_INSTANCE)))?;
+            return Ok(json!({"app": app, "log": log}));
+        }
+        "apps.run" => {
+            // a scheduled job now, on every machine it is placed on (or `on`)
+            let target = need("target")?;
+            let (app, role) = target.split_once(['.', '/']).filter(|(a, r)| !a.is_empty() && !r.is_empty()).ok_or_else(|| format!("{cmd}: want <app>.<role>, got `{target}`"))?;
+            let (app, targets) = log_targets(ctl, &format!("{app}/{role}"), &arg_list(a, "on"))?;
+            let mut out = Vec::new();
+            for (role, node) in targets {
+                out.push(serde_json::to_value(ctl.run_job(&app, &role, &node).await.map_err(cerr)?).unwrap_or_default());
+            }
+            return Ok(json!({"app": app, "runs": out}));
         }
         "apps.rollout" => {
             let app = need("app")?;

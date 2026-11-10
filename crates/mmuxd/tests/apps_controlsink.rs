@@ -17,7 +17,7 @@ use common::*;
 use mmux_fleet::{signed::sign_doc, DocKind, FleetKey, Machine, MachineKey, Roster, Service};
 use mmux_proto::{
     error::ErrorCode,
-    fleet::{self, m as fm, reason, topics, AppLogsParams, AppStatusParams, AppTargetParams, FleetEnrollParams, FleetPushParams, InstanceState, MachineIdentity, NetPathParams},
+    fleet::{self, m as fm, reason, topics, AppLogsParams, AppRunParams, AppStatusParams, AppTargetParams, FleetEnrollParams, FleetPushParams, InstanceState, MachineIdentity, NetPathParams},
     methods::{m, Empty, Method},
     relay::{BusDeliverParams, BusKind, BusMsg, RelayAttachParams},
     value::{from_value, to_value, Value},
@@ -177,9 +177,10 @@ async fn only_the_control_node_and_never_apps_or_enroll() {
         topics::APP_LOGS => to_value(&AppLogsParams { app: "demo".into(), role: "server".into(), ..Default::default() }).unwrap(),
         topics::APP_RESTART | topics::APP_START | topics::APP_STOP => to_value(&AppTargetParams { app: "demo".into(), role: None }).unwrap(),
         topics::NET_PATH => to_value(&NetPathParams { from: None, to: "beta".into() }).unwrap(),
+        topics::APP_RUN => to_value(&AppRunParams { app: "demo".into(), role: "nightly".into() }).unwrap(), // scheduled jobs: fire now
         _ => Value::Map(vec![]),
     };
-    assert_eq!(SINK_TOPICS.len(), 8);
+    assert_eq!(SINK_TOPICS.len(), 10);
     for t in SINK_TOPICS {
         let beta = over_bus(&mut relay, msg("beta", t, data(t))).await;
         if t == topics::FLEET_IDENTITY {

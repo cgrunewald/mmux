@@ -63,6 +63,16 @@ public struct ConsentSheetModel: Codable, Equatable, Sendable {
     public var commands: [Line]? = nil   // f63
     /// f43: pinned above the list: powerful grants (`added` false) and warnings (`added` true).
     public var summary: [Line]? = nil   // f43
+    /// Scheduled job roles in plain words (`sheet.consent.schedule:<role>`).
+    public struct Schedule: Codable, Equatable, Sendable {
+        public var id: String?
+        public var role: String?
+        /// `every day at 03:00 local on machines labelled devbox (3 now)`.
+        public var text: String?
+        /// `runs ./backup.sh · up to 5m late per machine · …`.
+        public var detail: String?
+    }
+    public var schedules: [Schedule]? = nil
 
     public var approveId: String { approve_id ?? "sheet.consent.approve" }
     public var cancelId: String { cancel_id ?? "sheet.consent.cancel" }
@@ -276,6 +286,7 @@ public final class ConsentOverlay: ChromeView {
         case gap(CGFloat)
         case rule
         case note(String, [String])          // token, text lines (f43: wrapped)
+        case job(String, [String])           // scheduled job: element id, text lines (role: when; then its detail)
 
         var height: CGFloat {
             switch self {
@@ -286,6 +297,7 @@ public final class ConsentOverlay: ChromeView {
             case .gap(let h): return h
             case .rule: return 17
             case .note(_, let l): return 22 + ConsentOverlay.step * CGFloat(max(0, l.count - 1))   // f43
+            case .job(_, let l): return 21 + ConsentOverlay.step * CGFloat(max(0, l.count - 1))
             }
         }
     }
@@ -358,6 +370,13 @@ public final class ConsentOverlay: ChromeView {
         let cmds = (m.commands ?? []).filter { !($0.text ?? "").isEmpty }   // f63
         if !cmds.isEmpty { out.append(.rule) }   // f63
         for l in cmds { out.append(line("command", l.text ?? "", false)) }   // f63: palette / keys / `mmux commands`
+        let jobs = (m.schedules ?? []).filter { !($0.text ?? "").isEmpty }   // scheduled jobs, in plain words
+        if !jobs.isEmpty { out.append(.rule) }
+        for j in jobs {
+            var l = Self.wrap("\(j.role ?? ""): \(j.text ?? "")", font: Self.lineFont, width: lw)
+            if let d = j.detail, !d.isEmpty { l += Self.wrap(d, font: Self.lineFont, width: lw) }
+            out.append(.job(j.id ?? "sheet.consent.schedule:\(j.role ?? "")", l))
+        }
         let removed = (m.removed ?? []).filter { !$0.isEmpty }
         let warnings = (m.warnings ?? []).filter { !$0.isEmpty }
         if !removed.isEmpty || (!warnings.isEmpty && (m.summary ?? []).isEmpty) { out.append(.gap(10)) }   // f43
@@ -504,6 +523,15 @@ public final class ConsentOverlay: ChromeView {
                     Draw.text(l, x: lx + Self.lineIndent, midY: top + Self.step * CGFloat(i), font: Self.lineFont, color: t["text"])
                 }
                 if added { tag("new", right: rx, midY: top) }
+            case .job(let id, let lines):
+                let top = ry + 10.5
+                Draw.text("job", x: lx + 24, midY: top, font: UITheme.sans(11.5), color: t["muted"])
+                for (i, l) in lines.enumerated() {
+                    Draw.text(l, x: lx + Self.lineIndent, midY: top + Self.step * CGFloat(i), font: Self.lineFont, color: i == 0 ? t["text"] : t["muted"])
+                }
+                let vis = CGRect(x: lx - 8, y: ry + 1, width: rx - lx + 16, height: rh - 2).intersection(list)
+                if vis.height >= (rh - 2) / 2 { els.append((id, vis)) }
+                if !vis.isEmpty { axRows.append((id, "scheduled job " + lines.joined(separator: " "), true, vis)) }
             case .none:
                 Draw.text("runs here with no permissions", x: lx + 24, midY: mid, font: UITheme.sans(12), color: t["muted"])
             case .gap:

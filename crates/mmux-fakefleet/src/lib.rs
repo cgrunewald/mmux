@@ -556,7 +556,7 @@ impl FakeFleet {
     /// `app.logs` of `app/role` on `node` (from the start).
     pub async fn logs(&self, node: &str, app: &str, role: &str) -> Result<AppLogsResult> {
         let mut c = self.client(node).await?;
-        call::<fm::AppLogs>(&mut c, &AppLogsParams { app: app.to_owned(), role: role.to_owned(), since_seq: 0, max_bytes: 0 }).await
+        call::<fm::AppLogs>(&mut c, &AppLogsParams { app: app.to_owned(), role: role.to_owned(), since_seq: 0, max_bytes: 0, run: None }).await
     }
 
     /// stdout lines of `app/role` on `node`.
@@ -565,7 +565,7 @@ impl FakeFleet {
     }
 
     /// Until every instance the placement puts on a node for `app` is
-    /// `running` there (`app.status`).
+    /// `running` there (`app.status`); a scheduled job role: `scheduled` (or running a run).
     pub async fn wait_running(&self, app: &str, timeout: Duration) -> Result<()> {
         let (_, p) = self.placement();
         let ap = p.apps.get(app).ok_or_else(|| anyhow!("{app} is not placed"))?;
@@ -576,7 +576,7 @@ impl FakeFleet {
             for (node, role) in &want {
                 let st = self.status(node, Some(app)).await?;
                 let inst = st.iter().find(|i| i.role == *role);
-                if inst.is_none_or(|i| i.state != InstanceState::Running) {
+                if inst.is_none_or(|i| !matches!(i.state, InstanceState::Running | InstanceState::Scheduled)) { // a job role is up when scheduled
                     // supervisor lines only: service output stays out of errors
                     let sup = self.logs(node, app, role).await.map(|l| l.lines.into_iter().filter(|l| l.stream == mmux_proto::fleet::LogStream::Sup).map(|l| l.text).collect::<Vec<_>>().join(" | ")).unwrap_or_default();
                     missing.push(format!("{app}/{role}@{node} ({:?} {:?}; sup: {sup})", inst.map(|i| i.state), inst.and_then(|i| i.reason.clone())));
@@ -590,6 +590,17 @@ impl FakeFleet {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// One fake clock for every node's job scheduler (wall time `wall_ms`): tests fire scheduled
+    /// jobs by moving it ([`mmuxd::apps::jobs::FakeClock::advance`] / `suspend`), never by sleeping.
+    /// Install it before the app, so its schedules count from the fake time.
+    pub fn fake_clock(&self, wall_ms: u64) -> Arc<mmuxd::apps::jobs::FakeClock> {
+        let c = mmuxd::apps::jobs::FakeClock::new(wall_ms);
+        for d in self.daemons.values() {
+            d.apps.jobs.set_clock(c.clone());
+        }
+        c
     }
 
     /// A request from the instance `app/role` on `node` (through its app socket).

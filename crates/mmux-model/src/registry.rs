@@ -788,6 +788,7 @@ pub static ALLOWED: &[Allowed] = &[
     Allowed { what: "sheet.connect.otp", reason: "text field: typing is text editing", equivalent: None },
     Allowed { what: "sheet.connect.step:", reason: "progress line, not a control", equivalent: None },
     Allowed { what: "sheet.hook.output", reason: "the hook's output text, not a control", equivalent: None },
+    Allowed { what: "sheet.consent.schedule:", reason: "a scheduled job's plain-words line on the consent sheet, not a control", equivalent: None },
     Allowed { what: "palette", reason: "the popover's frame (clicks inside it that hit no row do nothing)", equivalent: None },
     Allowed { what: "picker", reason: "the popover's frame", equivalent: None },
     Allowed { what: "picker.input", reason: "text field: typing is text editing", equivalent: None },
