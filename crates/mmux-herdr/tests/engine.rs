@@ -162,9 +162,15 @@ struct Fx {
 
 impl Fx {
     fn new() -> Fx {
+        Fx::new_with(|_| {})
+    }
+
+    /// The fixture home, changed by `setup` before the engine starts.
+    fn new_with(setup: impl FnOnce(&Path)) -> Fx {
         let dir = TempDir::new().unwrap();
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/px-home");
         copy_dir(&src, dir.path());
+        setup(dir.path());
         let data = Arc::new(Fake::default());
         *data.snap.lock().unwrap() = snapshot(1, "api", 0);
         let mut e = Engine::new(Home::new(dir.path()), data.clone(), Arc::new(MonoMeasure));
@@ -278,6 +284,35 @@ fn first_frame_has_pane_slots_and_no_errors() {
     assert!(!f.drag_regions.is_empty(), "window_drag blocks");
     assert_eq!(fx.e.theme_name(), Some("pixel-hq"));
     assert!(fx.errors().is_empty(), "error diags: {:#?}", fx.errors());
+}
+
+/// A mod whose render spins inside a builtin callback (docs/fuzzing.md F11) is stopped by `mod_budget_ms`
+/// (settings.json), disabled with an error Diag (the app's toast), and the frame and the next ones come back.
+#[test]
+fn spinning_mod_is_disabled_and_frames_keep_coming() {
+    let mut fx = Fx::new_with(|home| {
+        std::fs::write(home.join("settings.json"), r#"{"mod_budget_ms": 300}"#).unwrap();
+        std::fs::write(
+            home.join("mods/company-status/main.js"),
+            "import { View } from \"gpui-kit\";\nexport default class Spin extends View {\n  render() { return [...Array(1e4)].map(() => { for (let i = 0; i < 9e6; i++); }).length + ''; }\n}\n",
+        )
+        .unwrap();
+    });
+    let t = Instant::now();
+    let f = fx.frame();
+    assert!(t.elapsed().as_secs_f32() < 5.0, "first frame took {:?}", t.elapsed());
+    assert!(!pane_slots(&f).is_empty(), "the layout still draws");
+    let errs = fx.errors();
+    assert!(
+        errs.iter().any(|e| e.contains("mods/company-status") && e.contains("disabled") && e.contains("300 ms")),
+        "{errs:#?}"
+    );
+    for _ in 0..5 {
+        let t = Instant::now();
+        let f = fx.frame();
+        assert!(t.elapsed().as_millis() < 500, "later frame took {:?}", t.elapsed());
+        assert!(!pane_slots(&f).is_empty());
+    }
 }
 
 #[test]

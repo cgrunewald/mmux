@@ -20,7 +20,8 @@ impl IncrementLoopIteration {
         }
 
         frame.loop_iteration_count = previous_iteration_count.wrapping_add(1);
-        Ok(())
+        // mmux patch: every loop back edge is an interrupt check point.
+        context.vm.check_points()
     }
 }
 

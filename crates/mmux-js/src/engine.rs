@@ -2,7 +2,9 @@
 //! in a queue), settles host replies, enforces the CPU budget and cancel.
 //!
 //! CPU accounting = time spent executing JS (the budgeted top-level evaluation + every job pump);
-//! time waiting on the host (a machine call, a palette prompt, `mmux.sleep`) is free.
+//! time waiting on the host (a machine call, a palette prompt, `mmux.sleep`) is free. Each JS segment gets
+//! the rest of the budget as its deadline in the [`Limiter`]; the vendored Boa interrupt enforces it (and
+//! Esc, and the heap cap) at every loop back edge / JS call / builtin loop, inside callbacks too.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -19,6 +21,7 @@ use boa_engine::builtins::promise::PromiseState;
 use boa_engine::{Context, JsError, JsValue, NativeFunction, Script as BoaScript, Source};
 use serde_json::Value;
 
+use crate::limits::{Limiter, Stop};
 use crate::natives::{self, Exec, JsState, StateRef};
 use crate::{EngineConfig, Host, HostError, Outcome, RunId, Script, LOOP_BACKSTOP, MAX_QUEUED, MAX_SOURCE_BYTES};
 
@@ -167,6 +170,7 @@ impl Drop for Engine {
 struct Js {
     st: StateRef,
     exec: Rc<Exec>,
+    lim: Limiter,
     // last: dropped after every rooted value above
     ctx: Context,
 }
@@ -229,6 +233,11 @@ impl Worker {
         let exec = Rc::new(Exec::default());
         let mut ctx = Context::builder().job_executor(exec.clone()).build().map_err(|e| format!("JS context: {e}"))?;
         ctx.runtime_limits_mut().set_loop_iteration_limit(LOOP_BACKSTOP);
+        let sh = self.shared.clone();
+        let lim = Limiter::install(&mut ctx, move || {
+            let cur = sh.current.load(Ordering::Relaxed);
+            (cur != 0 && sh.cancel.load(Ordering::Relaxed) == cur) || sh.shutdown.load(Ordering::Relaxed)
+        });
         let st: StateRef = Rc::new(RefCell::new(JsState {
             host: self.host.clone(),
             tx: self.tx.clone(),
@@ -249,7 +258,7 @@ impl Worker {
         let h = NativeFunction::from_fn_ptr(natives::host_fn).to_js_function(ctx.realm());
         let l = NativeFunction::from_fn_ptr(natives::log_fn).to_js_function(ctx.realm());
         f.call(&JsValue::undefined(), &[h.into(), l.into()], &mut ctx).map_err(|e| format!("mmux prelude: {e}"))?;
-        self.js = Some(Js { st, exec, ctx });
+        self.js = Some(Js { st, exec, lim, ctx });
         let n = self.shared.builds.fetch_add(1, Ordering::SeqCst) + 1;
         tracing::debug!(target: "mmux_js", builds = n, "JS context built");
         Ok(())
@@ -286,7 +295,7 @@ impl Worker {
         if let Some(js) = &self.js {
             js.st.borrow_mut().drop_run(id);
         }
-        if matches!(outcome, Outcome::Killed { .. } | Outcome::Cancelled) {
+        if matches!(outcome, Outcome::Killed { .. } | Outcome::Cancelled | Outcome::OutOfMemory { .. }) {
             // interrupted mid-instruction or with jobs in flight: never reuse that realm
             self.js = None;
         }
@@ -300,6 +309,7 @@ impl Worker {
         match &outcome {
             // budget kill: the script ran past [js] budget_ms (no script text: it may hold secrets)
             Outcome::Killed { budget_ms } => tracing::warn!(target: "mmux_js", run = id, kind = script.kind(), dur_ms, budget_ms = *budget_ms, cpu_ms = cpu.as_millis() as u64, "js run killed: over the CPU budget"),
+            Outcome::OutOfMemory { memory_mb } => tracing::warn!(target: "mmux_js", run = id, kind = script.kind(), dur_ms, memory_mb = *memory_mb, "js run killed: over the heap cap"),
             // the error text quotes the snippet, so it stays at trace (tests/logs.rs)
             Outcome::Error(_) => tracing::warn!(target: "mmux_js", run = id, kind = script.kind(), dur_ms, "js run failed (error text at trace)"),
             _ => {}
@@ -315,18 +325,52 @@ impl Worker {
         !self.shared.shutdown.load(Ordering::SeqCst)
     }
 
+    /// [`Self::exec_inner`] under the run limits: a stop the interrupt decided wins over what the run reported
+    /// (an uncatchable stop can surface as an error, or be swallowed by an `await` continuation).
     fn exec(&mut self, id: RunId, script: &Script, context: Value, rx: &mpsc::Receiver<Msg>) -> (Outcome, Duration) {
+        if self.js.is_none() {
+            if let Err(e) = self.build() {
+                tracing::error!(target: "mmux_js", run = id, err = %e, "JS context build failed");
+                return (Outcome::Error(e), Duration::ZERO);
+            }
+        }
+        let mem = (self.cfg.memory_mb as usize).saturating_mul(1024 * 1024);
+        let began = self.js.as_ref().is_some_and(|js| js.lim.begin(mem));
+        let (outcome, cpu) = self.exec_inner(id, script, context, rx);
+        // the context may have been rebuilt (or dropped) mid-run: end whichever limiter is there now
+        let stop = match (&self.js, began) {
+            (Some(js), true) => js.lim.end(),
+            _ => None,
+        };
+        let outcome = match stop {
+            Some(Stop::Cancelled) => Outcome::Cancelled,
+            Some(Stop::Budget) => Outcome::Killed { budget_ms: self.cfg.budget_ms },
+            Some(Stop::Memory) => Outcome::OutOfMemory { memory_mb: self.cfg.memory_mb },
+            None => outcome,
+        };
+        (outcome, cpu)
+    }
+
+    /// Opens a JS segment: the interrupt's deadline is the rest of the budget.
+    fn segment(&self, cpu: Duration) {
+        if let Some(js) = &self.js {
+            let rest = Duration::from_millis(self.cfg.budget_ms).saturating_sub(cpu);
+            js.lim.set_deadline(Some(Instant::now() + rest));
+        }
+    }
+
+    fn segment_end(&self) {
+        if let Some(js) = &self.js {
+            js.lim.set_deadline(None);
+        }
+    }
+
+    fn exec_inner(&mut self, id: RunId, script: &Script, context: Value, rx: &mpsc::Receiver<Msg>) -> (Outcome, Duration) {
         let mut cpu = Duration::ZERO;
         let (src, name) = match self.source(script) {
             Ok(s) => s,
             Err(e) => return (Outcome::Error(e), cpu),
         };
-        if self.js.is_none() {
-            if let Err(e) = self.build() {
-                tracing::error!(target: "mmux_js", run = id, err = %e, "JS context build failed");
-                return (Outcome::Error(e), cpu);
-            }
-        }
         let budget_ms = self.cfg.budget_ms;
         let budget = Duration::from_millis(budget_ms);
         let killed = Outcome::Killed { budget_ms };
@@ -341,6 +385,7 @@ impl Worker {
         //    at each yield and the evaluation is abandoned (dropped) when either trips.
         let wrapped = format!("(async () => {{{src}\n}})()");
         let t0 = Instant::now();
+        self.segment(cpu);
         let top = {
             let js = self.js.as_mut().expect("built");
             let parsed = BoaScript::parse(Source::from_bytes(wrapped.as_bytes()).with_path(Path::new(&name)), None, &mut js.ctx);
@@ -363,6 +408,7 @@ impl Worker {
                 }
             }
         };
+        self.segment_end();
         cpu += t0.elapsed();
         let promise = match top {
             Top::Abandoned(o) => return (o, cpu),
@@ -379,12 +425,17 @@ impl Worker {
         // 2. promise jobs + host replies until the snippet's promise settles
         loop {
             let t = Instant::now();
+            self.segment(cpu);
             let fatal = {
                 let js = self.js.as_mut().expect("built");
                 let _ = js.ctx.run_jobs();
                 js.exec.take_fatal()
             };
+            self.segment_end();
             cpu += t.elapsed();
+            if self.js.as_ref().is_some_and(|js| js.lim.stopped().is_some()) {
+                return (Outcome::Cancelled, cpu); // the interrupt stopped a job: `exec` reports why
+            }
             if let Some(e) = fatal {
                 let js = self.js.as_mut().expect("built");
                 js.exec.clear();
@@ -427,11 +478,20 @@ impl Worker {
             }
             let wait = next_sleep.map(|t| t.saturating_duration_since(Instant::now()).min(WAIT_SLICE)).unwrap_or(WAIT_SLICE);
             match rx.recv_timeout(wait) {
-                Ok(Msg::Reply { op, result }) => self.settle(op, result),
+                Ok(Msg::Reply { op, result }) => {
+                    // resolving can run JS (a thenable's `then` getter): its time is CPU
+                    let t = Instant::now();
+                    self.segment(cpu);
+                    self.settle(op, result);
+                    self.segment_end();
+                    cpu += t.elapsed();
+                }
                 Ok(Msg::Event { op, value }) => {
                     // the listener runs JS: its time is CPU
                     let t = Instant::now();
+                    self.segment(cpu);
                     self.event(op, value);
+                    self.segment_end();
                     cpu += t.elapsed();
                 }
                 Ok(m @ Msg::Run { .. }) => self.enqueue(m),

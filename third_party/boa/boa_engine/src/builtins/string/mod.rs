@@ -734,7 +734,8 @@ impl String {
         let n = n as usize;
 
         // Charge each repetition against the VM loop-iteration limit.
-        let mut result = Vec::with_capacity(n);
+        // mmux patch: grow as it goes (2^28 repetitions reserved 6 GiB up front: abort).
+        let mut result = Vec::with_capacity(n.min(1024));
         for _ in 0..n {
             crate::vm::opcode::IncrementLoopIteration::operation((), context)?;
             result.push(string.as_str());

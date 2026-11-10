@@ -578,6 +578,7 @@ impl Array {
             //     ...
             //     f. Set k to k + 1.
             for k in 0..len {
+                context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                 // a. Let Pk be ! ToString(𝔽(k)).
                 // b. Let kValue be ? Get(arrayLike, Pk).
                 let k_value = array_like.get(k, context)?;
@@ -622,6 +623,7 @@ impl Array {
         //     ...
         //     ix. Set k to k + 1.
         for k in 0..9_007_199_254_740_991_u64 {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // iii. Let next be ? IteratorStepValue(iteratorRecord).
             let Some(next) = iterator_record.step_value(context)? else {
                 // iv. If next is done, then
@@ -809,6 +811,7 @@ impl Array {
                 }
                 // iv. Repeat, while k < len,
                 for k in 0..len {
+                    context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                     // 1. Let P be ! ToString(𝔽(k)).
                     // 2. Let exists be ? HasProperty(E, P).
                     // 3. If exists is true, then
@@ -955,6 +958,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -1002,10 +1006,12 @@ impl Array {
         };
 
         // 5. Let R be the empty String.
-        let mut r = Vec::with_capacity(len as usize + len.saturating_sub(1) as usize);
+        // mmux patch: grow as it goes (a sparse length of 2^32 reserved 64 GiB up front: abort).
+        let mut r = Vec::with_capacity((len as usize).min(1024) * 2);
         // 6. Let k be 0.
         // 7. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. If k > 0, set R to the string-concatenation of R and sep.
             if k > 0 {
                 r.push(separator.clone());
@@ -1084,6 +1090,7 @@ impl Array {
         let mut lower = 0;
         // 5. Repeat, while lower ≠ middle,
         while lower != middle {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let upper be len - lower - 1.
             let upper = len - lower - 1;
             // Skipped: b. Let upperP be ! ToString(𝔽(upper)).
@@ -1154,6 +1161,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for i in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let from be ! ToString(𝔽(len - k - 1)).
             let from = len - i - 1;
 
@@ -1234,6 +1242,7 @@ impl Array {
         // 5. Let k be 1.
         // 6. Repeat, while k < len,
         for k in 1..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let from be ! ToString(𝔽(k)).
             let from = k;
             // b. Let to be ! ToString(𝔽(k - 1)).
@@ -1295,6 +1304,7 @@ impl Array {
             let mut k = len;
             // c. Repeat, while k > 0,
             while k > 0 {
+                context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                 // i. Let from be ! ToString(𝔽(k - 1)).
                 let from = k - 1;
                 // ii. Let to be ! ToString(𝔽(k + argCount - 1)).
@@ -1361,6 +1371,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
@@ -1414,6 +1425,7 @@ impl Array {
         // 5. Let k be 0.
         // 6. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let k_present be ? HasProperty(O, Pk).
             // c. If k_present is true, then
@@ -1489,6 +1501,7 @@ impl Array {
 
         // 10. Repeat, while k < len,
         while k < len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let kPresent be ? HasProperty(O, ! ToString(𝔽(k))).
             // b. If kPresent is true, then
             // b.i. Let elementK be ? Get(O, ! ToString(𝔽(k))).
@@ -1563,6 +1576,7 @@ impl Array {
 
         // 8. Repeat, while k ≥ 0,
         while k >= 0 {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let kPresent be ? HasProperty(O, ! ToString(𝔽(k))).
             // b. If kPresent is true, then
             // b.i. Let elementK be ? Get(O, ! ToString(𝔽(k))).
@@ -1876,6 +1890,7 @@ impl Array {
 
         // 6. Repeat, while R(sourceIndex) < sourceLen
         while source_index < source_len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let P be ToString(sourceIndex)
             let p = source_index;
 
@@ -1992,6 +2007,7 @@ impl Array {
 
         // 11. Repeat, while k < final,
         while k < final_ {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Perform ? Set(O, Pk, value, true).
@@ -2063,6 +2079,7 @@ impl Array {
 
         // 10. Repeat, while k < len,
         while k < len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let elementK be ? Get(O, ! ToString(𝔽(k))).
             let element_k = o.get(k, context)?;
             // b. If SameValueZero(searchElement, elementK) is true, return true.
@@ -2123,6 +2140,7 @@ impl Array {
         let mut n: u64 = 0;
         // 14. Repeat, while k < final,
         while k < final_ {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -2201,11 +2219,13 @@ impl Array {
         };
 
         // 4. Let R be the empty String.
-        let mut r = Vec::with_capacity(len as usize + len.saturating_sub(1) as usize);
+        // mmux patch: grow as it goes (a sparse length of 2^32 reserved 64 GiB up front: abort).
+        let mut r = Vec::with_capacity((len as usize).min(1024) * 2);
 
         // 5. Let k be 0.
         // 6. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. If k > 0, then
             if k > 0 {
                 // i. Set R to the string-concatenation of R and separator.
@@ -2327,6 +2347,7 @@ impl Array {
         // 13. Let k be 0.
         // 14. Repeat, while k < actualDeleteCount,
         for k in 0..actual_delete_count {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let from be ! ToString(𝔽(actualStart + k)).
             // b. If ? HasProperty(O, from) is true, then
             // b.i. Let fromValue be ? Get(O, from).
@@ -2349,6 +2370,7 @@ impl Array {
                 // a. Set k to actualStart.
                 // b. Repeat, while k < (len - actualDeleteCount),
                 for k in actual_start..(len - actual_delete_count) {
+                    context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                     // i. Let from be ! ToString(𝔽(k + actualDeleteCount)).
                     let from = k + actual_delete_count;
 
@@ -2371,6 +2393,7 @@ impl Array {
                 // c. Set k to len.
                 // d. Repeat, while k > (len - actualDeleteCount + itemCount),
                 for k in ((len - actual_delete_count + item_count)..len).rev() {
+                    context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                     // i. Perform ? DeletePropertyOrThrow(O, ! ToString(𝔽(k - 1))).
                     o.delete_property_or_throw(k, context)?;
 
@@ -2382,6 +2405,7 @@ impl Array {
                 // a. Set k to (len - actualDeleteCount).
                 // b. Repeat, while k > actualStart,
                 for k in (actual_start..len - actual_delete_count).rev() {
+                    context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                     // i. Let from be ! ToString(𝔽(k + actualDeleteCount - 1)).
                     let from = k + actual_delete_count;
 
@@ -2465,6 +2489,7 @@ impl Array {
         let mut i = 0;
         // 16. Repeat, while i < actualStart,
         while i < actual_start {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             //     a. Let Pi be ! ToString(𝔽(i)).
             //     b. Let iValue be ? Get(O, Pi).
             let value = o.get(i, context)?;
@@ -2493,6 +2518,7 @@ impl Array {
 
         // 18. Repeat, while i < newLen,
         while i < new_len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             //     a. Let Pi be ! ToString(𝔽(i)).
             //     b. Let from be ! ToString(𝔽(r)).
             //     c. Let fromValue be ? Get(O, from).
@@ -2548,6 +2574,7 @@ impl Array {
         let mut to = 0u32;
         // 7. Repeat, while k < len,
         for idx in 0..length {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
@@ -2604,6 +2631,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
@@ -2640,11 +2668,13 @@ impl Array {
     {
         // 1. Let items be a new empty List.
         // doesn't matter if it clamps since it's just a best-effort optimization
-        let mut items = Vec::with_capacity(len as usize);
+        // mmux patch: grow as it goes (no up-front reservation for a JS-controlled length).
+        let mut items = Vec::with_capacity((len as usize).min(1024));
 
         // 2. Let k be 0.
         // 3. Repeat, while k < len,
         for i in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. If holes is skip-holes, then
             let read = if skip_holes {
@@ -2744,6 +2774,7 @@ impl Array {
         //    are deleted to preserve the number of holes that were detected and excluded from the sort.
         // 10. Repeat, while j < len,
         for j in sorted_len..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Perform ? DeletePropertyOrThrow(obj, ! ToString(𝔽(j))).
             obj.delete_property_or_throw(j, context)?;
 
@@ -2857,6 +2888,7 @@ impl Array {
             let mut k_present = false;
             // b. Repeat, while kPresent is false and k < len,
             while !k_present && k < len {
+                context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                 // i. Let Pk be ! ToString(𝔽(k)).
                 let pk = k;
                 // ii. Set kPresent to ? HasProperty(O, Pk).
@@ -2881,6 +2913,7 @@ impl Array {
 
         // 9. Repeat, while k < len,
         while k < len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -2951,6 +2984,7 @@ impl Array {
             let mut k_present = false;
             // b. Repeat, while kPresent is false and k ≥ 0,
             while !k_present && k >= 0 {
+                context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                 // i. Let Pk be ! ToString(𝔽(k)).
                 let pk = k;
                 // ii. Set kPresent to ? HasProperty(O, Pk).
@@ -2975,6 +3009,7 @@ impl Array {
 
         // 9. Repeat, while k ≥ 0,
         while k >= 0 {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -3056,6 +3091,7 @@ impl Array {
 
         // 18. Repeat, while count > 0,
         while count > 0 {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let fromKey be ! ToString(𝔽(from)).
             let from_key = from;
 
@@ -3202,6 +3238,7 @@ impl Array {
         // 8. Let k be 0.
         // 9. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let Pk be ! ToString(𝔽(k)).
             let from_value = if k == actual_index {
                 // b. If k is actualIndex, let fromValue be value.

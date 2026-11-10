@@ -4,6 +4,7 @@
 pub mod executor;
 pub mod fs;
 pub mod host;
+pub mod limits;
 pub mod loader;
 pub mod net;
 pub mod realms;

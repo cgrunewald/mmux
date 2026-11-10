@@ -989,6 +989,7 @@ pub(crate) fn function_call(
     context: &mut InternalMethodCallContext<'_>,
 ) -> JsResult<CallValue> {
     context.check_runtime_limits()?;
+    context.vm.check_points()?; // mmux patch: every JS function call is an interrupt check point
 
     let function = function_object
         .downcast_ref::<OrdinaryFunction>()
@@ -1106,6 +1107,7 @@ fn function_construct(
     context: &mut InternalMethodCallContext<'_>,
 ) -> JsResult<CallValue> {
     context.check_runtime_limits()?;
+    context.vm.check_points()?; // mmux patch: every JS constructor call is an interrupt check point
 
     let function = this_function_object
         .downcast_ref::<OrdinaryFunction>()

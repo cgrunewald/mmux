@@ -72,7 +72,7 @@ impl Ui {
     fn engine(self: &Arc<Self>) -> &Engine {
         let (gen, cfg) = {
             let s = self.s.lock().unwrap();
-            (s.active.generation, EngineConfig { budget_ms: s.active.config.js.budget_ms, config_dir: Some(self.cfg_dir.path().to_path_buf()) })
+            (s.active.generation, EngineConfig { budget_ms: s.active.config.js.budget_ms, memory_mb: s.active.config.js.memory_mb, config_dir: Some(self.cfg_dir.path().to_path_buf()) })
         };
         let e = self.engine.get_or_init(|| {
             *self.gen.lock().unwrap() = gen;

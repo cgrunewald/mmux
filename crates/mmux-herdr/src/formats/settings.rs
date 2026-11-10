@@ -48,6 +48,11 @@ pub struct Settings {
     pub clipboard_write: Option<bool>,
     pub copy_on_select: Option<bool>,
     pub telemetry: Option<bool>,
+    /// mmux: CPU time one mod entry (render, handler, timer, promise job, module load) may use, ms
+    /// (50..=60000; default [`crate::js::runtime::ModLimits`]). Over it, the mod is disabled.
+    pub mod_budget_ms: Option<u64>,
+    /// mmux: heap growth one mod entry may cause, MiB (16..=16384). Over it, the mod is disabled.
+    pub mod_memory_mb: Option<u64>,
     pub extra: Map<String, Value>,
     /// The file as written.
     pub raw: Map<String, Value>,
@@ -111,6 +116,14 @@ pub fn parse(file: &str, text: &str) -> ParseResult<Settings> {
         s.clipboard_write = flag("clipboard_write");
         s.copy_on_select = flag("copy_on_select");
         s.telemetry = flag("telemetry");
+        s.mod_budget_ms = o
+            .take("mod_budget_ms")
+            .and_then(|j| ctx.clamped("mod_budget_ms", j, 50.0, 60_000.0))
+            .map(|v| v as u64);
+        s.mod_memory_mb = o
+            .take("mod_memory_mb")
+            .and_then(|j| ctx.clamped("mod_memory_mb", j, 16.0, 16_384.0))
+            .map(|v| v as u64);
         s.minimum_contrast = o
             .take("minimum_contrast")
             .and_then(|j| ctx.clamped("minimum_contrast", j, 1.0, 21.0));

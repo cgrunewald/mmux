@@ -354,11 +354,18 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] // f64
 pub struct JsConfig { // f64
     pub budget_ms: u64, // f64
+    /// `[js] memory_mb`: heap growth one snippet run may cause (default 256).
+    #[serde(default = "default_js_memory_mb")]
+    pub memory_mb: u64,
 } // f64
+
+fn default_js_memory_mb() -> u64 {
+    256
+}
 
 impl Default for JsConfig { // f64
     fn default() -> Self { // f64
-        JsConfig { budget_ms: 2000 } // f64
+        JsConfig { budget_ms: 2000, memory_mb: default_js_memory_mb() } // f64
     } // f64
 } // f64
 
@@ -659,6 +666,11 @@ pub fn parse_config(file: &str, text: &str) -> (Option<Config>, Vec<Diagnostic>)
                                 Some(_) => cx.err(item_span(v, &s2), "js.budget_ms must be 10..=600000"), // f64
                                 None => {} // f64
                             }, // f64
+                            "memory_mb" => match get_u64(&mut cx, v, &s2, "js.memory_mb") {
+                                Some(mb) if (16..=16_384).contains(&mb) => c.js.memory_mb = mb,
+                                Some(_) => cx.err(item_span(v, &s2), "js.memory_mb must be 16..=16384"),
+                                None => {}
+                            },
                             _ => cx.warn(s2, format!("unknown key `js.{k2}`")), // f64
                         } // f64
                     } // f64

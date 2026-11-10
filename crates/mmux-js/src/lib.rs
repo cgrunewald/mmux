@@ -3,13 +3,13 @@
 //! ```text
 //!  key ─▶ `js "<snippet>"` | `js-file <path>` | [[keys.command]] type = "js"
 //!     ─▶ Effect::RunJs ─▶ Engine::run ─▶ thread "mmux-js": ONE warm Boa context (globals survive runs)
-//!          (async () => { <snippet> })()          budgeted: Script::evaluate_async_with_budget yields
-//!            │  mmux.commands.run / .list           every few hundred VM cycles → CPU + Esc checked
-//!            │  mmux.machine(n).call/request/...    promise jobs drained in capped pumps → CPU checked
-//!            │  mmux.notify / state / prompt        loop-iteration limit = backstop for callbacks
-//!            ▼                                      (native → JS calls run outside the budgeted loop)
+//!          (async () => { <snippet> })()          limits (limits.rs, the vendored Boa interrupt): every
+//!            │  mmux.commands.run / .list           loop back edge, JS call and builtin loop is a check point;
+//!            │  mmux.machine(n).call/request/...    every 1024 the poll reads Esc + the CPU clock, the heap
+//!            │  mmux.notify / state / prompt        meter (heap.rs) flags growth past [js] memory_mb at once.
+//!            ▼                                      Callbacks of builtins and promise jobs included.
 //!          Host (UI: mmux-ffi; headless: `mmux js`) answers each call (sync, or later via Reply)
-//!     ◀─ Outcome { Ok(json) | Error | Killed | Cancelled }  ─▶ Host::finished (toast + log)
+//!     ◀─ Outcome { Ok(json) | Error | Killed | Cancelled | OutOfMemory }  ─▶ Host::finished (toast + log)
 //! ```
 //!
 //! Sandbox: the context has no fs, process, network, timers or module loader; the only way out is
@@ -20,7 +20,9 @@
 //! context is dropped and rebuilt for the next run (globals are lost then, and on config reload).
 
 mod engine;
+pub mod heap;
 pub mod json;
+pub mod limits;
 mod natives;
 pub mod nesting;
 mod path;
@@ -29,6 +31,11 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 pub use engine::{Engine, NEVER_SETTLES};
+
+/// Every binary that links mmux-js meters its heap per thread (heap.rs): the JS memory caps need it.
+#[cfg(feature = "metered-alloc")]
+#[global_allocator]
+static GLOBAL: heap::MeteredAlloc = heap::MeteredAlloc;
 pub use path::resolve_js_file;
 use serde_json::Value;
 
@@ -41,8 +48,10 @@ pub const JSON_JS: &str = include_str!("json.js");
 
 /// `[js] budget_ms` default: CPU time one run may use (waiting on the host is free).
 pub const DEFAULT_BUDGET_MS: u64 = 2000;
-/// Iterations one JS frame may loop before Boa throws an uncatchable limit error. Backstop for
-/// code the budgeted evaluator does not drive (callbacks of builtins, `await` continuations).
+/// `[js] memory_mb` default: heap growth one run may cause.
+pub const DEFAULT_MEMORY_MB: u64 = 256;
+/// Iterations one JS frame may loop before Boa throws an uncatchable limit error. A backstop: the CPU budget
+/// (the interrupt) stops loops anywhere, callbacks and promise jobs included.
 pub const LOOP_BACKSTOP: u64 = 10_000_000;
 /// Snippets and js-files larger than this are refused.
 pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
@@ -58,13 +67,22 @@ pub const CALL_TIMEOUT_MS: u64 = 30_000;
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineConfig {
     pub budget_ms: u64,
+    /// `[js] memory_mb`: heap growth one run may cause before it is stopped.
+    pub memory_mb: u64,
     /// `js-file <path>` resolves under this directory only (None: js-file is refused).
     pub config_dir: Option<PathBuf>,
 }
 
 impl Default for EngineConfig {
     fn default() -> Self {
-        EngineConfig { budget_ms: DEFAULT_BUDGET_MS, config_dir: None }
+        EngineConfig { budget_ms: DEFAULT_BUDGET_MS, memory_mb: DEFAULT_MEMORY_MB, config_dir: None }
+    }
+}
+
+impl EngineConfig {
+    /// Defaults with this CPU budget.
+    pub fn with_budget(budget_ms: u64) -> Self {
+        EngineConfig { budget_ms, ..Default::default() }
     }
 }
 
@@ -100,6 +118,8 @@ pub enum Outcome {
     Killed { budget_ms: u64 },
     /// Esc (or `js cancel`).
     Cancelled,
+    /// Grew the heap past `[js] memory_mb`: stopped.
+    OutOfMemory { memory_mb: u64 },
 }
 
 impl Outcome {
@@ -110,6 +130,7 @@ impl Outcome {
             Outcome::Error(_) => "error",
             Outcome::Killed { .. } => "killed",
             Outcome::Cancelled => "cancelled",
+            Outcome::OutOfMemory { .. } => "out_of_memory",
         }
     }
 
@@ -120,6 +141,7 @@ impl Outcome {
             Outcome::Error(m) => Some(m.clone()),
             Outcome::Killed { budget_ms } => Some(format!("stopped: over the {budget_ms} ms CPU budget ([js] budget_ms)")),
             Outcome::Cancelled => Some("cancelled".into()),
+            Outcome::OutOfMemory { memory_mb } => Some(format!("stopped: out of memory (over the {memory_mb} MiB cap, [js] memory_mb)")),
         }
     }
 
@@ -131,6 +153,7 @@ impl Outcome {
             Outcome::Cancelled => Some("Script cancelled".into()), // fu-ui
             Outcome::Killed { budget_ms } => Some(format!("Script stopped: it ran longer than {}", duration_words(*budget_ms))), // fu-ui
             Outcome::Error(m) => Some(plain_error(m)), // fu-ui
+            Outcome::OutOfMemory { memory_mb } => Some(format!("Script stopped: it used more than {memory_mb} MiB of memory")),
         } // fu-ui
     } // fu-ui
 }
