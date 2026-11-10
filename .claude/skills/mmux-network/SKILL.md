@@ -1,13 +1,13 @@
 ---
 name: mmux-network
-description: Add and connect machines in mmux. Covers config.toml host entries (`[hosts.X]`, ssh config, password ssh, OTP/VPN/Kerberos connectors, QUIC by default with ssh fallback (`transport`, `mmux quic authorize`, `mmux host unpair`), auto_connect, `[[hook]] blocks = "connect"` gates), the remote mmuxd bootstrap and its embedded binary hashes, the fleet (`mmux fleet enroll/label/network/docs`, `mmux net status/path`, hubs), the Mac relay (`relay.toml`, `mmux relay run` headless, bridges, push), and troubleshooting with `mmux host test`. Use when someone says "add my server", "connect to <host>", "it asks for a password/OTP", "host is offline/reconnecting/failed", "update mmuxd on a host", "label a machine", "set up a hub", "relay/bridge a port", "touch my key before connecting", or "why can't machine A reach B".
+description: Add and connect machines in mmux. Covers config.toml host entries (`[hosts.X]`, ssh config, password ssh, OTP/VPN/Kerberos connectors, QUIC by default over Tailscale with ssh fallback (`transport`, `quic_bind`, `mmux quic pair-token|authorize`, `mmux host unpair`), auto_connect, `[[hook]] blocks = "connect"` gates), the remote mmuxd bootstrap and its embedded binary hashes, the fleet (`mmux fleet enroll/label/network/docs`, `mmux net status/path`, hubs), the Mac relay (`relay.toml`, `mmux relay run` headless, bridges, push), and troubleshooting with `mmux host test`. Use when someone says "add my server", "connect to <host>", "it asks for a password/OTP", "host is offline/reconnecting/failed", "update mmuxd on a host", "label a machine", "set up a hub", "relay/bridge a port", "touch my key before connecting", or "why can't machine A reach B".
 ---
 
 # mmux network: machines, connectors, fleet, relay
 
 ```text
  Mac app / mmux CLI ──connector (ssh | command | script | quic | local)──► host: ~/.local/bin/mmuxd bridge
-     │   ssh hosts: transport = "auto" (default): QUIC udp/7787 once provisioned over ssh, else the ssh bridge
+     │   ssh hosts: transport = "auto" (default): QUIC udp/7787 over Tailscale once provisioned over ssh, else the ssh bridge
      │                    first connect: probe → upload mmux (sha256-checked) → mmuxd upgrade → service → quic-provision
      ├─ relay (deny by default, relay.toml)    signals / requests / TCP bridges, hub-and-spoke via the Mac
      └─ fleet (signed roster + labels + network.toml)   apps' roles placed by label, hubs/gateways
@@ -61,11 +61,13 @@ session_ttl = "10h"
 ```
 
 3. **OTP / MFA / SSO URL** (`script` connector): `[connectors.vault-mfa] kind = "script"`, `path = "~/.config/mmux/connectors/vault-mfa"`. The script is called `<path> stream|exec|prepare`, gets the host table as JSON on fd 3, asks the user via JSON lines on fd 4 (`{"prompt":"Okta verification code","secret":true,"id":"otp"}`) and reads answers on fd 5. Exit 75 = retry, 77 = reauth. Full protocol: references/connectors.md.
-4. **QUIC is the default** for ssh hosts (`transport = "auto"`): the first connect pairs over ssh (pins this
-   Mac's cert, enables `[quic] listen` on UDP 7787 without restarting the daemon), later streams go over QUIC
-   (roams across Wi-Fi), and anything but a pin mismatch falls back to ssh silently (corporate UDP blocks).
+4. **QUIC is the default** for ssh hosts (`transport = "auto"`), **over Tailscale**: the first connect pairs over
+   ssh (pins this Mac's cert, sets `[quic] listen = "tailnet:7787"` without restarting the daemon, learns the host's
+   Tailscale IP), later streams go over QUIC to that IP (roams across Wi-Fi), and anything but a pin mismatch falls
+   back to ssh silently (no Tailscale on either side, corporate UDP blocks).
    - Per host: `transport = "ssh"` (opt out) · `"quic"` (no fallback) · `quic_port`, `quic_addr`, `quic_timeout`, `quic_retry`.
-   - Pair a phone: `mmux quic authorize sha256:<fp> --label iphone --all-hosts`; `mmux quic clients`, `mmux quic revoke`.
+   - No Tailscale on a host: `quic_bind = "0.0.0.0:7787"` (listens on every interface: exposed; see the reference).
+   - Pair a phone (QR): `mmux quic pair-token --label iphone --host atlas`; or `mmux quic authorize sha256:<fp> --label iphone --all-hosts`; `mmux quic clients`, `mmux quic revoke <fp|label>`.
    - `mmux host unpair <host>`: revoke this Mac there and forget the pin. Manual `kind = "quic"` connectors still work.
    - Details + security of the listener: references/connectors.md "QUIC".
 
@@ -153,6 +155,7 @@ blocks = "connect"
 | Bridge `denied: …` | add the `port:` rule; `topic:` rules never grant ports |
 | `fleet` exit 8 | the machine pins another fleet's key |
 | `QUIC pin mismatch: <host> presented sha256:…` (host failed) | the daemon's QUIC identity changed (reinstall) or UDP is intercepted; never re-paired automatically. Check the host, then `mmux host unpair <host>` and reconnect (or `transport = "ssh"`) |
+| `mmux hosts` says `ssh (no tailscale on <host>)` / `(no tailscale on this Mac)` | QUIC runs over Tailscale: install/start Tailscale on that side (the host's daemon picks the address up by itself; the next connect re-learns it), or set `quic_bind` for a host without it |
 | `mmux hosts` says `ssh (fallback: QUIC timed out …)` | UDP to the host is blocked on this network (corporate, hotel); nothing to fix. QUIC returns on a network change / after `quic_retry`; open UDP 7787 for QUIC there |
 | `ssh (QUIC not set up: …)` | provisioning failed: old mmuxd (`mmux host test <h>` updates it), host has `[quic] provision = false`, or the daemon could not bind the port (`quic_port`) |
 | `mmux net status` says `up (attaching)`; sends exit 4 / `no_route` | the link is up but the hub has not re-attached over the new session yet (normally tens of ms after a redial); script around it with `mmux net wait <node>`; if it stays, the hub cannot drive the node: check the hub's log (docs/relay.md §11) |

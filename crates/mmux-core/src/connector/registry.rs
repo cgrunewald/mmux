@@ -54,6 +54,7 @@ impl Registry {
                 let mut a = AutoConnector::new(&host.name, s, host.transport);
                 a.port = host.quic_port;
                 a.addr = host.quic_addr.as_deref().map(|t| super::quic::expand_addr(t, host)).transpose()?;
+                a.bind = host.quic_bind.clone();
                 a.timeout = host.quic_timeout.unwrap_or(a.timeout);
                 a.retry = host.quic_retry.unwrap_or(a.retry);
                 Arc::new(a)
