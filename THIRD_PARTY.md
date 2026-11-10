@@ -25,5 +25,7 @@ and public specs, then implemented without reading the copyleft source.
 | tokio-rustls 0.26, rustls-native-certs 0.8 (`mmux-link`) | MIT OR Apache-2.0 (native-certs: Apache-2.0 OR ISC OR MIT) | wss with the `ring` provider (no aws-lc); system roots via security-framework (macOS) / openssl-probe (Linux: file paths only, no OpenSSL linked) |
 | redb 5 (`mmux-appstate`) | MIT OR Apache-2.0 | app KV + queue store on the role's machine; pure Rust, fsync at commit |
 | ring 0.17 (`mmux-fleet`; already via quinn) | Apache-2.0 AND ISC | Ed25519 fleet/machine signatures, X25519 + HKDF + ChaCha20-Poly1305 sealed secrets. `cargo deny check licenses` ok after adding all of the above (2026-12-06) |
+| uniffi 0.29 + uniffi_core/macros/internal_macros/meta/pipeline (bindgen CLI: uniffi_bindgen, uniffi_udl; feature `cli`) (`mmux-client-ffi`) | MPL-2.0 (file-level copyleft) | **needs approval** (policy: MPL excluded unless approved). Swift/Kotlin bindings for the phone library only: never linked into `mmux`, `mmuxd` or the Mac app; used unmodified (MPL obligations attach to modified MPL files only). Scoped exceptions in deny.toml. Alternative if refused: hand-written C ABI + Swift/Kotlin wrappers (as `mmux-ffi` does) |
+| qrcodegen 1.8 (`mmux-cli`, `mmux pair --qr`) | MIT | terminal QR codes; no dependencies |
 
 Rust crate licenses are checked with `cargo deny check licenses` (deny.toml).

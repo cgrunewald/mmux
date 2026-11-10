@@ -260,3 +260,27 @@ async fn labels_survive_handoff_and_restart() {
     c.input(a_ch, b"echo \"ID=[$HC_TERMINAL_ID]\"\r").await.unwrap();
     assert!(c.wait_until(T, |c| c.text(a_ch).contains("ID=[t1]")).await, "restored shell keeps its address: {}", c.text(a_ch));
 }
+
+/// `pane.list` (raw method, mobile clients): every pane's model with the title
+/// the program set, its size, and its state.
+#[tokio::test]
+async fn pane_list_returns_models_with_titles() {
+    let env = start().await;
+    let mut c = env.client().await;
+    let s = session(&mut c, None).await;
+    let a = spawn(&mut c, s, sh("printf '\\033]2;build-logs\\007'; sleep 30"), (100, 30)).await;
+    let b = spawn(&mut c, s, sh("sleep 30"), (80, 24)).await;
+    let mut got = Vec::new();
+    for _ in 0..100 {
+        got = c.ok::<mmux_proto::methods::raw::PaneList>(&Empty {}).await.panes;
+        if got.iter().any(|p| p.id == a.pane.id && p.title == "build-logs") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pa = got.iter().find(|p| p.id == a.pane.id).expect("pane a listed");
+    assert_eq!(pa.title, "build-logs", "{got:?}");
+    assert_eq!((pa.session_id, pa.size.cols, pa.size.rows), (s, 100, 30));
+    assert!(got.iter().any(|p| p.id == b.pane.id && p.session_id == s));
+    assert!(!mmux_proto::methods::METHODS.contains(&"pane.list"), "raw: decodes as Call::Unknown");
+}

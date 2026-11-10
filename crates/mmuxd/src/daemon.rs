@@ -387,6 +387,17 @@ impl Daemon {
 
     pub fn sessions(&self) -> Vec<Session> { self.sessions.lock().unwrap().values().cloned().collect() }
 
+    /// `pane.list` (raw method): every pane's model (title, cwd, size, state), by id.
+    fn pane_list_call(&self, call: &Call) -> Option<Result<Value, RpcError>> {
+        let r = mmux_proto::methods::raw::decode::<mmux_proto::methods::raw::PaneList>(call)?;
+        Some(r.map_err(|e| e.to_rpc()).and_then(|_| {
+            let handles: Vec<Arc<PaneHandle>> = self.panes.lock().unwrap().values().cloned().collect();
+            let mut panes: Vec<_> = handles.iter().map(|h| h.info.lock().unwrap().pane.clone()).collect();
+            panes.sort_by_key(|p| p.id);
+            ok(&mmux_proto::methods::PaneListResult { panes })
+        }))
+    }
+
     fn pane_or_404(&self, id: PaneId) -> Result<Arc<PaneHandle>, RpcError> {
         self.pane(id).ok_or_else(|| rpc(ErrorCode::NotFound, format!("no pane {id}")))
     }
@@ -995,7 +1006,7 @@ impl Daemon {
                 Some(Ok(mmux_proto::files::PasteCall::File(c))) => self.file_call(conn, c).await,
                 Some(Ok(mmux_proto::files::PasteCall::Clip(c))) => self.clip_call(conn, c).await,
                 Some(Err(e)) => Err(e.to_rpc()),
-                None => match self.agent_call(conn, &other).or_else(|| self.label_call(&other)) {
+                None => match self.agent_call(conn, &other).or_else(|| self.label_call(&other)).or_else(|| self.pane_list_call(&other)) {
                     Some(r) => r,
                     // fleet apps (harness/apps/CONTRACTS.md): fleet.*, app.*, bundle.*, bus.forward, net.*
                     None => match self.apps_call(conn, &other).await {

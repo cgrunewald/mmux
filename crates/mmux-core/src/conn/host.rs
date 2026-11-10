@@ -172,6 +172,8 @@ struct Shared {
     backoff: Mutex<Backoff>,
     /// Proactive `session_ttl` refresher (F9).
     refresher: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// [`HostConn::kick`]: cut a reconnect backoff short (network is back).
+    wake: tokio::sync::Notify,
     /// `host_conn{host, connector}`: every task of this connection logs inside it.
     span: tracing::Span,
 }
@@ -235,6 +237,7 @@ impl HostConn {
             connected_at: Mutex::new(None),
             backoff: Mutex::new(opts_backoff),
             refresher: Mutex::new(None),
+            wake: tokio::sync::Notify::new(),
             span,
         });
         let hc = HostConn { sh };
@@ -654,7 +657,13 @@ impl HostConn {
                     }
                     let d = self.sh.backoff.lock().unwrap().next_delay();
                     tracing::debug!(host = %self.sh.name, attempt, delay_ms = ms(d), "host reconnect: backing off");
-                    tokio::time::sleep(d).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(d) => {}
+                        _ = self.sh.wake.notified() => {
+                            tracing::debug!(host = %self.sh.name, attempt, "host reconnect: kicked, dialing now");
+                            self.sh.backoff.lock().unwrap().reset();
+                        }
+                    }
                     Need::Cached
                 }
             } };
@@ -853,6 +862,14 @@ impl HostConn {
         self.sh.panes.lock().unwrap().insert(r.pane.id, slot.clone());
         self.wire(&slot, AttachStart::Resumed { seq: 0 }, ch).await;
         Ok((r.pane.clone(), AttachedPane { pane: r.pane.id, rx, slot, conn: self.clone() }))
+    }
+
+    /// The network changed (a mobile client's reachability callback, Wi-Fi
+    /// back): if a reconnect is waiting out its backoff, dial now and restart
+    /// the backoff from its minimum. No effect while connected or dialing.
+    pub fn kick(&self) {
+        tracing::debug!(parent: &self.sh.span, host = %self.sh.name, "host kick");
+        self.sh.wake.notify_waiters();
     }
 
     /// Stop reconnecting and close.
