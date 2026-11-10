@@ -17,6 +17,7 @@ use mmuxd::{server, testclient::TestClient, Config, Daemon};
 use tokio::process::Command;
 
 pub mod fakes; // f43: fake-claude / fake-codex once per run
+pub mod logcap; // test-only tracing capture (logs*.rs)
 
 pub trait IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin {}
 impl<X: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> IO for X {}

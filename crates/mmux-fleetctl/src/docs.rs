@@ -412,6 +412,7 @@ impl Controller {
         let params = match serde_json::to_value(FleetPushParams { docs }) {
             Ok(p) => p,
             Err(e) => {
+                tracing::error!(err = %e, "fleetctl: encode fleet.push params");
                 for t in targets {
                     out.insert(t.clone(), NodePush { error: Some(format!("encode: {e}")), ..Default::default() });
                 }
@@ -429,7 +430,7 @@ impl Controller {
         while let Some(j) = set.join_next().await {
             let Ok((node, np)) = j else { continue };
             if np.error.is_some() {
-                tracing::info!(%node, error = np.error.as_deref().unwrap_or_default(), "fleetctl: push");
+                tracing::warn!(%node, err = np.error.as_deref().unwrap_or_default(), reason = np.reason.as_deref().unwrap_or_default(), "fleetctl: doc push failed");
             }
             let mut g = self.docs.lock();
             let acked = g.acked.entry(node.clone()).or_default();
@@ -484,9 +485,13 @@ impl Controller {
             if let Some(np) = report.nodes.get_mut(n) {
                 if np.error.is_none() && self.behind(n) {
                     let have: Vec<String> = held.iter().map(|(k, v)| format!("{} v{} (holds v{})", k.as_str(), v, self.acked(n, *k))).collect();
+                    tracing::warn!(node = %n, held = %have.join(", "), "fleetctl: node did not ack every doc within the retry window");
                     np.error = Some(format!("{n} did not take every doc within {} s: {}", PUSH_RETRY.as_secs(), have.join(", ")));
                 }
             }
+        }
+        if !skipped.is_empty() {
+            tracing::debug!(nodes = ?skipped, "fleetctl: push skipped unreachable nodes");
         }
         for n in skipped {
             report.nodes.insert(n.clone(), NodePush { error: Some(format!("{n} is unreachable")), ..Default::default() });
@@ -621,10 +626,12 @@ impl Controller {
             for n in roster.machines.keys() {
                 if reach.contains(n) {
                     if g.down_since.remove(n).is_some() {
+                        tracing::info!(node = %n, "fleetctl: node reachable again");
                         events.push(CtlEvent::NodeUp { node: n.clone() });
                     }
                 } else if !g.down_since.contains_key(n) {
                     g.down_since.insert(n.clone(), now_ms);
+                    tracing::warn!(node = %n, "fleetctl: node unreachable");
                     events.push(CtlEvent::NodeDown { node: n.clone(), since_ms: now_ms });
                 }
             }
@@ -679,6 +686,7 @@ impl Controller {
                 if !placement::failover_due(rp, since, now_ms, placement::failover_after_ms(r), r.effective_failover()) {
                     continue;
                 }
+                tracing::info!(%app, %role, down = ?down, "fleetctl: failover due");
                 // solve this app alone with the holder down: sticky drops it
                 let one: BTreeMap<String, (AppManifest, String)> = [(app.clone(), (m.clone(), ap.bundle.clone()))].into();
                 let input = placement::SolveInput { manifests: &one, roster: &roster, facts: &facts, topology: &topo, current: Some(&current), reachable: reach, down_since: &down_since, now_ms };

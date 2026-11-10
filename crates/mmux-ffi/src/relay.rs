@@ -203,8 +203,8 @@ fn start_live(i: &Arc<Inner>) {
     use mmux_relay::lock::{LockError, RelayLock, APP, FILE}; // f58
     match RelayLock::acquire(&crate::apps::fleet_state_dir().join(FILE), APP) { // f58: one relay per user
         Ok(l) => i.spawn(async move { let _held = l; std::future::pending::<()>().await }), // f58: held while this core runs
-        Err(LockError::Held(h)) => return i.toast_pub(format!("relay: {h}; the app's relay is off (stop that relay, then reopen the app)"), "error"), // f58
-        Err(e) => tracing::warn!("relay lock: {e} (starting the app's relay anyway)"), // f58
+        Err(LockError::Held(h)) => return { tracing::warn!(holder = %h, "relay: lock held elsewhere; the app's relay is off"); i.toast_pub(format!("relay: {h}; the app's relay is off (stop that relay, then reopen the app)"), "error") }, // f58
+        Err(e) => tracing::warn!(err = %e, "relay lock failed; starting the app's relay anyway"), // f58
     } // f58
     let path = policy::default_path();
     let first = read_config(&path);
@@ -217,8 +217,12 @@ fn start_live(i: &Arc<Inner>) {
         let _g = i.rt.enter();
         Relay::start(nodes.clone(), cfg, RELAY_NAME)
     };
-    if let Some(e) = &err {
-        relay.config_error(e);
+    match &err {
+        Some(e) => {
+            tracing::warn!(path = %path.display(), err = %e, "relay: config has errors; using defaults");
+            relay.config_error(e);
+        }
+        None => tracing::info!(path = %path.display(), "relay: started"),
     }
     let dirty = Arc::new(Notify::new());
     register(i, Mode::Live { relay: relay.clone(), dirty: dirty.clone() });
@@ -258,7 +262,10 @@ fn forward_events(i: &Arc<Inner>, mut rx: broadcast::Receiver<mmux_relay::RelayE
                     }
                     dirty.notify_one();
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => dirty.notify_one(),
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::debug!(dropped = n, "relay: event feed lagged");
+                    dirty.notify_one()
+                }
                 Err(broadcast::error::RecvError::Closed) => return,
             }
         }
@@ -303,11 +310,18 @@ fn watch_config(i: &Arc<Inner>, relay: Relay, path: PathBuf, mut last_text: Opti
                     }
                     last_text = Some(text.clone());
                     match policy::parse(&text) {
-                        Ok(cfg) => relay.set_config(cfg),
-                        Err(e) => relay.config_error(&e.to_string()),
+                        Ok(cfg) => {
+                            tracing::info!(path = %path.display(), "relay: config reloaded");
+                            relay.set_config(cfg)
+                        }
+                        Err(e) => {
+                            tracing::warn!(path = %path.display(), err = %e, "relay: config reload has errors; keeping the active config");
+                            relay.config_error(&e.to_string())
+                        }
                     }
                 }
                 Err(e) => {
+                    tracing::warn!(path = %path.display(), err = %e, "relay: config unreadable");
                     last_text = None;
                     relay.config_error(&e);
                 }

@@ -267,6 +267,7 @@ pub fn start(
         reading: true,
         last_pgrp: None,
         last_output: Instant::now(),
+        born: Instant::now(),
         last_input: Instant::now(),
         last_save: Instant::now(),
         unsaved: !opts.banner.is_empty(),
@@ -278,6 +279,7 @@ pub fn start(
         actor.on_output(&opts.banner);
     }
     let size_sent = Mutex::new(info.lock().unwrap().pane.size);
+    tracing::info!(pane = %id, session = %session, pid = child.pid, cols, rows, seq = opts.seq_base, "pane: started");
     tokio::spawn(actor.run(afd, rx));
     Ok(Arc::new(PaneHandle {
         id,
@@ -311,6 +313,8 @@ struct Actor {
     reading: bool,
     last_pgrp: Option<i32>,
     last_output: Instant,
+    /// When the actor started (the `pane: exited` line's `dur_ms`).
+    born: Instant,
     last_input: Instant,
     last_save: Instant,
     /// Output since the last screen save.
@@ -343,6 +347,7 @@ impl Actor {
                         Ok(ReadResult::Data(n)) => self.on_output(&buf[..n]),
                         Ok(ReadResult::WouldBlock) => guard.clear_ready(),
                         Ok(ReadResult::Eof) | Err(_) => {
+                            tracing::debug!(pane = %self.id, "pty master: EOF or read error; checking for exit");
                             self.reading = false;
                             self.check_exit(false);
                         }
@@ -381,8 +386,12 @@ impl Actor {
             close_sub(&s, "pane removed");
         }
         if self.alive {
-            let _ = pty::signal(self.pid, libc::SIGHUP);
+            tracing::info!(pane = %self.id, pid = self.pid, "pane: removed while running; SIGHUP to the child");
+            if let Err(e) = pty::signal(self.pid, libc::SIGHUP) {
+                tracing::debug!(pane = %self.id, pid = self.pid, err = %e, "SIGHUP");
+            }
             let pid = self.pid;
+            let pane = self.id;
             drop(afd); // hang up the master
             // Async reaper (review F18): poll WNOHANG, escalate SIGHUP →
             // SIGTERM (5 s) → SIGKILL (10 s); never pins a blocking thread.
@@ -395,14 +404,17 @@ impl Actor {
                     }
                     let e = t0.elapsed();
                     if !termed && e > Duration::from_secs(5) {
+                        tracing::warn!(pane = %pane, pid, "pane child ignored SIGHUP for 5 s; SIGTERM");
                         let _ = pty::signal(pid, libc::SIGTERM);
                         termed = true;
                     }
                     if !killed && e > Duration::from_secs(10) {
+                        tracing::warn!(pane = %pane, pid, "pane child ignored SIGTERM; SIGKILL");
                         let _ = pty::signal(pid, libc::SIGKILL);
                         killed = true;
                     }
                     if e > Duration::from_secs(60) {
+                        tracing::error!(pane = %pane, pid, "pane child not reaped 60 s after SIGKILL; giving up");
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -433,6 +445,7 @@ impl Actor {
             }
         }
         self.maybe_save(true);
+        tracing::debug!(pane = %self.id, pid = self.pid, alive = self.alive, seq = self.seq, "pane: frozen for handoff");
         for s in self.subs.drain(..) {
             close_sub(&s, "daemon upgrade");
         }
@@ -440,7 +453,9 @@ impl Actor {
         let pane = self.info.lock().unwrap().pane.clone();
         let fd = if self.alive {
             let fd = afd.into_inner().into_raw_fd();
-            let _ = crate::handoff::set_cloexec(fd, false);
+            if let Err(e) = crate::handoff::set_cloexec(fd, false) {
+                tracing::warn!(pane = %self.id, err = %e, "handoff: clearing FD_CLOEXEC on the pty master");
+            }
             fd
         } else {
             drop(afd);
@@ -499,13 +514,13 @@ impl Actor {
         self.last_save = Instant::now();
         if force {
             if let Err(e) = vtstore::write(&path, &data) {
-                tracing::warn!(pane = %self.id, "save screen: {e}");
+                tracing::warn!(pane = %self.id, err = %e, "save screen");
             }
         } else {
             let id = self.id;
             tokio::task::spawn_blocking(move || {
                 if let Err(e) = vtstore::write(&path, &data) {
-                    tracing::warn!(pane = %id, "save screen: {e}");
+                    tracing::warn!(pane = %id, err = %e, "save screen");
                 }
             });
         }
@@ -541,6 +556,7 @@ impl Actor {
     }
 
     fn finish(&mut self, status: ExitStatus) {
+        tracing::info!(pane = %self.id, pid = self.pid, code = ?status.code, signal = ?status.signal, dur_ms = self.born.elapsed().as_millis() as u64, "pane: exited");
         self.alive = false;
         self.clear_pending();
         {

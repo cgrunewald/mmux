@@ -32,3 +32,5 @@ tracing = { workspace = true }
 [dev-dependencies]
 mmux-core = { path = ".", features = ["fake"] }
 tempfile = { workspace = true }
+# tests/logs.rs: capture tracing events (already in the workspace lockfile)
+tracing-subscriber = { workspace = true }

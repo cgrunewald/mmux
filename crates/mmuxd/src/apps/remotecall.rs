@@ -219,7 +219,7 @@ impl BusSink for RemoteSink {
 /// Who may call: a signed app message from a roster machine.
 fn verify(d: &Daemon, msg: &BusMsg) -> Result<(), RpcError> {
     let deny = |r: &str, why: String| {
-        tracing::info!(id = %msg.id, from = %msg.from, app = %msg.app, "mmux.call refused: {why}");
+        tracing::info!(req = %msg.id, peer = %msg.from, app = %msg.app, reason = r, why = %why, "mmux.call refused");
         Err(fleet_error(ErrorCode::PermissionDenied, r, format!("mmux.call from {}: {why}", msg.from)))
     };
     if msg.app.is_empty() {
@@ -266,6 +266,14 @@ fn caller_sink(st: &State, ident: AppIdent) -> Arc<AppSink> {
 }
 
 async fn serve_call(d: &Arc<Daemon>, msg: &BusMsg) -> Result<Json, RpcError> {
+    let r = serve_call_inner(d, msg).await;
+    if let Err(e) = &r {
+        tracing::debug!(req = %msg.id, peer = %msg.from, app = %msg.app, err = %e, "mmux.call: served with an error");
+    }
+    r
+}
+
+async fn serve_call_inner(d: &Arc<Daemon>, msg: &BusMsg) -> Result<Json, RpcError> {
     verify(d, msg)?;
     let st = state(d);
     st.sweep();
@@ -511,7 +519,11 @@ async fn remote_call(d: &Arc<Daemon>, ident: &AppIdent, p: &Json) -> Result<Json
     let method = p.get("method").and_then(Json::as_str).filter(|m| !m.is_empty()).ok_or_else(|| rpc(ErrorCode::InvalidParams, "remote.call needs `method`"))?;
     let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| json!({}));
     let timeout_ms = p.get("timeout_ms").and_then(Json::as_u64).filter(|t| *t > 0).unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS);
-    let r = call_node(d, ident, node, json!({"op": "call", "method": method, "params": params, "role": ident.role}), timeout_ms).await?;
+    let t0 = std::time::Instant::now();
+    let r = call_node(d, ident, node, json!({"op": "call", "method": method, "params": params, "role": ident.role}), timeout_ms)
+        .await
+        .inspect_err(|e| tracing::debug!(app = %ident.app, role = %ident.role, node, method, dur_ms = t0.elapsed().as_millis() as u64, err = %e, "remote.call failed"))?;
+    tracing::debug!(app = %ident.app, role = %ident.role, node, method, dur_ms = t0.elapsed().as_millis() as u64, "remote.call ok");
     if let Some(sub) = r.get("sub").and_then(Json::as_str) {
         let rx = pull(d, ident.clone(), node.to_owned(), sub.to_owned());
         let (_, path) = stream_socket(d, rx).await?;
@@ -576,7 +588,7 @@ fn pull(d: &Arc<Daemon>, ident: AppIdent, node: String, sub: String) -> mpsc::Re
                     }
                     if v.get("end").and_then(Json::as_bool).unwrap_or(false) {
                         if let Some(e) = v.get("error").and_then(Json::as_str) {
-                            tracing::debug!(%node, %sub, "remote subscription ended: {e}");
+                            tracing::debug!(%node, %sub, err = %e, "remote subscription ended");
                         }
                         ended = true;
                         break;
@@ -584,11 +596,11 @@ fn pull(d: &Arc<Daemon>, ident: AppIdent, node: String, sub: String) -> mpsc::Re
                 }
                 Err(e) if fails < PUMP_RETRIES && matches!(e.code, ErrorCode::RelayDown | ErrorCode::Timeout | ErrorCode::Busy) => {
                     fails += 1;
-                    tracing::debug!(%node, %sub, "remote subscription pull failed ({}); retry {fails}", e.message);
+                    tracing::debug!(%node, %sub, fails, err = %e, "remote subscription pull failed; retrying");
                     tokio::time::sleep(Duration::from_millis(200 * u64::from(fails))).await;
                 }
                 Err(e) => {
-                    tracing::debug!(%node, %sub, "remote subscription lost: {}", e.message);
+                    tracing::warn!(%node, %sub, err = %e, "remote subscription lost");
                     break;
                 }
             }

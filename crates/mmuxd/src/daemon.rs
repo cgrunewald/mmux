@@ -182,18 +182,20 @@ impl Daemon {
     /// restores sessions/panes when `cfg.persist`.
     pub fn new(mut cfg: Config) -> Arc<Self> {
         let handoff = cfg.handoff.take();
-        let _ = crate::paths::ensure_private_dir(&cfg.state_dir);
+        if let Err(e) = crate::paths::ensure_private_dir(&cfg.state_dir) {
+            tracing::warn!(dir = %cfg.state_dir.display(), err = %e, "state dir");
+        }
         let host_id = load_host_id(&cfg.state_dir);
         if let Some(dir) = &cfg.shell_integration_dir {
             if let Err(e) = shellint::install(dir) {
-                tracing::warn!("shell integration install to {}: {e}", dir.display());
+                tracing::warn!(dir = %dir.display(), err = %e, "shell integration install failed");
             }
         }
         let (journal, state) = if cfg.persist {
             match Journal::open(&cfg.state_dir) {
                 Ok((j, s)) => (Some(j), s),
                 Err(e) => {
-                    tracing::error!("journal at {}: {e}; persistence disabled", cfg.state_dir.display());
+                    tracing::error!(dir = %cfg.state_dir.display(), err = %e, "journal open failed; persistence disabled");
                     (None, State::default())
                 }
             }
@@ -272,7 +274,7 @@ impl Daemon {
                     PaneNote::Open(id, target) => {
                         let p = PaneOpenParams { pane: id, target, cwd: None, source: "osc".into() };
                         if let Err(e) = d.pane_open(p) {
-                            tracing::info!(pane = %id, "OSC MmuxOpen refused: {}", e.message);
+                            tracing::info!(pane = %id, err = %e.message, "OSC MmuxOpen refused");
                         }
                     }
                 }
@@ -303,7 +305,7 @@ impl Daemon {
                     let _ = tokio::task::spawn_blocking(move || {
                         if let Some(j) = &d.journal {
                             if let Err(e) = j.sync() {
-                                tracing::error!("journal fsync: {e}");
+                                tracing::error!(err = %e, "journal fsync");
                             }
                         }
                     })
@@ -486,6 +488,7 @@ impl Daemon {
     fn remove_pane(&self, id: PaneId) {
         self.open_limits.forget(id);
         let Some(h) = self.panes.lock().unwrap().remove(&id) else { return };
+        tracing::info!(pane = %id, session = %h.session, "pane: removed");
         self.nvims.lock().unwrap().remove(&id);
         h.send(PaneCmd::Shutdown);
         self.journal(Rec::PaneRemove(id));
@@ -502,6 +505,7 @@ impl Daemon {
 
     fn kill_session(&self, id: SessionId) -> Result<Session, RpcError> {
         let s = self.sessions.lock().unwrap().remove(&id).ok_or_else(|| rpc(ErrorCode::NotFound, format!("no session {id}")))?;
+        tracing::info!(session = %id, panes = s.panes.len(), "session: killed");
         for pid in &s.panes {
             if let Some(h) = self.panes.lock().unwrap().remove(pid) {
                 h.send(PaneCmd::Shutdown);
@@ -520,6 +524,8 @@ impl Daemon {
     /// session, compact the journal. Panes stay journaled as running so the
     /// next start restores them.
     pub async fn shutdown(&self) {
+        let t0 = std::time::Instant::now();
+        tracing::info!(panes = self.panes.lock().unwrap().len(), "shutdown: stopping plugins, apps and jobs; saving screens");
         self.shutting_down.store(true, Ordering::Relaxed);
         self.plugins.shutdown_all().await;
         self.apps.supervisor.shutdown_all().await; // app instances (f09)
@@ -527,7 +533,11 @@ impl Daemon {
         let nv: Vec<_> = self.nvims.lock().unwrap().values().cloned().collect();
         for n in nv {
             if let Some(c) = n.client() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), c.mksession(&n.session_file)).await;
+                match tokio::time::timeout(Duration::from_secs(2), c.mksession(&n.session_file)).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::debug!(err = %e, "shutdown: nvim mksession"),
+                    Err(_) => tracing::warn!("shutdown: nvim mksession timed out (2 s)"),
+                }
             }
         }
         let hs: Vec<_> = self.panes.lock().unwrap().values().cloned().collect();
@@ -538,12 +548,16 @@ impl Daemon {
                 waits.push(rx);
             }
         }
-        let _ = tokio::time::timeout(Duration::from_secs(3), futures::future::join_all(waits)).await;
+        let n = waits.len();
+        if tokio::time::timeout(Duration::from_secs(3), futures::future::join_all(waits)).await.is_err() {
+            tracing::warn!(panes = n, "shutdown: screen saves did not finish within 3 s");
+        }
         if let Some(j) = &self.journal {
             if let Err(e) = j.compact() {
-                tracing::error!("journal compaction at shutdown: {e}");
+                tracing::error!(err = %e, "journal compaction at shutdown");
             }
         }
+        tracing::info!(dur_ms = t0.elapsed().as_millis() as u64, "shutdown: state saved");
     }
 
     // ------------------------------------------------------------ handoff (H1)
@@ -582,7 +596,9 @@ impl Daemon {
                 self.delete_pane_files(id);
                 continue;
             }
-            let _ = crate::handoff::set_cloexec(hp.fd, true);
+            if let Err(e) = crate::handoff::set_cloexec(hp.fd, true) {
+                tracing::warn!(pane = %id, err = %e, "handoff: setting FD_CLOEXEC on the adopted pty master");
+            }
             let master = unsafe { OwnedFd::from_raw_fd(hp.fd) };
             let size = Size { cols: hp.pane.size.cols.max(1), rows: hp.pane.size.rows.max(1) };
             let raw = crate::handoff::unb64(&hp.vt);
@@ -609,7 +625,7 @@ impl Daemon {
                     self.journal_pane(id);
                     adopted += 1;
                 }
-                Err(e) => tracing::error!(pane = %id, "handoff: adopt failed: {e}"),
+                Err(e) => tracing::error!(pane = %id, session = %session, err = %e, "handoff: adopt failed"),
             }
         }
         let ids: Vec<SessionId> = {
@@ -627,6 +643,9 @@ impl Daemon {
         self.agents_rewatch(); // new actors: agents found before (in place) are watched again
         self.shutting_down.store(false, Ordering::Relaxed);
         tracing::info!(
+            panes = adopted,
+            version = %m.from_version,
+            in_place,
             "handoff: adopted {adopted} pane(s) in {} session(s) from mmuxd {} (started {}){}",
             self.sessions.lock().unwrap().len(),
             m.from_version,
@@ -649,10 +668,18 @@ impl Daemon {
             }
         }
         let mut tr = Vec::new();
+        let t0 = std::time::Instant::now();
         let r = match req.call() {
             Ok(call) => self.call(conn, call, &mut tr).await,
             Err(e) => Err(e.to_rpc()),
         };
+        let dur_ms = t0.elapsed().as_millis() as u64;
+        match &r {
+            Ok(_) => tracing::trace!(conn = conn.id, req = req.id, method = %req.method, dur_ms, "request ok"),
+            // an internal error is the daemon's fault: worth a warn; the rest are the caller's (not found, invalid, busy…)
+            Err(e) if e.code == ErrorCode::Internal => tracing::warn!(conn = conn.id, req = req.id, method = %req.method, dur_ms, code = ?e.code, err = %e.message, "request failed"),
+            Err(e) => tracing::debug!(conn = conn.id, req = req.id, method = %req.method, dur_ms, code = ?e.code, err = %e.message, "request failed"),
+        }
         (r, tr)
     }
 
@@ -1119,7 +1146,11 @@ impl Daemon {
         }
 
         let spec = pty::SpawnSpec { argv, arg0, cwd: PathBuf::from(&cwd), env, cols: size.cols, rows: size.rows };
-        let child = pty::spawn(&spec).map_err(|e| rpc(ErrorCode::Internal, format!("spawn {:?}: {e}", spec.argv)))?;
+        let child = pty::spawn(&spec).map_err(|e| {
+            // argv[0] + count only: arguments may carry secrets
+            tracing::warn!(pane = %id, session = %session, argv0 = %spec.argv.first().map(String::as_str).unwrap_or(""), args = spec.argv.len().saturating_sub(1), err = %e, "pane: spawn failed");
+            rpc(ErrorCode::Internal, format!("spawn {:?}: {e}", spec.argv))
+        })?;
         let worktree = self.git.worktree_containing(Path::new(&cwd));
         let pane = Pane {
             id,
@@ -1146,7 +1177,10 @@ impl Daemon {
         if opts.vt.is_none() {
             opts.vt = None;
         }
-        let h = pane::start(info, child, opts, self.events.clone(), self.notes.clone()).map_err(|e| rpc(ErrorCode::Internal, e.to_string()))?;
+        let h = pane::start(info, child, opts, self.events.clone(), self.notes.clone()).map_err(|e| {
+            tracing::error!(pane = %id, session = %session, err = %e, "pane: actor start failed");
+            rpc(ErrorCode::Internal, e.to_string())
+        })?;
         self.panes.lock().unwrap().insert(id, h.clone());
         let in_session = {
             let mut s = self.sessions.lock().unwrap();
@@ -1161,6 +1195,7 @@ impl Daemon {
             }
         };
         if !in_session {
+            tracing::debug!(pane = %id, session = %session, "pane: session was killed during spawn");
             self.remove_pane(id);
             return Err(rpc(ErrorCode::NotFound, "session was killed"));
         }
@@ -1241,6 +1276,7 @@ impl Daemon {
             state: SessionState::Live,
         };
         self.sessions.lock().unwrap().insert(s.id, s.clone());
+        tracing::info!(session = %s.id, worktree = ?s.worktree_id, "session: created");
         self.session_changed(s.id);
         s
     }
@@ -1280,7 +1316,7 @@ impl Daemon {
                 match self.respawn_pane(p, "restored", None) {
                     Ok(_) => restored += 1,
                     Err(e) => {
-                        tracing::warn!(pane = %pid, "restore failed: {e}");
+                        tracing::warn!(pane = %pid, session = %sid, err = %e.message, "restore failed");
                         self.journal(Rec::PaneRemove(pid));
                     }
                 }
@@ -1294,7 +1330,7 @@ impl Daemon {
             }
         }
         if restored > 0 || !state.sessions.is_empty() {
-            tracing::info!("restored {} session(s), {restored} pane(s)", state.sessions.len());
+            tracing::info!(sessions = state.sessions.len(), panes = restored, "restored {} session(s), {restored} pane(s)", state.sessions.len());
         }
     }
 
@@ -1527,6 +1563,7 @@ impl Daemon {
         let tick = self.tick();
         h.views.lock().unwrap().entry(conn.id).or_insert(View { size: None, active_at: tick }).active_at = tick;
         let (channel, start) = self.attach(conn, &h, p.resume_seq).await?;
+        tracing::debug!(conn = conn.id, pane = %p.pane, channel = channel.0, resume_seq = ?p.resume_seq, "pane: attached");
         self.apply_size(&h);
         Self::attach_value(channel, start, tr)
     }
@@ -1537,6 +1574,7 @@ impl Daemon {
             return;
         }
         let Some(h) = conn.channels.lock().unwrap().remove(&ch) else { return };
+        tracing::debug!(conn = conn.id, pane = %h.id, channel = ch.0, echo, "pane: detached");
         h.send(PaneCmd::Detach { conn: conn.id, channel: ch });
         if echo {
             if let Ok(f) = mmux_proto::frame::Frame::close(ch, &Default::default()) {

@@ -179,7 +179,7 @@ impl Tools {
         let path = socket_path(d, id);
         match mcp::listen(d, id, &path) {
             Ok(l) => e.socket = Some(l),
-            Err(err) => tracing::warn!(session = %id, path = %path.display(), "agent tools: MCP socket: {err}"),
+            Err(err) => tracing::warn!(session = %id, path = %path.display(), err = %err, "agent tools: MCP socket bind failed"),
         }
     }
 
@@ -415,7 +415,7 @@ pub(crate) fn register_start(d: &Arc<Daemon>, caller: &Caller, s: &AgentSession,
         return;
     }
     if let Err(e) = d.agents.tools.insert(&s.id, c, tools) {
-        tracing::debug!(session = %s.id, "agent tools at start: {}", e.message);
+        tracing::debug!(session = %s.id, err = %e, "agent tools at start rejected");
     }
 }
 

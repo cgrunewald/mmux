@@ -110,6 +110,7 @@ impl Engine {
         if self.shared.waiting.fetch_add(1, Ordering::SeqCst) >= MAX_QUEUED as u64 {
             // the JS thread may be spinning in a budgeted top level and not reading: refuse here
             self.shared.waiting.fetch_sub(1, Ordering::SeqCst);
+            tracing::warn!(target: "mmux_js", run = id, queued = MAX_QUEUED, "js run refused: queue full");
             let o = busy();
             self.host.finished(id, &o);
             if let Some(d) = done {
@@ -119,6 +120,7 @@ impl Engine {
         }
         if self.tx.send(Msg::Run { id, script, context, done: done.clone() }).is_err() {
             self.shared.waiting.fetch_sub(1, Ordering::SeqCst);
+            tracing::warn!(target: "mmux_js", run = id, "js run refused: the JS engine is not running");
             if let Some(d) = done {
                 let _ = d.send(Outcome::Error("the JS engine is not running".into()));
             }
@@ -294,6 +296,14 @@ impl Worker {
         }
         self.shared.current.store(0, Ordering::SeqCst);
         tracing::debug!(target: "mmux_js", run = id, outcome = outcome.kind(), cpu_ms = cpu.as_millis() as u64, wall_ms = started.elapsed().as_millis() as u64, "js run ended");
+        let dur_ms = started.elapsed().as_millis() as u64;
+        match &outcome {
+            // budget kill: the script ran past [js] budget_ms (no script text: it may hold secrets)
+            Outcome::Killed { budget_ms } => tracing::warn!(target: "mmux_js", run = id, kind = script.kind(), dur_ms, budget_ms = *budget_ms, cpu_ms = cpu.as_millis() as u64, "js run killed: over the CPU budget"),
+            // the error text quotes the snippet, so it stays at trace (tests/logs.rs)
+            Outcome::Error(_) => tracing::warn!(target: "mmux_js", run = id, kind = script.kind(), dur_ms, "js run failed (error text at trace)"),
+            _ => {}
+        }
         if let Some(m) = outcome.failure() {
             tracing::trace!(target: "mmux_js", run = id, message = m.as_str(), "js run failure");
         }
@@ -313,6 +323,7 @@ impl Worker {
         };
         if self.js.is_none() {
             if let Err(e) = self.build() {
+                tracing::error!(target: "mmux_js", run = id, err = %e, "JS context build failed");
                 return (Outcome::Error(e), cpu);
             }
         }
@@ -440,6 +451,7 @@ impl Worker {
         if self.queue.len() >= MAX_QUEUED {
             if let Msg::Run { id, done, .. } = m {
                 self.shared.waiting.fetch_sub(1, Ordering::SeqCst);
+                tracing::warn!(target: "mmux_js", run = id, queued = MAX_QUEUED, "js run refused: queue full");
                 let o = busy();
                 self.host.finished(id, &o);
                 if let Some(d) = done {

@@ -313,8 +313,19 @@ pub async fn probe(c: &dyn Connector) -> Result<Probe, Failure> {
 
 /// Probe, and install/upgrade + register the service if needed.
 pub async fn ensure(c: &dyn Connector, ui: &dyn PromptUi, opts: &BootstrapOpts) -> Result<Report, Failure> {
+    use tracing::Instrument;
+    let span = tracing::info_span!("bootstrap", host = %opts.host, version = %opts.version);
+    ensure_inner(c, ui, opts).instrument(span).await
+}
+
+async fn ensure_inner(c: &dyn Connector, ui: &dyn PromptUi, opts: &BootstrapOpts) -> Result<Report, Failure> {
     ui.step("Probe host", StepState::Running);
-    let p = probe(c).await.inspect_err(|_| ui.step("Probe host", StepState::Failed))?;
+    let t0 = std::time::Instant::now();
+    let p = probe(c).await.inspect_err(|f| {
+        tracing::warn!(host = %opts.host, err = %f, dur_ms = t0.elapsed().as_millis() as u64, "bootstrap: probe failed");
+        ui.step("Probe host", StepState::Failed)
+    })?;
+    tracing::debug!(host = %opts.host, uname = %p.uname, remote_version = p.version_number().as_deref().unwrap_or("missing"), dur_ms = t0.elapsed().as_millis() as u64, "bootstrap: probed");
     ui.step(
         &format!("Probe host: {} · mmuxd {}", p.uname, p.version_number().as_deref().unwrap_or("missing")),
         StepState::Ok,
@@ -342,16 +353,30 @@ pub async fn ensure(c: &dyn Connector, ui: &dyn PromptUi, opts: &BootstrapOpts) 
     };
     report.decision = decide(opts.policy, &p, &opts.version, our_sha.as_deref());
     match &report.decision {
-        Decision::UpToDate => return Ok(report),
-        Decision::Skip { reason } => return Err(Failure::new("bootstrap", reason.clone())),
-        Decision::Install { reason } => ui.log(&format!("install: {reason}")),
+        Decision::UpToDate => {
+            tracing::debug!(host = %opts.host, "bootstrap: daemon up to date");
+            return Ok(report);
+        }
+        Decision::Skip { reason } => {
+            tracing::warn!(host = %opts.host, reason = %reason, "bootstrap: install skipped");
+            return Err(Failure::new("bootstrap", reason.clone()));
+        }
+        Decision::Install { reason } => {
+            tracing::info!(host = %opts.host, reason = %reason, "bootstrap: installing mmuxd");
+            ui.log(&format!("install: {reason}"))
+        }
     }
-    let (triple, path) = picked?;
-    let (bin, sha) = verified_binary(&path, &triple, opts)?;
+    let (triple, path) = picked.inspect_err(|f| tracing::error!(host = %opts.host, err = %f, "bootstrap: no binary for host"))?;
+    let (bin, sha) = verified_binary(&path, &triple, opts).inspect_err(|f| tracing::error!(host = %opts.host, triple = %triple, err = %f, "bootstrap: binary refused"))?;
     ui.log(&format!("install mmuxd {} ({}, {} KiB, sha256 {sha})", opts.version, report.triple.as_deref().unwrap_or("?"), bin.len() / 1024));
     let label = opts.installing_label(bin.len());
     ui.step(&label, StepState::Running);
+    let (t1, bytes) = (std::time::Instant::now(), bin.len());
     let r = install(c, Bytes::from(bin), &sha).await.map_err(|f| actionable(f, opts));
+    match &r {
+        Ok(()) => tracing::info!(host = %opts.host, triple = %triple, bytes, dur_ms = t1.elapsed().as_millis() as u64, "bootstrap: installed"),
+        Err(f) => tracing::error!(host = %opts.host, triple = %triple, bytes, err = %f, dur_ms = t1.elapsed().as_millis() as u64, "bootstrap: install failed"),
+    }
     ui.step(&label, if r.is_ok() { StepState::Ok } else { StepState::Failed });
     r?;
     ui.step(&opts.starting_label(), StepState::Running);
@@ -361,6 +386,7 @@ pub async fn ensure(c: &dyn Connector, ui: &dyn PromptUi, opts: &BootstrapOpts) 
     if opts.register_service {
         match register_service(c, report.service).await {
             Ok(hints) => {
+                tracing::info!(host = %opts.host, service = ?report.service, "bootstrap: service registered");
                 ui.step(&format!("Service: {:?}", report.service), StepState::Ok);
                 for h in &hints {
                     ui.notify(h);
@@ -369,6 +395,7 @@ pub async fn ensure(c: &dyn Connector, ui: &dyn PromptUi, opts: &BootstrapOpts) 
             }
             Err(f) => {
                 // Not fatal: the bridge starts the daemon on demand.
+                tracing::warn!(host = %opts.host, service = ?report.service, err = %f, "bootstrap: service registration failed; daemon starts on demand");
                 ui.step(&format!("Service: {:?} ({f})", report.service), StepState::Failed);
                 report.hints.push(format!("service registration failed, daemon will start on demand: {f}"));
             }

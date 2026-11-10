@@ -99,7 +99,10 @@ impl Push {
             if !current {
                 let p = HookInstallParams { name: name.clone(), kind, sha256: sha256.clone(), files };
                 match conn.call::<m::HookInstall>(&p).await {
-                    Ok(_) => self.emit(RelayEvent::Pushed { node: node.to_owned(), name: name.clone(), sha256 }),
+                    Ok(_) => {
+                        tracing::info!(node, hook = %name, sha = %&sha256[..sha256.len().min(12)], "push: bundle installed");
+                        self.emit(RelayEvent::Pushed { node: node.to_owned(), name: name.clone(), sha256 })
+                    }
                     Err(e) => {
                         self.failed(node, &name, format!("hook.install: {e}"));
                         continue;
@@ -118,7 +121,7 @@ impl Push {
         };
         for (dir, name) in gone {
             match conn.call::<m::HookRemove>(&HookRemoveParams { name: name.clone() }).await {
-                Ok(_) => {}
+                Ok(_) => tracing::info!(node, hook = %name, "push: bundle removed (left [push])"),
                 Err(e) if e.rpc_code() == Some(ErrorCode::NotFound) => {} // already gone
                 Err(e) => {
                     self.failed(node, &name, format!("hook.remove: {e}"));

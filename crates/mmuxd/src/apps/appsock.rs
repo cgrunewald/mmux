@@ -529,7 +529,7 @@ async fn accept_loop(daemon: Weak<Daemon>, sink: Arc<AppSink>, listener: UnixLis
         let uid = match stream.peer_cred() {
             Ok(c) => c.uid(),
             Err(e) => {
-                tracing::warn!(app = %sink.ident.app, role = %sink.ident.role, "app socket peer credentials: {e}; refused");
+                tracing::warn!(app = %sink.ident.app, role = %sink.ident.role, err = %e, "app socket peer credentials; refused");
                 continue;
             }
         };
@@ -551,6 +551,7 @@ async fn accept_loop(daemon: Weak<Daemon>, sink: Arc<AppSink>, listener: UnixLis
         let slot = Slot(active.clone());
         let conn = d.next_conn_id();
         drop(d);
+        tracing::debug!(app = %sink.ident.app, role = %sink.ident.role, conn, "app socket: service connected");
         tokio::spawn(serve_conn(daemon.clone(), sink.clone(), stream, conn, slot));
     }
 }
@@ -578,13 +579,14 @@ async fn serve_conn(daemon: Weak<Daemon>, sink: Arc<AppSink>, stream: UnixStream
             Ok(Some(b)) => b,
             Ok(None) => break,
             Err(e) => {
-                tracing::debug!(app = %sink.ident.app, role = %sink.ident.role, "app socket: {e}; closing the connection");
+                tracing::debug!(app = %sink.ident.app, role = %sink.ident.role, conn, err = %e, "app socket: read failed; closing the connection");
                 break;
             }
         };
         let msg = match serde_json::from_slice::<Json>(&body) {
             Ok(m) => m,
-            Err(_) => {
+            Err(e) => {
+                tracing::debug!(app = %sink.ident.app, role = %sink.ident.role, conn, err = %e, bytes = body.len(), "app socket: parse error");
                 let _ = tx.send(frame_of(&json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})));
                 continue;
             }
@@ -603,6 +605,7 @@ async fn serve_conn(daemon: Weak<Daemon>, sink: Arc<AppSink>, stream: UnixStream
         };
         // bus.respond is exempt: it is bounded by the in-flight cap and throttling it would time requests out
         if method != code::BUS_RESPOND && !sink.take_token() {
+            tracing::debug!(app = %sink.ident.app, role = %sink.ident.role, conn, %method, "app socket: call rate-limited");
             let e = fleet_error(ErrorCode::Busy, reason::RATE, format!("more than {RATE} calls/s on this instance"));
             let _ = tx.send(reply(id, Err(e)));
             continue;
@@ -611,9 +614,13 @@ async fn serve_conn(daemon: Weak<Daemon>, sink: Arc<AppSink>, stream: UnixStream
         let (daemon, sink, tx) = (daemon.clone(), sink.clone(), tx.clone());
         tokio::spawn(async move {
             let r = handle(&daemon, &sink, conn, &method, params).await;
+            if let Err(e) = &r {
+                tracing::debug!(app = %sink.ident.app, role = %sink.ident.role, conn, %method, err = %e, "app socket: call failed");
+            }
             let _ = tx.send(reply(id, r));
         });
     }
+    tracing::debug!(app = %sink.ident.app, role = %sink.ident.role, conn, "app socket: service disconnected");
     sink.conn_gone(conn);
     if let Some(d) = daemon.upgrade() {
         d.bus.conn_gone(conn); // its publish bucket and parked requests

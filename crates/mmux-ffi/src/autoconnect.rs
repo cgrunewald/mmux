@@ -61,8 +61,8 @@ pub fn capture_then(i: &Arc<Inner>, then: impl FnOnce(&Arc<Inner>) + Send + 'sta
             match r {
                 Ok(n) => i.emit_event(json!({"type": "login_env", "ok": true, "shell": shell, "vars": n, "ms": ms})),
                 Err(e) => {
-                    // keep the process env; connectors still run
-                    eprintln!("mmux: login environment not captured ({e}); using the app's environment");
+                    // keep the process env; connectors still run (mmux-core logged the failure)
+                    tracing::info!(err = %e, dur_ms = ms, "login env not captured; using the app's environment");
                     i.emit_event(json!({"type": "login_env", "ok": false, "shell": shell, "error": e.to_string(), "ms": ms}));
                 }
             }
@@ -131,6 +131,7 @@ pub fn on_state(i: &Arc<Inner>, name: &str, local: bool, state: ConnState) {
         }
         ConnState::Failed | ConnState::Disconnected => {
             if eligible(i, name, local) {
+                tracing::debug!(host = %name, ?state, "autoconnect: scheduling a retry");
                 i.auto.sched.lock().unwrap().failed(name, Instant::now());
                 refresh_note(i, name);
                 i.auto.wake.notify_one();
@@ -158,6 +159,7 @@ pub fn user_connect(i: &Inner, name: &str) {
 
 /// An automatic attempt needed the user: stop retrying until they connect it.
 pub fn needs_user(i: &Arc<Inner>, name: &str) {
+    tracing::info!(host = %name, "autoconnect: attempt needed the user; not retrying until a manual connect");
     i.auto.needs_user.lock().unwrap().insert(name.to_string());
     i.auto.sched.lock().unwrap().forget(name);
     i.emit_event(json!({"type": "autoconnect", "host": name, "skip": "needs_user"}));
@@ -166,6 +168,7 @@ pub fn needs_user(i: &Arc<Inner>, name: &str) {
 /// `system wake|network`: retry scheduled hosts now (each at most once per gap).
 pub fn nudge(i: &Arc<Inner>, event: &str) {
     let n = i.auto.sched.lock().unwrap().nudge(Instant::now());
+    tracing::debug!(event = %event, hosts = n, "autoconnect: nudged");
     i.emit_event(json!({"type": "autoconnect", "nudge": event, "hosts": n}));
     i.auto.wake.notify_one();
 }
@@ -208,8 +211,11 @@ pub fn start(i: &Arc<Inner>) {
             for h in &due {
                 if eligible(&i, h, h == &crate::hosts::local_name()) {
                     set_note(&i, h, Some(retry_label(None)));
-                    i.emit_event(json!({"type": "autoconnect", "host": h, "attempt": i.auto.sched.lock().unwrap().attempts.get(h).copied().unwrap_or(0)}));
+                    let attempt = i.auto.sched.lock().unwrap().attempts.get(h).copied().unwrap_or(0);
+                    tracing::info!(host = %h, attempt, "autoconnect: retrying");
+                    i.emit_event(json!({"type": "autoconnect", "host": h, "attempt": attempt}));
                     if let Err(e) = crate::hosts::connect_auto(&i, h) {
+                        tracing::warn!(host = %h, err = %e, "autoconnect: retry could not start");
                         i.emit_event(json!({"type": "autoconnect", "host": h, "error": e}));
                         i.auto.sched.lock().unwrap().failed(h, Instant::now());
                     }

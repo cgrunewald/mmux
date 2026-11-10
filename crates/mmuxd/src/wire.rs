@@ -102,7 +102,7 @@ pub fn start(
                     Err(e) => Err(e.to_rpc()),
                 };
                 if r.is_err() {
-                    tracing::debug!(plugin = %req.plugin, method = %req.method, "plugin request failed: {:?}", r.as_ref().err());
+                    tracing::debug!(plugin = %req.plugin, method = %req.method, err = ?r.as_ref().err().map(|e| &e.message), "plugin request failed");
                 }
                 let _ = req.reply.send(r);
             });
@@ -134,7 +134,7 @@ pub fn start(
             let ev = match bus.recv().await {
                 Ok(ev) => ev,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!("plugin event fan-out lagged; {n} event(s) not delivered to plugins");
+                    tracing::warn!(count = n, "plugin event fan-out lagged; events not delivered to plugins");
                     continue;
                 }
                 Err(_) => break,
@@ -163,14 +163,14 @@ pub fn start(
         d2.git.seed_worktree_ids(seeds);
         for (id, path) in repos {
             if let Err(e) = d2.git.repo_add_with_id(RepoAddParams { path: path.clone() }, Some(id)).await {
-                tracing::warn!("restore repo {path}: {e}");
+                tracing::warn!(path = %path, err = %e, "restore repo");
             }
         }
         d2.refresh_pane_worktrees();
         d2.refresh_plugin_roots();
         let loaded = d2.plugins.load_dir().await;
         if !loaded.is_empty() {
-            tracing::info!("{} plugin(s) loaded", loaded.len());
+            tracing::info!(count = loaded.len(), "plugins loaded");
         }
     });
 }

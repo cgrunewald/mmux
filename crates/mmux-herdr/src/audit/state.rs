@@ -352,8 +352,12 @@ pub fn prepare(root: &Path, embedded: &BTreeMap<String, String>) -> Prepared {
             );
         }
     }
+    if !out.grandfathered.is_empty() {
+        tracing::info!(target: "mmux_herdr", bundles = out.grandfathered.len(), "mod review: grandfathered pre-existing mods");
+    }
     if st != before {
         if let Err(e) = save(root, &st) {
+            tracing::error!(target: "mmux_herdr", err = %e, "mod review: saving the approvals store failed");
             out.error = Some(e);
         }
     }
