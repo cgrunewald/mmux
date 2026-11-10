@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use super::{
+    auto::AutoConnector,
     classify,
     command::CommandConnector,
-    config::{Config, ConnectorConfig, HostConfig},
+    config::{Config, ConnectorConfig, HostConfig, Transport},
     local::LocalConnector,
     script::ScriptConnector,
     ssh::SshConnector,
@@ -46,7 +47,16 @@ impl Registry {
                 if let Some(r) = &host.remote_mmuxd {
                     s.remote_mmuxd = r.clone();
                 }
-                Arc::new(s)
+                if host.transport == Transport::Ssh {
+                    return Ok(Arc::new(s));
+                }
+                // auto (default) / quic: QUIC once provisioned over this ssh
+                let mut a = AutoConnector::new(&host.name, s, host.transport);
+                a.port = host.quic_port;
+                a.addr = host.quic_addr.as_deref().map(|t| super::quic::expand_addr(t, host)).transpose()?;
+                a.timeout = host.quic_timeout.unwrap_or(a.timeout);
+                a.retry = host.quic_retry.unwrap_or(a.retry);
+                Arc::new(a)
             }
             ConnectorConfig::Command { before, stream, exec, upload, reauth_on, session_ttl } => Arc::new(CommandConnector {
                 name: host.connect.clone(),

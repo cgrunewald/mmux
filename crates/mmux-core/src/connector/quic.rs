@@ -136,6 +136,8 @@ impl Connector for QuicConnector {
     /// The daemon isn't ours to install over QUIC.
     fn remote(&self) -> bool { false }
 
+    fn transport(&self) -> Option<super::TransportInfo> { Some(super::TransportInfo { transport: "quic", reason: None, addr: self.addr.clone() }) }
+
     async fn restart_daemon(&self) -> Result<Output, Failure> {
         Err(Failure::new(classify::STAGE_UPGRADE, "QUIC connector cannot restart the daemon; upgrade it over ssh"))
     }

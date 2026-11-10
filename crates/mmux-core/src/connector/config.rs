@@ -95,6 +95,42 @@ impl ConnectorConfig {
     }
 }
 
+/// `[hosts.X] transport`: how an ssh host's byte stream travels (see
+/// [`super::auto`]). Other connector kinds ignore it (`quic` is an error there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transport {
+    /// QUIC when this host has been provisioned (automatically, over ssh) and
+    /// UDP gets through; else the ssh bridge, silently. The default.
+    #[default]
+    Auto,
+    /// QUIC only for the stream (ssh still installs mmuxd and provisions).
+    Quic,
+    /// The ssh bridge only; never provisions QUIC (opt out).
+    Ssh,
+}
+
+impl Transport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Transport::Auto => "auto",
+            Transport::Quic => "quic",
+            Transport::Ssh => "ssh",
+        }
+    }
+}
+
+impl std::str::FromStr for Transport {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim() {
+            "auto" | "" => Ok(Transport::Auto),
+            "quic" => Ok(Transport::Quic),
+            "ssh" => Ok(Transport::Ssh),
+            o => Err(format!("transport = {o:?}: use \"auto\", \"quic\" or \"ssh\"")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostConfig {
     pub name: String,
@@ -107,6 +143,16 @@ pub struct HostConfig {
     pub ssh_args: Vec<String>,
     /// Remote daemon path (default `~/.local/bin/mmuxd`).
     pub remote_mmuxd: Option<String>,
+    /// `transport` (ssh hosts): auto (default) | quic | ssh.
+    pub transport: Transport,
+    /// `quic_port`: UDP port the host's listener is enabled on (default 7787).
+    pub quic_port: Option<u16>,
+    /// `quic_addr`: dial this instead of `<ssh HostName>:<port>` (`{target}`, `{host.<key>}` expand).
+    pub quic_addr: Option<String>,
+    /// `quic_timeout`: QUIC handshake budget before falling back to ssh (default 1.5 s).
+    pub quic_timeout: Option<Duration>,
+    /// `quic_retry`: after UDP failed on a network, try QUIC there again after this long (default 10 min).
+    pub quic_retry: Option<Duration>,
     /// The raw `[hosts.X]` table: `{host.<key>}` and script fd 3 JSON.
     pub table: toml::Table,
 }
@@ -124,6 +170,11 @@ impl HostConfig {
             user: None,
             ssh_args: Vec::new(),
             remote_mmuxd: None,
+            transport: Transport::Auto,
+            quic_port: None,
+            quic_addr: None,
+            quic_timeout: None,
+            quic_retry: None,
             table,
         }
     }
@@ -261,6 +312,13 @@ impl Config {
                         reason: format!("connect = {:?}: no [connectors.{}] and not a built-in (ssh, local)", h.connect, h.connect),
                     });
                 }
+                let ssh_kind = matches!(cfg.connector(&h.connect), Some(ConnectorConfig::Ssh { .. }));
+                if h.transport == Transport::Quic && !ssh_kind {
+                    return Err(ConfigError::Host {
+                        host: name.clone(),
+                        reason: format!("transport = \"quic\" applies to ssh hosts; connect = {:?} is not one (use a kind = \"quic\" connector)", h.connect),
+                    });
+                }
                 cfg.hosts.insert(name.clone(), h);
             }
         }
@@ -361,10 +419,34 @@ fn parse_connector(name: &str, v: &toml::Value) -> Result<ConnectorConfig, Confi
     })
 }
 
+/// `"1500ms"`, `"2s"`, `"10m"` (any [`parse_duration`] form) or an integer (ms when `int_ms`, else seconds).
+fn duration_key(t: &toml::Table, k: &str, int_ms: bool) -> Result<Option<Duration>, String> {
+    match t.get(k) {
+        None => Ok(None),
+        Some(toml::Value::Integer(n)) if *n >= 0 => Ok(Some(if int_ms { Duration::from_millis(*n as u64) } else { Duration::from_secs(*n as u64) })),
+        Some(toml::Value::String(s)) => {
+            let s = s.trim();
+            let ms = s.strip_suffix("ms").and_then(|n| n.trim().parse::<u64>().ok()).map(Duration::from_millis);
+            ms.or_else(|| parse_duration(s)).map(Some).ok_or_else(|| format!("{k} {s:?}: want e.g. \"1500ms\", \"2s\", \"10m\""))
+        }
+        Some(_) => Err(format!("{k} must be a duration string")),
+    }
+}
+
 fn parse_host(name: &str, v: &toml::Value) -> Result<HostConfig, ConfigError> {
     let err = |reason: String| ConfigError::Host { host: name.into(), reason };
     let t = v.as_table().ok_or_else(|| err("must be a table".into()))?;
+    let quic_port = match t.get("quic_port") {
+        None => None,
+        Some(toml::Value::Integer(p)) if (1..=65535).contains(p) => Some(*p as u16),
+        Some(_) => return Err(err("quic_port must be a port number (1-65535)".into())),
+    };
     Ok(HostConfig {
+        transport: opt_str(t, "transport").map_err(err)?.map(|s| s.parse()).transpose().map_err(err)?.unwrap_or_default(),
+        quic_port,
+        quic_addr: opt_str(t, "quic_addr").map_err(err)?,
+        quic_timeout: duration_key(t, "quic_timeout", true).map_err(err)?,
+        quic_retry: duration_key(t, "quic_retry", false).map_err(err)?,
         name: name.into(),
         connect: opt_str(t, "connect").map_err(err)?.unwrap_or_else(|| "ssh".into()),
         target: opt_str(t, "target").map_err(err)?.unwrap_or_else(|| name.into()),
@@ -455,6 +537,30 @@ prefix = "ctrl-s"
         assert!(matches!(Config::parse("[connectors.c]\nkind='weird'"), Err(ConfigError::Connector { .. })));
         assert!(matches!(Config::parse("[connectors.c]\nkind='script'\npath='x'\nsession_ttl='soon'"), Err(ConfigError::Connector { .. })));
         assert!(matches!(Config::parse("not toml ["), Err(ConfigError::Parse { .. })));
+    }
+
+    #[test]
+    fn transport_keys() {
+        let c = Config::parse(
+            "[hosts.a]\n[hosts.b]\ntransport = \"ssh\"\n[hosts.c]\ntransport = \"quic\"\nquic_port = 9000\nquic_timeout = \"800ms\"\nquic_retry = \"5m\"\nquic_addr = \"{target}.ts.net:9000\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.host("a").transport, Transport::Auto, "auto is the default");
+        assert_eq!(c.host("implicit").transport, Transport::Auto);
+        assert_eq!(c.host("b").transport, Transport::Ssh);
+        let h = c.host("c");
+        assert_eq!((h.transport, h.quic_port), (Transport::Quic, Some(9000)));
+        assert_eq!(h.quic_timeout, Some(Duration::from_millis(800)));
+        assert_eq!(h.quic_retry, Some(Duration::from_secs(300)));
+        assert_eq!(h.quic_addr.as_deref(), Some("{target}.ts.net:9000"));
+        assert_eq!(Config::parse("[hosts.a]\nquic_timeout = 2000").unwrap().host("a").quic_timeout, Some(Duration::from_secs(2)));
+        assert!(Config::parse("[hosts.a]\ntransport = \"udp\"").is_err());
+        assert!(Config::parse("[hosts.a]\nquic_port = 70000").is_err());
+        assert!(Config::parse("[hosts.a]\nquic_timeout = \"soon\"").is_err());
+        // quic transport is for ssh hosts; a command connector can't carry it
+        let cmd = "[connectors.corp]\nkind = \"command\"\nstream = \"x\"\nexec = \"y\"\n";
+        assert!(Config::parse(&format!("{cmd}[hosts.p]\nconnect = \"corp\"\ntransport = \"quic\"")).is_err());
+        assert_eq!(Config::parse(&format!("{cmd}[hosts.p]\nconnect = \"corp\"\ntransport = \"ssh\"")).unwrap().host("p").transport, Transport::Ssh);
     }
 
     #[test]

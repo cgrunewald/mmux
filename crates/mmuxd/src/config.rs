@@ -16,7 +16,8 @@
 //! exit_empty = false       # true: exit when no sessions and no clients remain (§15)
 //!
 //! [quic]                 # H2: QUIC listener, off unless listen is set
-//! listen = "0.0.0.0:7787"  # same as `serve --quic`; dir = identity + authorized_clients
+//! listen = "[::]:7787"     # same as `serve --quic`; dir = identity + authorized_clients
+//! provision = true         # false: `quic-provision` (the Mac's automatic QUIC setup over ssh) refuses to enable it
 //!
 //! [agents]                 # agent detection table (harness/agents/CONTRACTS.md §4); overrides the app's
 //! heuristics = false
@@ -120,6 +121,9 @@ pub struct QuicSection {
     pub listen: Option<String>,
     /// Identity + `authorized_clients` dir (default `~/.config/mmux/quic`).
     pub dir: Option<String>,
+    /// `false`: `mmuxd quic-provision` (run over ssh by clients with `transport = "auto"`)
+    /// leaves the listener off; clients stay on ssh. Unset = allowed.
+    pub provision: Option<bool>,
 }
 
 /// `[git]`: watcher budget and per-repo worktree roots (§8).

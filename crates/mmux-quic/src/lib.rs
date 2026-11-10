@@ -21,11 +21,13 @@
 
 pub mod identity;
 pub mod net;
+pub mod provision;
 pub mod verify;
 
 pub use identity::{default_dir, AuthorizedClients, Fingerprint, Identity, ParseFingerprintError, PAIR_PREFIX};
 pub use net::{connect, server_endpoint, Accepted, ClientOpts, Listener, QuicError, QuicStream};
 pub use quinn;
+pub use provision::{ProvisionClient, ProvisionReport};
 pub use verify::ClientAuth;
 
 /// ALPN protocol id. A peer offering anything else fails the handshake.
