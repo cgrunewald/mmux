@@ -138,10 +138,12 @@ yields, so the host gets control back only when the whole builtin returns. No ho
 `clear_interrupt`, `check_interrupt`. The VM reads the flag (one relaxed load + a countdown) at every loop back
 edge (`IncrementLoopIteration`), every JS function call / construct (`function_call`, `function_construct`) and
 every step of builtin loops over a JS-controlled length (`Array.prototype.*`, JSON parse/stringify walks,
-`CreateListFromArrayLike`, `padStart`: 41 check lines); every `every` points it calls the host's
+`CreateListFromArrayLike`, `padStart`; in `JSON.stringify` also after each property, on the way back up: 43
+check lines); every `every` points it calls the host's
 poll. Flag set / poll true → `RuntimeLimitError::Interrupted` (new variant), an engine error: **not catchable**
 (`try` / `catch` / `finally` do not run), it unwinds to the host. The poll also gets one call with
-`flagged = true` before stopping, so a heap-cap flag can be re-checked after a forced GC. Native-only paths that
+`flagged = true` before stopping, so a heap-cap flag can be re-checked after a forced GC. The flag may be set from any thread (mmux: a watchdog thread when the CPU deadline passes, Esc,
+the heap meter), so a stop is noticed at the very next check point even when single steps are slow. Native-only paths that
 Boa treats as infallible (`.expect` on internal methods of ordinary objects) are *not* interrupt points, so the
 patch adds no panic path.
 

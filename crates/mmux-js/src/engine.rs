@@ -54,6 +54,16 @@ struct Shared {
     builds: AtomicU64,
     /// Runs submitted and not yet started (refused past [`MAX_QUEUED`] at submit, even while a run spins).
     waiting: AtomicU64,
+    /// The context's interrupt flag ([`Limiter::flag`]): a cancel sets it so the JS stops at its next check point.
+    interrupt: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl Shared {
+    fn interrupt(&self) {
+        if let Some(f) = self.interrupt.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            f.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// Handle to the engine thread. Cheap to share (`Arc<Engine>`); every method returns at once.
@@ -68,7 +78,7 @@ impl Engine {
     /// Spawn the engine thread. The context is built lazily, on the first run.
     pub fn new(cfg: EngineConfig, host: Arc<dyn Host>) -> Engine {
         let (tx, rx) = mpsc::channel();
-        let shared = Arc::new(Shared { current: AtomicU64::new(0), cancel: AtomicU64::new(0), shutdown: AtomicBool::new(false), builds: AtomicU64::new(0), waiting: AtomicU64::new(0) });
+        let shared = Arc::new(Shared { current: AtomicU64::new(0), cancel: AtomicU64::new(0), shutdown: AtomicBool::new(false), builds: AtomicU64::new(0), waiting: AtomicU64::new(0), interrupt: Default::default() });
         let (sh, tx2, host2) = (shared.clone(), tx.clone(), host.clone());
         let spawned = std::thread::Builder::new().name("mmux-js".into()).stack_size(crate::STACK_BYTES).spawn(move || {
             let mut w = Worker { cfg, host: host2, shared: sh, tx: tx2, js: None, queue: VecDeque::new(), next_cfg: None };
@@ -104,6 +114,7 @@ impl Engine {
             return false;
         }
         self.shared.cancel.store(id, Ordering::SeqCst);
+        self.shared.interrupt();
         let _ = self.tx.send(Msg::Poke);
         true
     }
@@ -138,6 +149,7 @@ impl Engine {
             return false;
         }
         self.shared.cancel.store(cur, Ordering::SeqCst);
+        self.shared.interrupt();
         let _ = self.tx.send(Msg::Poke);
         true
     }
@@ -163,6 +175,7 @@ impl Drop for Engine {
         self.shared.shutdown.store(true, Ordering::SeqCst);
         let cur = self.shared.current.load(Ordering::SeqCst);
         self.shared.cancel.store(cur, Ordering::SeqCst);
+        self.shared.interrupt();
         let _ = self.tx.send(Msg::Shutdown);
     }
 }
@@ -257,6 +270,7 @@ impl Worker {
         let h = NativeFunction::from_fn_ptr(natives::host_fn).to_js_function(ctx.realm());
         let l = NativeFunction::from_fn_ptr(natives::log_fn).to_js_function(ctx.realm());
         f.call(&JsValue::undefined(), &[h.into(), l.into()], &mut ctx).map_err(|e| format!("mmux prelude: {e}"))?;
+        *self.shared.interrupt.lock().unwrap_or_else(|e| e.into_inner()) = Some(lim.flag());
         self.js = Some(Js { st, exec, lim, ctx });
         let n = self.shared.builds.fetch_add(1, Ordering::SeqCst) + 1;
         tracing::debug!(target: "mmux_js", builds = n, "JS context built");

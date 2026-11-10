@@ -368,8 +368,18 @@ proptest! {
     #[test]
     fn natives_take_any_arguments(kind in prop::sample::select(NATIVES), arg in arb_js_value()) {
         let (e, _h) = engine();
-        let (_o, took) = run(&e, &format!("return {kind}({arg})"));
-        prop_assert!(took < mmux_testkit::scaled(Duration::from_secs(10)));
+        let src = format!("return {kind}({arg})");
+        if kind == "mmux.sleep" {
+            // waiting is free by design (up to MAX_SLEEP_MS, e.g. `mmux.sleep(2**53+1)`): Esc must end it
+            let (id, rx) = e.run_notify(Script::Inline(src), Value::Null);
+            if rx.recv_timeout(mmux_testkit::scaled(Duration::from_secs(2))).is_err() {
+                e.cancel_run(id);
+                prop_assert!(rx.recv_timeout(mmux_testkit::scaled(Duration::from_secs(2))).is_ok(), "sleep not cancelled");
+            }
+        } else {
+            let (_o, took) = run(&e, &src);
+            prop_assert!(took < mmux_testkit::scaled(Duration::from_secs(10)));
+        }
         still_works(&e);
     }
 }
@@ -472,6 +482,30 @@ fn esc_stops_a_callback_loop() {
         assert!(took < Duration::from_millis(250), "{name}: stopped {took:?} after Esc");
         still_works(&e);
     }
+}
+
+/// A builtin whose single steps are slow (each level of an indented `JSON.stringify` copies the whole text
+/// below it: few check points, seconds between them) still stops on time: the watchdog / Esc set the interrupt
+/// flag, which is read at the very next check point (fuzz: js_eval/stringify-deep-indent).
+const SLOW_STEPS: &str = "let o = {}; for (let i = 0; i < 5000; i++) o = {a: o}; return JSON.stringify(o, null, 10).length";
+
+#[test]
+fn slow_native_steps_stop_on_time() {
+    let (e, _h) = engine();
+    let (o, took) = run(&e, SLOW_STEPS);
+    assert_eq!(o, Outcome::Killed { budget_ms: BUDGET_MS });
+    assert!(took < Duration::from_millis(BUDGET_MS + 1000), "budget: took {took:?}");
+    still_works(&e);
+    let e = Engine::new(EngineConfig { budget_ms: 600_000, memory_mb: 4096, config_dir: None }, Arc::new(Echo::default()));
+    let (id, rx) = e.run_notify(Script::Inline(SLOW_STEPS.into()), Value::Null);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(e.is_running());
+    let t = Instant::now();
+    assert!(e.cancel_run(id));
+    let o = rx.recv_timeout(HANG).expect("cancel ignored");
+    assert_eq!(o, Outcome::Cancelled);
+    assert!(t.elapsed() < Duration::from_millis(500), "stopped {:?} after Esc", t.elapsed());
+    still_works(&e);
 }
 
 /// The heap cap stops runaway allocation with a clear outcome (F12); the next run works.
