@@ -161,18 +161,27 @@ impl Ignore {
     }
 }
 
-/// `*` (any run) and `?` (one char) inside one segment.
+/// `*` (any run) and `?` (one char) inside one segment. Linear (no exponential backtracking on `*a*a*a…`).
 fn glob(p: &str, s: &str) -> bool {
-    fn go(p: &[char], s: &[char]) -> bool {
-        match p.first() {
-            None => s.is_empty(),
-            Some('*') => (0..=s.len()).any(|i| go(&p[1..], &s[i..])),
-            Some('?') => !s.is_empty() && go(&p[1..], &s[1..]),
-            Some(c) => s.first() == Some(c) && go(&p[1..], &s[1..]),
+    let (p, s): (Vec<char>, Vec<char>) = (p.chars().collect(), s.chars().collect());
+    let (mut i, mut j) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while j < s.len() {
+        if i < p.len() && p[i] == '*' {
+            star = Some((i, j));
+            i += 1;
+        } else if i < p.len() && (p[i] == '?' || p[i] == s[j]) {
+            i += 1;
+            j += 1;
+        } else if let Some((si, sj)) = star {
+            i = si + 1;
+            j = sj + 1;
+            star = Some((si, sj + 1));
+        } else {
+            return false;
         }
     }
-    let (p, s): (Vec<char>, Vec<char>) = (p.chars().collect(), s.chars().collect());
-    go(&p, &s)
+    p[i..].iter().all(|&c| c == '*')
 }
 
 // ------------------------------------------------------------------ walk + copy
@@ -565,6 +574,14 @@ mod tests {
             assert!(e.contains("pin a full commit sha") || e.contains("git+https://"), "{bad}: {e}");
         }
         assert_eq!(parse_source("./x").unwrap(), Source::Dir("./x".into()));
+    }
+
+    #[test]
+    fn globs_are_linear() {
+        assert!(glob("a?c", "abc") && glob("*.l?g", "x.log") && glob("a*b*c", "aXbYbZc") && !glob("a*c", "abcd"));
+        let t = std::time::Instant::now();
+        assert!(!glob(&format!("{}b", "*a".repeat(40)), &"a".repeat(200)));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

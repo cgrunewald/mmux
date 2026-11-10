@@ -11,8 +11,10 @@
 //!    over-reporting is safe, missing is not).
 //! 3. Dynamic forms, reported as [`super::Kind::Dynamic`] ("review by hand"): a capability or the herdr
 //!    namespace used as a value (passed, stored, returned), computed member access on it (`herdr[name]`,
-//!    `globalThis[k]`), `eval`, `Function` / `new Function`, `require`, `import()` of a non-literal, `with`,
-//!    and a file that does not parse.
+//!    `globalThis[k]`), `eval`, `Function` / `new Function`, `x.constructor` (from a function: the Function
+//!    constructor), `require`, `import()` of a non-literal, `with`, destructuring a namespace with a computed
+//!    key / rest / nested pattern, and a file that does not parse or nests too deeply (`mmux_js::nesting`).
+//!    Static analysis of JS is never complete: the runtime gate ([`super::gate`]) is what enforces approvals.
 //!
 //! `/re/.exec(s)` and other members named `exec` on non-herdr objects are not capability uses.
 
@@ -164,10 +166,13 @@ impl Unit {
         let src = src.into();
         let mut interner = Interner::default();
         let scope = boa_engine::ast::scope::Scope::new_global();
-        let parsed = Parser::new(Source::from_bytes(src.as_bytes()))
-            .parse_module(&scope, &mut interner)
-            .map(|m| (m, interner))
-            .map_err(|e| e.to_string());
+        // too deep for the parser's native stack: reported like a file that does not parse (review by hand)
+        let parsed = mmux_js::nesting::check(&src).and_then(|()| {
+            Parser::new(Source::from_bytes(src.as_bytes()))
+                .parse_module(&scope, &mut interner)
+                .map(|m| (m, interner))
+                .map_err(|e| e.to_string())
+        });
         let mut line_starts = vec![0];
         line_starts.extend(src.match_indices('\n').map(|(i, _)| i + 1));
         Unit {
@@ -450,6 +455,9 @@ fn bindings(u: &Unit, m: &boa_engine::ast::Module, i: &Interner, exports: &Expor
     for _ in 0..6 {
         let mut changed = false;
         for (lhs, rhs) in &cands.out {
+            if matches!(lhs, Lhs::Opaque) {
+                continue;
+            }
             let Some(b) = resolve(rhs, &names, i) else {
                 continue;
             };
@@ -462,6 +470,7 @@ fn bindings(u: &Unit, m: &boa_engine::ast::Module, i: &Interner, exports: &Expor
                         changed = true;
                     }
                 }
+                Lhs::Opaque => {}
                 Lhs::Destructure(pairs) => {
                     let Bind::Ns(ns) = b else { continue };
                     for (prop, local) in pairs {
@@ -635,6 +644,18 @@ enum Lhs {
     Name(Sym),
     /// `{ prop: local }` pairs of an object pattern.
     Destructure(Vec<(Sym, Sym)>),
+    /// A pattern the alias pass cannot follow (computed key, rest, nested, array): never an alias.
+    Opaque,
+}
+
+impl Lhs {
+    fn destructure(p: &Pattern) -> Lhs {
+        if plain_pattern(p) {
+            Lhs::Destructure(pattern_pairs(p))
+        } else {
+            Lhs::Opaque
+        }
+    }
 }
 
 fn pattern_pairs(p: &Pattern) -> Vec<(Sym, Sym)> {
@@ -654,6 +675,24 @@ fn pattern_pairs(p: &Pattern) -> Vec<(Sym, Sym)> {
     out
 }
 
+/// A pattern whose every element is `{ name }` / `{ name: local }` (with or without a default): the only shape
+/// the alias pass understands. Computed keys (`{ ["ex" + "ec"]: e }`), rest (`{ ...r }`), nested and array
+/// patterns are not, so destructuring a namespace with them leaves the namespace escaping (reported).
+fn plain_pattern(p: &Pattern) -> bool {
+    match p {
+        Pattern::Object(o) => o.bindings().iter().all(|el| {
+            matches!(
+                el,
+                ObjectPatternElement::SingleName {
+                    name: PropertyName::Literal(_),
+                    ..
+                }
+            )
+        }),
+        Pattern::Array(_) => false,
+    }
+}
+
 /// Every `x = rhs` (declarations and plain assignments) and `{a, b: c} = rhs`.
 struct AliasCollector<'a> {
     out: Vec<(Lhs, &'a Expression)>,
@@ -665,7 +704,7 @@ impl<'ast> Visitor<'ast> for AliasCollector<'ast> {
         if let Some(init) = node.init() {
             match node.binding() {
                 Binding::Identifier(id) => self.out.push((Lhs::Name(id.sym()), init)),
-                Binding::Pattern(p) => self.out.push((Lhs::Destructure(pattern_pairs(p)), init)),
+                Binding::Pattern(p) => self.out.push((Lhs::destructure(p), init)),
             }
         }
         node.visit_with(self)
@@ -674,9 +713,7 @@ impl<'ast> Visitor<'ast> for AliasCollector<'ast> {
         if node.op() == AssignOp::Assign {
             match node.lhs() {
                 AssignTarget::Identifier(id) => self.out.push((Lhs::Name(id.sym()), node.rhs())),
-                AssignTarget::Pattern(p) => self
-                    .out
-                    .push((Lhs::Destructure(pattern_pairs(p)), node.rhs())),
+                AssignTarget::Pattern(p) => self.out.push((Lhs::destructure(p), node.rhs())),
                 AssignTarget::Access(_) => {}
             }
         }
@@ -1103,6 +1140,31 @@ impl<'ast> Visitor<'ast> for Scan<'_> {
                 }
             }
         } else {
+            // `x.constructor`: from any function it is the Function constructor (`(() => {}).constructor(src)`
+            // runs code built at run time, which can `import("herdr")`). `.constructor.name` / `.prototype` are
+            // plain reads.
+            let field = field_name(sp.field(), self.i);
+            if let Expression::PropertyAccess(PropertyAccess::Simple(inner)) = sp.target() {
+                if matches!(field.as_deref(), Some("name" | "prototype"))
+                    && field_name(inner.field(), self.i).as_deref() == Some("constructor")
+                {
+                    return self.visit_expression(inner.target());
+                }
+            }
+            if field.as_deref() == Some("constructor") {
+                let src = self.u.text(sp.span(), DETAIL_MAX);
+                self.push(
+                    Kind::Dynamic,
+                    sp.span().start(),
+                    ".constructor",
+                    src,
+                    false,
+                    Some(
+                        "`.constructor` of a function is the Function constructor (runs code built at run time): review by hand"
+                            .into(),
+                    ),
+                );
+            }
             // `foo.exec` on anything else is not a capability: visit the target and a computed key only
             self.visit_expression(sp.target())?;
             match sp.field() {

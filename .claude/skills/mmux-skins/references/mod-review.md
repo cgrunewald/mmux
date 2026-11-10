@@ -11,7 +11,11 @@ and the app runs those calls only for bundles a person approved.
 | `hc` | `herdr.hc(args)` | drive every pane: `hc send <addr> <text>` types into a shell, labels, machine add/rm |
 | `fetch` | global `fetch`, `http`/`net` imports | reach any URL (exfiltrate what the mod read) |
 | `fs-write` | `herdr.writeTextFile`, `fs/promises` `writeFile`/`mkdir`/`unlink`/`rmdir`, `fs` writes | write any file you can (`~/.zshrc`, its own code) |
-| `dynamic` | computed access (`herdr[k]`), a capability passed/stored as a value, `eval`, `Function`, `import(expr)`, `with`, a file that does not parse | anything: not statically visible, read the code |
+| `dynamic` | computed access (`herdr[k]`), a capability passed/stored as a value, `eval`, `Function`, `x.constructor` (the Function constructor), destructuring `herdr` with a computed key / rest, `import(expr)`, `with`, a file that does not parse or nests too deeply | anything: not statically visible, read the code |
+
+The scanner is best-effort static analysis (fuzzed against obfuscation, [docs/fuzzing.md](../../../../docs/fuzzing.md));
+the runtime gate is the enforcement: a call of a kind the bundle was not approved for is denied whatever the
+scanner saw. All mods share one JS realm: a mod can patch built-ins (`Array.prototype.map`) that other mods use.
 
 Not gated: reading files (`readTextFile`, `fs/promises` reads), herdr commands via `run()` (pane close/kill,
 session ops), notifications, overlays. A mod's top-level code and `init()` still run unapproved; only the

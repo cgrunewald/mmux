@@ -17,7 +17,8 @@ thiserror = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = { workspace = true }
 sha2 = { workspace = true }   # crypto.createHash (the "crypto" module mods import)
-mmux-model = { path = "../mmux-model" }   # mmux's own themes as presets (derive::preset: dracula, nightfall)
+mmux-model = { path = "../mmux-model" }
+mmux-js = { path = "../mmux-js" }   # nesting guard, bounded JS→JSON, the JS sort (docs/fuzzing.md)   # mmux's own themes as presets (derive::preset: dracula, nightfall)
 
 [dev-dependencies]
 tempfile = { workspace = true }

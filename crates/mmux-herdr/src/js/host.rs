@@ -507,7 +507,7 @@ fn arg_bytes(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<Vec<u8>>
     if let Some(s) = v.as_string() {
         return Ok(s.to_std_string_escaped().into_bytes());
     }
-    match v.to_json(ctx)? {
+    match mmux_js::json::to_json(&v, ctx)? {
         Some(serde_json::Value::Array(a)) => Ok(a
             .iter()
             .map(|b| b.as_f64().unwrap_or(0.0) as i64 as u8)
