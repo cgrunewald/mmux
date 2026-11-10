@@ -301,7 +301,7 @@ fn push_event(out: &ConnOut, data: EventData) -> bool {
     match Event::from_data(&data).and_then(|e| Frame::ctrl(&Envelope::Event(e))) {
         Ok(f) => out.push_event(f),
         Err(e) => {
-            tracing::warn!("bus: encode {}: {e}", data.topic());
+            tracing::warn!(topic = %data.topic(), err = %e, "bus: encode event");
             false
         }
     }
@@ -319,7 +319,7 @@ impl Bus {
         let queue = match BusQueue::open(state_dir) {
             Ok(q) => Some(q),
             Err(e) => {
-                tracing::warn!("bus: durable queue under {}: {e}; durable messages are refused", state_dir.display());
+                tracing::warn!(dir = %state_dir.display(), err = %e, "bus: durable queue unavailable; durable messages are refused");
                 None
             }
         };
@@ -548,7 +548,7 @@ impl Bus {
     /// [`MsgVerifier`]: unsigned only on a legacy fabric, a present signature
     /// must verify. Denials carry the reason; nothing is dispatched.
     fn check_sig(&self, msg: &BusMsg, fabric: &str) -> Result<(), RpcError> {
-        self.verifier().verify(msg, fabric).inspect_err(|e| tracing::debug!(id = %msg.id, from = %msg.from, %fabric, "bus: refused: {}", e.message))
+        self.verifier().verify(msg, fabric).inspect_err(|e| tracing::debug!(id = %msg.id, from = %msg.from, %fabric, err = %e.message, "bus: refused"))
     }
 
     /// The role fence (CONTRACTS §6.2.5): a role message for a role this node
@@ -767,7 +767,10 @@ impl Bus {
                 match r {
                     Ok(Ok(())) => Ok(BusDeliverResult { handlers: 0, duplicate: false, reply: None }),
                     Ok(Err(_)) => Err(rpc(ErrorCode::Internal, "forward cancelled")),
-                    Err(_) => Err(rpc(ErrorCode::Timeout, format!("no ack from fabric {fabric} within {wait} ms"))),
+                    Err(_) => {
+                        tracing::debug!(%id, %fabric, dur_ms = wait, "bus.forward: no ack (timeout)");
+                        Err(rpc(ErrorCode::Timeout, format!("no ack from fabric {fabric} within {wait} ms")))
+                    }
                 }
             }
             (BusKind::Request, _) => {
@@ -784,7 +787,10 @@ impl Bus {
                     Ok(Ok(Ok(v))) => Ok(BusDeliverResult { handlers: 1, duplicate: false, reply: Some(v) }),
                     Ok(Ok(Err(e))) => Err(e),
                     Ok(Err(_)) => Err(rpc(ErrorCode::Internal, "forward cancelled")),
-                    Err(_) => Err(rpc(ErrorCode::Timeout, format!("no reply from fabric {fabric} within {ttl} ms"))),
+                    Err(_) => {
+                        tracing::debug!(%id, %fabric, dur_ms = ttl, "bus.forward: no reply (timeout)");
+                        Err(rpc(ErrorCode::Timeout, format!("no reply from fabric {fabric} within {ttl} ms")))
+                    }
                 }
             }
         }
@@ -807,7 +813,7 @@ impl Bus {
                 }
                 let n = bus.emit_pending(&f, &out);
                 if n > 0 {
-                    tracing::debug!(conn = id, "bus: redelivered {n} durable messages");
+                    tracing::debug!(conn = id, count = n, "bus: redelivered durable messages");
                 }
             }
         });
@@ -815,6 +821,7 @@ impl Bus {
         if let Some(old) = old {
             old.tick.abort();
             if old.id != conn.id {
+                tracing::info!(conn = old.id, by_conn = conn.id, %fabric, by = %p.relay, "relay replaced by a newer attachment");
                 push_event(&old.out, EventData::RelayDetached(RelayDetached { by: p.relay.clone() }));
             }
         }
@@ -831,11 +838,12 @@ impl Bus {
         // Dropping the senders wakes the parked publishes with "cancelled".
         self.waiters.lock().unwrap().retain(|_, w| w.conn != conn_id);
         let mut detached = false;
-        self.relays.lock().unwrap().retain(|_, r| {
+        self.relays.lock().unwrap().retain(|fabric, r| {
             let gone = r.id == conn_id;
             if gone {
                 r.tick.abort();
                 detached = true;
+                tracing::info!(conn = conn_id, %fabric, "relay detached (connection closed)");
             }
             !gone
         });

@@ -74,7 +74,7 @@ pub fn serve(d: &Arc<Daemon>) {
 /// roster's control node ([`super::bundles::is_control`]; no roster: `mac`).
 fn check(d: &Daemon, msg: &BusMsg) -> Result<(), RpcError> {
     let deny = |why: String| {
-        tracing::info!(id = %msg.id, from = %msg.from, topic = %msg.topic, "control topic refused: {why}");
+        tracing::info!(req = %msg.id, peer = %msg.from, topic = %msg.topic, why = %why, "control topic refused");
         Err(fleet_error(ErrorCode::PermissionDenied, reason::DENIED, format!("{}: {why}", msg.topic)))
     };
     if !msg.app.is_empty() {

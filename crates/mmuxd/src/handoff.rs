@@ -279,26 +279,36 @@ pub fn exec_argv(exe: &Path, socket: &Path, manifest_fd: RawFd) -> Vec<CString> 
 /// Hand over to the installed binary. Returns only on failure, after the
 /// daemon has re-adopted its panes.
 pub async fn run(d: &Arc<Daemon>, listener_dup: RawFd, socket: &Path) -> String {
-    let Some(exe) = exe() else { return "no executable path".into() };
-    tracing::info!("handoff: freezing panes, exec {}", exe.display());
+    let Some(exe) = exe() else {
+        tracing::error!("handoff: no executable path; staying up");
+        return "no executable path".into();
+    };
+    let t0 = std::time::Instant::now();
+    tracing::info!(exe = %exe.display(), version = env!("CARGO_PKG_VERSION"), "handoff: freezing panes, exec {}", exe.display());
     d.begin_handoff().await;
     let m = collect(d, listener_dup).await;
     let n = m.panes.len();
     let err = match write_manifest(&m) {
         Ok(mfd) => {
-            let _ = set_cloexec(listener_dup, false);
+            if let Err(e) = set_cloexec(listener_dup, false) {
+                tracing::warn!(err = %e, "handoff: clearing FD_CLOEXEC on the listener");
+            }
             for p in &m.panes {
                 if p.fd >= 0 {
-                    let _ = set_cloexec(p.fd, false);
+                    if let Err(e) = set_cloexec(p.fd, false) {
+                        tracing::warn!(pane = %p.pane.id, err = %e, "handoff: clearing FD_CLOEXEC on a pty master");
+                    }
                 }
             }
             if let Some(j) = &d.journal {
-                let _ = j.sync();
+                if let Err(e) = j.sync() {
+                    tracing::warn!(err = %e, "handoff: journal fsync before exec");
+                }
             }
             let argv = exec_argv(&exe, socket, mfd);
             let mut ptrs: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
             ptrs.push(std::ptr::null());
-            tracing::info!("handoff: exec with {n} pane(s)");
+            tracing::info!(panes = n, dur_ms = t0.elapsed().as_millis() as u64, "handoff: exec with {n} pane(s)");
             // execv keeps the environment (INVOCATION_ID etc.) and the pid.
             unsafe { libc::execv(ptrs[0], ptrs.as_ptr()) };
             let e = std::io::Error::last_os_error();
@@ -307,8 +317,10 @@ pub async fn run(d: &Arc<Daemon>, listener_dup: RawFd, socket: &Path) -> String 
         }
         Err(e) => format!("manifest: {e}"),
     };
-    tracing::error!("handoff failed ({err}); resuming in place");
-    let _ = set_cloexec(listener_dup, true);
+    tracing::error!(err = %err, panes = n, "handoff failed ({err}); resuming in place");
+    if let Err(e) = set_cloexec(listener_dup, true) {
+        tracing::warn!(err = %e, "handoff: restoring FD_CLOEXEC on the listener");
+    }
     d.adopt(m, true);
     err
 }

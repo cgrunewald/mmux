@@ -554,6 +554,7 @@ async fn listen(inner: Arc<Inner>, id: String, from: String, port: u16, epoch: u
     }
     match r {
         Ok(res) => {
+            tracing::info!(bridge = %id, node = %from, port = res.port, "expose listening");
             b.listening = true;
             b.bound = Some(res.port);
             b.error = None;
@@ -595,7 +596,7 @@ async fn accept(inner: Arc<Inner>, client_a: Client, ev: RelayAccepted, id: Stri
     let b = match b {
         Ok(b) => b,
         Err(e) => {
-            tracing::debug!(bridge = %id, "target unreachable: {e}");
+            tracing::warn!(bridge = %id, err = %e, "expose target unreachable; connection dropped");
             a.close().await;
             return finish(&inner, None);
         }
@@ -616,8 +617,10 @@ async fn accept(inner: Arc<Inner>, client_a: Client, ev: RelayAccepted, id: Stri
         a.close().await;
         return finish(&inner, None);
     }
+    let started = std::time::Instant::now();
     if let Err(e) = splice(a, b, counters.clone()).await {
         tracing::debug!(bridge = %id, "splice ended: {e}");
     }
+    tracing::debug!(bridge = %id, conn = conn_id, bytes = counters.bytes_ab.load(Ordering::Relaxed) + counters.bytes_ba.load(Ordering::Relaxed), dur_ms = started.elapsed().as_millis() as u64, "expose connection closed");
     finish(&inner, Some(&counters));
 }

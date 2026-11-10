@@ -109,11 +109,18 @@ impl FleetLink for DirectLink {
     async fn call(&self, node: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, CtlError> {
         let conn = self.conn(node).ok_or_else(|| CtlError::Unreachable(node.to_owned()))?;
         let params = json_to_value(&params)?;
-        match tokio::time::timeout(CALL_TIMEOUT, conn.call_raw(method, params)).await {
+        let started = std::time::Instant::now();
+        let r = match tokio::time::timeout(CALL_TIMEOUT, conn.call_raw(method, params)).await {
             Ok(Ok(v)) => Ok(value_to_json(&v)),
             Ok(Err(e)) => Err(conn_err(node, e)),
             Err(_) => Err(CtlError::Unreachable(node.to_owned())),
+        };
+        let dur_ms = started.elapsed().as_millis() as u64;
+        match &r {
+            Ok(_) => tracing::debug!(%node, req = method, dur_ms, "fleetctl: direct call ok"),
+            Err(e) => tracing::debug!(%node, req = method, dur_ms, err = %e, "fleetctl: direct call failed"),
         }
+        r
     }
 
     /// Nodes whose connection is up now.
@@ -151,6 +158,7 @@ impl BusLink {
             .await
             .map_err(|_| CtlError::Unreachable("local daemon".into()))?
             .map_err(|f| CtlError::Other(format!("local daemon: {f}")))?;
+        tracing::debug!(socket = %self.daemon_socket.display(), "fleetctl: connected to the local daemon (bus link)");
         *g = Some(c.clone());
         Ok(c)
     }
@@ -184,6 +192,9 @@ impl FleetLink for BusLink {
             Err(_) => Err(CtlError::Unreachable(node.to_owned())),
         };
         // an error may come from the hub (no route, relay down): only a reply counts
+        if let Err(e) = &r {
+            tracing::debug!(%node, req = method, err = %e, "fleetctl: bus call failed");
+        }
         self.mark(node, r.is_ok());
         r
     }

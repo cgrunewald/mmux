@@ -138,7 +138,7 @@ impl BusQueue {
         };
         let (recs, bad) = parse_log(&log);
         if bad > 0 {
-            tracing::warn!("bus queue: discarded {bad} torn/invalid line(s)");
+            tracing::warn!(count = bad, "bus queue: discarded torn/invalid line(s)");
         }
         let f = open_append(&path)?;
         let mut q = BusQueue {
@@ -182,7 +182,7 @@ impl BusQueue {
         self.insert(msg.clone(), l.len() as u64);
         let gone = self.evict_over_cap();
         if !gone.is_empty() {
-            tracing::warn!("bus queue: full, dropped {} oldest message(s) ({} total)", gone.len(), self.evicted);
+            tracing::warn!(count = gone.len(), total = self.evicted, "bus queue: full; dropped the oldest message(s)");
             self.append_ack(&gone);
         }
         self.maybe_compact();
@@ -210,7 +210,7 @@ impl BusQueue {
             .map(|e| e.msg.id.clone())
             .collect();
         if !expired.is_empty() {
-            tracing::debug!("bus queue: {} message(s) expired", expired.len());
+            tracing::debug!(count = expired.len(), "bus queue: message(s) expired");
             self.ack(&expired);
         }
         self.entries.values().map(|e| e.msg.clone()).collect()
@@ -298,14 +298,14 @@ impl BusQueue {
         });
         match res {
             Ok(n) => self.size += n,
-            Err(e) => tracing::error!("bus queue: ack write: {e}"),
+            Err(e) => tracing::error!(err = %e, "bus queue: ack write"),
         }
     }
 
     fn maybe_compact(&mut self) {
         if self.size > self.limits.compact_at && self.size > 2 * self.live_bytes {
             if let Err(e) = self.compact() {
-                tracing::error!("bus queue: compaction: {e}");
+                tracing::error!(err = %e, "bus queue: compaction");
             }
         }
     }

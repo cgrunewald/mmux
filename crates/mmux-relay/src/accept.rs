@@ -391,6 +391,7 @@ impl AcceptNodes {
             }
         }
         tracing::info!(node = %acc.node, remote = %acc.remote, "hub: node linked");
+        let linked_at = std::time::Instant::now();
         self.bump();
         loop {
             if matches!(*state.borrow_and_update(), ConnState::Failed(_) | ConnState::Closed) {
@@ -400,7 +401,10 @@ impl AcceptNodes {
                 break;
             }
         }
-        tracing::info!(node = %acc.node, "hub: node dropped");
+        match &*state.borrow() {
+            ConnState::Failed(f) => tracing::warn!(node = %acc.node, err = %f, dur_ms = linked_at.elapsed().as_millis() as u64, "hub: node dropped"),
+            _ => tracing::info!(node = %acc.node, dur_ms = linked_at.elapsed().as_millis() as u64, "hub: node dropped"),
+        }
         self.drop_node(&acc.node, gen, &slot);
     }
 
@@ -763,7 +767,9 @@ fn apply_heartbeat(server: &SessionServer, base: &SessionOpts, docs: &FleetDocs,
 /// reconnects, and every `poll`.
 async fn watch_docs(local: HostConn, relay: Relay, auth: RosterAuth, poll: Duration, hb: (Arc<SessionServer>, SessionOpts, String)) {
     let mut events = local.events();
-    let _ = local.subscribe(&[ft::FleetDocs::NAME.into()]).await;
+    if let Err(e) = local.subscribe(&[ft::FleetDocs::NAME.into()]).await {
+        tracing::warn!(err = %e, "hub: subscribe to fleet.docs on the local daemon failed; polling only");
+    }
     let mut state = local.state();
     let mut last = relay.fleet();
     loop {

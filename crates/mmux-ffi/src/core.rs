@@ -903,6 +903,12 @@ impl Inner {
     }
 
     fn toast(self: &Arc<Self>, text: String, level: &str) {
+        // every user-facing error/warn toast also leaves a trail in the log (its text is UI copy, never secrets)
+        match level {
+            "error" => tracing::warn!(target: "mmux_toast", level, "{text}"),
+            "warn" => tracing::info!(target: "mmux_toast", level, "{text}"),
+            _ => tracing::debug!(target: "mmux_toast", level, "{text}"),
+        }
         // the model owns toasts; route through a command-free path
         let t = text.clone();
         let lv = level.to_string();
@@ -2318,6 +2324,7 @@ async fn pane_task(
                         break;
                     }
                     PaneOutput::Failed(e) => {
+                        tracing::warn!(pane = %h.key, err = %e, "pane stale: host connection failed");
                         i.emit_event(json!({"type": "pane_stale", "pane": h.key, "reason": e}));
                         i.frame_notify.notify_one();
                         break;
@@ -2334,10 +2341,21 @@ async fn pane_task(
                         if let Some(i) = w.upgrade() {
                             crate::clip::note_input(&i, h.pref, &b);
                         }
-                        let _ = ap.input(&b).await;
+                        if let Err(e) = ap.input(&b).await {
+                            tracing::trace!(pane = %h.key, bytes = b.len(), err = %e, "pane input not sent");
+                        }
                     }
-                    Some(PaneOp::Resize(c, r)) => { let _ = ap.resize(c, r).await; }
-                    Some(PaneOp::Detach) => { let _ = ap.detach().await; return; }
+                    Some(PaneOp::Resize(c, r)) => {
+                        if let Err(e) = ap.resize(c, r).await {
+                            tracing::debug!(pane = %h.key, err = %e, "pane resize not sent");
+                        }
+                    }
+                    Some(PaneOp::Detach) => {
+                        if let Err(e) = ap.detach().await {
+                            tracing::debug!(pane = %h.key, err = %e, "pane detach failed");
+                        }
+                        return;
+                    }
                 }
             }
         }

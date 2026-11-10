@@ -145,10 +145,31 @@ pub fn read_login_env(shell: &str, timeout: Duration) -> io::Result<BTreeMap<Str
 /// launchd, so with launchd's bare env) calls this once at startup, off the
 /// main thread. On error nothing is set and commands keep the process env.
 pub fn capture_login_env(timeout: Duration) -> io::Result<usize> {
-    let map = read_login_env(&login_shell(), timeout)?;
+    let t0 = std::time::Instant::now();
+    let shell = login_shell();
+    let map = match read_login_env(&shell, timeout) {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!(shell = %prog_name(std::ffi::OsStr::new(&shell)), err = %e, dur_ms = t0.elapsed().as_millis() as u64, "login env: capture failed");
+            return Err(e);
+        }
+    };
     let n = map.len();
+    // only the key count: values may hold secrets
+    tracing::info!(shell = %prog_name(std::ffi::OsStr::new(&shell)), keys = n, dur_ms = t0.elapsed().as_millis() as u64, "login env: captured");
     set_login_env(map);
     Ok(n)
+}
+
+/// argv[0]'s file name only (never the args: they may hold secrets).
+pub(crate) fn prog_name(p: &std::ffi::OsStr) -> String {
+    std::path::Path::new(p).file_name().unwrap_or(p).to_string_lossy().into_owned()
+}
+
+/// `(argv[0] file name, arg count)` of `cmd`, for logs.
+pub(crate) fn cmd_shape(cmd: &Command) -> (String, usize) {
+    let c = cmd.as_std();
+    (prog_name(c.get_program()), c.get_args().count())
 }
 
 /// Use `env` as the login environment (first call wins).
@@ -349,7 +370,12 @@ impl AsyncWrite for ChildIo {
 /// Spawn `cmd` as a stream: stdin/stdout = the byte stream, stderr captured.
 pub fn spawn_stream(mut cmd: Command, describe: String, stage: &str) -> Result<Stream, Failure> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = spawn(&mut cmd).map_err(|e| Failure::io(stage, &e))?; // f58
+    let (prog, args) = cmd_shape(&cmd);
+    let mut child = spawn(&mut cmd).map_err(|e| {
+        tracing::warn!(stage, prog = %prog, args, err = %e, "connector: stream spawn failed");
+        Failure::io(stage, &e)
+    })?; // f58
+    tracing::debug!(stage, prog = %prog, args, pid = child.id(), describe = %describe, "connector: stream process started");
     let r = child.stdout.take().unwrap();
     let w = child.stdin.take().unwrap();
     let tail = Tail::default();
@@ -366,7 +392,12 @@ pub async fn run(mut cmd: Command, stdin: Option<Bytes>, stage: &str) -> Result<
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = spawn(&mut cmd).map_err(|e| Failure::io(stage, &e))?; // f58
+    let (prog, args) = cmd_shape(&cmd);
+    let t0 = std::time::Instant::now();
+    let mut child = spawn(&mut cmd).map_err(|e| {
+        tracing::warn!(stage, prog = %prog, args, err = %e, "connector: spawn failed");
+        Failure::io(stage, &e)
+    })?; // f58
     // Dropped on return or when this future is cancelled: no orphans.
     let _pg = PgGuard::new(child.id());
     let feeder = match (stdin, child.stdin.take()) {
@@ -378,14 +409,21 @@ pub async fn run(mut cmd: Command, stdin: Option<Bytes>, stage: &str) -> Result<
         })),
         _ => None,
     };
-    let out = child.wait_with_output().await.map_err(|e| Failure::io(stage, &e))?;
+    let out = child.wait_with_output().await.map_err(|e| {
+        tracing::warn!(stage, prog = %prog, args, err = %e, "connector: wait failed");
+        Failure::io(stage, &e)
+    })?;
     if let Some(f) = feeder {
         // A broken pipe here is fine if the command didn't want all input;
         // the exit status tells the real story.
-        let _ = f.await;
+        if let Ok(Err(e)) = f.await {
+            tracing::trace!(stage, prog = %prog, err = %e, "connector: stdin feed ended early");
+        }
     }
+    let status = exit_code(&out.status);
+    tracing::debug!(stage, prog = %prog, args, status, dur_ms = t0.elapsed().as_millis() as u64, bytes = out.stdout.len(), "connector: command finished");
     Ok(Output {
-        status: exit_code(&out.status),
+        status,
         stdout: Bytes::from(out.stdout),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })

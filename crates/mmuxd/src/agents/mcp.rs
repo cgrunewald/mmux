@@ -194,7 +194,7 @@ async fn accept_loop(daemon: Weak<Daemon>, id: AgentSessionId, l: UnixListener) 
         let uid = match stream.peer_cred() {
             Ok(c) => c.uid(),
             Err(e) => {
-                tracing::warn!(session = %id, "MCP socket peer credentials: {e}; refused");
+                tracing::warn!(session = %id, err = %e, "MCP socket peer credentials; refused");
                 continue;
             }
         };

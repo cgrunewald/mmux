@@ -174,7 +174,7 @@ async fn accept_loop(sock: TcpListener, daemon: Weak<Daemon>, conn: Weak<ConnCtx
         let ev = RelayAccepted { listener: id.clone(), channel: ch, port };
         match Event::from_data(&EventData::RelayAccepted(ev)).and_then(|e| Frame::ctrl(&Envelope::Event(e))) {
             Ok(f) => c.out.push_ctrl(f),
-            Err(e) => tracing::warn!("encode relay.accepted: {e}"),
+            Err(e) => tracing::warn!(err = %e, "encode relay.accepted"),
         }
         c.out.push_ctrl(Frame::credit(ch, PORTFWD_WINDOW));
     }

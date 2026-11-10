@@ -54,7 +54,13 @@ pub async fn try_git(
     if stdin.is_some() {
         c.stdin(Stdio::piped());
     }
-    let mut child = c.spawn().map_err(|e| internal(format!("spawn git: {e}")))?;
+    // argv[0] + subcommand only: later args can carry paths, refs or messages
+    let sub = args.first().copied().unwrap_or("");
+    let started = std::time::Instant::now();
+    let mut child = c.spawn().map_err(|e| {
+        tracing::warn!(cmd = "git", sub, err = %e, "git spawn failed");
+        internal(format!("spawn git: {e}"))
+    })?;
     if let Some(input) = stdin {
         let mut si = child.stdin.take().expect("piped");
         si.write_all(input)
@@ -67,6 +73,12 @@ pub async fn try_git(
         .await
         .map_err(|e| internal(format!("git wait: {e}")))?;
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    let dur_ms = started.elapsed().as_millis() as u64;
+    if out.status.success() {
+        tracing::trace!(cmd = "git", sub, dur_ms, "git ok");
+    } else {
+        tracing::debug!(cmd = "git", sub, argc = args.len(), code = ?out.status.code(), dur_ms, "git exited non-zero");
+    }
     Ok(if out.status.success() {
         Ok(GitOut {
             stdout: out.stdout,

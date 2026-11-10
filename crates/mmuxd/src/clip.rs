@@ -130,7 +130,7 @@ pub fn shim_dir() -> Option<PathBuf> {
         match link_shims(&dir, &exe) {
             Ok(()) => Some(dir),
             Err(e) => {
-                tracing::warn!("clipboard shim: can't link into {}: {e}", dir.display());
+                tracing::warn!(dir = %dir.display(), err = %e, "clipboard shim: can't link");
                 None
             }
         }
