@@ -3011,6 +3011,7 @@ dependencies = [
  "boa_engine",
  "boa_gc",
  "mmux-ffi",
+ "mmux-js",
  "mmux-model",
  "mmux-proto",
  "mmuxd",
@@ -3029,6 +3030,7 @@ name = "mmux-js"
 version = "0.2.0"
 dependencies = [
  "boa_engine",
+ "proptest",
  "serde_json",
  "tempfile",
  "tracing",

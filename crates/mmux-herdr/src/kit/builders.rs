@@ -1079,8 +1079,7 @@ fn special(
                 String::new()
             } else {
                 let arr = JsArray::from_iter(args.iter().cloned(), ctx);
-                JsValue::from(arr)
-                    .to_json(ctx)?
+                mmux_js::json::to_json(&JsValue::from(arr), ctx)?
                     .map(|j| j.to_string())
                     .unwrap_or_default()
             };
@@ -1235,7 +1234,7 @@ fn new_state(args: &[JsValue], editor: bool, p: &Protos, ctx: &mut Context) -> J
         value = prop_str(o, "value", ctx)?.unwrap_or_default();
         placeholder = prop_str(o, "placeholder", ctx)?.unwrap_or_default();
         if editor {
-            if let Some(serde_json::Value::Object(m)) = JsValue::from(o.clone()).to_json(ctx)? {
+            if let Some(serde_json::Value::Object(m)) = mmux_js::json::to_json(&JsValue::from(o.clone()), ctx)? {
                 options = m;
             }
             options.remove("value");
@@ -1462,7 +1461,7 @@ fn f_vlist(_: &JsValue, args: &[JsValue], p: &Protos, ctx: &mut Context) -> JsRe
 /// (`attrs.path` = JSON of the commands) but h07 fills the box (the corpus only paints full rectangles).
 fn f_paint(_: &JsValue, args: &[JsValue], p: &Protos, ctx: &mut Context) -> JsResult<JsValue> {
     let mut el = Element::new(ElementKind::Div, copy_of(ctx));
-    if let Some(j) = arg(args, 0).to_json(ctx).ok().flatten() {
+    if let Some(j) = mmux_js::json::to_json(&arg(args, 0), ctx).ok().flatten() {
         el.attrs.insert("path".into(), j.to_string());
     }
     let paint = background(&arg(args, 1), ctx)?;
@@ -1723,8 +1722,7 @@ fn input_method(
         }
         _ => {
             // set_step / set_min / set_max / set_loading / set_tab_size / set_soft_wrap / token edits: recorded.
-            let v = arg(args, 0)
-                .to_json(ctx)
+            let v = mmux_js::json::to_json(&arg(args, 0), ctx)
                 .ok()
                 .flatten()
                 .unwrap_or(serde_json::Value::Null);

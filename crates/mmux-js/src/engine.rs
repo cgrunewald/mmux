@@ -49,11 +49,14 @@ struct Shared {
     shutdown: AtomicBool,
     /// Contexts built so far.
     builds: AtomicU64,
+    /// Runs submitted and not yet started (refused past [`MAX_QUEUED`] at submit, even while a run spins).
+    waiting: AtomicU64,
 }
 
 /// Handle to the engine thread. Cheap to share (`Arc<Engine>`); every method returns at once.
 pub struct Engine {
     tx: mpsc::Sender<Msg>,
+    host: Arc<dyn Host>,
     shared: Arc<Shared>,
     next: AtomicU64,
 }
@@ -62,16 +65,16 @@ impl Engine {
     /// Spawn the engine thread. The context is built lazily, on the first run.
     pub fn new(cfg: EngineConfig, host: Arc<dyn Host>) -> Engine {
         let (tx, rx) = mpsc::channel();
-        let shared = Arc::new(Shared { current: AtomicU64::new(0), cancel: AtomicU64::new(0), shutdown: AtomicBool::new(false), builds: AtomicU64::new(0) });
-        let (sh, tx2) = (shared.clone(), tx.clone());
-        let spawned = std::thread::Builder::new().name("mmux-js".into()).spawn(move || {
-            let mut w = Worker { cfg, host, shared: sh, tx: tx2, js: None, queue: VecDeque::new(), next_cfg: None };
+        let shared = Arc::new(Shared { current: AtomicU64::new(0), cancel: AtomicU64::new(0), shutdown: AtomicBool::new(false), builds: AtomicU64::new(0), waiting: AtomicU64::new(0) });
+        let (sh, tx2, host2) = (shared.clone(), tx.clone(), host.clone());
+        let spawned = std::thread::Builder::new().name("mmux-js".into()).stack_size(crate::STACK_BYTES).spawn(move || {
+            let mut w = Worker { cfg, host: host2, shared: sh, tx: tx2, js: None, queue: VecDeque::new(), next_cfg: None };
             w.main(rx);
         });
         if let Err(e) = spawned {
             tracing::error!(target: "mmux_js", "could not start the JS thread: {e}");
         }
-        Engine { tx, shared, next: AtomicU64::new(1) }
+        Engine { tx, host, shared, next: AtomicU64::new(1) }
     }
 
     /// Queue `script`; the outcome goes to [`Host::finished`].
@@ -104,7 +107,18 @@ impl Engine {
 
     fn submit(&self, script: Script, context: Value, done: Option<mpsc::Sender<Outcome>>) -> RunId {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
+        if self.shared.waiting.fetch_add(1, Ordering::SeqCst) >= MAX_QUEUED as u64 {
+            // the JS thread may be spinning in a budgeted top level and not reading: refuse here
+            self.shared.waiting.fetch_sub(1, Ordering::SeqCst);
+            let o = busy();
+            self.host.finished(id, &o);
+            if let Some(d) = done {
+                let _ = d.send(o);
+            }
+            return id;
+        }
         if self.tx.send(Msg::Run { id, script, context, done: done.clone() }).is_err() {
+            self.shared.waiting.fetch_sub(1, Ordering::SeqCst);
             if let Some(d) = done {
                 let _ = d.send(Outcome::Error("the JS engine is not running".into()));
             }
@@ -190,6 +204,7 @@ impl Worker {
             };
             match msg {
                 Msg::Run { id, script, context, done } => {
+                    self.shared.waiting.fetch_sub(1, Ordering::SeqCst);
                     if !self.run(id, script, context, done, &rx) {
                         return;
                     }
@@ -223,6 +238,7 @@ impl Worker {
             listeners: Default::default(),
         }));
         ctx.insert_data(st.clone());
+        ctx.eval(Source::from_bytes(crate::SORT_JS.as_bytes()).with_path(Path::new("mmux:sort.js"))).map_err(|e| format!("mmux sort: {e}"))?;
         let f = ctx
             .eval(Source::from_bytes(PRELUDE.as_bytes()).with_path(Path::new("mmux:prelude.js")))
             .map_err(|e| format!("mmux prelude: {e}"))?;
@@ -253,6 +269,7 @@ impl Worker {
         if text.len() > MAX_SOURCE_BYTES {
             return Err(format!("snippet larger than {} KiB", MAX_SOURCE_BYTES / 1024));
         }
+        crate::nesting::check(&text)?;
         Ok((text, name))
     }
 
@@ -375,7 +392,10 @@ impl Worker {
             }
             match promise.state() {
                 PromiseState::Fulfilled(v) => {
-                    let out = v.to_json(&mut js.ctx).ok().flatten().unwrap_or(Value::Null);
+                    let out = match crate::json::to_json(&v, &mut js.ctx) {
+                        Ok(v) => v.unwrap_or(Value::Null),
+                        Err(e) => return (Outcome::Error(err_text(e, &mut js.ctx)), cpu),
+                    };
                     return (Outcome::Ok(out), cpu);
                 }
                 PromiseState::Rejected(e) => {
@@ -418,7 +438,8 @@ impl Worker {
     fn enqueue(&mut self, m: Msg) {
         if self.queue.len() >= MAX_QUEUED {
             if let Msg::Run { id, done, .. } = m {
-                let o = Outcome::Error(format!("busy: {MAX_QUEUED} snippets already wait (Esc cancels the running one)"));
+                self.shared.waiting.fetch_sub(1, Ordering::SeqCst);
+                let o = busy();
                 self.host.finished(id, &o);
                 if let Some(d) = done {
                     let _ = d.send(o);
@@ -469,6 +490,10 @@ impl Worker {
             self.settle(op, Ok(Value::Null));
         }
     }
+}
+
+fn busy() -> Outcome {
+    Outcome::Error(format!("busy: {MAX_QUEUED} snippets already wait (Esc cancels the running one)"))
 }
 
 /// `Name: message` for a thrown value (Error objects, host errors with `.code`, anything else).

@@ -20,7 +20,9 @@
 //! context is dropped and rebuilt for the next run (globals are lost then, and on config reload).
 
 mod engine;
+pub mod json;
 mod natives;
+pub mod nesting;
 mod path;
 
 use std::path::PathBuf;
@@ -30,6 +32,10 @@ pub use engine::{Engine, NEVER_SETTLES};
 pub use path::resolve_js_file;
 use serde_json::Value;
 
+/// Array / TypedArray `sort` + `toSorted` in JS, evaluated into every context before user code (Boa's own panic
+/// on a comparator that is not a total order). The herdr engine installs it too.
+pub const SORT_JS: &str = include_str!("sort.js");
+
 /// `[js] budget_ms` default: CPU time one run may use (waiting on the host is free).
 pub const DEFAULT_BUDGET_MS: u64 = 2000;
 /// Iterations one JS frame may loop before Boa throws an uncatchable limit error. Backstop for
@@ -37,6 +43,9 @@ pub const DEFAULT_BUDGET_MS: u64 = 2000;
 pub const LOOP_BACKSTOP: u64 = 10_000_000;
 /// Snippets and js-files larger than this are refused.
 pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
+/// Native stack of the JS thread. Boa's parser and builtins recurse natively (see [`nesting`]); virtual
+/// memory, touched only as deep as a run goes.
+pub const STACK_BYTES: usize = 64 * 1024 * 1024;
 /// Runs waiting behind the current one; more are refused (`busy`).
 pub const MAX_QUEUED: usize = 16;
 /// Default timeout of one machine call (`mmux.machine(n).call`, `{timeout_ms}` overrides).
