@@ -147,8 +147,12 @@ pub struct HostConfig {
     pub transport: Transport,
     /// `quic_port`: UDP port the host's listener is enabled on (default 7787).
     pub quic_port: Option<u16>,
-    /// `quic_addr`: dial this instead of `<ssh HostName>:<port>` (`{target}`, `{host.<key>}` expand).
+    /// `quic_addr`: dial this instead of the host's Tailscale address (`{target}`, `{host.<key>}` expand).
     pub quic_addr: Option<String>,
+    /// `quic_bind`: the host's listener binds here instead of its Tailscale
+    /// addresses (`0.0.0.0:7787` = every interface: for hosts without
+    /// Tailscale; the Mac then dials `<ssh HostName>:<port>`).
+    pub quic_bind: Option<String>,
     /// `quic_timeout`: QUIC handshake budget before falling back to ssh (default 1.5 s).
     pub quic_timeout: Option<Duration>,
     /// `quic_retry`: after UDP failed on a network, try QUIC there again after this long (default 10 min).
@@ -173,6 +177,7 @@ impl HostConfig {
             transport: Transport::Auto,
             quic_port: None,
             quic_addr: None,
+            quic_bind: None,
             quic_timeout: None,
             quic_retry: None,
             table,
@@ -445,6 +450,7 @@ fn parse_host(name: &str, v: &toml::Value) -> Result<HostConfig, ConfigError> {
         transport: opt_str(t, "transport").map_err(err)?.map(|s| s.parse()).transpose().map_err(err)?.unwrap_or_default(),
         quic_port,
         quic_addr: opt_str(t, "quic_addr").map_err(err)?,
+        quic_bind: opt_str(t, "quic_bind").map_err(err)?,
         quic_timeout: duration_key(t, "quic_timeout", true).map_err(err)?,
         quic_retry: duration_key(t, "quic_retry", false).map_err(err)?,
         name: name.into(),
@@ -542,7 +548,7 @@ prefix = "ctrl-s"
     #[test]
     fn transport_keys() {
         let c = Config::parse(
-            "[hosts.a]\n[hosts.b]\ntransport = \"ssh\"\n[hosts.c]\ntransport = \"quic\"\nquic_port = 9000\nquic_timeout = \"800ms\"\nquic_retry = \"5m\"\nquic_addr = \"{target}.ts.net:9000\"\n",
+            "[hosts.a]\n[hosts.b]\ntransport = \"ssh\"\n[hosts.c]\ntransport = \"quic\"\nquic_port = 9000\nquic_timeout = \"800ms\"\nquic_retry = \"5m\"\nquic_addr = \"{target}.ts.net:9000\"\nquic_bind = \"0.0.0.0:9000\"\n",
         )
         .unwrap();
         assert_eq!(c.host("a").transport, Transport::Auto, "auto is the default");
@@ -553,6 +559,8 @@ prefix = "ctrl-s"
         assert_eq!(h.quic_timeout, Some(Duration::from_millis(800)));
         assert_eq!(h.quic_retry, Some(Duration::from_secs(300)));
         assert_eq!(h.quic_addr.as_deref(), Some("{target}.ts.net:9000"));
+        assert_eq!(h.quic_bind.as_deref(), Some("0.0.0.0:9000"));
+        assert_eq!(c.host("a").quic_bind, None, "Tailscale only unless asked");
         assert_eq!(Config::parse("[hosts.a]\nquic_timeout = 2000").unwrap().host("a").quic_timeout, Some(Duration::from_secs(2)));
         assert!(Config::parse("[hosts.a]\ntransport = \"udp\"").is_err());
         assert!(Config::parse("[hosts.a]\nquic_port = 70000").is_err());

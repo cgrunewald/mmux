@@ -14,7 +14,8 @@ Sources: `crates/mmux-core/src/connector/{config,ssh,script,quic,auto,transport}
 | `remote_mmuxd` | `~/.local/bin/mmuxd` | daemon path on the host |
 | `transport` | `"auto"` | ssh hosts: `auto` (QUIC once provisioned, ssh fallback) · `quic` (no ssh fallback for the stream) · `ssh` (opt out, never provisions) |
 | `quic_port` | `7787` | UDP port provisioning enables on the host (a `[quic] listen` already in its daemon.toml wins) |
-| `quic_addr` | `<ssh HostName>:<port>` | dial this instead (`{target}`, `{host.<key>}` expand), e.g. a Tailscale name |
+| `quic_addr` | the host's Tailscale IP | dial this instead (`{target}`, `{host.<key>}` expand), e.g. a MagicDNS name |
+| `quic_bind` | unset (Tailscale only) | escape hatch for hosts without Tailscale: the host listens here (`"0.0.0.0:7787"` = every interface, exposed to the LAN/internet) and the Mac dials `<ssh HostName>:<port>` |
 | `quic_timeout` | `"1500ms"` | QUIC handshake budget before falling back to ssh (`"2s"`, or integer ms) |
 | `quic_retry` | `"10m"` | after QUIC failed on a network, try it there again after this long |
 | `color` | palette slot | machine color (`#rrggbb`, `rgb()`, …) |
@@ -57,35 +58,55 @@ prompt timeout 180 s; `MMUX_SSH_ASKPASS=0` disables.
   - `{"open_url":"https://…"}`, `{"notify":"Cert valid until 18:40"}`
 - Exit: 0 ok · 75 retry · 77 reauth · other fatal. Env: `MMUX_HOST`, `MMUX_TARGET`, `MMUX_REMOTE_MMUXD`.
 
-## QUIC (default for ssh hosts)
+## QUIC (default for ssh hosts, over Tailscale)
 
 ```text
 first connect:  ssh probe/install → ssh: mmuxd quic-provision --authorize <this Mac> --label <mac>
-                  host: pins the cert (~/.config/mmux/quic/authorized_clients), daemon.toml [quic] listen = "[::]:7787",
-                        SIGHUP → the running daemon starts the listener (older daemon: re-exec handoff); sessions untouched
-                  Mac:  daemon fingerprint + port → $XDG_DATA_HOME/mmux/transport.json (not config.toml)
-every connect:  QUIC <ssh HostName>:7787 within quic_timeout ─ ok ─► stream (Wi-Fi change = migration, no reconnect)
-                  └ UDP blocked / port closed / timeout → ssh bridge now; remembered per host + network (log line)
+                  host: pins the cert (~/.config/mmux/quic/authorized_clients), daemon.toml [quic] listen = "tailnet:7787",
+                        SIGHUP → the running daemon binds its Tailscale address(es) (older daemon: re-exec handoff);
+                        sessions untouched; reports its Tailscale IPs (+ MagicDNS name if the tailscale CLI is there)
+                  Mac:  daemon fingerprint + port + tailnet IPs → $XDG_DATA_HOME/mmux/transport.json (not config.toml)
+every connect:  host has no Tailscale address → ssh ("no tailscale on <host>"); asked again on the next connect
+                this Mac has none            → ssh ("no tailscale on this Mac")
+                QUIC <tailnet IP>:7787 within quic_timeout ─ ok ─► stream (Wi-Fi change = migration, no reconnect)
+                  └ UDP blocked / port closed / timeout → ssh bridge now; remembered per host + network (log line);
+                    the address is re-learned over ssh on the next connect
                   └ pin mismatch → Fatal error "QUIC pin mismatch": never re-paired silently (`mmux host unpair <host>`)
                   └ daemon refused our cert (revoked) → ssh now, provision again over ssh
 ```
 
 1. Nothing to configure. `mmux hosts` / `mmux host test <h>` / `mmux net status` show `quic <addr>` or `ssh (why)`;
    the app's sidebar row says `connected · quic|ssh`. Log lines (`tracing`): fields `host`, `transport`, `err`.
-2. Corporate networks that block UDP (e.g. Stripe offices/VPN): automatic ssh fallback; only the label changes.
+2. Tailscale is the network boundary, pinning is the auth. The host binds only addresses in 100.64.0.0/10 and
+   fd7a:115c:a1e0::/48, found by scanning its interfaces (no `tailscale` CLI needed), and rescans every 5 s:
+   a tailnet that comes up later, changes address or goes away is followed, the daemon never exits over it.
+   Corporate networks that block UDP (e.g. Stripe offices/VPN, which may also block Tailscale's direct paths):
+   automatic ssh fallback; only the label changes.
    QUIC is tried again on a network change or after `quic_retry`. A live ssh session is not switched to QUIC
    mid-flight; the next reconnect is.
 3. Opt out: `transport = "ssh"` (per host). Host side: `daemon.toml [quic] provision = false` keeps the listener off.
-4. Pair another client (a phone): `mmux quic authorize sha256:<fp> --label iphone --host atlas` (or `--all-hosts`);
-   `mmux quic clients [--host H]`, `mmux quic revoke sha256:<fp> --host H`. Rust: `mmux_core::connector::transport::
-   {authorize_client, revoke_client, list_clients}` (over the host's connector, i.e. ssh).
+4. Pair a phone with a QR code: `mmux quic pair-token --label iphone --host atlas [--ttl 10m]` prints a one-time
+   `mmux://pair?…` link (daemon fingerprint, tailnet addresses, token). The phone connects over QUIC with its own
+   cert and sends `pair.claim {token, label}`; the host pins it and the same connection carries on. Tokens: 32
+   random bytes, stored hashed (0600), single use, expire; unpaired certs are admitted only while a token is live
+   and may call nothing but `pair.claim`; 5 failed claims/min per source IP, then that source is dropped.
+   By fingerprint instead: `mmux quic authorize sha256:<fp> --label iphone --host atlas` (or `--all-hosts`).
+   `mmux quic clients [--host H]` (label, fp, paired, last seen), `mmux quic revoke <fp|label> --host H`.
+   Rust: `mmux_core::connector::transport::{create_pair_token, authorize_client, revoke_client, list_clients}`
+   (over the host's connector, i.e. ssh); wire types `mmux_quic::pairing`.
 5. `mmux host unpair <host>`: revoke this Mac's cert there + forget the pin (next connect provisions again).
    A client that still has ssh access re-authorizes itself on its next connect: revoke ssh access to lock it out.
-6. Security: the listener binds every interface (UDP, `[::]` dual-stack, IPv4 fallback). Both sides pin
-   certificates (TLS 1.3 mTLS, ALPN `mmux/1`, no CA, no 0-RTT); a datagram without a pinned client cert never
-   reaches the protocol; nothing listens on TCP. Firewall UDP 7787 to your networks if you want less exposure.
-7. Host side by hand: `mmux daemon quic-provision [--authorize fp --label L] [--revoke fp] [--list] [--no-listen]
-   [--port P]` prints one JSON line. Manual connectors still work: `[connectors.q] kind = "quic"`,
+6. Security: by default only the tailnet can reach the listener. Both sides pin certificates (TLS 1.3 mTLS,
+   ALPN `mmux/1`, no CA, no 0-RTT); a client without a pinned cert never reaches the protocol; nothing listens on
+   TCP. `quic_bind = "0.0.0.0:7787"` (hosts without Tailscale) exposes UDP 7787 on every interface: anyone who can
+   reach it can run the server half of a TLS handshake (learns a self-signed `mmux` cert is there, costs CPU) and,
+   while a pairing token is live, try to claim it. Firewall it to your networks.
+7. Host side by hand: `mmux daemon quic-provision [--authorize fp --label L] [--revoke fp|label] [--list]
+   [--no-listen] [--port P] [--bind ADDR] [--pair-token --label L --ttl SECS]` prints one JSON line.
+   daemon.toml `[quic] listen`: `"tailnet:7787"` (Tailscale addresses, followed) or an explicit `addr:port`.
+8. Upgrading from the first QUIC release (it provisioned `listen = "[::]:7787"`, every interface): the next ssh
+   connect rewrites that to `"tailnet:<same port>"` and the running daemon re-binds (no restart); a host without
+   Tailscale then has no listener until it joins a tailnet (or set `quic_bind`). A hand-set `0.0.0.0:…` is kept. Manual connectors still work: `[connectors.q] kind = "quic"`,
    `fingerprint = "sha256:…"`, `addr = "{target}:7787"` (pair with `mmux daemon quic-pair [--client|--authorize]`).
 
 ## Bootstrap (remote install)

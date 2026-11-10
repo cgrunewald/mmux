@@ -117,7 +117,8 @@ impl Default for PasteDaemonSection {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default)]
 pub struct QuicSection {
-    /// `addr:port` / `port`; unset = no QUIC listener.
+    /// `tailnet:<port>` (this host's Tailscale addresses, followed as they come and
+    /// go; what provisioning writes), `addr:port` / `port`; unset = no QUIC listener.
     pub listen: Option<String>,
     /// Identity + `authorized_clients` dir (default `~/.config/mmux/quic`).
     pub dir: Option<String>,
