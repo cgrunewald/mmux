@@ -193,3 +193,77 @@ fn daemon_toml_quic_section() {
     assert!(mmuxd::quic::dir(&c.quic).ends_with("q"));
     assert_eq!(mmuxd::config::DaemonConfig::parse("").unwrap().quic.listen, None, "off by default");
 }
+
+/// The real binary: a running daemon (no QUIC) with a live pane gets QUIC
+/// from `quic-provision` (daemon.toml + SIGHUP), without a restart: same pid,
+/// the pane's process keeps running, and the pinned client connects.
+#[tokio::test]
+async fn quic_provision_enables_the_listener_on_a_running_daemon() {
+    let dir = tmpdir();
+    let home = dir.path();
+    let bin = env!("CARGO_BIN_EXE_mmuxd");
+    let sock = home.join("run/mmux/mmuxd.sock");
+    let envs = |c: &mut std::process::Command| {
+        c.env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("cfg"))
+            .env("XDG_STATE_HOME", home.join("state"))
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("XDG_RUNTIME_DIR", home.join("run"))
+            .env("TEST_EXIT_WITH_PID", std::process::id().to_string())
+            .env("SHELL", "/bin/sh")
+            .env_remove("MMUX_QUIC_LISTEN")
+            .env_remove("MMUX_SOCKET");
+    };
+    let mut c = std::process::Command::new(bin);
+    c.args(["serve", "--daemonize", "--socket", sock.to_str().unwrap()]);
+    envs(&mut c);
+    assert!(c.status().unwrap().success());
+    mmuxd::bridge::wait_for_socket(&sock, T).await.unwrap();
+    let pid = std::fs::read_to_string(sock.with_extension("pid")).unwrap().trim().to_owned();
+    let st = mmuxd::quic::DaemonQuicStatus::read(&sock).expect("status file with the reload marker");
+    assert!(st.reload && st.addr.is_none(), "{st:?}");
+    // a live pane
+    let mut u = TestClient::new(tokio::net::UnixStream::connect(&sock).await.unwrap());
+    u.hello().await.unwrap();
+    let s = session(&mut u, None).await;
+    let p = spawn(&mut u, s, sh("while read l; do echo \"got:$l\"; done"), (80, 24)).await;
+    u.input(p.channel, b"before\r").await.unwrap();
+    assert!(u.wait_until(T, |c| c.text(p.channel).contains("got:before")).await);
+
+    let client = Identity::generate("mac").unwrap();
+    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let provision = || {
+        let mut c = std::process::Command::new(bin);
+        c.args(["quic-provision", "--authorize", &client.fingerprint().to_string(), "--label", "mac", "--port", &port.to_string(), "--socket", sock.to_str().unwrap()]);
+        envs(&mut c);
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<mmux_quic::ProvisionReport>(&o.stdout).unwrap()
+    };
+    let rep = provision();
+    assert!(rep.listening, "{rep:?}");
+    assert_eq!(rep.authorized, Some(true));
+    assert_eq!(rep.port, Some(port));
+    assert_eq!(std::fs::read_to_string(sock.with_extension("pid")).unwrap().trim(), pid, "same daemon: no restart");
+    // the pane survived and the socket client is still connected
+    u.input(p.channel, b"after\r").await.unwrap();
+    assert!(u.wait_until(T, |c| c.text(p.channel).contains("got:after")).await, "pane alive after provisioning");
+    // QUIC to the same daemon sees the same pane
+    let fp: Fingerprint = rep.fingerprint.parse().unwrap();
+    let st = mmux_quic::connect(&format!("127.0.0.1:{port}"), &ClientOpts::new(client.clone(), fp)).await.expect("QUIC (v4 → the [::] listener)");
+    let mut q = TestClient::new(st);
+    q.hello().await.unwrap();
+    let l = q.ok::<m::SessionList>(&Empty {}).await;
+    assert!(l.sessions.iter().any(|x| x.id == s));
+    // idempotent: again → nothing new, still listening, still the same pid
+    let again = provision();
+    assert_eq!((again.authorized, again.listening, again.fingerprint), (Some(false), true, rep.fingerprint));
+    assert_eq!(std::fs::read_to_string(sock.with_extension("pid")).unwrap().trim(), pid);
+    drop((q, u));
+    let pid: i32 = pid.parse().unwrap();
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let t0 = std::time::Instant::now();
+    while unsafe { libc::kill(pid, 0) } == 0 && t0.elapsed() < T {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

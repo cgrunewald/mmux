@@ -109,6 +109,18 @@ async fn handoff(socket: &Path, pid: i32, mut old: TestClient, panes: usize) -> 
     }
 }
 
+/// Only the re-exec handoff (same pid, live panes kept), never a restart:
+/// `quic-provision` uses it to move an older running daemon onto the
+/// installed binary so it re-reads daemon.toml. Err = nothing was changed
+/// (no daemon, or the handoff failed and the old image carries on).
+pub async fn handoff_only(socket: &Path) -> Result<String, String> {
+    let pid = read_pid(socket).filter(|p| alive(*p)).ok_or("no running daemon")?;
+    let (c, sessions) = live_sessions(socket).await.ok_or("the daemon does not answer")?;
+    let panes: usize = sessions.iter().map(|s| s.panes.len()).sum();
+    let (kept, version) = handoff(socket, pid, c, panes).await?;
+    Ok(format!("re-exec handoff (pid {pid} kept, {kept} live pane(s) kept), now {version}"))
+}
+
 pub fn upgrade(socket: &Path, wait: bool, try_handoff: bool) -> i32 {
     let rt = rt();
     let mut live = rt.block_on(live_sessions(socket));

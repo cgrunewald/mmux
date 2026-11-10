@@ -183,6 +183,10 @@ pub struct HostState {
     /// Sidebar rank for hosts not listed in the config (fixture order); else name order.
     #[serde(default)]
     pub order: Option<u32>,
+    /// Transport of a live connection (`quic` / `ssh`, from `Intent::HostTransport`); shown
+    /// after "connected" in the sidebar. None = not known (fixtures, local).
+    #[serde(default)]
+    pub transport: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -639,6 +643,9 @@ pub enum Intent {
     ThemeSources { sources: BTreeMap<String, String> },
     Appearance { appearance: Appearance },
     HostUpdate { host_id: HostId, name: String, state: ConnState, latency_ms: Option<u32>, local: bool },
+    /// The transport a live host's connection uses now (`quic` / `ssh`; QUIC by default with
+    /// ssh fallback). Sent before the `HostUpdate` that reports the (re)connect.
+    HostTransport { host_id: HostId, transport: Option<String> },
     /// Sidebar metadata for a host that isn't in the config (fixtures): connector name + rank.
     HostMeta {
         host_id: HostId,
@@ -1261,7 +1268,10 @@ impl AppState {
             .or_else(|| h.connector.clone());
         match h.state {
             ConnState::Connected if h.local => ("local".into(), false),
-            ConnState::Connected => (h.latency_ms.map(|l| format!("{l} ms")).unwrap_or_else(|| "connected".into()), false),
+            ConnState::Connected => {
+                let base = h.latency_ms.map(|l| format!("{l} ms")).unwrap_or_else(|| "connected".into());
+                (match &h.transport { Some(t) => format!("{base} · {t}"), None => base }, false)
+            }
             ConnState::Connecting => ("connecting…".into(), true),
             ConnState::Reconnecting => ("reconnecting…".into(), true),
             ConnState::Disconnected | ConnState::Failed if self.host_retry.contains_key(&h.id) => {
@@ -4301,7 +4311,13 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 }
             }
             let (connector, order) = s.host_meta.get(&host_id).cloned().unwrap_or_default();
-            s.hosts.insert(host_id, HostState { id: host_id, name, state, latency_ms, local, connector, order });
+            let transport = s.hosts.get(&host_id).and_then(|h| h.transport.clone());
+            s.hosts.insert(host_id, HostState { id: host_id, name, state, latency_ms, local, connector, order, transport });
+        }
+        Intent::HostTransport { host_id, transport } => {
+            if let Some(h) = s.hosts.get_mut(&host_id) {
+                h.transport = transport;
+            }
         }
         Intent::HostRetry { host_id, label } => match label {
             Some(l) => {

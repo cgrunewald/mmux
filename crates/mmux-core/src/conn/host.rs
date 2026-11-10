@@ -278,6 +278,7 @@ impl HostConn {
         hc.install_client(&client).await;
         tracing::info!(
             host = %hc.sh.name,
+            transport = %hc.transport_label(),
             version = client.welcome().map(|w| w.daemon_version).unwrap_or_default(),
             attempts = attempt,
             dur_ms = ms(t0.elapsed()),
@@ -661,6 +662,7 @@ impl HostConn {
                 Ok((c, d)) => {
                     tracing::info!(
                         host = %self.sh.name,
+                        transport = %self.transport_label(),
                         attempt,
                         version = c.welcome().map(|w| w.daemon_version).unwrap_or_default(),
                         dur_ms = ms(started.elapsed()),
@@ -759,6 +761,13 @@ impl HostConn {
     pub fn state(&self) -> watch::Receiver<ConnState> { self.sh.state.subscribe() }
 
     pub fn stats(&self) -> Stats { self.sh.stats.lock().unwrap().clone() }
+
+    /// `quic …` / `ssh (why)` / the connector kind: for log lines.
+    fn transport_label(&self) -> String { self.transport().map(|t| t.to_string()).unwrap_or_else(|| self.sh.connector.kind().to_owned()) }
+
+    /// The transport of the current / last stream (quic, or ssh + why);
+    /// None for connectors that are only their own kind.
+    pub fn transport(&self) -> Option<crate::connector::TransportInfo> { self.sh.connector.transport() }
 
     /// Panes currently followed (re-attached after a reconnect).
     pub fn attached(&self) -> Vec<PaneId> { self.sh.panes.lock().unwrap().keys().copied().collect() }

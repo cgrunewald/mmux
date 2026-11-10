@@ -267,6 +267,7 @@ segments, then most segments) answers.
 | Bridge `listen on atlas:5432: …` | Port busy on atlas; free it or change `from`. |
 | Hook never runs | Not in `[push]` for that host, `on` doesn't match, or the topic edge is denied. `mmux relay check <from> <to> <topic>`. |
 | Hook loop stops after 4 runs | Hop limit (§7): working as intended. |
+| Relay traffic to a machine is slower on some networks | Its connection fell back from QUIC to ssh (UDP blocked, e.g. a corporate network): `mmux hosts` / `mmux net status` show `ssh (fallback: …)`. Nothing to fix; QUIC is retried on the next network change or after `quic_retry`. |
 | `mmux net status` shows `up (attaching)`, sends get `no_route` | The fabric's link is up but its hub has not re-attached over the new session yet (§11). Normally gone in tens of ms; scripts: `mmux net wait <node>` before sending. Stuck: the hub cannot drive the node (check the hub's log). |
 
 ## 11. Fabric links: `up` vs `attached`

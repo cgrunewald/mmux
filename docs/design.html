@@ -224,7 +224,7 @@ ol.dense ol, ol.dense ul, ul.dense ul { margin: 2px 0; }
   <tr><td>D1</td><td>Daemon vs tmux</td><td>Our own daemon</td><td>Wrapping tmux in control mode means two layers of emulation, tmux's layout model, and a second daemon for git and plugins anyway.</td></tr>
   <tr><td>D2</td><td>Screen state</td><td>In the daemon (libghostty-vt)</td><td>Gives attach snapshots, resync for slow clients, and events like title, cwd and prompt marks.</td></tr>
   <tr><td>D3</td><td>Layout</td><td>In the client</td><td>Makes mixed-host layouts easy. The daemon stores layout as an opaque blob to sync it between Macs.</td></tr>
-  <tr><td>D4</td><td>Transport</td><td><b>Pluggable connectors</b>, with ssh stdio → Unix socket as the default</td><td>A connector is anything that produces a byte stream to <code>mmuxd bridge</code>. Built-in ssh covers most hosts. Corporate access (VPN, kinit, MFA, bastion scripts, SSM, IAP, kubectl) uses command or script connectors without changing mmux. QUIC comes later (M8).</td></tr>
+  <tr><td>D4</td><td>Transport</td><td><b>Pluggable connectors</b>; for ssh hosts, ssh sets up and QUIC carries the stream (<code>transport = "auto"</code>), ssh stdio → Unix socket as the automatic fallback</td><td>A connector is anything that produces a byte stream to <code>mmuxd bridge</code>. Built-in ssh covers most hosts and installs/pairs QUIC over itself; the stream then goes over QUIC (mTLS pins, connection migration) and falls back to the ssh bridge where UDP is blocked. Corporate access (VPN, kinit, MFA, bastion scripts, SSM, IAP, kubectl) uses command or script connectors without changing mmux.</td></tr>
   <tr><td>D5</td><td>Wire format</td><td>Length-prefixed frames + MessagePack</td><td>Compact, quick to change while the protocol settles, and fine with serde. Protobuf was rejected: no schema-evolution need yet.</td></tr>
   <tr><td>D6</td><td>App ↔ Rust</td><td>UniFFI over <code>mmux-core</code></td><td>One implementation shared by the app and the CLI, with Swift async support. The pane-byte hot path uses a raw C callback if UniFFI turns out to be slow (R5).</td></tr>
   <tr><td>D11</td><td>Where app logic lives</td><td><b>Rust everywhere. Swift is views only.</b></td><td>The whole app can be tested headless in Rust, and a future Linux or TUI client gets it for free. Swift renders state snapshots and sends intents back. Rejected: logic in SwiftUI view models.</td></tr>
@@ -420,7 +420,14 @@ local host:    App ⇄ unix socket directly (no ssh, no bridge)</code></pre>
     </ol></li>
   <li><b>Reconnect:</b> exponential backoff (0.25s → 10s), then re-handshake, re-subscribe, and <code>pane.attach{resume_seq}</code> for each visible pane. Panes show a "reconnecting" overlay with the stale contents still visible.</li>
   <li><b>Pluggable:</b> everything in this section is the built-in <code>ssh</code> connector. See <i>Connectors</i> below for corporate setups.</li>
-  <li><b>Later (M8):</b> a QUIC transport (quinn) over Tailscale/WireGuard with mTLS. Connections can move between networks, like mosh. The protocol stays the same.</li>
+  <li><b>QUIC by default</b> (<code>[hosts.X] transport = "auto"</code>, the default for ssh hosts): ssh stays the setup channel; the byte stream prefers QUIC.
+    <ol>
+      <li><b>Provisioning</b> (over ssh, on the first connect after install; idempotent, skipped once done): <code>mmuxd quic-provision --authorize &lt;this Mac's cert fp&gt; --label &lt;mac&gt;</code> pins the Mac's client certificate, writes <code>daemon.toml [quic] listen = "[::]:7787"</code> (<code>quic_port</code>), and makes the running daemon start the listener (SIGHUP; an older daemon gets the re-exec handoff): sessions untouched. It prints the daemon's certificate fingerprint; the Mac keeps it with the port in <code>$XDG_DATA_HOME/mmux/transport.json</code>, not in config.toml.</li>
+      <li><b>Connect:</b> QUIC to <code>&lt;ssh HostName&gt;:&lt;port&gt;</code> with a 1.5 s budget (<code>quic_timeout</code>); any failure except a pin mismatch falls back to the ssh bridge at once, logs it, and is remembered per host and network (QUIC is retried after <code>quic_retry</code>, 10 min, or on a network change). A live ssh session is not switched; the next reconnect uses QUIC.</li>
+      <li><b>Pin mismatch</b> (the daemon presents another certificate) is a Fatal error, never a silent re-pair: <code>mmux host unpair &lt;host&gt;</code> clears it.</li>
+      <li><b>Roaming:</b> on QUIC a Wi-Fi change is connection migration (no reconnect); on ssh the reconnect + <code>resume_seq</code> path applies.</li>
+      <li><code>transport = "ssh"</code> opts out; <code>"quic"</code> = no ssh fallback for the stream. The listener binds every interface: an unauthenticated datagram never gets past the TLS 1.3 handshake (pinned client certs, no 0-RTT, nothing on TCP). The protocol is the same over both.</li>
+    </ol></li>
 </ol>
 
 <h3>Connectors: pluggable ways to reach a machine</h3>
