@@ -78,3 +78,28 @@ final class HookSheetTests: XCTestCase {
         XCTAssertEqual(vm.buttons?.last?.primary, true)
     }
 }
+
+/// ui-test `hook-failed`: the sheet opens empty, then output / status / Skip + Retry arrive with no
+/// draw in between (ctl `find` right after): the reported frames are the new layout's, buttons included.
+final class HookSheetFramesTests: XCTestCase {
+    func testFramesFollowTheSheetAfterAnUpdateWithoutARender() throws {
+        let root = RootView(windowId: 1, frame: CGRect(x: 0, y: 0, width: 1480, height: 860))
+        root.offscreen = true
+        var (vm, _) = PreviewScene.make(state: "default", theme: "graphite", metrics: root.renderer.metrics)
+        vm.hook = try JSONDecoder().decode(HookSheetModel.self, from: Data(#"{"id":"sheet.hook","hook":"k","title":"Touch your security key","message":"Tap the key","state":"running","status":"","output":[],"buttons":[]}"#.utf8))
+        root.apply(vm)
+        _ = Snapshot.render(root, scale: 1)
+        let first = try XCTUnwrap(root.collectFrames().first { $0.0 == "sheet.hook" }?.1)
+        vm.hook = try JSONDecoder().decode(HookSheetModel.self, from: Data(HookSheetTests.failed.utf8))
+        root.apply(vm)                       // no render
+        let f = Dictionary(root.collectFrames(), uniquingKeysWith: { _, b in b })
+        let sheet = try XCTUnwrap(f["sheet.hook"])
+        XCTAssertGreaterThan(sheet.h, first.h, "the sheet grew with output, status and buttons")
+        for b in ["sheet.hook.button:skip", "sheet.hook.button:retry"] {
+            let r = try XCTUnwrap(f[b], "\(b) has a frame")
+            XCTAssertTrue(sheet.cg.contains(CGPoint(x: r.x + r.w / 2, y: r.y + r.h / 2)), b)
+        }
+        let rows = root.element(at: CGPoint(x: f["sheet.hook.button:retry"]!.x + 4, y: f["sheet.hook.button:retry"]!.y + 4))
+        XCTAssertEqual(rows, "sheet.hook.button:retry")
+    }
+}

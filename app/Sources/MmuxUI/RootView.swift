@@ -251,7 +251,7 @@ public final class RootView: NSView {
         for v in allChrome where !v.isHidden && v !== ghost {
             // draw a changed view now (offscreen there is no display pass between ctl commands; displayIfNeeded
             // is a no-op without a window), so frames never carry the previous layout (QA-r2 N1)
-            if v.needsDisplay || (v.elements.isEmpty && (v === palette || v === picker || v === whichKey || v === connect)) { v.display() }
+            if v.needsDisplay || (v === hook && hook.stale) || (v.elements.isEmpty && (v === palette || v === picker || v === whichKey || v === connect)) { v.display() }
             for (id, r) in v.elements { out.append((id, Rect(convert(r, from: v)))) }
             if v === inspector { for (id, r) in inspector.contentElements(fresh: true) { out.append((id, Rect(convert(r, from: v)))) } }
         }
@@ -273,7 +273,7 @@ public final class RootView: NSView {
         // QA-r2 N1: an open popover owns every point inside it. Smallest-rect-wins across layers let a pane header
         // element under the palette beat the palette row, so a row click ran on the pane and left the palette open.
         for v in [hook, consent, connect, palette, picker, whichKey] as [ChromeView] where !v.isHidden {   // f37: + consent; + hook
-            if v.needsDisplay || v.elements.isEmpty { v.display() }   // element rects come from draw: never hit-test a stale layout
+            if v.needsDisplay || v.elements.isEmpty || (v === hook && hook.stale) { v.display() }   // element rects come from draw: never hit-test a stale layout
             let q = convert(p, to: v)
             guard let panel = v.elements.first, panel.1.contains(q) else { continue }
             let inner = v.elements.dropFirst().filter { $0.1.contains(q) }.min { $0.1.width * $0.1.height < $1.1.width * $1.1.height }

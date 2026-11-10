@@ -54,7 +54,10 @@ public enum HookSheet {
 
 /// The sheet, drawn over the window (top-anchored like the connect sheet).
 public final class HookOverlay: ChromeView {
-    public var model: HookSheetModel? { didSet { if oldValue != model { if model == nil { elements = [] }; needsDisplay = true } } }
+    public var model: HookSheetModel? { didSet { if oldValue != model { if model == nil { elements = [] }; stale = model != nil; needsDisplay = true } } }
+    /// The element rects predate the model (they come from draw). `needsDisplay` doesn't stick without a window
+    /// (offscreen, or before the display pass), so frame reports / hit tests check this and draw first.
+    public private(set) var stale = false
     public var pulse: CGFloat = 0 { didSet { if oldValue != pulse, model?.state == "running" { needsDisplay = true } } }
 
     static let width: CGFloat = 460
@@ -68,6 +71,7 @@ public final class HookOverlay: ChromeView {
     }
 
     public override func draw(_ dirty: NSRect) {
+        stale = false
         guard let m = model else { elements = []; return }
         let t = theme
         Draw.fill(bounds, CSSColor.parse("rgba(10,11,16,.28)"))
