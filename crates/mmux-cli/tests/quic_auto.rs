@@ -229,6 +229,7 @@ async fn udp_blocked_falls_back_to_ssh_within_the_timeout() {
     assert!(t.reason.as_deref().unwrap_or("").contains("fallback"), "{t}");
     assert!(took < Duration::from_millis(700) + Duration::from_secs(4), "fell back in {took:?}");
     assert!(took >= Duration::from_millis(700), "QUIC was tried first ({took:?})");
+    assert_eq!(hc.stats().retries, 0, "fell back to ssh within the same attempt, not after a failed one");
     let rec = mac.store().get("box");
     assert!(rec.udp_failed.contains_key("corp"), "{rec:?}");
     assert!(rec.server_fp.is_some(), "a UDP failure keeps the pin");
