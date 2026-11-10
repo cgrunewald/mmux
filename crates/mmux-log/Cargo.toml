@@ -1,0 +1,22 @@
+[package]
+name = "mmux-log"
+description = "mmux logging: one subscriber for every process (JSON-lines file sink with rotation, human stderr, redaction, runtime level, panic hook) and the reader behind `mmux logs` (docs/logging.md)"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc = { workspace = true }
+# already linked into every mmux binary (mmux-core, tracing-subscriber's env-filter): no size cost
+regex = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+# civil time for --since/--until and local display; already linked through mmux-fleet
+jiff = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

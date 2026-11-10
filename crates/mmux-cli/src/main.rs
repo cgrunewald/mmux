@@ -23,6 +23,7 @@
 //! mmux net status|path …                    the network layer: link state per fabric, the path between two machines
 //! mmux fleet enroll|label|network …         machines, labels and network.toml of the fleet
 //! mmux hub run --fabric F --listen URL …    a headless accept-mode hub on any box
+//! mmux logs [component…] [-f] … | path | level | bundle   every process's logs (docs/logging.md)
 //! mmux daemon <serve|bridge|upgrade|…>      the per-machine daemon (also run as `mmuxd`, a link to this binary)
 //! mmux ctl <cmd> …                          drive the running app over its ctl socket (macOS)
 //! mmux <command…> [--json]                  run a command in the running app (K3), e.g. `mmux split right`
@@ -43,6 +44,7 @@ mod hooks; // `mmux hooks list|log|run` (docs/hooks.md)
 mod hosttest;
 mod hub;
 mod js; // f64: `mmux js` (CONTRACTS §19.5)
+mod logs; // `mmux logs …` (docs/logging.md)
 mod net;
 mod quic;
 mod relay;
@@ -219,6 +221,7 @@ fn multi_call(args: &[String]) -> Option<i32> {
         "commands" => Some(commands::run(&args[2..])), // f62: the command registry (CONTRACTS §19.1)
         "js" => Some(js::run(&args[2..])), // f64: the JS runtime of key bindings, headless
         "hooks" => Some(hooks::run(&args[2..])), // lifecycle hooks: list / log / run (docs/hooks.md)
+        "logs" => Some(logs::run(&args[2..])), // docs/logging.md
         // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
         "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,
@@ -237,8 +240,30 @@ fn ctl(_: Vec<String>) -> i32 {
     2
 }
 
+/// docs/logging.md: this process's logger. The daemon (`mmuxd …`, `mmux daemon …`) installs its own;
+/// `mmux relay [run]` / `mmux hub run` log as `relay` (info); every other command as `cli`: warnings and
+/// errors only (`-v`: debug) to `cli.jsonl`. stderr output is unchanged unless `$MMUX_LOG` asks for it.
+fn init_logging(args: &[String]) {
+    let argv0 = args.first().and_then(|a| std::path::Path::new(a).file_name()).and_then(|n| n.to_str()).unwrap_or("");
+    let (first, second) = (args.get(1).map(String::as_str), args.get(2).map(String::as_str));
+    if argv0 == "mmuxd" || first == Some("daemon") {
+        return;
+    }
+    let relay = first == Some("hub") || (first == Some("relay") && second.is_none_or(|v| v == "run" || v.starts_with('-')));
+    let mut o = mmux_log::Options::new(if relay { mmux_log::Component::Relay } else { mmux_log::Component::Cli });
+    o.version = mmuxd::VERSION.to_owned();
+    if !relay {
+        o.default_filter = if args.iter().any(|a| a == "-v" || a == "--verbose") { "debug".into() } else { "warn".into() };
+    }
+    if std::env::var_os("MMUX_LOG").is_none() {
+        o.stderr = mmux_log::Stderr::Off;
+    }
+    mmux_log::init(o);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    init_logging(&args);
     if let Some(code) = multi_call(&args) {
         // stdin reader threads may still be blocked in read(2); don't wait for them.
         std::process::exit(code);

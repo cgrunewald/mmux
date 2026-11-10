@@ -220,7 +220,7 @@ enum Keychain {
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
         let st = SecItemCopyMatching(q as CFDictionary, &out)
-        if st != errSecSuccess && st != errSecItemNotFound { fputs("mmux: keychain read \(service) failed (\(st))\n", stderr) }
+        if st != errSecSuccess && st != errSecItemNotFound { Log.error("keychain", "keychain read \(service) failed (\(st))") }
         return st == errSecSuccess ? out as? Data : nil
     }
 
@@ -233,7 +233,7 @@ enum Keychain {
             add[kSecAttrLabel as String] = "mmux \(service)"
             st = SecItemAdd(add as CFDictionary, nil)
         }
-        if st != errSecSuccess { fputs("mmux: keychain write \(service) failed (\(st))\n", stderr) }
+        if st != errSecSuccess { Log.error("keychain", "keychain write \(service) failed (\(st))") }
         return st
     }
 

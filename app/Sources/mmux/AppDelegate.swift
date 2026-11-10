@@ -14,6 +14,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     init(args: Args) { self.args = args }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // docs/logging.md: Swift and the Rust core log to ~/.local/state/mmux/logs/app.jsonl
+        // (fixture runs keep their logs in their temp data dir: never the user's)
+        let logsDir = args.fixture != nil && args.data == nil ? NSTemporaryDirectory() + "mmux-fixture-\(getpid())/logs" : nil
+        CoreLog.bootstrap(dir: logsDir)
+        Log.sink = { level, category, message in CoreLog.log(level.rawValue, category, message) }
+        Log.info("launch", "mmux app \(MmuxCore.version) launching (pid \(getpid()), fixture: \(args.fixture ?? "-"), offscreen: \(args.offscreen))")
         NSApp.setActivationPolicy(args.offscreen ? .accessory : .regular)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let config = args.config ?? "\(home)/.config/mmux"
@@ -35,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             bridge.core = try MmuxCore(configDir: config, dataDir: data, mode: mode, observer: bridge,
                                        ctlSocket: args.ctlSocket, ctl: true, callbackQueue: .main)
         } catch {
-            fputs("mmux: core failed to start: \(error)\n", stderr)
+            Log.error("launch", "core failed to start: \(error)")
             exit(2)
         }
         root.sink = bridge
@@ -52,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let vm = bridge.core.viewModel(), let d = try? JSONEncoder().encode(vm), let m = try? ViewModelUI.decode(d), bridge.merger.model == nil {
             root.apply(m)
         }
+        Log.info("launch", "core started; ctl \(bridge.core.ctlSocketPath)")
         print("mmux: ctl \(bridge.core.ctlSocketPath)")
         fflush(stdout)
         if args.drive { driver = Driver(socket: bridge.core.ctlSocketPath)

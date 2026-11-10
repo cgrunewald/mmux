@@ -255,6 +255,8 @@ segments, then most segments) answers.
 
 ## 10. Troubleshooting
 
+Logs first: `mmux logs --since 10m --level warn` (every process on this machine; `mmux logs level debug` turns detail up without a restart). See [logging.md](logging.md).
+
 | Symptom | Cause → fix |
 | --- | --- |
 | `mmux signal` exit 3 | No rule. The relay prints / toasts the exact `mmux relay allow '…'`; run it. |

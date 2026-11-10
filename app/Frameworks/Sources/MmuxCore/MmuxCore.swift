@@ -67,6 +67,27 @@ private func takeString(_ p: UnsafeMutablePointer<CChar>?) -> String? {
     return String(cString: p)
 }
 
+/// The core's logger (docs/logging.md): Swift records land in `app.jsonl` beside the Rust core's.
+public enum CoreLog {
+    /// Install the logger once, before `MmuxCore.init` (`dir` nil = ~/.local/state/mmux/logs).
+    /// `false` = already installed.
+    @discardableResult
+    public static func bootstrap(dir: String? = nil) -> Bool { mmux_log_init(dir) == MMUX_OK }
+
+    /// One record. `level`: 0 trace, 1 debug, 2 info, 3 warn, 4 error.
+    public static func log(_ level: Int32, _ category: String, _ message: String) { mmux_log(level, category, message) }
+
+    /// Change the log filter (`debug`, `info,mmux_ffi=trace`); returns the previous one.
+    /// An empty filter returns the current one unchanged.
+    public static func setFilter(_ filter: String) throws -> String {
+        var err: UnsafeMutablePointer<CChar>?
+        guard let p = mmux_log_set_filter(filter, &err) else {
+            throw MmuxError(code: MMUX_ERR_INVALID_ARG, message: takeString(err) ?? "bad filter")
+        }
+        return takeString(p) ?? ""
+    }
+}
+
 /// The one core object (§11 FFI surface).
 public final class MmuxCore {
     var raw: OpaquePointer?   // internal: Herdr.swift (same module)

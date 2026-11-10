@@ -44,7 +44,7 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
             if let m = merger.model { onModel?(m) }
         } catch {
             stateErrors += 1
-            if stateErrors < 5 { fputs("mmux: view model decode failed: \(error)\n", stderr) }
+            if stateErrors < 5 { Log.error("ui", "view model decode failed: \(error)") }
         }
     }
 
@@ -142,7 +142,7 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
     }
 
     func dispatch(_ intentJSON: String) {
-        do { try core.dispatch(.raw(intentJSON)) } catch { fputs("mmux: dispatch \(intentJSON): \(error)\n", stderr) }
+        do { try core.dispatch(.raw(intentJSON)) } catch { Log.error("ui", "dispatch \(intentJSON): \(error)") }
     }
 
     func paste(_ text: String) { core.paste(text) }

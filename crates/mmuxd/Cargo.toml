@@ -36,6 +36,7 @@ mmux-fleet = { path = "../mmux-fleet" }
 jiff = { workspace = true }
 mmux-link = { path = "../mmux-link" }
 mmux-appstate = { path = "../mmux-appstate" }
+mmux-log = { path = "../mmux-log" }
 anyhow = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }

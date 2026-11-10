@@ -552,6 +552,7 @@ impl Daemon {
     /// `[apps] enabled = false` → `UnknownMethod` reason `old_daemon`.
     pub async fn apps_call(self: &Arc<Self>, conn: &Arc<ConnCtx>, call: &Call) -> Option<Result<Value, RpcError>> {
         if let Some(r) = self.apps.streams.relay_call(self, conn, call) { return Some(r); } // f24: relay.stream (relay-only)
+        if let Some(r) = crate::logs::control_call(self, conn, call).await { return Some(r); } // docs/logging.md: logs.* (the user)
         if let Some(r) = crate::agents::sessions::control_call(self, conn, call).await { return Some(r); } // f49: agents.* sessions (control socket = the user)
         if let Some(r) = crate::agents::hookcmd::control_call(self, conn, call).await { return Some(r); } // f50: agents.hook (mmuxd agent-hook)
         let fc = match wire::decode(call)? {
