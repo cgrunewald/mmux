@@ -79,10 +79,12 @@ stream = "corp-ssh --bastion bastion.corp {target} -- {remote_mmuxd} bridge"
 exec   = "corp-ssh --bastion bastion.corp {target} -- {cmd}"
 ```
 
-ssh hosts use **QUIC by default**: the first connect installs mmuxd and pairs QUIC over ssh (pinned
-certificates, UDP 7787), then the stream goes over QUIC, which survives Wi-Fi changes. Where UDP is blocked
-(many corporate networks) it falls back to ssh on its own; `mmux hosts` shows which one a machine uses and
-why. `transport = "ssh"` in a host table opts out.
+ssh hosts use **QUIC over Tailscale by default**: the first connect installs mmuxd and pairs QUIC over ssh
+(pinned certificates, UDP 7787 on the host's Tailscale address only), then the stream goes over QUIC, which
+survives Wi-Fi changes. Without Tailscale on either machine, or where UDP is blocked (many corporate
+networks), it falls back to ssh on its own; `mmux hosts` shows which one a machine uses and why.
+`transport = "ssh"` in a host table opts out; `quic_bind = "0.0.0.0:7787"` serves QUIC to a host without
+Tailscale (exposed on every interface). Pair a phone with `mmux quic pair-token --label iphone --host <h>`.
 
 Then open mmux and pick a machine, or use the terminal:
 

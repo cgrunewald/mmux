@@ -70,19 +70,34 @@ pub enum ClientAuth {
     File(PathBuf),
     /// A fixed set (tests).
     Set(BTreeSet<Fingerprint>),
+    /// The daemon: `authorized_clients` in this QUIC dir, and, while a pairing
+    /// token is live ([`crate::pairing::PairTokens::any_live`]), unpaired
+    /// certs too: the daemon then holds them to `pair.claim` ([`ClientAuth::authorized`]).
+    Pairing(PathBuf),
 }
 
 impl ClientAuth {
+    /// Admitted to the TLS handshake.
     pub fn allows(&self, fp: &Fingerprint) -> bool {
         match self {
-            ClientAuth::Set(s) => s.contains(fp),
-            ClientAuth::File(p) => match AuthorizedClients::load(p) {
-                Ok(a) => a.contains(fp),
-                Err(e) => {
-                    tracing::warn!("{}: {e}; rejecting client", p.display());
-                    false
-                }
-            },
+            ClientAuth::Pairing(dir) => self.authorized(fp) || crate::pairing::PairTokens::any_live(dir),
+            _ => self.authorized(fp),
+        }
+    }
+
+    /// Pinned (a full client, not just admitted to pair).
+    pub fn authorized(&self, fp: &Fingerprint) -> bool {
+        let file = match self {
+            ClientAuth::Set(s) => return s.contains(fp),
+            ClientAuth::File(p) => p.clone(),
+            ClientAuth::Pairing(dir) => AuthorizedClients::path(dir),
+        };
+        match AuthorizedClients::load(&file) {
+            Ok(a) => a.contains(fp),
+            Err(e) => {
+                tracing::warn!("{}: {e}; rejecting client", file.display());
+                false
+            }
         }
     }
 }

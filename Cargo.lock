@@ -3155,14 +3155,18 @@ name = "mmux-quic"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "bytes",
  "futures",
+ "libc",
  "mmux-core",
  "mmux-proto",
  "quinn",
  "rcgen",
+ "ring",
  "rustls",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror",

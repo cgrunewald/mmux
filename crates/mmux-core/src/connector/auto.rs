@@ -2,11 +2,17 @@
 //! stream when it works, the ssh bridge when it doesn't, ssh for everything
 //! else (probe, install, provisioning).
 //!
+//! QUIC runs over Tailscale by default: the host listens on its tailnet
+//! addresses only and this Mac dials them. No tailnet on either side → ssh
+//! (`quic_bind` on the host config is the escape hatch for hosts without it).
+//!
 //! ```text
 //! open_stream
-//!  ├─ not provisioned (or the daemon refused our cert) → ssh exec: mmuxd quic-provision
-//!  │     (pins this Mac's cert, enables [quic] listen, SIGHUP → listener up; sessions untouched)
-//!  ├─ endpoint known, UDP not failed on this network in quic_retry → QUIC, quic_timeout (1.5 s)
+//!  ├─ not provisioned / the daemon refused our cert / host had no tailnet address
+//!  │     → ssh exec: mmuxd quic-provision (pins this Mac's cert, [quic] listen = "tailnet:7787",
+//!  │       SIGHUP → listener up; sessions untouched; reports the host's Tailscale IPs)
+//!  ├─ host has no Tailscale address / this Mac has none → ssh ("no tailscale on …")
+//!  ├─ endpoint known, UDP not failed on this network in quic_retry → QUIC to the tailnet IP, quic_timeout (1.5 s)
 //!  │     ok             → stream (Wi-Fi changes: connection migration, no reconnect)
 //!  │     pin mismatch   → Fatal error, never re-paired silently (could be an attack)
 //!  │     other failure  → remember (host, network); log; fall through
@@ -72,8 +78,11 @@ pub struct AutoConnector {
     pub mode: Transport,
     /// Port asked for when provisioning (`quic_port`).
     pub port: Option<u16>,
-    /// `quic_addr` (expanded); else `<ssh HostName>:<port>`.
+    /// `quic_addr` (expanded): dial this; else the host's Tailscale address
+    /// (or `<ssh HostName>:<port>` with `quic_bind`).
     pub addr: Option<String>,
+    /// `quic_bind`: the host listens here instead of its Tailscale addresses.
+    pub bind: Option<String>,
     pub timeout: Duration,
     pub retry: Duration,
     /// Client identity dir (default `~/.config/mmux/quic`).
@@ -96,6 +105,7 @@ impl AutoConnector {
             mode,
             port: None,
             addr: None,
+            bind: None,
             timeout: transport::DEFAULT_QUIC_TIMEOUT,
             retry: transport::DEFAULT_QUIC_RETRY,
             identity_dir: None,
@@ -140,7 +150,10 @@ impl AutoConnector {
     pub async fn provision_if_needed(&self) -> Result<(), String> {
         let rec = self.store.get(&self.host);
         let now = transport::now_ms();
-        let fresh = rec.endpoint().is_some() && !rec.needs_provision && rec.target == self.ssh.target;
+        // the host's listen must match what we ask for (Tailscale, or quic_bind);
+        // a tailnet host without a Tailscale address is asked again (it may have one now)
+        let listen_ok = if self.bind.is_some() { !rec.tailnet_only() } else { rec.tailnet_only() && !rec.tailnet.is_empty() };
+        let fresh = rec.endpoint().is_some() && !rec.needs_provision && rec.target == self.ssh.target && listen_ok;
         if fresh {
             return Ok(());
         }
@@ -152,19 +165,25 @@ impl AutoConnector {
         let t0 = Instant::now();
         let r = async {
             self.ensure_ssh().await?;
-            let req = ProvisionReq { authorize: Some((me, self.label.clone())), listen: true, port: self.port, ..Default::default() };
+            let req = ProvisionReq { authorize: Some((me, self.label.clone())), listen: true, port: self.port, bind: self.bind.clone(), ..Default::default() };
             transport::provision(&self.ssh, &self.ssh.remote_mmuxd, &req).await
         }
         .await;
         let dur_ms = t0.elapsed().as_millis() as u64;
         match r {
-            Ok(rep) if rep.port.is_some() && rep.listening => {
-                tracing::info!(host = %self.host, transport = "quic", fingerprint = %rep.fingerprint, port = ?rep.port, new = ?rep.authorized, dur_ms, "quic: host provisioned over ssh");
+            Ok(rep) if rep.port.is_some() => {
+                tracing::info!(host = %self.host, transport = "quic", fingerprint = %rep.fingerprint, port = ?rep.port, listen = ?rep.listen, tailnet = ?rep.tailnet, bound = ?rep.bound, new = ?rep.authorized, dur_ms, "quic: host provisioned over ssh");
                 let target = self.ssh.target.clone();
                 self.store.update(&self.host, |r| {
+                    if r.tailnet != rep.tailnet || r.listen != rep.listen {
+                        r.udp_failed.clear(); // a new address: worth trying everywhere again
+                    }
                     r.target = target;
                     r.server_fp = Some(rep.fingerprint.clone());
                     r.port = rep.port;
+                    r.listen = rep.listen.clone();
+                    r.tailnet = rep.tailnet.clone();
+                    r.dns_name = rep.dns_name.clone();
                     r.client_fp = Some(me.to_string());
                     r.provisioned_ms = Some(now);
                     r.needs_provision = false;
@@ -189,16 +208,28 @@ impl AutoConnector {
         }
     }
 
-    /// Dial the provisioned QUIC endpoint within `timeout`.
-    async fn dial(&self, fp: mmux_quic::Fingerprint, port: u16) -> Result<(mmux_quic::QuicStream, String), QuicError> {
-        let addr = match &self.addr {
-            Some(a) => mmux_quic::net::with_default_port(a),
-            None => {
-                let h = self.ssh.hostname().await;
-                let h = if h.contains(':') && !h.starts_with('[') { format!("[{h}]") } else { h };
-                format!("{h}:{port}")
+    /// Where to dial, or why not QUIC: `quic_addr`; else the host's Tailscale
+    /// address (both sides must be on the tailnet); else (`quic_bind`) `<ssh HostName>:<port>`.
+    async fn target(&self, rec: &transport::HostRecord, port: u16) -> Result<String, String> {
+        if let Some(a) = &self.addr {
+            return Ok(mmux_quic::net::with_default_port(a));
+        }
+        if rec.tailnet_only() {
+            let Some(a) = rec.tailnet_addrs().into_iter().next() else {
+                return Err(format!("no tailscale on {}", self.host));
+            };
+            if !transport::on_tailnet() {
+                return Err("no tailscale on this Mac".into());
             }
-        };
+            return Ok(a);
+        }
+        let h = self.ssh.hostname().await;
+        let h = if h.contains(':') && !h.starts_with('[') { format!("[{h}]") } else { h };
+        Ok(format!("{h}:{port}"))
+    }
+
+    /// Dial `addr` within `timeout`.
+    async fn dial(&self, fp: mmux_quic::Fingerprint, addr: String) -> Result<(mmux_quic::QuicStream, String), QuicError> {
         let id = transport::client_identity(self.identity_dir.as_deref()).map_err(|f| QuicError::Io(std::io::Error::other(f.message)))?;
         let mut opts = ClientOpts::new(id, fp);
         opts.connect_timeout = self.timeout;
@@ -261,8 +292,15 @@ impl Connector for AutoConnector {
                 return self.ssh_stream(ui, why, &network).await;
             }
         }
+        let addr = match self.target(&rec, port).await {
+            Ok(a) => a,
+            Err(why) => {
+                tracing::info!(host = %self.host, transport = "ssh", err = %why, "quic: not over Tailscale; using ssh");
+                return self.ssh_stream(ui, why, &network).await;
+            }
+        };
         let t0 = Instant::now();
-        match self.dial(fp, port).await {
+        match self.dial(fp, addr).await {
             Ok((s, addr)) => {
                 let dur_ms = t0.elapsed().as_millis() as u64;
                 tracing::info!(host = %self.host, transport = "quic", addr = %addr, peer = %s.remote_address(), dur_ms, "transport: quic");
@@ -287,8 +325,9 @@ impl Connector for AutoConnector {
             Err(e) => {
                 let dur_ms = t0.elapsed().as_millis() as u64;
                 let err = e.to_string();
-                if e.is_auth() {
-                    // the daemon refused our certificate (revoked / its pins reset): provision again over ssh
+                // refused cert (revoked / pins reset) or a tailnet address that may have
+                // changed: provision again (re-learn) on the next connect
+                if e.is_auth() || (self.addr.is_none() && rec.tailnet_only()) {
                     self.store.update(&self.host, |r| r.needs_provision = true);
                 }
                 if self.mode == Transport::Quic {
