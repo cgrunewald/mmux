@@ -103,7 +103,10 @@ every connect:  host has no Tailscale address → ssh ("no tailscale on <host>")
    while a pairing token is live, try to claim it. Firewall it to your networks.
 7. Host side by hand: `mmux daemon quic-provision [--authorize fp --label L] [--revoke fp|label] [--list]
    [--no-listen] [--port P] [--bind ADDR] [--pair-token --label L --ttl SECS]` prints one JSON line.
-   daemon.toml `[quic] listen`: `"tailnet:7787"` (Tailscale addresses, followed) or an explicit `addr:port`. Manual connectors still work: `[connectors.q] kind = "quic"`,
+   daemon.toml `[quic] listen`: `"tailnet:7787"` (Tailscale addresses, followed) or an explicit `addr:port`.
+8. Upgrading from the first QUIC release (it provisioned `listen = "[::]:7787"`, every interface): the next ssh
+   connect rewrites that to `"tailnet:<same port>"` and the running daemon re-binds (no restart); a host without
+   Tailscale then has no listener until it joins a tailnet (or set `quic_bind`). A hand-set `0.0.0.0:…` is kept. Manual connectors still work: `[connectors.q] kind = "quic"`,
    `fingerprint = "sha256:…"`, `addr = "{target}:7787"` (pair with `mmux daemon quic-pair [--client|--authorize]`).
 
 ## Bootstrap (remote install)

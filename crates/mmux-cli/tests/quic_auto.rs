@@ -499,3 +499,39 @@ async fn pair_token_qr_flow() {
     };
     assert!(refused, "revoked phone can't reconnect");
 }
+
+/// 9. Migration from the all-interfaces release: a host provisioned with
+/// `[quic] listen = "[::]:<port>"` and a running daemon bound there moves to
+/// its Tailscale address on the next connect: daemon.toml rewritten, the
+/// running daemon re-binds (same pid), the Mac re-learns the address.
+#[tokio::test(flavor = "multi_thread")]
+async fn all_interfaces_host_migrates_to_tailscale_on_next_connect() {
+    let r = Remote::new();
+    let mac = Mac::new();
+    std::fs::create_dir_all(r.home.join(".config/mmux")).unwrap();
+    std::fs::write(r.home.join(".config/mmux/daemon.toml"), format!("[quic]\nlisten = \"[::]:{}\"\n", r.port)).unwrap();
+    let out = r.ssh().exec(&["~/.local/bin/mmuxd", "serve", "--daemonize"], None).await.unwrap();
+    assert!(out.success(), "{}", out.stderr);
+    let status = || -> serde_json::Value { std::fs::read(r.socket().with_extension("quic")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
+    let t0 = Instant::now();
+    while status()["addrs"] != serde_json::json!([format!("[::]:{}", r.port)]) && t0.elapsed() < T {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status()["addrs"], serde_json::json!([format!("[::]:{}", r.port)]), "the old release's listener: every interface");
+    let pid = std::fs::read_to_string(r.socket().with_extension("pid")).unwrap();
+    // the Mac's record from the old release: pin + port, no tailnet address
+    let fp = r.server_fp();
+    mac.store().update("box", |rec| {
+        rec.target = r.target();
+        rec.server_fp = Some(fp.clone());
+        rec.port = Some(r.port);
+    });
+    let hc = connect(Arc::new(mac.auto(&r, Transport::Auto, "n"))).await.unwrap_or_else(|f| panic!("{f}\n{}", r.ssh_log()));
+    assert_eq!(transport_of(&hc), "quic", "{:?}", hc.transport());
+    assert_eq!(hc.transport().unwrap().addr, format!("127.0.0.1:{}", r.port));
+    hc.close();
+    assert!(r.daemon_toml().contains(&format!("listen = \"tailnet:{}\"", r.port)), "{}", r.daemon_toml());
+    assert_eq!(status()["addrs"], serde_json::json!([format!("127.0.0.1:{}", r.port)]), "re-bound to the tailnet address only");
+    assert_eq!(std::fs::read_to_string(r.socket().with_extension("pid")).unwrap(), pid, "same daemon");
+    assert_eq!(mac.store().get("box").tailnet, vec!["127.0.0.1".to_owned()]);
+}

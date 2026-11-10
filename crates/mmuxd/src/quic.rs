@@ -509,7 +509,9 @@ pub fn provision_files(cfg_path: &Path, dir: &Path, req: &ProvisionReq) -> Resul
     let want = match &req.bind {
         Some(b) => Some(parse_spec(b)?.to_string()).filter(|w| rep.listen.as_deref().map(|l| parse_spec(l).map(|s| s.to_string()).ok()) != Some(Some(w.clone()))),
         None if rep.listen.is_none() => Some(default_listen(if req.port == 0 { mmux_quic::DEFAULT_PORT } else { req.port })),
-        None => None,
+        // migration: the first QUIC-by-default release wrote "[::]:<port>" (every interface);
+        // move it to the Tailscale addresses (no tailnet → no listener until one appears)
+        None => rep.listen.as_deref().and_then(legacy_all_interfaces).map(default_listen),
     };
     if let Some(want) = want.filter(|_| req.listen) {
         if cur.quic.provision == Some(false) {
@@ -538,6 +540,15 @@ pub fn provision_files(cfg_path: &Path, dir: &Path, req: &ProvisionReq) -> Resul
         rep.dns_name = magicdns_name();
     }
     Ok(rep)
+}
+
+/// `[::]:<port>`: what provisioning wrote before it went Tailscale-only (migrated away).
+/// A `0.0.0.0` or explicit address was set by hand or by `quic_bind`, and is kept.
+pub fn legacy_all_interfaces(listen: &str) -> Option<u16> {
+    match parse_spec(listen).ok()? {
+        ListenSpec::Fixed(a) if a.is_ipv6() && a.ip().is_unspecified() && a.port() != 0 => Some(a.port()),
+        _ => None,
+    }
 }
 
 fn norm(l: &str) -> String { parse_spec(l).map(|s| s.to_string()).unwrap_or_else(|_| l.to_owned()) }
@@ -572,14 +583,15 @@ pub async fn provision_daemon(socket: &Path, rep: &mut ProvisionReport, wait: Du
             rep.note = Some(format!("daemon not running and could not be started: {x}; QUIC starts with it ({listen})"));
             return;
         }
-    } else if st.as_ref().is_some_and(|s| s.reload) {
+    } else if st.as_ref().is_some_and(|s| s.reload && (s.listen.is_some() || s.addr.is_none())) {
         let pid = st.as_ref().map(|s| s.pid as i32).unwrap_or(0);
         if pid > 1 {
             tracing::info!(pid, "quic-provision: SIGHUP: reload [quic]");
             unsafe { libc::kill(pid, libc::SIGHUP) };
         }
     } else {
-        // an older daemon (no SIGHUP reload): the re-exec upgrade re-reads daemon.toml
+        // an older daemon (no SIGHUP reload, or one whose SIGHUP can't move a running
+        // listener: no `listen` in its status): the re-exec upgrade re-reads daemon.toml
         // (handoff only: a restart would end the panes' processes)
         tracing::info!("quic-provision: running daemon predates [quic] reload; re-exec handoff");
         match crate::lifecycle::handoff_only(socket).await {
@@ -685,6 +697,12 @@ mod tests {
         assert_eq!((b.fingerprint, b.listen), (a.fingerprint, a.listen));
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), text);
         assert_eq!(std::fs::read(AuthorizedClients::path(&dir)).unwrap(), auth);
+        // migration: a host provisioned by the all-interfaces release moves to Tailscale only
+        std::fs::write(&cfg, "# mine\n[quic]\nlisten = \"[::]:7787\"\n").unwrap();
+        let m = provision_files(&cfg, &dir, &ProvisionReq { listen: true, port: 9123, ..Default::default() }).unwrap();
+        assert_eq!((m.listen.as_deref(), m.port), (Some("tailnet:7787"), Some(7787)), "[::] rewritten to the tailnet, same port");
+        assert!(std::fs::read_to_string(&cfg).unwrap().starts_with("# mine\n"));
+        assert_eq!(legacy_all_interfaces("0.0.0.0:7787"), None, "a hand-set / quic_bind 0.0.0.0 is kept");
         // a listen the user set is kept (another port asked for)
         std::fs::write(&cfg, "[quic]\nlisten = \"100.64.0.7:7000\"\n").unwrap();
         let c = provision_files(&cfg, &dir, &ProvisionReq { listen: true, port: 9123, list: true, ..Default::default() }).unwrap();
