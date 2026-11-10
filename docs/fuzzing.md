@@ -92,6 +92,7 @@ builds once, runs each target 5 min, uploads `fuzz-crash-<target>` artifacts on 
 | F7 | `js_eval`: `a.length = 2**32-1; mmux.sleep(a)` (any API that stringifies an argument, or `String(a)`) | Boa's native `join` reserves 64 GiB up front: **abort** (OOM); a deep `[[[…]]]` recursed natively | JS `Array.prototype.join` in `builtins.js` (chunked; 1 GiB separator cap; cycles → `""`): loop / recursion limits apply | `misbehaving.rs` corpus + `sort_semantics`, `fuzz/regressions/js_eval/` |
 | F8 | `plugin_manifest`: `activation = ["command:*a*a*a…b"]` | exponential backtracking in `policy::glob` on every trigger: host CPU hang (>70 s per match) | linear wildcard matcher (same fix in `mmux-fleetctl` stage ignore globs) | `policy::globs`, `stage::globs_are_linear`, `fuzz/regressions/plugin_manifest/` |
 | F9 | `js_eval`: `a.length = 2**32-1; JSON.stringify(a)` (or `console.log(a)`, which stringifies) | Boa's native `JSON.stringify` reserves 96 GiB up front: **abort**; a 10⁵-deep object recursed natively | `json.js`: `JSON.stringify` in JS (spec SerializeJSONProperty; strings / numbers to the native one), mmux-js contexts only (~7x slower on MB-sized values: not installed for herdr mods) | `misbehaving.rs` corpus + `sort_semantics`, `fuzz/regressions/js_eval/sparse-stringify` |
+| F10 | `js_eval`: `" ".repeat(2**28)` (`padStart(1e9)` the same) | Boa builds it through ~24 bytes per char: 6 GiB, **abort** | `repeat` / `padStart` / `padEnd` wrappers in `builtins.js` refuse results over 2^25 chars (`RangeError`) | corpus + `sort_semantics`, `fuzz/regressions/js_eval/repeat-2-28` |
 | S1 | `const { ["ex" + "ec"]: e } = herdr; e(…)`, `const { ...r } = herdr` | **audit scanner bypass**: no finding | opaque destructuring of a namespace is not an alias → reported `dynamic` | `scanner_flags_obfuscated_exec` |
 | S2 | `(() => {}).constructor("…")()`, `[].constructor.constructor(…)` | **audit scanner bypass**: the Function constructor (which can `import("herdr")`) with no finding | `x.constructor` reads are `dynamic` (except `.constructor.name` / `.prototype`) | `scanner_flags_obfuscated_exec` |
 
@@ -100,7 +101,8 @@ runtime gate denies any other kind (`exec` from an unapproved-for-exec mod is re
 
 ## Known limits (not fixed here)
 
-- **Boa memory is unbounded**: `s += s` ×31 allocates 4 GiB in < 0.5 s, `"x".padStart(1e9)` 6 GiB. The CPU
+- **Boa memory is unbounded**: `s += s` ×31 allocates 4 GiB in < 0.5 s (`repeat` / `padStart` / `padEnd` are
+  capped at 2^25 chars, F10; concatenation, `Array(n).fill`, typed arrays are not). The CPU
   budget is checked between VM steps, so one long builtin call is not interrupted (`new Array(1e8).fill(0)`
   9 s, uninterruptible). herdr mods keep Boa's native `JSON.stringify` (F9 is fixed for mmux-js only). Needs Boa support (heap limit,
   interruptible builtins) or JS out of process.

@@ -109,6 +109,31 @@
     if (len > 4294967295) throw new RangeError("Invalid array length");
     return mergeSort(collect(obj, len, false), arrayCompare(comparefn));
   }));
+  // String repeat / padStart / padEnd: Boa builds the result through ~24 bytes per char (a 2^28-char `repeat`
+  // asked for 6 GiB and aborted). Results over 2^25 chars (32 Mi) are refused like an engine's string limit.
+  const MAX_CHARS = 33554432;
+  const tooLong = () => new RangeError("Invalid string length");
+  const thisString = (v, name) => {
+    if (v === undefined || v === null) throw new TypeError(`String.prototype.${name} called on null or undefined`);
+    return `${v}`;
+  };
+  const nativeRepeat = String.prototype.repeat;
+  define(String.prototype, "repeat", mk("repeat", 1, function (count) {
+    const s = thisString(this, "repeat");
+    const n = Math.trunc(Number(count)) || 0;
+    if (s.length > 0 && n > 0 && s.length * n > MAX_CHARS) throw tooLong();
+    return nativeRepeat.call(s, n === Infinity ? count : n);
+  }));
+  for (const name of ["padStart", "padEnd"]) {
+    const native = String.prototype[name];
+    define(String.prototype, name, mk(name, 1, function (maxLength, fillString) {
+      const s = thisString(this, name);
+      const len = toLength(maxLength);
+      if (len > MAX_CHARS && len > s.length && fillString !== "") throw tooLong();
+      return native.call(s, len, fillString);
+    }));
+  }
+
   const nativeJoin = Array.prototype.join;
   const joining = [];
   define(Array.prototype, "join", mk("join", 1, function (separator) {
