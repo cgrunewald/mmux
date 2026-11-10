@@ -22,6 +22,7 @@ pub mod network;
 pub mod placement;
 pub mod roster;
 pub mod route;
+pub mod schedule; // scheduled jobs: cron grammar, next fire in a zone, jitter, plain words
 pub mod seal;
 pub mod secretfile; // f46: FileSecrets + the mmux.secret.get handler, shared by mmux-fleetctl and mmuxd
 pub mod selector;

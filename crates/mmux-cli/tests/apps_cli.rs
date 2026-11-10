@@ -429,6 +429,11 @@ fn usage_help_and_scaffold_rules() {
     let (c, out, _) = home.run(&["apps", "--help"]);
     assert_eq!(c, 0);
     assert!(out.contains("install <dir|git+…#sha> [--yes]") && out.contains("7 consent declined"), "{out}");
+    for l in ["jobs [<app>] [--node N] [--json]", "--history [--role R] [--on N] [-n 20]", "jobs <app>.<role> --log [<run-id>|last]", "run <app>.<role> [--on N]", "new <name> --template job"] {
+        assert!(out.contains(l), "apps --help lists `{l}`: {out}");
+    }
+    assert_eq!(home.run(&["apps", "jobs", "x", "--log"]).0, 2, "--log wants <app>.<role>");
+    assert_eq!(home.run(&["apps", "status", "--history"]).0, 2, "--history goes with apps jobs");
     assert_eq!(home.run(&["net", "--help"]).0, 0);
     // net wait: a node is required, the timeout must parse; an unknown node is unreachable (4)
     assert_eq!(home.run(&["net", "wait"]).0, 2);
@@ -455,4 +460,87 @@ fn usage_help_and_scaffold_rules() {
     // no hosts and no roster: status is empty, not an error
     let (c, out, _) = home.run(&["apps", "status"]);
     assert_eq!((c, out.trim()), (0, "no apps installed"));
+}
+
+/// Scheduled jobs through the built binary (headless, one machine): install a job role,
+/// `apps run` fires it, `apps jobs` shows it, `--history` lists the stored runs (also after the
+/// daemon's job state is reloaded), `--log` prints a run's stored output, `apps logs` the live one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scheduled_job_run_jobs_history_and_log() {
+    isolate_process_home();
+    let atlas = start_node("atlas").await;
+    let set = StaticNodes::new();
+    set.insert("atlas", atlas.conn.clone());
+    let _relay = Relay::start(Arc::new(set) as Arc<dyn Nodes>, mmux_relay::RelayConfig::default(), "mac");
+    let end = tokio::time::Instant::now() + LOAD;
+    while atlas.daemon.bus.node() != "atlas" {
+        assert!(tokio::time::Instant::now() < end, "atlas never attached to the relay");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let home = Arc::new(Home::new());
+    std::fs::write(home.p().join("config.toml"), host_toml("atlas", &atlas.sock)).unwrap();
+    let (c, out, err) = cli(&home, &["fleet", "enroll", "atlas"], None).await;
+    assert_eq!(c, 0, "{out}{err}");
+
+    let app = tmp("mfj");
+    std::fs::write(
+        app.path().join("app.toml"),
+        "name = \"nightly\"\nversion = \"0.1.0\"\n\n[roles.backup]\nplace    = { count = 1, where = [\"node:atlas\"] }\nschedule = { cron = \"0 3 * * *\", tz = \"UTC\", overlap = \"skip\" }\nrun      = { exec = [\"sh\", \"job.sh\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(app.path().join("job.sh"), "echo \"backed up ($MMUX_JOB_TRIGGER)\"\necho \"warning: 1 file skipped\" >&2\n").unwrap();
+    let dir = app.path().display().to_string();
+    let (c, out, err) = cli(&home, &["apps", "install", &dir, "--yes"], None).await;
+    assert_eq!(c, 0, "{out}{err}");
+    assert!(out.contains("scheduled job backup: every day at 03:00 UTC on 1 machine matching node:atlas (now atlas)"), "consent says the schedule: {out}");
+
+    // apps jobs: scheduled, never run
+    let (c, out, _) = cli(&home, &["apps", "jobs", "nightly"], None).await;
+    assert_eq!(c, 0);
+    assert!(out.contains("nightly/backup@atlas") && out.contains("every day at 03:00 UTC") && out.contains("never"), "{out}");
+
+    // apps run: fires now; --log before any run says so
+    let (c, _, err) = cli(&home, &["apps", "jobs", "nightly.backup", "--log"], None).await;
+    assert_eq!(c, 6, "no stored run yet: {err}");
+    let (c, out, err) = cli(&home, &["apps", "run", "nightly.backup"], None).await;
+    assert_eq!(c, 0, "{out}{err}");
+    assert!(out.starts_with("nightly.backup@atlas: started run "), "{out}");
+    let run_id = out.trim().rsplit(' ').next().unwrap().to_owned();
+
+    // --history (JSON): the run, finished ok, with its output stored
+    let (_, out, _) = cli_until(&home, &["apps", "jobs", "nightly", "--history", "--json"], "\"result\":\"ok\"").await;
+    let runs = json(&out);
+    let r = &runs.as_array().unwrap()[0];
+    assert_eq!((r["id"].as_str(), r["trigger"].as_str(), r["role"].as_str(), r["node"].as_str(), r["exit"].as_i64()), (Some(run_id.as_str()), Some("manual"), Some("backup"), Some("atlas"), Some(0)), "{out}");
+    assert_eq!(r["log"].as_str(), Some(format!("{run_id}.log").as_str()));
+    // --history (table)
+    let (c, out, _) = cli(&home, &["apps", "jobs", "nightly", "--history", "-n", "5"], None).await;
+    assert_eq!(c, 0);
+    assert!(out.starts_with("RUN ") && out.contains(&run_id) && out.contains("nightly/backup@atlas") && out.contains("apps run") && out.contains(" ok "), "{out}");
+    // --log: last and by id; stdout plain, stderr tagged
+    for which in [vec!["--log"], vec!["--log", run_id.as_str()]] {
+        let mut args = vec!["apps", "jobs", "nightly.backup"];
+        args.extend(which.iter().copied());
+        let (c, out, err) = cli(&home, &args, None).await;
+        assert_eq!(c, 0, "{out}{err}");
+        assert!(out.starts_with(&format!("run {run_id} of nightly/backup@atlas: ok (manual)")), "{out}");
+        assert!(out.contains("\nbacked up (manual)\n") && out.contains("\nerr| warning: 1 file skipped\n"), "{out}");
+    }
+    // the live log still shows it (apps logs)
+    let (_, out, _) = cli(&home, &["apps", "logs", "nightly/backup"], None).await;
+    assert!(out.contains("backed up (manual)"), "{out}");
+    // the daemon's job state goes and comes back (as after a restart): the history is still there
+    atlas.daemon.apps.jobs.shutdown_all().await;
+    let (_, out, _) = cli(&home, &["apps", "jobs", "nightly", "--history", "--json"], None).await;
+    assert!(out.contains(&run_id), "history is on disk, not in the scheduler: {out}");
+    // apps rm: history and output deleted on the machine
+    let jobs_dir = atlas.daemon.apps.state_dir().join("nightly/jobs");
+    assert!(jobs_dir.join("backup.runs.jsonl").exists());
+    let (c, out, err) = cli(&home, &["apps", "rm", "nightly"], None).await;
+    assert_eq!(c, 0, "{out}{err}");
+    let end = tokio::time::Instant::now() + LOAD;
+    while jobs_dir.exists() {
+        assert!(tokio::time::Instant::now() < end, "rm leaves {}", jobs_dir.display());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

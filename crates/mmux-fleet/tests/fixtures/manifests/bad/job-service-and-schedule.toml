@@ -1,0 +1,8 @@
+name = "demo"
+version = "1.0.0"
+
+[roles.backup]
+place = { every = true }
+service = { exec = ["./server"] }
+schedule = { cron = "0 3 * * *" }
+run = { exec = ["./backup.sh"] }

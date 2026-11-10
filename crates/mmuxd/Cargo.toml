@@ -33,6 +33,7 @@ mmux-git = { path = "../mmux-git" }
 mmux-plugin-host = { path = "../mmux-plugin-host" }
 mmux-quic = { path = "../mmux-quic" }
 mmux-fleet = { path = "../mmux-fleet" }
+jiff = { workspace = true }
 mmux-link = { path = "../mmux-link" }
 mmux-appstate = { path = "../mmux-appstate" }
 anyhow = { workspace = true }

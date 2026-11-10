@@ -523,6 +523,7 @@ impl Daemon {
         self.shutting_down.store(true, Ordering::Relaxed);
         self.plugins.shutdown_all().await;
         self.apps.supervisor.shutdown_all().await; // app instances (f09)
+        self.apps.jobs.shutdown_all().await; // scheduled jobs: runs end (interrupted), schedules stay on disk
         let nv: Vec<_> = self.nvims.lock().unwrap().values().cloned().collect();
         for n in nv {
             if let Some(c) = n.client() {
@@ -552,6 +553,7 @@ impl Daemon {
         self.shutting_down.store(true, Ordering::Relaxed);
         self.plugins.shutdown_all().await;
         self.apps.supervisor.shutdown_all().await; // f02 one-line exception (f09): app instances stop before execv
+        self.apps.jobs.shutdown_all().await; // scheduled jobs: runs end (interrupted), schedules stay on disk
     }
 
     pub(crate) fn scrollback_overrides(&self) -> Vec<(SessionId, bool)> {

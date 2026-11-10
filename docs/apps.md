@@ -27,11 +27,23 @@ from a file a passing test installs or asserts; the test is named next to it.
 12. [Trying it: the fake fleet](#12-trying-it-the-fake-fleet)
 13. [Agent sessions: `app.agents`](#13-agent-sessions-appagents)
 14. [Wrapping a CLI tool (gh, kubectl, bd…)](#14-wrapping-a-cli-tool-gh-kubectl-bd) <!-- f61 -->
+15. [Scheduled jobs](#15-scheduled-jobs)
 
 ## 1. Write an app
 
 An app is a directory with `app.toml` and the files its services run. `mmux apps new <name>
---ts|--rust` scaffolds one. The reference app is `apps/beads-fleet/`: one machine holds a queue
+--ts|--rust` scaffolds one (`--template job` scaffolds a scheduled job, §15). A role runs either a
+`service` (a long-lived process, supervised) or, with `schedule` + `run`, a one-shot job on a cron
+schedule:
+
+```toml
+# crates/mmux-fakefleet/tests/schedules.rs (BACKUP, excerpt)
+[roles.nightly]
+place    = { every = true, where = ["label:devbox"] }
+schedule = { cron = "0 3 * * *", tz = "UTC", jitter = "5m", catch_up = "once", overlap = "skip", timeout = "30m" }
+run      = { exec = ["sh", "job.sh"] }
+```
+ The reference app is `apps/beads-fleet/`: one machine holds a queue
 of beads, workers on other machines claim them and run each in an interactive agent session
 (Claude Code or Codex, tagged with the bead) that finishes it through an injected MCP tool.
 `crates/mmux-fakefleet/tests/traces.rs` installs it on every trace.
@@ -116,6 +128,12 @@ declares `serve` is `starting` from spawn until its service registers its handle
 with the log line `ready: no bus.serve within 5 s; running anyway`); `mmux apps install` returns only when all instances are `running`. A request in that
 window gets `NotFound "no handler"` (test `ready.rs`: a server that serves 3 s after hello is
 `starting` for those 3 s). A role with no `serve` is `running` at spawn.
+
+Job roles (`schedule` + `run`, §15) are placed the same way (`every = true` = one schedule per
+matching machine) but have no long-lived process. Their states: `scheduled` (waiting for the next
+fire; counts as up, so `install` returns and the app is healthy), `running` (a run is going),
+`failed` (the last run failed: exit ≠ 0, timeout, killed, over memory; the next fire still
+happens). `stopped` once the job leaves the machine.
 
 ## 3. Who may talk: `[talk]`
 
@@ -210,6 +228,16 @@ version with the same permissions installs without asking (`no new permissions`)
 revoke <app> <grant> --on <node>` withdraws one grant. Bundles are content-addressed (`tree`);
 `rollout --on a,b` canaries a version, `rollback` reactivates the previous one.
 
+A job role's schedule is in the plan in plain words, per role, with how many machines match now
+(`crates/mmux-fleet/tests/schedule.rs`):
+
+```text
+  scheduled job nightly: every day at 03:00 local on machines labelled devbox (3 now)
+    runs ./backup.sh · up to 5m late per machine · stopped after 30m · missed while off: run once · still running: skip
+```
+
+The Mac's consent sheet shows the same two lines under `job` (element `sheet.consent.schedule:<role>`).
+
 `mmux apps install <dir|git+…#sha> --set key=value` (repeatable) overrides an app's `[config]`
 defaults at install time. Each key must be declared in `[config]`; the value is parsed as that
 field's type (`int`, `float`, `bool` = `true`/`false`, `string`) and checked against its
@@ -296,6 +324,11 @@ mmux apps new demo --ts --role server --role worker
 mmux apps install ./echo --yes           → installed echo 0.1.0
 mmux apps status [echo] [--json]         → echo/server@atlas running …
 mmux apps logs echo/server [--on atlas] [-f]
+mmux apps jobs [backup] [--json]         → backup/nightly@devbox-1  every day at 03:00 local  Dec 11 03:02 (in 17h) …
+mmux apps run backup.nightly [--on devbox-1]  → backup.nightly@devbox-1: started run 01J…
+mmux apps jobs backup --history [--role R] [--on N] [-n 20] [--json]   stored runs per machine (§15)
+mmux apps jobs backup.nightly --log [<run-id>|last] [--on N]           one run's stored output (§15)
+mmux apps new backup --template job      → app.toml (schedule + run), job.sh, README.md
 mmux apps rollout echo --on atlas [--yes] · mmux apps rollback echo · mmux apps rm demo
 mmux apps secret set echo TOKEN < value
 mmux apps revoke echo pane.write --on atlas
@@ -323,6 +356,11 @@ controller (keys and secrets in `$XDG_CONFIG_HOME/mmux/fleet/`, state in `$XDG_D
 | a worker dies holding a lease | the lease expires, the bead is claimed again (`attempt 2`); the late done gets `lease_lost` | apps/beads-fleet/test |
 | a driver binary changed | it is not run: `driver_sha` | mmux-link `stdio` tests |
 | no consent for a driver | the fabric stays down; `net.status` last error starts `consent_required` | (not covered by a test yet) |
+| a scheduled job's machine slept / was off / mmuxd was down at fire time | `catch_up = "once"`: one run (`caught_up`, `missed 3 runs: the machine slept …`); `"skip"`: a skip is recorded | `schedules.rs` `catch_up_once_vs_skip_across_a_sleep`, mmuxd `state_survives_a_daemon_restart` |
+| a job run is still going at the next fire | `overlap`: `skip` (recorded), `queue` (one waits), `kill` (stopped, started again) | mmuxd `apps::jobs::tests::overlap_*` |
+| a job run hangs | stopped at `timeout` with its whole process group; result `timeout`, state `failed` | `timeout_kills_the_process_group` |
+| a job failed hours ago | `mmux apps jobs <app> --history`, then `--log <run-id>`: the stored output survives restarts (newest 50 runs) | `stored_output_is_redacted_capped_and_rotated`, `scheduled_job_run_jobs_history_and_log` |
+| a job's `tz` is unknown on that machine | the job is `failed` with `unknown time zone …`; nothing runs there | (manifest check catches it at install) |
 
 All reasons: `no_instance`, `stale_placement`, `placement_frozen`, `no_route`, `loop`,
 `unsigned`, `bad_signature`, `not_in_roster`, `fleet_mismatch`, `denied`, `app_scope`,
@@ -368,6 +406,11 @@ mmux net status              # atlas · network v1 · 0 durable queued / home: h
 mmux net path omarchy beads-hub
 mmux apps status --headless  # beads-fleet/server@beads-hub  running  29s  restarts 0  v 59f4831c …
 ```
+
+Scheduled jobs in tests: `FakeFleet::fake_clock(wall_ms)` hands every node's scheduler one
+injectable `FakeClock`; `clock.advance_to(t)` moves wall and monotonic time, `clock.suspend(ms)`
+moves wall time only (the machine slept). Tests wait for `daemon(n).apps.jobs.looks()` to grow
+(the scheduler saw the new time), never for a real interval (`tests/schedules.rs`).
 
 The demo writes `config.toml` with one host per node, each connecting through `mmux daemon
 bridge --socket <node socket>`, so the CLI never dials a real machine.
@@ -511,3 +554,134 @@ Another role, on any machine, asks the same way the panel does: `app.request({ r
 never runs). `mmux apps new <name> --template cli-tool` scaffolds this shape for any tool: one
 role, `lib.mjs` with `toolArgs`/`parse` to edit, a panel stub, and `node --test test/*.test.mjs` with a
 fake tool on PATH (test `crates/mmux-cli/tests/scaffold_cli_tool.rs`).
+
+## 15. Scheduled jobs
+
+A role with `schedule` + `run` (instead of `service`) is a scheduled job: each machine it is
+placed on runs `run.exec` once per fire, from that machine's own mmuxd (no Mac needed). Start with
+`mmux apps new backup --template job`, or by hand:
+
+```toml
+# crates/mmux-fakefleet/tests/schedules.rs (BACKUP; tz there is "UTC")
+[roles.backup]
+place    = { every = true, where = ["label:devbox"] }
+schedule = { cron = "0 3 * * *", tz = "local", jitter = "5m", catch_up = "once", overlap = "skip", timeout = "30m" }
+run      = { exec = ["./backup.sh"] }
+```
+
+| key | meaning |
+|---|---|
+| `cron` | 5 fields `min hour day-of-month month day-of-week`: `*`, `1,15`, `1-5`, `*/15`, `9-17/2`, `jan`–`dec`, `sun`–`sat` (`7` = Sunday); day-of-month and day-of-week both set = either matches. Or `@hourly` `@daily` `@midnight` `@weekly` `@monthly` `@yearly` `@every 15m` (≥ 1m). |
+| `tz` | `local` (default: the machine's zone) or an IANA name (`Europe/Berlin`). DST: a time skipped by spring-forward runs once, an hour later; a time repeated by fall-back runs once (the first). |
+| `jitter` | each machine starts up to this late, by a fixed amount from hash(app, role, machine): the fleet does not stampede, and a machine's time does not wander. ≤ the schedule's shortest period. |
+| `catch_up` | `once` (default): runs missed while the machine slept, was off or mmuxd was down run once when it is back. `skip`: they are recorded as skipped. |
+| `overlap` | the previous run is still going at a fire: `skip` (default) records a skip, `queue` runs one more after it (at most one waits), `kill` stops it (SIGTERM, SIGKILL after 5 s) and starts again. |
+| `timeout` | the run's whole process group is stopped after this (SIGTERM, then SIGKILL); result `timeout`. |
+| `run` | `exec`, `env`, `limits` as a service: same cwd (the bundle), env (`MMUX_*`, `[config]`), secrets, grants and bus access (`MMUXD_SOCKET`, app socket) as a service of the role. Plus `MMUX_JOB_RUN` (run id), `MMUX_JOB_TRIGGER` (`scheduled` · `caught_up` · `manual` · `queued`) and `MMUX_JOB_SLOT_MS`. |
+
+A role is `service` **or** `schedule` + `run`; both, either half alone, a bad cron or zone, a
+jitter longer than the period, or a job with `serve`/`on`/`queue`/`kv`/`streams`/`exposes` is a
+manifest error with its key path (`roles.backup.schedule.cron: …`; fixtures `job-*.toml` in
+`crates/mmux-fleet/tests/fixtures/bad/`).
+
+```text
+ reconcile ─► Jobs::ensure ──► <state>/apps/<app>/jobs/<role>.json   last slot, last run, last skip, runs
+ every ≤ 30 s (or at the next fire): slots in (last slot, now − jitter]
+    one, on time ─────────────► run (scheduled)
+    several, > 90 s late, or wall clock moved > 60 s more than monotonic (slept, clock set)
+       catch_up once ─► one run (caught_up, "missed 3 runs: the machine slept …")
+       catch_up skip ─► skipped (recorded)
+ run ─► scheduled | running | failed (the last run failed)   on app.status / app.instance
+```
+
+- **Schedule state** lives in `<state>/apps/<app>/jobs/<role>.json` on each machine (written to
+  a temp file, then renamed): the newest slot handled, when the scheduler last looked, the last
+  run and the last skip, and the run count:
+
+```json
+{ "cron": "0 3 * * *", "tz": "local", "last_slot_ms": 1765332000000, "tick_ms": 1765335480000,
+  "last": { "id": "01JF…", "slot_ms": 1765332000000, "started_ms": 1765332120000, "finished_ms": 1765332194000,
+            "duration_ms": 74000, "exit": 0, "result": "ok", "trigger": "scheduled", "reason": null },
+  "last_skip": null, "runs": 4, "queued": false, "removed_ms": null }
+```
+
+  `result`: `running` · `ok` · `failed` · `timeout` · `killed` (overlap = kill) · `interrupted`
+  (mmuxd stopped or a new version) · `skipped`. `trigger`: `scheduled` · `caught_up` · `manual` · `queued`.
+- **Run history and output are durable** on the machine that ran them, for debugging after the
+  fact (they survive restarts, upgrades, handoffs and rollbacks; `apps rm` deletes them):
+
+  | what | where (under `<state>/apps/<app>/jobs/`) | kept |
+  |---|---|---|
+  | history: one JSON line per run **and per skip**: `id`, `trigger` (why), `slot_ms`, `started_ms`, `finished_ms`, `duration_ms`, `exit` or `signal`, `result` (`timeout`/`killed` included), `reason`, `node`, `version`, `log` (file), `log_bytes`, `truncated` | `<role>.runs.jsonl` (appended; rotated through a temp file + rename) | newest 500 lines, ≤ 1 MB |
+  | output: stdout + stderr interleaved as they came, plus the scheduler's lines; one line each, `<t_ms> out\|err\|sup <text>` | `<role>/runs/<run-id>.log` | ≤ 1 MB per run (first 512 KB + `… N bytes dropped …` + last 512 KB); newest 50 runs, ≤ 20 MB per job |
+
+  Files are `0600`, directories `0700`. **Secrets are redacted**: every value the daemon handed
+  the app (`secret.get`, persisted or not) is replaced by `***` in the stored output and in the
+  live log before either is written (values shorter than 4 bytes are left alone). Secret values
+  never reach the history. Retention is fixed for now (`jobruns::Retention`; configurable later).
+- **Debug a failed job**:
+  1. `mmux apps jobs backup`: which machine, the result (`failed (exit 2)`, `timeout`), and the
+     `└` line (why it ran: caught up after a sleep, `apps run`, …).
+  2. `mmux apps jobs backup --history --role nightly --on devbox-2 -n 50`: the runs before it
+     (was it always failing, or since a version? the `version` column in `--json`).
+  3. `mmux apps jobs backup.nightly --log` (the newest run) or `--log <run-id>`: its stored
+     stdout/stderr, scheduler lines tagged `sup|`, stderr `err|`.
+  4. Fix, `mmux apps rollout …`, then `mmux apps run backup.nightly --on devbox-2` and `--log` again.
+
+```text
+# crates/mmux-cli/tests/apps_cli.rs scheduled_job_run_jobs_history_and_log (times in the machine's zone)
+$ mmux apps run nightly.backup
+nightly.backup@atlas: started run 01M9EJEKSHDR6EJAS17Y4FYR2F
+$ mmux apps jobs nightly --history -n 5
+RUN                         JOB                   WHY       SLOT         STARTED      RESULT  TOOK  OUTPUT
+01M9EJEKSHDR6EJAS17Y4FYR2F  nightly/backup@atlas  apps run  Dec 9 16:33  Dec 9 16:33  ok      5ms   283 B
+  └ asked for (mmux apps run)
+$ mmux apps jobs nightly.backup --log
+run 01M9EJEKSHDR6EJAS17Y4FYR2F of nightly/backup@atlas: ok (manual) at Dec 9 16:33, exit 0, 5ms; version 6c27b360
+  └ asked for (mmux apps run)
+sup| run 01M9EJEKSHDR6EJAS17Y4FYR2F started pid 90991 (manual: asked for (mmux apps run); version 6c27b360)
+backed up (manual)
+err| warning: 1 file skipped
+sup| run 01M9EJEKSHDR6EJAS17Y4FYR2F exited with code 0 after 5 ms: ok
+```
+
+  Wire: `app.job_runs {app, role?, limit}` → `{runs}` (bus `mmux.app.job_runs`); a run's output is
+  `app.logs {app, role, run: "<id>"|"last"}` (the result carries the run's history record).
+  `mmux apps logs` stays the live view (the daemon's ring: every run since it started).
+- **State survives** a daemon restart, upgrade or handoff: the next mmuxd reads the job file and
+  catches up what it missed ("mmuxd was not running"). A running run is ended (`interrupted`).
+- **rollout / rollback** keep the schedule state, history and stored output (the new version's runs continue it); a new
+  `cron` or `tz` starts from then. **Placement changes** move the job: the machine it leaves
+  forgets it, the one it joins starts from then. **`apps rm`** and **Stop** remove it.
+- **Status**: `scheduled` between runs (healthy: install waits for it), `running` during a run,
+  `failed` when the last run failed (exit ≠ 0, timeout, killed, memory). `mmux apps status` and
+  the Apps tab show them; `mmux apps jobs` shows the schedule, next and last run per machine:
+
+```text
+# crates/mmux-fleetctl/tests/jobs_table.rs
+JOB                      SCHEDULE                NEXT                   LAST RUN               RESULT           TOOK
+backup/nightly@devbox-1  every day at 03:00 UTC  Dec 11 03:02 (in 17h)  Dec 10 03:02 (6h ago)  ok               1m 14s
+backup/nightly@devbox-2  every day at 03:00 UTC  Dec 11 03:04 (in 17h)  Dec 10 05:00 (5h ago)  failed (exit 2)  3s
+  └ caught up run: missed 1 run: the machine slept or its clock jumped ahead (2h unaccounted)
+backup/nightly@devbox-3  every day at 03:00 UTC  Dec 11 03:00 (in 17h)  never                  -                -
+  └ skipped Dec 10 03:00: run 01H is still going (overlap = skip)
+```
+
+- **`mmux apps run backup.nightly [--on devbox-1]`** fires it now on its machines (`overlap`
+  applies: `started`, `skipped`, `queued` or `restarted`); bus topic `mmux.app.run`.
+- **`mmux apps logs backup/nightly`** (live, since mmuxd started; stored runs: `--log` below): every run's stdout/stderr, and the scheduler's lines
+  (`run 01J… started pid 4242 (scheduled; version 5f2c9a1e)`, `missed 3 runs: …`, `timeout after 30 minutes: …`).
+- **Consent** says each schedule in plain words: `scheduled job backup: every day at 03:00 local on
+  machines labelled devbox (3 now)`, then `runs ./backup.sh · up to 5m late per machine · stopped
+  after 30m · missed while off: run once · still running: skip` (test
+  `crates/mmux-fleet/tests/schedule.rs`; the Mac's sheet shows the same rows).
+- **Failure modes**: a run that exits ≠ 0, times out, is killed or goes over `limits.memory_mb` makes
+  the instance `failed` (reason `last run failed (exit 2)`, `last run timeout: timed out after 30 minutes`)
+  until a later run succeeds; the schedule keeps firing. A spawn error (missing program) is a
+  `failed` run. A zone the machine does not know makes the job `failed` there without running. A
+  wall-clock jump backwards fires nothing twice (slots at or before the last one handled are done).
+- **Tests** move a fake clock instead of waiting: `FakeFleet::fake_clock(t)` gives every node's
+  scheduler one `FakeClock` (`advance`, `advance_to`, `suspend` = the machine sleeps);
+  `crates/mmux-fakefleet/tests/schedules.rs`, `crates/mmuxd/src/apps/jobs.rs` (overlap, timeout, restart,
+  stored output redacted / capped / rotated), `crates/mmuxd/src/apps/jobruns.rs` (rotation, caps),
+  `crates/mmux-cli/tests/apps_cli.rs` (`apps run`, `jobs`, `--history`, `--log`, rm).

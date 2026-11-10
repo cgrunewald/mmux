@@ -1,0 +1,15 @@
+# {{name}}: a scheduled job (docs/apps.md §15). Each placed machine's mmuxd runs job.sh on the
+# schedule; `mmux apps jobs {{name}}` shows next / last runs, `mmux apps run {{name}}.{{role}}` fires it now.
+name = "{{name}}"
+version = "0.1.0"
+
+[roles.{{role}}]
+# every machine labelled {{name}} (`mmux fleet label <machine> {{name}}`)
+place    = { every = true, where = ["label:{{name}}"] }
+# 5-field cron (or @hourly / @daily / @weekly / "@every 15m"); tz "local" or an IANA name;
+# jitter: each machine starts up to this late (fixed per machine); catch_up: once | skip
+# (a run missed while asleep / off); overlap: skip | queue | kill (a run still going);
+# timeout: the run's whole process group is stopped after this
+schedule = { cron = "0 3 * * *", tz = "local", jitter = "5m", catch_up = "once", overlap = "skip", timeout = "30m" }
+# one-shot: same env, cwd (this dir), secrets, grants and bus access as a service of this role
+run      = { exec = ["sh", "job.sh"] }

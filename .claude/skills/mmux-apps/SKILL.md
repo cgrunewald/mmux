@@ -1,6 +1,6 @@
 ---
 name: mmux-apps
-description: Build, install and operate mmux fleet apps (and plugins). Scaffolds with `mmux apps new` (incl. `--template cli-tool`), writes app.toml (roles, place, grants, [talk], [[commands]], [ui] status/panels, [config], secrets, agent_tools), uses the TS/Rust app SDK, walks consent (powerful grants), install/dev/status/logs/rollout/rollback/rm/revoke/secret, and tests on the fake fleet; reference apps gh-prs, fleet-health, beads-fleet. Use when someone says "build an app that…", "wrap <tool> as an mmux app", "show X in a panel/status item", "run a service on every machine", "add a palette command from an app", "install/upgrade/roll back an app", "write a plugin", or an app install fails/exits 7.
+description: Build, install and operate mmux fleet apps (and plugins). Scaffolds with `mmux apps new` (incl. `--template cli-tool`, `--template job`), writes app.toml (roles, place, grants, [talk], [[commands]], [ui] status/panels, [config], secrets, agent_tools, scheduled jobs: schedule + run), uses the TS/Rust app SDK, walks consent (powerful grants), install/dev/status/logs/rollout/rollback/rm/revoke/secret, and tests on the fake fleet; reference apps gh-prs, fleet-health, beads-fleet. Use when someone says "build an app that…", "wrap <tool> as an mmux app", "show X in a panel/status item", "run a service on every machine", "run X nightly on my devboxes" / "schedule a cron job on machines", "add a palette command from an app", "install/upgrade/roll back an app", "write a plugin", or an app install fails/exits 7.
 ---
 
 # mmux fleet apps
@@ -22,6 +22,7 @@ Reference apps (read them, copy their shape): `apps/gh-prs` (wrap a CLI), `apps/
 | want | start |
 | --- | --- |
 | wrap a CLI (gh, kubectl, bd…) on the machine that has its login | `mmux apps new kctl --template cli-tool` |
+| run something on a schedule (nightly backup, hourly sync) on some machines | `mmux apps new backup --template job` (section H) |
 | a server + workers | `mmux apps new demo --ts --role server --role worker` |
 | Rust service | `mmux apps new demo --rust --role server` |
 | react to bus signals / add an inspector view | a plugin (section G) |
@@ -135,6 +136,38 @@ Then `app.agents.start({harness: "claude", prompt, cwd, tags, tools: [{name, des
 - Install everywhere as a one-role app: `mmux apps install plugins/examples/hello-world` (role `main`, every machine). Or relay-push to some nodes: `mmux push <dir> --hosts a,b`.
 - Run: palette `plugin hello-world.greet` (or `hello-world.greet` as a registered command); `plugin reload`.
 - Bus-only scripts: `hook.toml` (see `mmux-network` skill references).
+
+## H. Scheduled jobs ("run X nightly on my devboxes")
+
+A role with `schedule` + `run` instead of `service`: each placed machine's mmuxd runs it once per fire (docs/apps.md §15).
+
+1. `mmux apps new backup --template job` → `app.toml` + `job.sh` (role `nightly`, `place = { every = true, where = ["label:backup"] }`).
+2. Edit it to the ask, e.g. nightly on the devboxes:
+
+```toml
+[roles.backup]
+place    = { every = true, where = ["label:devbox"] }
+schedule = { cron = "0 3 * * *", tz = "local", jitter = "5m", catch_up = "once", overlap = "skip", timeout = "30m" }
+run      = { exec = ["./backup.sh"] }
+```
+
+   - `cron`: 5 fields (ranges `1-5`, steps `*/15`, lists, `jan`/`mon` names) or `@hourly` `@daily` `@weekly` `@monthly` `@every 15m`.
+   - `tz`: `local` or IANA (`America/Denver`); DST gap → runs once an hour later, fold → once.
+   - `jitter` ≤ the period, fixed per machine. `catch_up`: `once` | `skip` (missed while asleep/off/mmuxd down).
+   - `overlap`: `skip` | `queue` (one waits) | `kill` (stop, start again). `timeout` kills the whole process group.
+   - `run` = same env/cwd/secrets/grants/bus as a service; plus `MMUX_JOB_TRIGGER` (`scheduled|caught_up|manual|queued`), `MMUX_JOB_RUN`, `MMUX_JOB_SLOT_MS`.
+   - Not allowed: `service` with `schedule`; `serve`/`on`/`queue`/`kv`/`streams`/`exposes` on a job.
+3. `mmux fleet label <machine> devbox` for each machine; `mmux apps install ./backup` → consent says `every day at 03:00 local on machines labelled devbox (3 now)`.
+4. Operate:
+   - `mmux apps jobs [backup] [--json]`: per machine schedule, next run, last run, result, time taken (+ why a run was skipped or caught up).
+   - `mmux apps run backup.backup [--on devbox-1]`: fire now (`overlap` applies).
+   - `mmux apps logs backup/backup`: live output since mmuxd started.
+   - `mmux apps jobs backup --history [--role R] [--on N] [-n 20]`: stored runs and skips per machine (why, slot, result, exit/signal, time, output size).
+   - `mmux apps jobs backup.backup --log [<run-id>|last]`: one run's stored stdout/stderr (secrets as `***`).
+   - Stored on each machine under `<state>/apps/<app>/jobs/`: `<role>.runs.jsonl` (500 runs / 1 MB), `<role>/runs/<id>.log` (1 MB per run, head + tail; 50 runs / 20 MB); kept across restarts and rollbacks, deleted by `apps rm`.
+   - Debug a failure: `apps jobs` (which machine, result) → `--history` (since when) → `--log <id>` → fix, `rollout`, `apps run --on <machine>`.
+   - States: `scheduled` (healthy, between runs) · `running` · `failed` (last run failed; next fire still happens).
+5. Test: `FakeFleet::fake_clock(t)` then `clock.advance_to(slot)` / `clock.suspend(ms)` (simulated sleep); see `crates/mmux-fakefleet/tests/schedules.rs`.
 
 ## Verify
 
