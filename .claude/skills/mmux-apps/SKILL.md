@@ -94,7 +94,7 @@ Panel/status requests arrive `from = mac`, so each needs a `"mac -> <role>"` tal
    - Powerful grants start **unticked** in the app's consent sheet: `agents.approve`, `agents.tools`, `pane.write`, `ui.commands[:<cmd>]`, `secrets:*`.
    - Override config at install: `--set repos="acme/web acme/api"` (repeatable, type-checked; needs `--headless` today).
    - From git: `mmux apps install 'git+https://…#<sha>'`.
-2. `mmux apps status [gh-prs] [--node N] [--json]` · `mmux apps logs gh-prs/prs [--node N] [-f]`
+2. `mmux apps status [gh-prs] [--node N] [--json]` · `mmux apps logs gh-prs/prs [--node N] [-f]` · mmux's own logs on that machine (daemon placing/supervising it): `mmux logs mmuxd --node N --grep gh-prs`
 3. Canary: `mmux apps rollout gh-prs --on atlas [<src>] [--yes]` · back: `mmux apps rollback gh-prs [<tree>]` (last 3 kept).
 4. Secrets: `mmux apps secret set gh-prs GH_TOKEN < token.txt` (stdin only) + `grants = ["secrets:GH_TOKEN"]` + `[[secrets]] name = "GH_TOKEN", roles = ["prs"]`.
 5. Withdraw one grant: `mmux apps revoke gh-prs pane.write --on atlas` (effective immediately). Remove: `mmux apps rm gh-prs`.

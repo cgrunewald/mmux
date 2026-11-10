@@ -189,6 +189,45 @@ pub fn tail(dir: &Path, m: &Matcher, n: usize) -> (Vec<Record>, Cursor) {
     (all, cur)
 }
 
+/// A cursor at the start of what a range read needs: per component, the newest file whose
+/// first record is before `since` (older files hold nothing in range), else the oldest file.
+/// [`poll`] from it pages through the range in order.
+pub fn start_cursor(dir: &Path, m: &Matcher) -> Cursor {
+    let mut cur = Cursor::default();
+    for c in m.components() {
+        let files = rotate::files(&c.file(dir));
+        let first_ts = |f: &Path| -> Option<String> {
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(std::fs::File::open(f).ok()?), &mut line).ok()?;
+            serde_json::from_str::<Value>(&line).ok()?.get("ts")?.as_str().map(str::to_owned)
+        };
+        let start = match m.since.as_deref() {
+            Some(since) => files.iter().rev().find(|f| first_ts(f).is_some_and(|t| t.as_str() < since)).or(files.first()),
+            None => files.first(),
+        };
+        let pos = start.and_then(|f| std::fs::metadata(f).ok()).map_or(Pos::default(), |md| Pos { ino: md.ino(), off: 0 });
+        cur.0.insert(c.name().to_owned(), pos);
+    }
+    cur
+}
+
+/// Keep the newest records that fit in `max_bytes` of JSON → (records, dropped any).
+pub fn fit(mut v: Vec<Record>, max_bytes: usize) -> (Vec<Record>, bool) {
+    let mut total = 0usize;
+    let mut keep = v.len();
+    for (i, r) in v.iter().enumerate().rev() {
+        total += serde_json::to_vec(r).map_or(0, |b| b.len()) + 2;
+        if total > max_bytes {
+            keep = v.len() - 1 - i;
+            break;
+        }
+    }
+    let dropped = keep < v.len();
+    let cut = v.len() - keep;
+    v.drain(..cut);
+    (v, dropped)
+}
+
 /// Order by `ts` (stable: one file's order is kept for equal stamps).
 pub fn sort(v: &mut [Record]) { v.sort_by(|a, b| s(a, "ts").cmp(s(b, "ts"))); }
 
@@ -399,6 +438,39 @@ mod tests {
             }
         }
         assert_eq!(got, (0..30).map(|i| format!("f{i:02}")).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn range_reads_page_from_the_right_file() {
+        let d = tempfile::tempdir().unwrap();
+        let live = d.path().join("mmuxd.jsonl");
+        let mut r = rotate::Rotator::new(live.clone(), 1024, 10);
+        for i in 0..40u64 {
+            r.write_line(rec(1_000 + i, "mmuxd", "info", "t", &format!("m{i:02}")).as_bytes()).unwrap();
+        }
+        let m = Filter { since: Some(crate::time::rfc3339_ms(1_000 + 31)), ..Default::default() }.compile().unwrap();
+        let mut cur = start_cursor(d.path(), &m);
+        let start_ino = cur.0["mmuxd"].ino;
+        assert_ne!(start_ino, rotate::files(&live).iter().map(|f| std::fs::metadata(f).unwrap().ino()).next().unwrap(), "skips files wholly before since");
+        let mut got = Vec::new();
+        loop {
+            let (v, more) = poll(d.path(), &m, &mut cur, 3, 1 << 20);
+            got.extend(msgs(&v));
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(got, (31..40).map(|i| format!("m{i:02}")).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn fit_keeps_the_newest() {
+        let v: Vec<Record> = (0..10).map(|i| serde_json::from_str(&rec(i, "cli", "info", "t", &format!("x{i}"))).unwrap()).collect();
+        let one = serde_json::to_vec(&v[0]).unwrap().len() + 2;
+        let (k, dropped) = fit(v.clone(), one * 3 + 1);
+        assert!(dropped);
+        assert_eq!(msgs(&k), ["x7", "x8", "x9"]);
+        assert_eq!(fit(v, usize::MAX).0.len(), 10);
     }
 
     #[test]

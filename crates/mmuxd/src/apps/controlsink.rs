@@ -23,6 +23,9 @@
 //! | `mmux.net.status` | `net.status` → `Apps::call` NetStatus → `Net::status` |
 //! | `mmux.net.path` | `net.path` → `Apps::call` NetPath → `Net::path` |
 //! | `mmux.fleet.identity` | `fleet.identity` → `Apps::call` Identity → `FleetDocs::identity` |
+//! | `mmux.logs.read` | `logs.read` → [`crate::logs`] (this node's log files, cursor paging; docs/logging.md §8) |
+//! | `mmux.logs.level` | `logs.level` → [`crate::logs`] (this daemon's log filter, live) |
+//! | `mmux.logs.bundle` | `logs.bundle` → [`crate::logs`] (a bug-report .tar.gz, fetched in chunks) |
 //!
 //! Not served, by design: `mmux.fleet.enroll`. Pinning a fleet key over the
 //! bus would be trust on first use by whoever reaches the hub first;
@@ -51,7 +54,7 @@ use crate::{
 pub const SINK_SOURCE: &str = "control";
 
 /// The topics served: exactly these, never `mmux.fleet.enroll`.
-pub const SINK_TOPICS: [&str; 10] = [topics::APP_STATUS, topics::APP_LOGS, topics::APP_RESTART, topics::APP_START, topics::APP_STOP, topics::APP_RUN, topics::APP_JOB_RUNS, topics::NET_STATUS, topics::NET_PATH, topics::FLEET_IDENTITY];
+pub const SINK_TOPICS: [&str; 13] = [topics::APP_STATUS, topics::APP_LOGS, topics::APP_RESTART, topics::APP_START, topics::APP_STOP, topics::APP_RUN, topics::APP_JOB_RUNS, topics::NET_STATUS, topics::NET_PATH, topics::FLEET_IDENTITY, topics::LOGS_READ, topics::LOGS_LEVEL, topics::LOGS_BUNDLE];
 
 /// Serves [`SINK_TOPICS`] for the roster's control node.
 struct ControlSink {

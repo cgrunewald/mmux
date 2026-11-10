@@ -30,6 +30,8 @@ mmux-vt = { path = "../mmux-vt" }
 mmux-herdr = { path = "../mmux-herdr" }
 mmux-js = { path = "../mmux-js" } # f64
 mmux-log = { path = "../mmux-log" }
+base64 = { workspace = true }
+sha2 = "0.10"
 anyhow = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }

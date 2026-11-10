@@ -23,3 +23,6 @@ serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+mmux-log = { path = "../mmux-log" }
