@@ -84,6 +84,10 @@ fn no_tracing_field_names_a_secret() {
             if !name.ends_with(".rs") {
                 continue;
             }
+            // mmux-log's own tests log secret-named fields on purpose: they prove the sink redacts them
+            if p.components().any(|c| c.as_os_str() == "mmux-log") && p.components().any(|c| c.as_os_str() == "tests") {
+                continue;
+            }
             let text = std::fs::read_to_string(&p).unwrap();
             for call in tracing_calls(&text) {
                 for f in field_names(&call) {
