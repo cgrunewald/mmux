@@ -30,6 +30,7 @@ wasm = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:mmux-plugin-wit"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
+mmux-testkit = { path = "../mmux-testkit" }
 
 [[bin]]
 name = "mmux-plugin-fixture"

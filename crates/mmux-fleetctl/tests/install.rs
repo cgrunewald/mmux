@@ -37,7 +37,8 @@ use mmux_proto::fleet::{exit, InstanceState, InstanceStatus, CHUNK};
 use mmux_relay::{Nodes, Relay, StaticNodes};
 use mmuxd::{server, Config, Daemon};
 
-const T: Duration = Duration::from_secs(15);
+/// Cap on condition waits: only a broken fleet reaches it (a loaded machine starts services slowly).
+const T: Duration = mmux_testkit::CAP;
 const BLOB: usize = 3 * 1024 * 1024;
 
 fn tmpdir() -> tempfile::TempDir { tempfile::Builder::new().prefix("mfi").tempdir_in("/tmp").unwrap() }
@@ -178,7 +179,7 @@ impl Fleet {
             ctl.enroll(n).await.unwrap();
         }
         assert!(ctl.enroll("old").await.is_err(), "an old daemon cannot enroll");
-        ctl.set_wait_running(T);
+        ctl.set_wait_running(mmux_fleetctl::install::WAIT_RUNNING); // the shipped cap: a loaded machine needs it
         Fleet { nodes, direct, link, ctl, relay, _state: state }
     }
 

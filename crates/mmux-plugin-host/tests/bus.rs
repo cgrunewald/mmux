@@ -103,12 +103,14 @@ async fn serve_request_round_trip_and_errors() {
 
 #[tokio::test]
 async fn crash_during_request_is_an_error_not_a_hang() {
-    let e = bus_env(&[Spec { name: "c", serve: &["crash.*", "echo.*"], ..Default::default() }], Duration::from_secs(20)).await;
+    let e = bus_env(&[Spec { name: "c", serve: &["crash.*", "echo.*"], ..Default::default() }], Duration::from_secs(120)).await;
+    // started first: the timed window is the crash, not a (possibly slow) process start
+    e.host.bus_request("c", &msg("echo.first", BusKind::Request, json!(1))).await.unwrap();
     let t = Instant::now();
     let err = e.host.bus_request("c", &msg("crash.now", BusKind::Request, json!(0))).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Internal, "{err}");
     assert!(err.message.contains("plugin exited"), "{}", err.message);
-    assert!(t.elapsed() < Duration::from_secs(5), "answered on exit, not on the 20 s timeout: {:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(60), "answered on exit, not on the 120 s timeout: {:?}", t.elapsed());
     // the next request starts a fresh process
     let r = e.host.bus_request("c", &msg("echo.again", BusKind::Request, json!(7))).await.unwrap();
     assert_eq!(json(&r)["echo"], json!(7));
@@ -116,13 +118,15 @@ async fn crash_during_request_is_an_error_not_a_hang() {
 
 #[tokio::test]
 async fn hung_request_times_out_at_the_shorter_of_rpc_timeout_and_ttl() {
-    let e = bus_env(&[Spec { name: "h", serve: &["hang.*"], ..Default::default() }], Duration::from_secs(20)).await;
+    let e = bus_env(&[Spec { name: "h", serve: &["hang.*", "echo.*"], ..Default::default() }], Duration::from_secs(120)).await;
+    // started first: the timed window is the hung request, not a (possibly slow) process start
+    e.host.bus_request("h", &msg("echo.first", BusKind::Request, json!(1))).await.unwrap();
     let mut m = msg("hang.x", BusKind::Request, json!(0));
     m.ttl_ms = 300;
     let t = Instant::now();
     let err = e.host.bus_request("h", &m).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Timeout, "{err}");
-    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(60), "the 300 ms ttl, not the 120 s rpc timeout: {:?}", t.elapsed());
 }
 
 #[tokio::test]

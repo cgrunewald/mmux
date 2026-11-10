@@ -29,7 +29,15 @@ fn sha_hex(path: &Path) -> String {
 
 fn tmp() -> tempfile::TempDir { tempfile::Builder::new().prefix("mmf").tempdir_in("/tmp").unwrap() }
 
+/// The pipe driver, executed once beforehand: its first exec can take seconds on a loaded Mac (the OS scans a
+/// new binary), which must not land inside the 5 s `ready` window a test is about.
+fn pipe() -> &'static str {
+    mmux_testkit::warm(PIPE);
+    PIPE
+}
+
 fn pipe_spec(name: &str, args: &[&str]) -> DriverSpec {
+    pipe();
     let mut exec = vec![PIPE.to_owned()];
     exec.extend(args.iter().map(|a| a.to_string()));
     DriverSpec { name: name.into(), exec, dir: std::env::temp_dir(), env: BTreeMap::new(), sha256: sha_hex(Path::new(PIPE)) }
@@ -160,7 +168,7 @@ async fn driver_exit_closes_conns_and_restarts() {
     let t0 = Instant::now();
     let DriverState::Up { pid: pid2, .. } = wait_state(&d, |s| matches!(s, DriverState::Up { restarts: 1, .. })).await else { unreachable!() };
     assert_ne!(pid1, pid2);
-    assert!(t0.elapsed() < Duration::from_secs(5));
+    assert!(t0.elapsed() < mmux_testkit::scaled(Duration::from_secs(5)), "restart after the 1 s backoff took {:?}", t0.elapsed());
     // a new dial works on the restarted driver (2 frames < 3)
     let (mut c3, mut s3) = dial(&d, &l, &url).await;
     c3.tx.send(Bytes::from_static(b"again")).await.unwrap();
@@ -203,7 +211,7 @@ async fn no_ready_is_a_spawn_error_within_5s() {
     let e = StdioDriver::spawn(pipe_spec("silent", &["--no-ready"])).await.unwrap_err();
     let took = t0.elapsed();
     assert!(e.to_string().contains("no ready"), "{e}");
-    assert!(took >= Duration::from_millis(4_500) && took < Duration::from_millis(6_500), "{took:?}");
+    assert!(took >= Duration::from_millis(4_500) && took < Duration::from_millis(5_000) + mmux_testkit::scaled(Duration::from_millis(1_500)), "{took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -211,7 +219,7 @@ async fn sha_mismatch_never_runs_the_program() {
     let dir = tmp();
     let marker = dir.path().join("ran");
     let script = dir.path().join("driver.sh");
-    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\nexec '{PIPE}'\n", marker.display())).unwrap();
+    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\nexec '{}'\n", marker.display(), pipe())).unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let good = sha_hex(&script);
     let mut spec = DriverSpec { name: "pinned".into(), exec: vec!["./driver.sh".into()], dir: dir.path().into(), env: BTreeMap::new(), sha256: "0".repeat(64) };

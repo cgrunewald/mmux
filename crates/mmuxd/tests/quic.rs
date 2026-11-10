@@ -161,7 +161,7 @@ async fn binary_quic_pair_and_serve_flag() {
     let client = Identity::generate("c").unwrap();
     let out = run(&["quic-pair", "--authorize", &client.fingerprint().to_string(), "--label", "test"]);
     assert!(out.starts_with("authorized"), "{out}");
-    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_udp_port();
     let sock = home.join("run/mmuxd.sock");
     let mut child = tokio::process::Command::new(bin)
         .args(["serve", "--socket", sock.to_str().unwrap(), "--quic", &format!("127.0.0.1:{port}")])
@@ -243,7 +243,7 @@ async fn quic_provision_enables_the_listener_on_a_running_daemon() {
     assert!(u.wait_until(T, |c| c.text(p.channel).contains("got:before")).await);
 
     let client = Identity::generate("mac").unwrap();
-    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_udp_port();
     let provision = || {
         let mut c = std::process::Command::new(bin);
         c.args(["quic-provision", "--authorize", &client.fingerprint().to_string(), "--label", "mac", "--port", &port.to_string(), "--socket", sock.to_str().unwrap()]);
@@ -404,7 +404,9 @@ async fn revoked_device_cannot_reconnect() {
     assert!(refused, "revoked: reconnect refused");
 }
 
-fn free_udp_port() -> u16 { std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() }
+/// A free port below the ephemeral range, for a port the code under test binds from config
+/// ([`mmux_testkit::free_port`]: never a just-released `:0` port a parallel `connect` can take).
+fn free_udp_port() -> u16 { mmux_testkit::free_port() }
 
 /// `[quic] listen = "tailnet:<port>"` binds only Tailscale-range addresses
 /// (here a fake interface list where loopback stands in for the tailnet),

@@ -58,6 +58,7 @@ serde_json = { workspace = true }
 rmpv = { workspace = true }
 
 [dev-dependencies]
+mmux-testkit = { path = "../mmux-testkit" }
 # app socket / state / streams tests drive a service through the Rust SDK
 mmux-app-sdk = { path = "../mmux-app-sdk" }
 mmux-relay = { path = "../mmux-relay" }

@@ -49,6 +49,7 @@ mmux-ffi = { path = "../mmux-ffi" }
 
 [dev-dependencies]
 mmux-quic = { path = "../mmux-quic" }
+mmux-testkit = { path = "../mmux-testkit" }
 mmux-fakefleet = { path = "../mmux-fakefleet" }
 mmux-ffi = { path = "../mmux-ffi" }
 serde_json = { workspace = true }

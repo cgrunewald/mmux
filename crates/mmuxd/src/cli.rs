@@ -411,20 +411,9 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
         cfg.handoff = handoff.map(Arc::new);
         let daemon = Daemon::new(cfg);
         mmux_log::set_node(&daemon.bus.node()); // records carry the fleet node name (else the host name)
-        let listener = match inherited {
-            Some(fd) => adopt_listener(fd),
-            None => server::bind(&socket),
-        };
-        let listener = match listener {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("mmuxd: bind {}: {e}", socket.display());
-                return 1;
-            }
-        };
-        // kept for a re-exec handoff (H1): the socket stays bound across exec
-        let listener_dup = crate::handoff::dup_cloexec(listener.as_raw_fd()).unwrap_or(-1);
-        tracing::info!(socket = %socket.display(), host_id = %daemon.host_id, "mmuxd {} listening", crate::VERSION);
+        // Signal handlers and the QUIC status file (`<socket>.quic`, the SIGHUP-reload marker) come before the
+        // socket: a client that connects is entitled to both. Bound first, `quic-provision` could find a live
+        // daemon without the marker and re-exec it as "older", or SIGHUP it before the handler (default: exit).
         // H2: optional QUIC listener (flag, else daemon.toml [quic] listen;
         // `tailnet:<port>` = the Tailscale addresses, followed as they come and go).
         // An explicit --quic that can't parse or bind is an error; a config one is logged and retried.
@@ -452,6 +441,22 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("sigterm");
         let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).expect("sigint");
         let mut usr2 = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined2()).expect("sigusr2");
+        let listener = match inherited {
+            Some(fd) => adopt_listener(fd),
+            None => server::bind(&socket),
+        };
+        let listener = match listener {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("mmuxd: bind {}: {e}", socket.display());
+                quic_server.close();
+                let _ = std::fs::remove_file(crate::quic::status_path(&socket));
+                return 1;
+            }
+        };
+        // kept for a re-exec handoff (H1): the socket stays bound across exec
+        let listener_dup = crate::handoff::dup_cloexec(listener.as_raw_fd()).unwrap_or(-1);
+        tracing::info!(socket = %socket.display(), host_id = %daemon.host_id, "mmuxd {} listening", crate::VERSION);
         let accept = server::serve(Arc::clone(&daemon), listener);
         tokio::pin!(accept);
         let exit_with = exit_with_pid(); // f43: test-only, `TEST_EXIT_WITH_PID`

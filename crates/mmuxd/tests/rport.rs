@@ -274,7 +274,7 @@ async fn concurrent_listens_for_one_id_both_succeed() {
     let env = start().await;
     let mut r = relay_client(&env).await;
     for round in 0..20u64 {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = mmux_testkit::free_port(); // the daemon binds it: never a just-released ephemeral port
         let id = format!("pg{round}");
         let ids = [100_000 + round * 2, 100_001 + round * 2];
         for rid in ids {

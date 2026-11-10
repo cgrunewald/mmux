@@ -2974,6 +2974,7 @@ dependencies = [
  "mmux-proto",
  "mmux-quic",
  "mmux-relay",
+ "mmux-testkit",
  "mmux-vt",
  "mmuxd",
  "nix",
@@ -3029,6 +3030,7 @@ dependencies = [
  "mmux-core",
  "mmux-proto",
  "mmux-quic",
+ "mmux-testkit",
  "nix",
  "regex",
  "serde",
@@ -3056,6 +3058,7 @@ dependencies = [
  "mmux-log",
  "mmux-proto",
  "mmux-relay",
+ "mmux-testkit",
  "mmuxd",
  "rcgen",
  "serde",
@@ -3084,6 +3087,7 @@ dependencies = [
  "mmux-proto",
  "mmux-quic",
  "mmux-relay",
+ "mmux-testkit",
  "mmux-vt",
  "nix",
  "serde",
@@ -3125,6 +3129,7 @@ dependencies = [
  "mmux-fleet",
  "mmux-proto",
  "mmux-relay",
+ "mmux-testkit",
  "mmuxd",
  "serde",
  "serde_json",
@@ -3181,6 +3186,7 @@ name = "mmux-js"
 version = "0.3.0"
 dependencies = [
  "boa_engine",
+ "mmux-testkit",
  "proptest",
  "serde_json",
  "tempfile",
@@ -3198,6 +3204,7 @@ dependencies = [
  "futures",
  "mmux-core",
  "mmux-proto",
+ "mmux-testkit",
  "mmuxd",
  "rcgen",
  "ring",
@@ -3253,6 +3260,7 @@ dependencies = [
  "mmux-plugin-sdk",
  "mmux-plugin-wit",
  "mmux-proto",
+ "mmux-testkit",
  "rmpv",
  "serde",
  "serde_json",
@@ -3308,6 +3316,7 @@ dependencies = [
  "libc",
  "mmux-core",
  "mmux-proto",
+ "mmux-testkit",
  "quinn",
  "rcgen",
  "ring",
@@ -3333,6 +3342,7 @@ dependencies = [
  "mmux-fleet",
  "mmux-link",
  "mmux-proto",
+ "mmux-testkit",
  "mmuxd",
  "serde",
  "serde_json",
@@ -3344,6 +3354,14 @@ dependencies = [
  "toml_edit 0.22.27",
  "tracing",
  "ulid",
+]
+
+[[package]]
+name = "mmux-testkit"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "tokio",
 ]
 
 [[package]]
@@ -3381,6 +3399,7 @@ dependencies = [
  "mmux-proto",
  "mmux-quic",
  "mmux-relay",
+ "mmux-testkit",
  "mmux-vt",
  "rmpv",
  "serde",

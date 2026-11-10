@@ -19,7 +19,8 @@ use serde_json::{json, Value};
 
 const W: f32 = 1440.0;
 const H: f32 = 900.0;
-const T: Duration = Duration::from_secs(30);
+/// Cap on condition waits: only a broken pipeline reaches it (frames render slowly on a loaded machine).
+const T: Duration = Duration::from_secs(60);
 
 struct Quiet;
 impl Observer for Quiet {

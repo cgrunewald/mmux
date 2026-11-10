@@ -1,7 +1,14 @@
 # cargo nextest run: each test in its own process (process-wide env and fixtures stay isolated),
 # slow tests are reported, hung ones are killed instead of stalling the run.
+#
+#   local:  cargo nextest run --workspace                      (retries once, a flake still shows as FLAKY)
+#   CI:     cargo nextest run --workspace --profile ci         (no retries: a flake fails the run)
+#   check:  cargo nextest run --workspace --retries 0          (what CI sees; add --test-threads 16 for load)
+#
+# Tests must pass on a loaded machine without retries (CLAUDE.md "Tests under load"): condition waits with a
+# generous cap, CPU time (or MMUX_TEST_TIME_SCALE) for performance budgets, helper binaries warmed before
+# anything times them (crates/mmux-testkit).
 [profile.default]
-# a flake is retried once and still reported as FLAKY in the summary, never hidden
 retries = 1
 slow-timeout = { period = "60s", terminate-after = 10 }   # warn at 1 min, kill at 10 min
 leak-timeout = "500ms"                                     # report tests that leave child processes holding stdout
@@ -9,8 +16,28 @@ status-level = "slow"
 final-status-level = "flaky"
 fail-fast = false
 
+# End-to-end tests that drive real external programs (a throwaway sshd container, nvim, the herdr pixel
+# render, the relay demo journey, two daemons with fake agents): one at a time, and each takes several of the
+# run's slots so the rest of the suite cannot starve it. They stay in every run, CI included.
+[test-groups]
+real-programs = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = '''
+    binary_id(mmux-cli::agents_ssh)
+    | binary_id(mmuxd::nvim)
+    | (binary_id(mmux-herdr::pixel_hq) & test(=pixel_hq_end_to_end))
+    | (binary_id(mmux-relay::e2e) & test(relay_demo_journey))
+    | binary_id(mmux-ffi::agents_e2e)
+'''
+test-group = "real-programs"
+threads-required = 4
+# a hung container / nvim is a failure in 5 min, not 10
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 [profile.ci]
-retries = 2
+# flakes are fixed, not retried: a test that needs a retry fails the run
+retries = 0
 slow-timeout = { period = "60s", terminate-after = 15 }
 failure-output = "immediate-final"
 fail-fast = false

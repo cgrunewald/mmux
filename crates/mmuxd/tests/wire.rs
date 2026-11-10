@@ -167,12 +167,8 @@ async fn resources_inline_data_fetch_and_portfwd() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    for _ in 0..100 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // python's start is seconds on a loaded machine: wait for it, capped
+    assert!(mmux_testkit::wait_until_async(mmux_testkit::CAP, || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()).await, "http.server never listened");
     let url = c.ok::<m::ResourceOpen>(&ResourceOpenParams { kind: ResourceKind::Url, uri: format!(":{port}") }).await;
     for target in [PortFwdOpenParams::port(port), PortFwdOpenParams::resource(url.id)] {
         let pf = c.ok::<m::ResourcePortfwdOpen>(&target).await;
@@ -198,7 +194,9 @@ fn which(cmd: &str) -> Result<String, ()> {
     if s.is_empty() { Err(()) } else { Ok(s) }
 }
 
-fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() }
+/// A free port below the ephemeral range, for a port the code under test binds from config
+/// ([`mmux_testkit::free_port`]: never a just-released `:0` port a parallel `connect` can take).
+fn free_port() -> u16 { mmux_testkit::free_port() }
 
 /// Repos + worktree ids survive a restart (journal); sessions still point at them.
 #[tokio::test(flavor = "multi_thread")]
