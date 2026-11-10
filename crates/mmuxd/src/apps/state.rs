@@ -217,7 +217,7 @@ impl AppStates {
         let m = match super::compat::load_any(&d.apps.bundles.bundle_dir(app, &tree)) {
             Ok(m) => Arc::new(m),
             Err(diags) => {
-                tracing::debug!(%app, "app state: active manifest: {}", diags.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "));
+                tracing::debug!(%app, err = %diags.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "), "app state: active manifest invalid");
                 return None;
             }
         };
@@ -269,8 +269,8 @@ impl AppStates {
             .await;
             match r {
                 Ok(Ok(_)) => {}
-                Ok(Err(e)) => tracing::debug!("app state: expire: {}", e.message),
-                Err(e) => tracing::debug!("app state: expire task: {e}"),
+                Ok(Err(e)) => tracing::warn!(err = %e, "app state: lease expiry failed"),
+                Err(e) => tracing::warn!(err = %e, "app state: lease expiry task failed"),
             }
         }
         let placed: Vec<String> = Self::placed_here(d).into_iter().map(|(a, _)| a).collect();
@@ -295,8 +295,8 @@ impl AppStates {
             let (a2, q2) = (a.clone(), q.clone());
             match tokio::task::spawn_blocking(move || stores.queue(&a2, &q2)?.stats().map_err(queue_err)).await {
                 Ok(Ok(stats)) => out.push(QueueStatus { app: a, name: q, stats }),
-                Ok(Err(e)) => tracing::debug!(app = %a, queue = %q, "app state: stats: {}", e.message),
-                Err(e) => tracing::debug!("app state: stats task: {e}"),
+                Ok(Err(e)) => tracing::debug!(app = %a, queue = %q, err = %e, "app state: stats"),
+                Err(e) => tracing::debug!(err = %e, "app state: stats task"),
             }
         }
         out
@@ -514,7 +514,7 @@ impl BusSink for StateSink {
         }
         let r = d.apps.state.bus_request(&d, msg).await;
         if let Err(e) = &r {
-            tracing::debug!(id = %msg.id, topic = %msg.topic, from = %msg.from, app = %msg.app, "app state: refused: {}", e.message);
+            tracing::debug!(req = %msg.id, topic = %msg.topic, peer = %msg.from, app = %msg.app, err = %e, "app state: refused");
         }
         r.map(|j| json_to_mp(&j))
     }

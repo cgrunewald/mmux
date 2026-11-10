@@ -390,10 +390,12 @@ impl PluginHost {
     pub async fn load_dir(&self) -> Vec<PluginInfo> {
         let dir = self.inner.cfg.plugins_dir.clone();
         let (found, errs) = tokio::task::spawn_blocking(move || registry::scan(&dir)).await.unwrap_or_default();
+        let bad = errs.len();
         for e in errs {
             tracing::warn!("plugin: {e}");
         }
         let names: BTreeSet<String> = found.iter().map(|(_, m)| m.name.clone()).collect();
+        tracing::debug!(found = names.len(), bad, "plugin dir scanned");
         let gone: Vec<Arc<Slot>> = {
             let mut slots = self.inner.slots.lock().unwrap();
             let gone = slots.iter().filter(|(n, _)| !names.contains(*n)).map(|(_, s)| s.clone()).collect();
@@ -404,6 +406,7 @@ impl PluginHost {
             gone
         };
         for s in gone {
+            tracing::info!(plugin = %s.name, "plugin removed from the plugins dir; stopping");
             self.stop_slot(&s).await;
         }
         self.start_startup_plugins().await;
@@ -516,6 +519,10 @@ impl PluginHost {
         let (staging, m) = tokio::task::spawn_blocking(move || registry::stage(&dir, &src))
             .await
             .map_err(|e| rpc(ErrorCode::Internal, e.to_string()))?
+            .map_err(|e| {
+                tracing::warn!(err = %e, "plugin install: staging failed");
+                e
+            })
             .map_err(|e| match e {
                 registry::InstallError::NotFound(_) => rpc(ErrorCode::NotFound, e.to_string()),
                 registry::InstallError::Manifest(_) => rpc(ErrorCode::InvalidParams, e.to_string()),
@@ -529,7 +536,11 @@ impl PluginHost {
         let dst = tokio::task::spawn_blocking(move || registry::commit(&dir, &staging, &name))
             .await
             .map_err(|e| rpc(ErrorCode::Internal, e.to_string()))?
-            .map_err(|e| rpc(ErrorCode::Internal, format!("install: {e}")))?;
+            .map_err(|e| {
+                tracing::warn!(plugin = %m.name, err = %e, "plugin install: commit failed");
+                rpc(ErrorCode::Internal, format!("install: {e}"))
+            })?;
+        tracing::info!(plugin = %m.name, version = %m.version, "plugin installed");
         let declared: BTreeSet<Permission> = m.permissions.iter().copied().collect();
         self.update_state(&m.name, |st| st.grants.retain(|g| declared.contains(g)))?;
         let name = m.name.clone();
@@ -568,6 +579,7 @@ impl PluginHost {
             st.disabled_reason = None;
         })?;
         s.meta.lock().unwrap().crashes.clear();
+        tracing::info!(plugin = %name, grants = grants.len(), "plugin enabled");
         self.bump();
         let eager = activation_matches(&s.meta.lock().unwrap().manifest.activation, Trigger::Startup);
         if eager {
@@ -580,6 +592,7 @@ impl PluginHost {
     pub async fn disable(&self, name: &str) -> Result<(), RpcError> {
         let s = self.slot(name)?;
         self.update_state(name, |st| st.enabled = false)?;
+        tracing::info!(plugin = %name, "plugin disabled");
         self.bump();
         self.stop_slot(&s).await;
         Ok(())
@@ -803,6 +816,7 @@ impl PluginHost {
             let meta = s.meta.lock().unwrap();
             (meta.manifest.clone(), meta.dir.clone())
         };
+        let started = Instant::now();
         let r = match m.runtime {
             Runtime::Process => self.start_process(s, &m, &dir, &st.grants)?,
             #[cfg(feature = "wasm")]
@@ -815,7 +829,14 @@ impl PluginHost {
                 ))
             }
         };
-        self.initialize(s, r, &m, &st.grants).await
+        let pid = r.pid;
+        let res = self.initialize(s, r, &m, &st.grants).await;
+        let dur_ms = started.elapsed().as_millis() as u64;
+        match &res {
+            Ok(_) => tracing::info!(plugin = %s.name, runtime = ?m.runtime, pid, dur_ms, "plugin started"),
+            Err(e) => tracing::warn!(plugin = %s.name, runtime = ?m.runtime, dur_ms, err = %e, "plugin failed to start"),
+        }
+        res
     }
 
     /// Shared per-plugin state for a fresh process or WASM instance. Returns
@@ -874,7 +895,10 @@ impl PluginHost {
         env.push(("MMUX_PLUGIN_NAME".into(), m.name.clone()));
         env.push(("MMUX_PLUGIN_DIR".into(), dir.display().to_string()));
         let mut child = process::spawn(&m.program(dir), &m.exec[1..], dir, &env, limits)
-            .map_err(|e| rpc(ErrorCode::Internal, format!("spawn plugin `{}` ({}): {e}", m.name, m.exec[0])))?;
+            .map_err(|e| {
+                tracing::warn!(plugin = %m.name, err = %e, "plugin spawn failed");
+                rpc(ErrorCode::Internal, format!("spawn plugin `{}` ({}): {e}", m.name, m.exec[0]))
+            })?;
         let pid = child.id().unwrap_or(0);
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
@@ -1021,9 +1045,12 @@ impl PluginHost {
             return;
         }
         r.stopping.store(true, Ordering::SeqCst);
-        let _ = r.request(method::SHUTDOWN, Json::Null, Duration::from_secs(1)).await;
+        if let Err(e) = r.request(method::SHUTDOWN, Json::Null, Duration::from_secs(1)).await {
+            tracing::debug!(plugin = %s.name, err = %e.message, "plugin shutdown request failed");
+        }
         let mut exit = r.exit_rx.clone();
         if tokio::time::timeout(Duration::from_secs(1), exit.wait_for(|x| *x)).await.is_err() {
+            tracing::warn!(plugin = %s.name, "plugin ignored shutdown; killing");
             r.kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), exit.wait_for(|x| *x)).await;
         }
@@ -1051,10 +1078,13 @@ impl PluginHost {
         tracing::warn!("plugin {} exited: {reason} ({crashes} recent crashes)", s.name);
         if crashes >= cfg.crash_limit {
             let why = format!("crashed {crashes} times in {}s: {reason}", cfg.crash_window.as_secs());
-            let _ = self.update_state(&s.name, |st| {
+            tracing::error!(plugin = %s.name, crashes, "plugin disabled after repeated crashes");
+            if let Err(e) = self.update_state(&s.name, |st| {
                 st.enabled = false;
                 st.disabled_reason = Some(why.clone());
-            });
+            }) {
+                tracing::warn!(plugin = %s.name, err = %e, "plugin state: could not persist the crash disable");
+            }
             self.bump();
             self.emit_notify(&s.name, NotifyLevel::Error, format!("Plugin `{}` disabled: {why}", s.name));
         } else {

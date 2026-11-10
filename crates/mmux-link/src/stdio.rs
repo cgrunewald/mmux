@@ -409,6 +409,7 @@ async fn start(shared: &Arc<Shared>, gen_id: u64) -> Result<Running, LinkError> 
     if ready.name.as_deref().is_some_and(|n| n != spec.name) {
         tracing::debug!(driver = %spec.name, ready = ?ready.name, "driver calls itself by another name");
     }
+    tracing::info!(driver = %spec.name, pid, generation = gen_id, args = spec.exec.len().saturating_sub(1), "link driver started");
     Ok(Running { child, stdout, gen: Gen { id: gen_id, out, caps: ready.caps, listen: ready.listen }, pid })
 }
 
@@ -518,11 +519,12 @@ async fn supervise(shared: Arc<Shared>, first: Running) {
             None => String::new(),
         };
         if *shared.stop.borrow() {
+            tracing::info!(driver = %shared.spec.name, "link driver stopped");
             shared.state.send_replace(DriverState::Stopped);
             return;
         }
         if !reason.is_empty() {
-            tracing::debug!(driver = %shared.spec.name, %reason, retry_in_ms = backoff, "driver down");
+            tracing::warn!(driver = %shared.spec.name, err = %reason, retry_in_ms = backoff, restarts, "link driver down; restarting");
             shared.state.send_replace(DriverState::Down { reason, retry_in_ms: backoff });
         }
         tokio::select! {
@@ -537,6 +539,7 @@ async fn supervise(shared: Arc<Shared>, first: Running) {
             Ok(r) => running = Some(r),
             Err(e) => {
                 let reason = if is_driver_sha(&e) { format!("{DRIVER_SHA}: {e}") } else { e.to_string() };
+                tracing::warn!(driver = %shared.spec.name, err = %reason, retry_in_ms = backoff, "link driver restart failed");
                 shared.state.send_replace(DriverState::Down { reason, retry_in_ms: backoff });
             }
         }

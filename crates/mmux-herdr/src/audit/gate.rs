@@ -163,7 +163,10 @@ pub fn check(ctx: &Context, kind: Kind) -> Result<(), String> {
     };
     let msg = deny.message(module.as_deref(), kind);
     let subject = deny.subject(module.as_deref());
+    tracing::debug!(target: "mmux_herdr", module = module.as_deref().unwrap_or("-"), kind = ?kind, "mod capability denied");
     if g.borrow_mut().notice_due(&subject) {
+        // rate-limited like the user's warning: one line per subject per notice window
+        tracing::warn!(target: "mmux_herdr", module = module.as_deref().unwrap_or("-"), kind = ?kind, reason = %msg, "mod capability denied by the review gate");
         let file = module
             .as_deref()
             .map(|m| format!("mods/{m}"))
@@ -208,9 +211,12 @@ pub fn install(
     let embedded = state::embedded_hashes(embedded_files);
     let prep = state::prepare(root, &embedded);
     let toast = match &prep.error {
-        Some(e) => Some(format!(
+        Some(e) => Some({
+            tracing::error!(target: "mmux_herdr", err = %e, "mod review store unreadable; only first-party mods may run commands");
+            format!(
             "Mod review: cannot read {e}. Only mmux's own mods may run commands until it is fixed or removed"
-        )),
+        )
+        }),
         None => {
             if let Some(full) = prep.notice() {
                 tracing::info!("{full}");

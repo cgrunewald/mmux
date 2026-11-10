@@ -351,14 +351,21 @@ async fn gh_pr_view(gh: &Path, dir: &Path, number: Option<u64>) -> Result<Vec<u8
                 gh.display()
             )))
         }
-        Err(e) => return Err(internal(format!("spawn {}: {e}", gh.display()))),
+        Err(e) => {
+            tracing::warn!(cmd = "gh", sub = "pr view", err = %e, "gh spawn failed");
+            return Err(internal(format!("spawn {}: {e}", gh.display())));
+        }
     };
     let out = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
         .await
-        .map_err(|_| busy("gh pr view timed out after 30s"))?
+        .map_err(|_| {
+            tracing::warn!(cmd = "gh", sub = "pr view", dur_ms = 30_000u64, "gh pr view timed out");
+            busy("gh pr view timed out after 30s")
+        })?
         .map_err(|e| internal(format!("gh: {e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        tracing::debug!(cmd = "gh", sub = "pr view", code = ?out.status.code(), "gh pr view failed");
         return Err(not_found(format!("gh pr view: {err}")));
     }
     Ok(out.stdout)

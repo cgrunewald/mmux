@@ -93,7 +93,8 @@ impl Journal {
     }
 
     fn append(&self, json: &str) {
-        if self.ensure_dir().is_err() {
+        if let Err(e) = self.ensure_dir() {
+            tracing::warn!(dir = %self.dir.display(), err = %e, "app journal: dir not created; state not saved");
             return;
         }
         let line = json.replace('\n', " ");
@@ -107,8 +108,9 @@ impl Journal {
                 f.write_all(b"\n")?;
                 f.sync_data()
             });
-        if r.is_ok() {
-            self.st.lock().unwrap().last = Some(json.to_string());
+        match r {
+            Ok(()) => self.st.lock().unwrap().last = Some(json.to_string()),
+            Err(e) => tracing::warn!(err = %e, bytes = line.len(), "app journal: append failed"),
         }
         if fs::metadata(self.log_path())
             .map(|m| m.len() > COMPACT_AT)
@@ -135,7 +137,12 @@ impl Journal {
                 f.write_all(latest.as_bytes())?;
                 f.sync_all()
             });
-        if ok.is_ok() && fs::rename(&tmp, self.snap_path()).is_ok() {
+        let ok = ok.and_then(|()| fs::rename(&tmp, self.snap_path()));
+        if let Err(e) = &ok {
+            tracing::warn!(err = %e, "app journal: compaction failed");
+        }
+        if ok.is_ok() {
+            tracing::debug!(bytes = latest.len(), "app journal: compacted");
             let _ = OpenOptions::new()
                 .write(true)
                 .truncate(true)

@@ -54,13 +54,17 @@ impl CommandConnector {
 
 /// Run `before` steps in order; the first failure stops.
 pub async fn run_before(steps: &[BeforeStep], ui: &dyn PromptUi) -> Result<(), Failure> {
-    for s in steps {
+    for (i, s) in steps.iter().enumerate() {
         let label = s.name.clone().unwrap_or_else(|| s.run.clone());
+        // the step's name only: `run` may carry secrets
+        let step = s.name.clone().unwrap_or_else(|| format!("#{}", i + 1));
+        tracing::debug!(step = %step, interactive = s.interactive, "before step: running");
         ui.step(&label, StepState::Running);
         let (code, stderr) = if s.interactive {
             match ui.run_interactive(&s.run, &BTreeMap::new()).await {
                 Ok(c) => (c, String::new()),
                 Err(e) => {
+                    tracing::warn!(step = %step, err = %e, "before step: interactive run failed");
                     ui.step(&label, StepState::Failed);
                     return Err(Failure::io("prepare", &e));
                 }
@@ -73,6 +77,7 @@ pub async fn run_before(steps: &[BeforeStep], ui: &dyn PromptUi) -> Result<(), F
             (out.status, out.stderr)
         };
         if code != 0 {
+            tracing::warn!(step = %step, status = code, "before step failed");
             ui.step(&label, StepState::Failed);
             let mut f = Failure::exit("prepare", code, stderr);
             f.message = format!("before step `{}` exited {code}", s.run);
@@ -119,7 +124,9 @@ impl Connector for CommandConnector {
         let v = self.vars().set("src", tmp.0.to_string_lossy()).set("dst", rdst);
         let line = self.expand(tpl, &v, "upload")?;
         let out = process::run(process::sh(&line), None, "upload").await;
-        let _ = std::fs::remove_file(&tmp.0);
+        if let Err(e) = std::fs::remove_file(&tmp.0) {
+            tracing::debug!(err = %e, "upload: temp file not removed");
+        }
         out?.check("upload")?;
         Ok(())
     }

@@ -215,9 +215,17 @@ impl Controller {
         let place_err = |errs: Vec<placement::PlaceError>| CtlError::Invalid(errs.into_iter().filter(|e| e.app == app).map(|e| Diag::whole(format!("role {}: {} ({})", e.role, e.reason, e.detail))).collect());
         let solved = match solve(&manifests) {
             Ok(p) => p,
-            Err(errs) if errs.iter().any(|e| e.app == app) => return Err(place_err(errs)),
+            Err(errs) if errs.iter().any(|e| e.app == app) => {
+                for e in errs.iter().filter(|e| e.app == app) {
+                    tracing::warn!(%app, role = %e.role, reason = %e.reason, detail = %e.detail, "fleetctl: plan: role cannot be placed");
+                }
+                return Err(place_err(errs));
+            }
             // another app no longer fits: place this one alone
-            Err(_) => solve(&[(app.clone(), (m.clone(), staged.tree.clone()))].into()).map_err(place_err)?,
+            Err(errs) => {
+                tracing::warn!(%app, others = ?errs.iter().map(|e| format!("{}/{}", e.app, e.role)).collect::<Vec<_>>(), "fleetctl: plan: other apps no longer fit; placing this app alone");
+                solve(&[(app.clone(), (m.clone(), staged.tree.clone()))].into()).map_err(place_err)?
+            }
         };
         let mut ap = solved.apps.get(&app).cloned().ok_or_else(|| invalid(format!("{app}: nothing placed")))?;
         ap.bundle = staged.tree.clone();
@@ -238,6 +246,10 @@ impl Controller {
         }
         cp.warnings.extend(warnings);
         let nodes: Vec<String> = ap.roles.values().flat_map(|rp| rp.nodes.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
+        for (role, rp) in &ap.roles {
+            tracing::debug!(%app, %role, nodes = ?rp.nodes, "fleetctl: plan: placed");
+        }
+        tracing::debug!(%app, version = %m.version, tree = %tree8(&staged.tree), nodes = ?nodes, old = old.len(), down = down.len(), warnings = cp.warnings.len(), needs_consent = cp.needs_prompt, "fleetctl: plan");
         Ok(InstallPlan { staged: staged.clone(), placement: proposed, warnings: cp.warnings.clone(), consent: cp, nodes })
     }
 
@@ -287,6 +299,8 @@ impl Controller {
         let app = m.name.clone();
         let tree = d.staged.tree.clone();
         let mut report = InstallReport { app: app.clone(), version: m.version.clone(), tree: tree.clone(), ..Default::default() };
+        let started = std::time::Instant::now();
+        tracing::info!(%app, version = %m.version, tree = %tree8(&tree), nodes = ?d.nodes, "fleetctl: deploy start");
 
         // 1. bundles everywhere first; one failure stops everything before any doc or activation
         let pushed = self.push_all(&d.staged, &d.nodes).await;
@@ -311,7 +325,13 @@ impl Controller {
         apps.insert(app.clone(), m.clone());
         let mut consents = self.policy().map(|p| p.1.consent).unwrap_or_default();
         consents.insert(app.clone(), d.consent.clone());
-        let push = self.update_docs(DocUpdate { apps: Some(apps), consent: Some(consents), placement: Some(placement) }).await?;
+        let push = match self.update_docs(DocUpdate { apps: Some(apps), consent: Some(consents), placement: Some(placement) }).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::error!(%app, err = %e, "fleetctl: deploy: signing/pushing docs failed");
+                return Err(e);
+            }
+        };
         let mut rec = stage::load_record(&self.state_dir, &app);
         rec.history.retain(|t| *t != tree);
         rec.history.push(tree.clone());
@@ -324,6 +344,7 @@ impl Controller {
         for n in &d.nodes {
             match push.nodes.get(n).and_then(|np| np.error.clone().map(|e| (e, np.reason.clone()))) {
                 Some((e, reason)) => {
+                    tracing::warn!(%app, node = %n, err = %e, "fleetctl: deploy: docs not delivered; not activating");
                     report.nodes.insert(n.clone(), NodeOutcome { ok: false, error: Some(format!("docs not delivered: {e}")), reason });
                 }
                 None => activate.push(n.clone()),
@@ -339,6 +360,7 @@ impl Controller {
         }
         while let Some(j) = set.join_next().await {
             if let Ok((n, Err(e))) = j {
+                tracing::warn!(%app, node = %n, err = %e, "fleetctl: deploy: bundle.activate failed");
                 report.nodes.insert(n, NodeOutcome { ok: false, reason: e.reason(), error: Some(format!("activate: {e}")) });
             }
         }
@@ -351,13 +373,16 @@ impl Controller {
                 continue;
             }
             let o = match waited.get(&n) {
-                Some(e) => NodeOutcome { ok: false, error: Some(e.clone()), reason: None },
+                Some(e) => {
+                    tracing::warn!(%app, node = %n, err = %e, "fleetctl: deploy: instance not running after the wait");
+                    NodeOutcome { ok: false, error: Some(e.clone()), reason: None }
+                }
                 None => NodeOutcome { ok: true, ..Default::default() },
             };
             report.nodes.insert(n, o);
         }
         report.instances = instances;
-        tracing::info!(%app, tree = %tree8(&tree), sent = report.chunks_sent, ok = report.nodes.values().all(|o| o.ok), "fleetctl: deployed");
+        tracing::info!(%app, tree = %tree8(&tree), sent = report.chunks_sent, ok = report.nodes.values().all(|o| o.ok), dur_ms = started.elapsed().as_millis() as u64, "fleetctl: deployed");
         Ok(report)
     }
 
@@ -500,6 +525,7 @@ impl Controller {
         if staged.tree != full {
             return Err(CtlError::Other(format!("{app} {}: the cached copy changed (tree {})", tree8(full), tree8(&staged.tree))));
         }
+        tracing::info!(%app, tree = %tree8(full), "fleetctl: rollback");
         let plan = self.plan(&staged).await?;
         if plan.consent.needs_prompt {
             tracing::info!(%app, added = ?plan.consent.added, "fleetctl: rollback needs consent");
@@ -553,6 +579,7 @@ impl Controller {
             tracing::info!(%app, added = ?cp.added, "fleetctl: rollout needs consent");
             return Err(CtlError::ConsentRequired);
         }
+        tracing::info!(%app, version = %m.version, tree = %tree8(&staged.tree), nodes = ?canary, "fleetctl: rollout");
         let fresh = approved(&cp, &approval.deselected, previous.as_ref());
         let mut consent = previous.unwrap_or_default();
         consent.app = app.to_owned();

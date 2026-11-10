@@ -62,10 +62,17 @@ impl PrepareCache {
             (Some(t), Need::Expiring { within }) => ttl.is_none_or(|ttl| t.elapsed() + within < ttl),
         };
         if valid {
+            tracing::debug!(key, "prepare: shared result still valid");
             return Ok(false);
         }
         g.done_at = None;
-        f().await?;
+        let t0 = Instant::now();
+        tracing::debug!(key, ?need, "prepare: running");
+        if let Err(f) = f().await {
+            tracing::warn!(key, err = %f, dur_ms = t0.elapsed().as_millis() as u64, "prepare: failed");
+            return Err(f);
+        }
+        tracing::info!(key, dur_ms = t0.elapsed().as_millis() as u64, "prepare: done");
         g.done_at = Some(Instant::now());
         g.runs += 1;
         Ok(true)

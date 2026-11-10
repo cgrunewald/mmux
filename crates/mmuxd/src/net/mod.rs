@@ -254,6 +254,7 @@ impl Net {
         }
         let fd = &d.apps.fleetdocs;
         let Some((version, cfg)) = fd.network() else {
+            tracing::debug!("net: no network doc held; legacy routing");
             self.clear();
             return;
         };
@@ -265,6 +266,7 @@ impl Net {
             self.clear();
             return;
         }
+        tracing::info!(node = %me, version, "net: applying the network doc");
         self.apply_versioned(&topo, &me, version);
     }
 
@@ -328,8 +330,14 @@ impl Net {
                 let k = dial::plan_key(&plan, tok.as_ref().ok().cloned().flatten().as_deref());
                 let link = Link { key: k, plan: plan.clone(), hub: hub.clone(), handle: Arc::new(Mutex::new(None)), error: Arc::new(Mutex::new(None)), task: None };
                 match (&key, tok) {
-                    (None, _) => *link.error.lock().unwrap() = Some("not enrolled: no machine key to sign the link proof".into()),
-                    (_, Err(e)) => *link.error.lock().unwrap() = Some(e),
+                    (None, _) => {
+                        tracing::warn!(fabric = %f, hub = %hub, "net: not enrolled (no machine key); the link is not dialed");
+                        *link.error.lock().unwrap() = Some("not enrolled: no machine key to sign the link proof".into())
+                    }
+                    (_, Err(e)) => {
+                        tracing::warn!(fabric = %f, hub = %hub, err = %e, "net: link auth unavailable; the link is not dialed");
+                        *link.error.lock().unwrap() = Some(e)
+                    }
                     (Some(key), Ok(tok)) => start.push((f.clone(), plan, hub, key.clone(), tok, link.handle.clone(), link.error.clone())),
                 }
                 links.insert(f, link);
@@ -411,7 +419,10 @@ impl Net {
                 tracing::debug!(%to, "net.path: ping: {}", e.message);
                 None
             }
-            Err(_) => None,
+            Err(_) => {
+                tracing::debug!(%to, dur_ms = PING_TIMEOUT.as_millis() as u64, "net.path: ping timed out");
+                None
+            }
         }
     }
 }
@@ -506,7 +517,7 @@ impl Shared {
             let driver = match driver {
                 Ok(d) => d,
                 Err(e) => {
-                    tracing::warn!(fabric = %plan.fabric, "net: no driver: {e}");
+                    tracing::warn!(fabric = %plan.fabric, link = %plan.link, err = %e, "net: no link driver; the link is not dialed");
                     *err.lock().unwrap() = Some(e);
                     if let Some(s) = sh.upgrade() {
                         s.refresh();
@@ -539,8 +550,14 @@ impl Shared {
                     r = state.changed() => {
                         if r.is_err() { break; }
                         let st = state.borrow_and_update().clone();
-                        if let LinkState::Down { reason, .. } = &st {
-                            *err.lock().unwrap() = Some(reason.clone());
+                        match &st {
+                            LinkState::Down { reason, retry_in_ms } => {
+                                tracing::debug!(fabric = %plan.fabric, hub = %hub, err = %reason, retry_in_ms, "net: link session down; redialing");
+                                *err.lock().unwrap() = Some(reason.clone());
+                            }
+                            LinkState::Up { rtt_ms, .. } => tracing::debug!(fabric = %plan.fabric, hub = %hub, rtt_ms = ?rtt_ms, "net: link session up"),
+                            LinkState::Closed => tracing::debug!(fabric = %plan.fabric, hub = %hub, "net: link session closed"),
+                            LinkState::Connecting => {}
                         }
                         tracing::debug!(fabric = %plan.fabric, state = state_name(&st), "net: link state");
                         let Some(s) = sh.upgrade() else { break };
@@ -673,8 +690,15 @@ impl Shared {
         {
             let mut tracked = self.tracked.lock().unwrap();
             let names: BTreeSet<String> = out.iter().map(|s| s.fabric.clone()).collect();
-            tracked.retain(|f, _| names.contains(f));
+            tracked.retain(|f, p| {
+                let keep = names.contains(f);
+                if !keep {
+                    tracing::info!(fabric = %f, link = %p.status.link, hub = %p.status.hub, "net: fabric no longer in this node's plan");
+                }
+                keep
+            });
             for s in &out {
+                log_transition(tracked.get(&s.fabric).map(|p| &p.status), s);
                 let differs = tracked.get(&s.fabric).is_none_or(|p| p.status.state != s.state || p.status.attached != s.attached || p.status.last_error != s.last_error || p.status.queued != s.queued || p.status.link != s.link);
                 if differs {
                     changed.push(s.clone());
@@ -688,9 +712,42 @@ impl Shared {
         let Some(d) = self.daemon() else { return };
         for s in changed {
             tracing::debug!(fabric = %s.fabric, state = %s.state, attached = ?s.attached, queued = s.queued, "net.link");
-            if let Ok(ev) = Event::typed::<ft::NetLink>(&s) {
-                let _ = d.events.send(ev);
+            match Event::typed::<ft::NetLink>(&s) {
+                Ok(ev) => {
+                    let _ = d.events.send(ev); // no subscriber is fine
+                }
+                Err(e) => tracing::warn!(fabric = %s.fabric, err = %e, "net: encode net.link"),
             }
+        }
+    }
+}
+
+/// One info/warn line per fabric attach/detach and link state transition (the `net.link`
+/// topic carries every change; this is the daemon-log trail of the ones that matter).
+fn log_transition(prev: Option<&FabricStatus>, s: &FabricStatus) {
+    let Some(p) = prev else {
+        tracing::debug!(fabric = %s.fabric, link = %s.link, hub = %s.hub, state = %s.state, attached = ?s.attached, "net: fabric tracked");
+        return;
+    };
+    if p.attached != s.attached {
+        if s.attached == Some(true) {
+            tracing::info!(fabric = %s.fabric, link = %s.link, hub = %s.hub, state = %s.state, "net: fabric attached");
+        } else {
+            let err = s.last_error.as_deref().unwrap_or("");
+            tracing::warn!(fabric = %s.fabric, link = %s.link, hub = %s.hub, state = %s.state, err, "net: fabric detached");
+        }
+    }
+    if p.state != s.state {
+        match s.state.as_str() {
+            "down" | "stale" => {
+                let err = s.last_error.as_deref().unwrap_or("");
+                tracing::warn!(fabric = %s.fabric, hub = %s.hub, from = %p.state, to = %s.state, retry_in_ms = ?s.retry_in_ms, err, "net: link state");
+            }
+            _ => tracing::info!(fabric = %s.fabric, hub = %s.hub, from = %p.state, to = %s.state, rtt_ms = ?s.rtt_ms, "net: link state"),
+        }
+    } else if p.last_error != s.last_error {
+        if let Some(err) = s.last_error.as_deref() {
+            tracing::warn!(fabric = %s.fabric, hub = %s.hub, state = %s.state, err, "net: link error");
         }
     }
 }

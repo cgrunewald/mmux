@@ -96,6 +96,7 @@ impl Lock {
                         .and_then(|t| SystemTime::now().duration_since(t).ok())
                         .is_some_and(|age| age > LOCK_STALE);
                     if stale {
+                        tracing::debug!(target: "mmux_herdr", lock = %p.display(), "skins store: removing a stale lock");
                         let _ = std::fs::remove_file(&p);
                         continue;
                     }
@@ -145,6 +146,7 @@ pub fn set_enabled(root: &Path, skin: &str, on: bool) -> Result<bool, String> {
     let mut text = serde_json::to_string_pretty(&Value::Object(m)).map_err(|e| e.to_string())?;
     text.push('\n');
     atomic_write(&p, text.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))?;
+    tracing::info!(target: "mmux_herdr", skin, on, "skin turned {}", if on { "on" } else { "off" });
     Ok(true)
 }
 
@@ -404,13 +406,21 @@ pub fn hidden(root: &Path, skins: &[Skin]) -> Hidden {
 
 /// [`hidden`] for a home as it is on disk (approvals store + on/off store). Errors read as "nothing hidden".
 pub fn hidden_in(root: &Path) -> Hidden {
-    let Ok(off) = disabled(root) else {
-        return Hidden::default();
+    let off = match disabled(root) {
+        Ok(off) => off,
+        Err(e) => {
+            tracing::warn!(target: "mmux_herdr", err = %e, "skins store unreadable; every skin stays on");
+            return Hidden::default();
+        }
     };
     if off.is_empty() {
         return Hidden::default();
     }
-    let st = approvals::load(root).ok().flatten().unwrap_or_default();
+    let st = approvals::load(root)
+        .inspect_err(|e| tracing::warn!(target: "mmux_herdr", err = %e, "approvals store unreadable while resolving hidden skins"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     hidden(root, &skins(root, &st, &off, &[]))
 }
 

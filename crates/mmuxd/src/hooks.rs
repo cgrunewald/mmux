@@ -196,11 +196,11 @@ impl Hooks {
                 let m = match std::fs::read_to_string(p.join(HOOK_FILE)).map_err(|e| e.to_string()).and_then(|t| HookManifest::parse(&t)) {
                     Ok(m) if m.name == fname => m,
                     Ok(m) => {
-                        tracing::warn!("hook {}: dir name differs from manifest name `{}`", p.display(), m.name);
+                        tracing::warn!(hook = %fname, manifest_name = %m.name, "hook: dir name differs from the manifest name; skipped");
                         continue;
                     }
                     Err(e) => {
-                        tracing::warn!("hook {}: {e}", p.display());
+                        tracing::warn!(hook = %fname, dir = %p.display(), err = %e, "hook: bad manifest; skipped");
                         continue;
                     }
                 };
@@ -209,7 +209,7 @@ impl Hooks {
             }
         }
         let mut loaded = self.loaded.write().unwrap();
-        let next = found
+        let next: Vec<Arc<HookSink>> = found
             .into_iter()
             .map(|(dir, m, sha)| {
                 loaded.iter().find(|s| s.dir == dir && s.m == m && s.sha == sha).cloned().unwrap_or_else(|| {
@@ -224,6 +224,8 @@ impl Hooks {
                 })
             })
             .collect();
+        let names: Vec<&str> = next.iter().map(|s| s.m.name.as_str()).collect();
+        tracing::debug!(count = next.len(), hooks = ?names, "hooks: loaded");
         *loaded = next;
     }
 
@@ -236,15 +238,27 @@ impl Hooks {
             Call::HookList(_) => enc(&HookListResult { hooks: self.list(daemon) }),
             Call::HookInstall(p) => {
                 let _g = self.edit.lock().await;
-                let info = match p.kind {
-                    BundleKind::Hook => self.install_hook(daemon, p).await?,
-                    BundleKind::Plugin => self.install_plugin(daemon, p).await?,
+                let (name, kind, files) = (p.name.clone(), p.kind, p.files.len());
+                let bytes: usize = p.files.iter().map(|f| f.bytes.len()).sum();
+                let r = match p.kind {
+                    BundleKind::Hook => self.install_hook(daemon, p).await,
+                    BundleKind::Plugin => self.install_plugin(daemon, p).await,
                 };
-                enc(&info)
+                match &r {
+                    Ok(i) => tracing::info!(hook = %name, kind = ?kind, files, bytes, sha256 = %i.sha256, "hook.install: installed"),
+                    Err(e) => tracing::warn!(hook = %name, kind = ?kind, files, bytes, err = %e.message, "hook.install: failed"),
+                }
+                enc(&r?)
             }
             Call::HookRemove(p) => {
                 let _g = self.edit.lock().await;
-                self.remove(daemon, &p.name).await?;
+                match self.remove(daemon, &p.name).await {
+                    Ok(()) => tracing::info!(hook = %p.name, "hook.remove: removed"),
+                    Err(e) => {
+                        tracing::warn!(hook = %p.name, err = %e.message, "hook.remove: failed");
+                        return Err(e);
+                    }
+                }
                 enc(&Empty {})
             }
             c => Err(rpc(ErrorCode::UnknownMethod, format!("{} is not a hook call", c.method()))),
@@ -331,7 +345,9 @@ impl Hooks {
         };
         // The plugin host's own install path: copy (modes kept) + atomic commit + registry update.
         let r = daemon.plugins.install(&staging.to_string_lossy()).await;
-        let _ = std::fs::remove_dir_all(&staging);
+        if let Err(e) = std::fs::remove_dir_all(&staging) {
+            tracing::debug!(err = %e, "hook.install: staging dir cleanup");
+        }
         r?;
         daemon.bus.set_sinks("plugins", crate::busplugins::plugin_sinks(&daemon.plugins));
         let sha = read_record(&dst).map(|r| r.sha256).unwrap_or_default();
@@ -570,14 +586,14 @@ impl BusSink for HookSink {
         let admit = match self.admit() {
             Ok(a) => a,
             Err(e) => {
-                tracing::warn!("hook {}: dropped signal {} ({})", self.m.name, msg.id, e.message);
+                tracing::warn!(hook = %self.m.name, req = %msg.id, topic = %msg.topic, err = %e.message, "hook: busy; dropped a signal");
                 return;
             }
         };
         let (sem, m, dir, ctx, msg) = (self.sem.clone(), self.m.clone(), self.dir.clone(), self.ctx.clone(), msg.clone());
         tokio::spawn(async move {
             if let Err(e) = run_admitted(&sem, admit, &m, &dir, &ctx, &msg).await {
-                tracing::warn!("hook {}: signal {} ({}): {}", m.name, msg.id, msg.topic, e.message);
+                tracing::debug!(hook = %m.name, req = %msg.id, topic = %msg.topic, err = %e.message, "hook: signal run failed");
             }
         });
     }
@@ -649,7 +665,21 @@ fn path_env() -> String {
     }
 }
 
+/// One hook run, inside a `hook` span (hook, topic, req, kind): debug on start, info on a clean
+/// exit, warn on a failure / timeout, each with `dur_ms` (and `exit`). Never logs data, stdout or stderr.
 async fn run_hook(m: &HookManifest, dir: &Path, ctx: &Ctx, msg: &BusMsg) -> Result<Value, RpcError> {
+    use tracing::Instrument as _;
+    let kind = match msg.kind {
+        BusKind::Signal => "signal",
+        BusKind::Request => "request",
+    };
+    let span = tracing::info_span!("hook", hook = %m.name, topic = %msg.topic, req = %msg.id, kind);
+    run_hook_inner(m, dir, ctx, msg).instrument(span).await
+}
+
+async fn run_hook_inner(m: &HookManifest, dir: &Path, ctx: &Ctx, msg: &BusMsg) -> Result<Value, RpcError> {
+    let t0 = std::time::Instant::now();
+    let dur_ms = || t0.elapsed().as_millis() as u64;
     let (socket, node) = ctx.socket_and_node();
     let kind = match msg.kind {
         BusKind::Signal => "signal",
@@ -671,9 +701,12 @@ async fn run_hook(m: &HookManifest, dir: &Path, ctx: &Ctx, msg: &BusMsg) -> Resu
     .collect();
     let timeout = Duration::from_millis(m.timeout_ms);
     let limits = process::ProcLimits { memory_bytes: 0, cpu_secs: m.timeout_ms.div_ceil(1000) + 1, address_space_bytes: None };
-    let mut child = process::spawn(&program(dir, &m.run[0]), &m.run[1..], dir, &env, limits)
-        .map_err(|e| rpc(ErrorCode::Internal, format!("hook `{}`: spawn {}: {e}", m.name, m.run[0])))?;
+    let mut child = process::spawn(&program(dir, &m.run[0]), &m.run[1..], dir, &env, limits).map_err(|e| {
+        tracing::warn!(argv0 = %m.run[0], err = %e, "hook: spawn failed");
+        rpc(ErrorCode::Internal, format!("hook `{}`: spawn {}: {e}", m.name, m.run[0]))
+    })?;
     let pid = child.id().unwrap_or(0);
+    tracing::debug!(argv0 = %m.run[0], args = m.run.len() - 1, pid, timeout_ms = m.timeout_ms, "hook: started");
     let input = serde_json::to_vec(&mp_to_json(&msg.data)).unwrap_or_else(|_| b"null".to_vec());
     let stdin = child.stdin.take();
     let feed = tokio::spawn(async move {
@@ -696,12 +729,20 @@ async fn run_hook(m: &HookManifest, dir: &Path, ctx: &Ctx, msg: &BusMsg) -> Resu
         let _ = child.kill().await;
         feed.abort();
         err.abort();
+        tracing::warn!(pid, timeout_ms = m.timeout_ms, dur_ms = dur_ms(), "hook: timed out; process group killed");
         return Err(rpc(ErrorCode::Timeout, format!("hook `{}` timed out after {} ms", m.name, m.timeout_ms)));
     };
     feed.abort();
     let stderr = err.await.unwrap_or_default();
-    let status = status.map_err(|e| rpc(ErrorCode::Internal, format!("hook `{}`: wait: {e}", m.name)))?;
+    let status = status.map_err(|e| {
+        tracing::warn!(pid, err = %e, dur_ms = dur_ms(), "hook: wait failed");
+        rpc(ErrorCode::Internal, format!("hook `{}`: wait: {e}", m.name))
+    })?;
     if !status.success() {
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            tracing::warn!(pid, exit = ?status.code(), signal = ?status.signal(), stderr_bytes = stderr.len(), dur_ms = dur_ms(), "hook: failed");
+        }
         let why = match status.code() {
             Some(c) => format!("exit {c}"),
             None => "killed by a signal".to_owned(),
@@ -710,8 +751,10 @@ async fn run_hook(m: &HookManifest, dir: &Path, ctx: &Ctx, msg: &BusMsg) -> Resu
         return Err(rpc(ErrorCode::Internal, format!("hook `{}` failed ({why}): {}", m.name, tail.trim_end())));
     }
     if over {
+        tracing::warn!(pid, max_bytes = MAX_STDOUT, dur_ms = dur_ms(), "hook: reply over the stdout cap");
         return Err(rpc(ErrorCode::Internal, format!("hook `{}`: reply over {MAX_STDOUT} bytes", m.name)));
     }
+    tracing::info!(pid, exit = 0, bytes = stdout.len(), dur_ms = dur_ms(), "hook: finished");
     Ok(parse_reply(&stdout))
 }
 

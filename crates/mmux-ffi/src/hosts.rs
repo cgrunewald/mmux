@@ -111,8 +111,11 @@ impl PromptUi for AppUi {
     /// through the oneshot: never into state, events or the journal.
     async fn prompt_secret(&self, p: &UiPrompt) -> Option<(String, bool)> {
         if self.quiet() {
+            tracing::info!(host = %self.name, "connect prompt in an automatic attempt: needs the user");
             return None;
         }
+        // never the answer; the prompt id/flags only
+        tracing::debug!(host = %self.name, prompt = %p.id, masked = p.secret, remember = p.remember, "connect prompt shown");
         let i = self.i.upgrade()?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         i.prompts.lock().unwrap().insert(self.host_id, tx);
@@ -186,8 +189,9 @@ pub fn local_name() -> String {
 /// Live mode: connect the local daemon + every `[hosts.*]` from config.
 pub fn start_live(i: &Arc<Inner>) {
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
-    let cfg = mmux_core::connector::Config::parse(&text).unwrap_or_default();
+    let cfg = parse_config(&text);
     let reg = Registry::new(cfg.clone());
+    tracing::info!(hosts = reg.hosts().len(), "hosts: starting live connections");
     let local = reg.host("local");
     start_host(
         i,
@@ -201,6 +205,14 @@ pub fn start_live(i: &Arc<Inner>) {
     crate::autoconnect::start(i);
 }
 
+/// The connector config of `text`; a broken one logs and falls back to the defaults.
+fn parse_config(text: &str) -> mmux_core::connector::Config {
+    mmux_core::connector::Config::parse(text).unwrap_or_else(|e| {
+        tracing::warn!(err = %e, "hosts: config has errors; using default connectors");
+        Default::default()
+    })
+}
+
 /// Live mode, after a config reload: add the `[hosts.*]` that aren't in the sidebar
 /// yet, as launch would have (connect, or "click to connect" with `auto_connect = false`).
 /// Before launch's own connect has run (login env capture), it picks them up itself.
@@ -211,14 +223,19 @@ pub fn sync_live(i: &Arc<Inner>) {
         return;
     }
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
-    let Ok(cfg) = mmux_core::connector::Config::parse(&text) else {
-        return;
+    let cfg = match mmux_core::connector::Config::parse(&text) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(err = %e, "hosts: config reload has errors; hosts unchanged");
+            return;
+        }
     };
     let reg = Registry::new(cfg);
     let known: std::collections::HashSet<HostId> =
         i.st.lock().unwrap().app.hosts.keys().copied().collect();
     for (name, c) in remote_hosts(&reg) {
         if !known.contains(&host_id_for(&name)) {
+            tracing::info!(host = %name, "hosts: host added by config reload");
             i.emit_event(json!({"type": "host_added", "host": name}));
             start_host(i, name, false, c);
         }
@@ -242,6 +259,7 @@ fn start_host(i: &Arc<Inner>, name: String, local: bool, c: Result<DynConnector,
     let id = host_id_for(&name);
     if !crate::autoconnect::auto_connect(i, &name, local) {
         // R-AUTOCONNECT: `auto_connect = false` → shown, connected on click
+        tracing::debug!(host = %name, "host has auto_connect = false; not connecting");
         i.apply(Intent::HostUpdate {
             host_id: id,
             name: name.clone(),
@@ -259,6 +277,7 @@ fn start_host(i: &Arc<Inner>, name: String, local: bool, c: Result<DynConnector,
         // the launch connect is automatic: startup hooks with blocks = "connect" hold it
         Ok(c) => connect_host_gated(i, name, local, c, ConnectOpts::default(), None, None, false, true),
         Err(e) => {
+            tracing::error!(host = %name, err = %e, "host connector config invalid");
             i.apply(Intent::HostUpdate {
                 host_id: id,
                 name: name.clone(),
@@ -329,7 +348,9 @@ fn connect_host_gated(
     let ui: Ui = app_ui.clone();
     let w = Arc::downgrade(i);
     let gated = !local && fake.is_none();
-    i.spawn(async move {
+    let span = tracing::info_span!("host", host = %name, local, auto);
+    tracing::debug!(parent: &span, host = %name, connector = connector.kind(), automatic, "host connect requested");
+    i.spawn(tracing::Instrument::instrument(async move {
         if gated {
             let Some(i) = w.upgrade() else { return };
             crate::hooks::before_connect(&i, &name, automatic).await;
@@ -348,7 +369,9 @@ fn connect_host_gated(
                 if live {
                     crate::autoconnect::on_state(&i, &name, local, ConnState::Connected);
                 }
-                let _ = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string(), mmux_proto::files::TOPICS[0].to_string(), mmux_proto::agents::TOPICS[0].to_string(), mmux_fleetctl::status::TOPIC.to_string(), mmux_proto::agent_session::TOPIC_SESSION.to_string()]).await; // f34: + app.instance; f52: + agent.session
+                if let Err(e) = h.conn.subscribe(&["pane.*".to_string(), "session.*".to_string(), "git.*".to_string(), "plugin.*".to_string(), "nvim.*".to_string(), "resource.*".to_string(), mmux_proto::files::TOPICS[0].to_string(), mmux_proto::agents::TOPICS[0].to_string(), mmux_fleetctl::status::TOPIC.to_string(), mmux_proto::agent_session::TOPIC_SESSION.to_string()]).await { // f34: + app.instance; f52: + agent.session
+                    tracing::warn!(host = %name, err = %e, "host event subscribe failed");
+                }
                 watch_host(&i, h.clone(), latency_ms);
                 crate::agents::on_connect(&i, &h);
                 crate::apps::on_connect(&i, &h); // f34
@@ -356,6 +379,7 @@ fn connect_host_gated(
                 crate::services::reload_host(&i, &h);
             }
             Err(f) => {
+                tracing::debug!(host = %name, err = %f, needed_user = app_ui.needed_user.load(Ordering::SeqCst), "host connect failed (app)");
                 i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Failed, latency_ms: None, local });
                 i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": f.to_string(), "auto": auto}));
                 if app_ui.needed_user.load(Ordering::SeqCst) {
@@ -364,7 +388,7 @@ fn connect_host_gated(
                 crate::autoconnect::on_state(&i, &name, local, ConnState::Failed);
             }
         }
-    });
+    }, span));
 }
 
 /// Connection state + daemon events → intents.
@@ -378,8 +402,10 @@ fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
             let Some(i) = w.upgrade() else { return };
             // a replaced connection (reconnect click / auto retry) no longer speaks for the host
             if !i.host(&h2.id).is_some_and(|cur| Arc::ptr_eq(&cur, &h2)) {
+                tracing::debug!(host = %h2.name, "host connection replaced; old watcher stops");
                 return;
             }
+            tracing::debug!(host = %h2.name, state = s.name(), "host state");
             i.apply(Intent::HostUpdate {
                 host_id: h2.id,
                 name: h2.name.clone(),
@@ -399,12 +425,19 @@ fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
         loop {
             let e = match ev.recv().await {
                 Ok(e) => e,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!(host = %h.name, dropped = n, "host events lagged in the app");
+                    continue;
+                }
                 Err(_) => return,
             };
             let Some(i) = w.upgrade() else { return };
-            let Ok(d) = EventData::decode(&e.topic, &e.data) else {
-                continue;
+            let d = match EventData::decode(&e.topic, &e.data) {
+                Ok(d) => d,
+                Err(err) => {
+                    tracing::debug!(host = %h.name, topic = %e.topic, err = %err, "host event did not decode");
+                    continue;
+                }
             };
             on_event(&i, &h, d);
         }
@@ -585,7 +618,14 @@ async fn attach_restored(i: &Arc<Inner>, h: &Arc<HostHandle>) {
                     });
                 }
             }
-            _ => i.apply(Intent::PaneClosed { pane: p }),
+            r => {
+                let err = match r {
+                    Ok(Err(e)) => e.to_string(),
+                    _ => "timed out".to_string(),
+                };
+                tracing::info!(host = %h.name, pane = %p.pane_id, err = %err, "restored pane is gone; closing it");
+                i.apply(Intent::PaneClosed { pane: p })
+            }
         }
     }
     restore_sessions(i, h).await;
@@ -595,12 +635,12 @@ async fn attach_restored(i: &Arc<Inner>, h: &Arc<HostHandle>) {
 /// session rows don't: ask the daemon which sessions the restored panes belong to
 /// and put those rows (and the panes' session) back.
 async fn restore_sessions(i: &Arc<Inner>, h: &Arc<HostHandle>) {
-    let Ok(list) = h
-        .conn
-        .call::<mmux_proto::methods::m::SessionList>(&mmux_proto::methods::Empty {})
-        .await
-    else {
-        return;
+    let list = match h.conn.call::<mmux_proto::methods::m::SessionList>(&mmux_proto::methods::Empty {}).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!(host = %h.name, err = %e, "restore sessions: session.list failed");
+            return;
+        }
     };
     let hid = h.id;
     i.mutate(|app| {
@@ -642,7 +682,8 @@ pub fn reconnect(i: &Arc<Inner>, name: &str) -> Result<(), String> {
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
     let cfg = mmux_core::connector::Config::parse(&text).unwrap_or_default();
     let reg = Registry::new(cfg);
-    let (local, c) = live_connector(&reg, name)?;
+    let (local, c) = live_connector(&reg, name).inspect_err(|e| tracing::warn!(host = %name, err = %e, "host reconnect: no connector"))?;
+    tracing::info!(host = %name, "host reconnect requested by the user");
     crate::autoconnect::user_connect(i, name);
     connect_host(
         i,

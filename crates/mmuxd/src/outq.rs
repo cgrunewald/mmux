@@ -267,6 +267,7 @@ impl ConnOut {
         if q.data_bytes + bytes.len() > QUEUE_CAP {
             q.lagging = true;
             q.lag_count += 1;
+            tracing::debug!(conn = self.id, channel = ch.0, lag_count = q.lag_count, bytes = q.data_bytes, "channel lagging; queue dropped, resync on credit");
             q.items.retain(|i| matches!(i, Item::Frame(_)));
             q.data_bytes = 0;
             drop(st);

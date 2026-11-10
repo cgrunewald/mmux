@@ -153,7 +153,7 @@ impl Store {
         let store = match Self::open(&self.dir) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(dir = %self.dir.display(), "agent sessions: store: {e}; starting empty");
+                tracing::warn!(dir = %self.dir.display(), err = %e, "agent sessions: store unreadable; starting empty");
                 return Vec::new();
             }
         };
@@ -163,7 +163,7 @@ impl Store {
             let page = match kv.list("", after.as_deref(), 500) {
                 Ok(p) => p,
                 Err(e) => {
-                    tracing::warn!("agent sessions: store list: {e}");
+                    tracing::warn!(err = %e, "agent sessions: store list failed");
                     break;
                 }
             };
@@ -189,7 +189,7 @@ impl Store {
             if let Some(done) = done {
                 let spawned = std::thread::Builder::new().name("mmuxd-agent-sessions".into()).spawn(move || Self::writer(dir, rx, done));
                 if let Err(e) = spawned {
-                    tracing::warn!("agent sessions: store writer: {e}");
+                    tracing::warn!(err = %e, "agent sessions: store writer thread failed to start");
                     return gen;
                 }
                 *tx = Some(t);
@@ -222,11 +222,11 @@ impl Store {
                             None => kv.delete(&k, None).map(|_| ()),
                         };
                         if let Err(e) = r {
-                            tracing::warn!(session = %k, "agent sessions: store write: {e}");
+                            tracing::warn!(session = %k, err = %e, "agent sessions: store write failed");
                         }
                     }
                 }
-                Err(e) => tracing::warn!(dir = %dir.display(), "agent sessions: store: {e}; writes dropped"),
+                Err(e) => tracing::warn!(dir = %dir.display(), err = %e, "agent sessions: store unopenable; writes dropped"),
             }
             done.send_replace(top);
         }
@@ -407,6 +407,7 @@ impl Sessions {
     fn insert(&self, d: &Daemon, g: &mut Inner, r: Rec) -> AgentSessionId {
         let id = r.s.id.clone();
         let hs = r.s.harness_session.clone();
+        tracing::info!(session = %id, pane = %r.s.pane, harness = %r.s.harness, started_by = r.s.started_by.kind.as_str(), app = r.s.started_by.app.as_deref().unwrap_or(""), spawned = r.spawned, "agent session started");
         g.by_pane.insert(r.s.pane, id.clone());
         g.recs.insert(id.clone(), r);
         self.emit(d, g, &id, EventSource::Daemon, EventKind::Started { harness_session: hs });
@@ -455,6 +456,7 @@ impl Sessions {
             if outranked {
                 tracing::trace!(session = %id, "state from {} ignored: {} spoke within {} ms", src.as_str(), r.state_src.map(|s| s.0.as_str()).unwrap_or(""), asn::PRIORITY_WINDOW_MS);
             } else {
+                tracing::debug!(session = %id, pane = %pane, from = r.s.state.as_str(), to = ev.agent.state.as_str(), source = src.as_str(), "agent session state");
                 r.s.state = ev.agent.state;
                 r.state_src = Some((src, now));
                 self.emit(d, g, &id, src, EventKind::State { state: ev.agent.state, detail: ev.agent.detail.clone() });
@@ -477,7 +479,8 @@ impl Sessions {
             return;
         }
         r.s.exited = Some(Exited { code });
-        if let Some(dir) = r.runtime_dir.take() { let _ = std::fs::remove_dir_all(dir); } // f50: launch files (hooks, MCP config) go with the agent (§17.4)
+        tracing::info!(session = %id, pane = %r.s.pane, harness = %r.s.harness, exit = code, dur_ms = crate::now_ms().saturating_sub(r.s.created_ms), "agent session exited");
+        if let Some(dir) = r.runtime_dir.take() { if let Err(e) = std::fs::remove_dir_all(&dir) { tracing::debug!(session = %id, dir = %dir.display(), err = %e, "agent session: runtime dir cleanup failed"); } } // f50: launch files (hooks, MCP config) go with the agent (§17.4)
         let pane = r.s.pane;
         if g.by_pane.get(&pane) == Some(id) {
             g.by_pane.remove(&pane);
@@ -491,6 +494,7 @@ impl Sessions {
         if r.s.mode == mode {
             return;
         }
+        tracing::debug!(session = %id, mode = ?mode, "agent session mode");
         r.s.mode = mode;
         self.emit(d, g, id, EventSource::Daemon, EventKind::Mode { mode });
         self.changed(d, g, id);
@@ -781,6 +785,7 @@ impl Sessions {
         crate::paths::ensure_private_dir(&dir).map_err(|e| rpc(ErrorCode::Internal, format!("agent session dir: {e}")))?;
         opts.runtime_dir = dir.clone();
         let cleanup = |e: RpcError| {
+            tracing::warn!(session = %id, harness = adapter.name(), err = %e, "agent session spawn failed");
             let _ = std::fs::remove_dir_all(&dir);
             e
         };
@@ -903,7 +908,7 @@ impl Sessions {
                         r.allow = want;
                     }
                 }
-                Err(e) => tracing::warn!(session = %id, path = %path.display(), "agent session: rewrite pre-allowed tools: {e}"),
+                Err(e) => tracing::warn!(session = %id, path = %path.display(), err = %e, "agent session: rewrite pre-allowed tools failed"),
             }
         }
     }
@@ -1301,7 +1306,7 @@ impl BusSink for ControlNodeSink {
         let d = self.daemon.upgrade().ok_or_else(|| rpc(ErrorCode::Internal, "daemon is shutting down"))?;
         let method = msg.topic.strip_prefix(asn::BUS_PREFIX).filter(|m| is_method(m)).ok_or_else(|| rpc(ErrorCode::UnknownMethod, format!("{} is not an agent session topic", msg.topic)))?;
         let deny = |w: String| {
-            tracing::info!(id = %msg.id, from = %msg.from, topic = %msg.topic, "agent session topic refused: {w}");
+            tracing::info!(req = %msg.id, peer = %msg.from, topic = %msg.topic, why = %w, "agent session topic refused");
             Err(fleet_error(ErrorCode::PermissionDenied, reason::DENIED, format!("{}: {w}", msg.topic)))
         };
         if !msg.app.is_empty() {

@@ -111,7 +111,15 @@ fn current_theme_files(i: &Inner) -> Vec<PathBuf> {
 
 /// Read the config file (and the theme files it names) now and hand them to the store (if they changed).
 pub fn load_now(i: &Arc<Inner>) {
-    let text = std::fs::read_to_string(&i.config_path).ok();
+    let text = match std::fs::read_to_string(&i.config_path) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(path = %i.config_path.display(), err = %e, "config: unreadable");
+            }
+            None
+        }
+    };
     let sources = text
         .as_deref()
         .map(|t| theme_sources(&i.config_path, t).0)
@@ -131,7 +139,9 @@ pub fn load_now(i: &Arc<Inner>) {
             text,
         });
         load_ghostty(i);
-        i.emit_event(serde_json::json!({"type": "config_reloaded", "generation": i.st.lock().unwrap().app.active.generation}));
+        let generation = i.st.lock().unwrap().app.active.generation;
+        tracing::info!(path = %i.config_path.display(), generation, "config loaded");
+        i.emit_event(serde_json::json!({"type": "config_reloaded", "generation": generation}));
         // a `[hosts.*]` added while running shows up (and connects) without a relaunch
         crate::hosts::sync_live(i);
     }
@@ -193,6 +203,7 @@ pub fn load_ghostty(i: &Arc<Inner>) {
             text: Some(t),
         }),
         Err(e) => {
+            tracing::warn!(path = %full.display(), err = %e, "ghostty_config unreadable");
             i.apply(Intent::GhosttyConfig {
                 path: None,
                 text: None,
