@@ -94,6 +94,10 @@ const CORPUS: &[(&str, &str, &str)] = &[
     ("return a huge sparse array", "const a=[]; a.length=2**32-1; return a", "fail"),
     ("deep value into a native", "let o={}; for(let i=0;i<200000;i++) o={a:o}; mmux.notify('t'); return mmux.machine().call('m', o)", "fail"),
     ("huge sparse array into a native", "const a=[]; a.length=2**32-1; return mmux.machines(a)", "fail"),
+    // fuzz/regressions/js_eval/sparse-join: Boa's join reserved 64 GiB up front and aborted
+    ("huge sparse array as a string argument", "const a=[]; a.length=2**32-1; return mmux.sleep(a)", "fail"),
+    ("huge sparse array joined", "const a=[]; a.length=2**32-1; return String(a).length", "fail"),
+    ("deeply nested array to string", "let o=[]; for(let i=0;i<100000;i++) o=[o]; return String(o).length", "fail"),
     ("cyclic args into a native", "const o={}; o.o=o; return mmux.machine().call('m', o)", "fail"),
     ("bigint into a native", "return mmux.machine().call('m', {n: 10n})", "fail"),
     ("symbol into a native", "return mmux.machine().call('m', {n: Symbol('x')})", "fail"),
@@ -302,6 +306,9 @@ fn sort_semantics() {
         ("return Array.prototype.sort.call({0: 'b', 1: 'a', length: 2})", json!({"0": "a", "1": "b", "length": 2})),
         ("try { [1].sort(1) } catch (e) { return e instanceof TypeError }", json!(true)),
         ("return [Array.prototype.sort.name, Array.prototype.sort.length, Object.keys(Array.prototype).length]", json!(["sort", 1, 0])),
+        ("const a = [1, null, undefined, , 'x']; return [a.join(), a.join(undefined), [1, 2].join(null), String([1, [2, 3]])]", json!(["1,,,,x", "1,,,,x", "1null2", "1,2,3"])),
+        ("const a = [1, 2]; a.push(a); return [String(a), [].join(), Array.prototype.join.call({length: 2, 0: 'a'}, '-')]", json!(["1,2,", "", "a-"])),
+        ("return [Array(5000).fill('ab').join('').length, Array.prototype.join.name, Array.prototype.join.length]", json!([10000, "join", 1])),
     ];
     for (src, want) in cases {
         assert_eq!(run(&e, src).0, Outcome::Ok(want), "{src}");

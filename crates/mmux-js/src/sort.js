@@ -3,6 +3,12 @@
 // idiom) or a `toString` that returns random strings took down the whole JS thread. This is a stable bottom-up
 // merge sort with the spec's SortCompare (undefined last, holes removed, NaN as 0, ToString order without a
 // comparator); any comparator result is fine. Loops here count against the engine's loop-iteration limit.
+//
+// Also `Array.prototype.join` (and so `toString` / `String(array)`): Boa's native join reserves memory for the
+// whole length up front (`a.length = 2**32 - 1; String(a)` asked for 64 GiB and aborted) and recurses natively
+// into nested arrays (a 10^4-deep `[[[…]]]` overflowed the stack). This one walks the array in JS, so the CPU
+// budget, the loop limit and the recursion limit apply; chunks of strings go to the native join. Cyclic arrays
+// join as "" like Boa's (and V8's).
 (function () {
   "use strict";
   const mk = (name, len, f) => {
@@ -100,6 +106,33 @@
     const len = toLength(obj.length);
     if (len > 4294967295) throw new RangeError("Invalid array length");
     return mergeSort(collect(obj, len, false), arrayCompare(comparefn));
+  }));
+  const nativeJoin = Array.prototype.join;
+  const joining = [];
+  define(Array.prototype, "join", mk("join", 1, function (separator) {
+    const obj = Object(this);
+    const len = toLength(obj.length);
+    const sep = separator === undefined ? "," : `${separator}`;
+    // the separators alone would be over 1 GiB of text: refuse before walking 2^32 holes
+    if (len > 1 && sep.length * (len - 1) > 1073741824) throw new RangeError("Invalid string length");
+    if (joining.includes(obj)) return "";
+    joining.push(obj);
+    try {
+      const out = [];
+      let chunk = [];
+      for (let k = 0; k < len; k++) {
+        const e = obj[k];
+        chunk.push(e === undefined || e === null ? "" : `${e}`);
+        if (chunk.length === 4096) {
+          out.push(nativeJoin.call(chunk, sep));
+          chunk = [];
+        }
+      }
+      if (chunk.length > 0 || out.length === 0) out.push(nativeJoin.call(chunk, sep));
+      return nativeJoin.call(out, sep);
+    } finally {
+      joining.pop();
+    }
   }));
   const TA = Object.getPrototypeOf(Uint8Array.prototype);
   define(TA, "sort", mk("sort", 1, function (comparefn) {

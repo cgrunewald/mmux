@@ -155,3 +155,15 @@ fn lookup_queries() {
     assert_eq!(parse_lookup_query("<C-s>h", p), Some(vec![p, h]));
     assert_eq!(parse_lookup_query("split", p), None);
 }
+
+/// Fuzz finding (fuzz/regressions/config_keys/multibyte-key): a one-char multi-byte key (`ō`, `ctrl+é`)
+/// sliced mid-char and panicked while loading config.toml.
+#[test]
+fn multibyte_keys_do_not_panic() {
+    for n in [Notation::Both, Notation::Herdr, Notation::Aerospace] {
+        for s in ["ō", "ōō", "ctrl+é", "alt-ü", "é+", "+ō", "ctrl+ō+", "日本"] {
+            let _ = parse_key_spec(s, n);
+        }
+    }
+    assert_eq!(seq("ctrl+é"), seq("ctrl-é"));
+}
