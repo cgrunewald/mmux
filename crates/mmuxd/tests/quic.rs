@@ -16,6 +16,7 @@ struct Q {
     addr: SocketAddr,
     server_fp: Fingerprint,
     client: Identity,
+    qdir: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
 
@@ -26,14 +27,21 @@ async fn start_quic() -> Q {
     let qdir = dir.path().join("quic");
     let l = Arc::new(mmuxd::quic::bind("127.0.0.1:0".parse().unwrap(), &qdir).unwrap());
     let addr = l.local_addr().unwrap();
-    tokio::spawn(mmuxd::quic::serve(env.daemon.clone(), l));
+    tokio::spawn(mmuxd::quic::serve(env.daemon.clone(), l, qdir.clone()));
     let server_fp = Identity::load(&qdir, "server").unwrap().fingerprint();
     let client = Identity::generate("client").unwrap();
     AuthorizedClients::authorize(&AuthorizedClients::path(&qdir), client.fingerprint(), "test").unwrap();
-    Q { env, addr, server_fp, client, _dir: dir }
+    Q { env, addr, server_fp, client, qdir, _dir: dir }
 }
 
 impl Q {
+    /// QUIC + stream as `id` (no hello).
+    async fn raw(&self, id: &Identity) -> Result<TestClient<QuicStream>, mmux_quic::QuicError> {
+        Ok(TestClient::new(mmux_quic::connect(&self.addr.to_string(), &ClientOpts::new(id.clone(), self.server_fp)).await?))
+    }
+
+    fn token(&self, label: &str, ttl: Duration) -> String { mmux_quic::pairing::PairTokens::create(&self.qdir, label, ttl, "client").unwrap().0 }
+
     async fn quic_client(&self) -> TestClient<QuicStream> {
         let st = mmux_quic::connect(&self.addr.to_string(), &ClientOpts::new(self.client.clone(), self.server_fp)).await.unwrap();
         let mut c = TestClient::new(st);
@@ -211,9 +219,13 @@ async fn quic_provision_enables_the_listener_on_a_running_daemon() {
             .env("XDG_RUNTIME_DIR", home.join("run"))
             .env("TEST_EXIT_WITH_PID", std::process::id().to_string())
             .env("SHELL", "/bin/sh")
+            .env("MMUX_TEST_IFADDRS", home.join("ifaddrs"))
+            .env("MMUX_TEST_TAILNET_RANGES", "127.0.0.0/8")
+            .env("MMUX_TAILSCALE_CLI", "")
             .env_remove("MMUX_QUIC_LISTEN")
             .env_remove("MMUX_SOCKET");
     };
+    std::fs::write(home.join("ifaddrs"), "en0 192.168.1.5\nutun4 127.0.0.1\n").unwrap();
     let mut c = std::process::Command::new(bin);
     c.args(["serve", "--daemonize", "--socket", sock.to_str().unwrap()]);
     envs(&mut c);
@@ -243,6 +255,7 @@ async fn quic_provision_enables_the_listener_on_a_running_daemon() {
     let rep = provision();
     assert!(rep.listening, "{rep:?}");
     assert_eq!(rep.authorized, Some(true));
+    assert_eq!((rep.listen.clone(), rep.tailnet.clone(), rep.bound.clone()), (Some(format!("tailnet:{port}")), vec!["127.0.0.1".to_owned()], vec![format!("127.0.0.1:{port}")]), "Tailscale address only");
     assert_eq!(rep.port, Some(port));
     assert_eq!(std::fs::read_to_string(sock.with_extension("pid")).unwrap().trim(), pid, "same daemon: no restart");
     // the pane survived and the socket client is still connected
@@ -250,7 +263,7 @@ async fn quic_provision_enables_the_listener_on_a_running_daemon() {
     assert!(u.wait_until(T, |c| c.text(p.channel).contains("got:after")).await, "pane alive after provisioning");
     // QUIC to the same daemon sees the same pane
     let fp: Fingerprint = rep.fingerprint.parse().unwrap();
-    let st = mmux_quic::connect(&format!("127.0.0.1:{port}"), &ClientOpts::new(client.clone(), fp)).await.expect("QUIC (v4 → the [::] listener)");
+    let st = mmux_quic::connect(&format!("127.0.0.1:{port}"), &ClientOpts::new(client.clone(), fp)).await.expect("QUIC over the tailnet address");
     let mut q = TestClient::new(st);
     q.hello().await.unwrap();
     let l = q.ok::<m::SessionList>(&Empty {}).await;
@@ -261,6 +274,205 @@ async fn quic_provision_enables_the_listener_on_a_running_daemon() {
     assert_eq!(std::fs::read_to_string(sock.with_extension("pid")).unwrap().trim(), pid);
     drop((q, u));
     let pid: i32 = pid.parse().unwrap();
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let t0 = std::time::Instant::now();
+    while unsafe { libc::kill(pid, 0) } == 0 && t0.elapsed() < T {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn claim(c: &mut TestClient<QuicStream>, token: &str) -> Result<mmux_quic::pairing::PairClaimResult, mmux_proto::error::RpcError> {
+    let params = mmux_proto::value::to_value(&mmux_quic::pairing::PairClaimParams { token: token.into(), label: "Phone 15".into() }).unwrap();
+    match tokio::time::timeout(T, c.call_raw(mmux_quic::pairing::PAIR_CLAIM, params)).await.expect("claim answered") {
+        Ok(Ok(v)) => Ok(mmux_proto::value::from_value(&v).unwrap()),
+        Ok(Err(e)) => Err(e),
+        Err(e) => Err(mmux_proto::error::RpcError::new(mmux_proto::error::ErrorCode::Internal, format!("closed: {e}"))),
+    }
+}
+
+/// The connection is closed by the daemon (a request gets no answer).
+async fn closed(c: &mut TestClient<QuicStream>) -> bool {
+    matches!(tokio::time::timeout(T, c.call_raw("host.info", mmux_proto::value::nil())).await, Ok(Err(_)))
+}
+
+/// QR pairing: a valid token pins the phone's cert and the SAME connection
+/// carries on as a full client; the pin outlives the connection.
+#[tokio::test]
+async fn pair_claim_authorizes_the_device_on_the_same_connection() {
+    let q = start_quic().await;
+    let phone = Identity::generate("phone").unwrap();
+    let token = q.token("iphone", Duration::from_secs(600));
+    let mut c = q.raw(&phone).await.expect("admitted while a token is live");
+    let r = claim(&mut c, &token).await.expect("valid token");
+    assert_eq!((r.fingerprint, r.label), (phone.fingerprint().to_string(), "iphone".to_owned()));
+    c.hello().await.expect("same connection, now authorized");
+    let _ = c.ok::<m::SessionList>(&Empty {}).await;
+    let pins = AuthorizedClients::load(&AuthorizedClients::path(&q.qdir)).unwrap();
+    assert!(pins.entries.contains(&(phone.fingerprint(), "iphone".into())));
+    let meta = mmux_quic::pairing::ClientMeta::load(&q.qdir);
+    let m = &meta[&phone.fingerprint().to_string()];
+    assert_eq!((m.via.as_deref(), m.device.as_deref()), (Some("pair-token"), Some("Phone 15")));
+    drop(c);
+    // reconnect: a plain hello, no token needed (and none left)
+    assert!(!mmux_quic::pairing::PairTokens::any_live(&q.qdir), "consumed");
+    let mut again = q.raw(&phone).await.unwrap();
+    again.hello().await.expect("paired device reconnects");
+}
+
+#[tokio::test]
+async fn pair_claim_rejects_wrong_expired_and_reused_tokens() {
+    let q = start_quic().await;
+    let live = q.token("live", Duration::from_secs(600));
+    let expired = q.token("old", Duration::ZERO);
+    for (what, tok) in [("wrong", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned()), ("expired", expired)] {
+        let id = Identity::generate("p").unwrap();
+        let mut c = q.raw(&id).await.unwrap();
+        let e = claim(&mut c, &tok).await.expect_err(what);
+        assert_eq!(e.code, mmux_proto::error::ErrorCode::PermissionDenied, "{what}: {e}");
+        assert!(closed(&mut c).await, "{what}: connection closed after a refused claim");
+        assert!(!AuthorizedClients::load(&AuthorizedClients::path(&q.qdir)).unwrap().contains(&id.fingerprint()), "{what}");
+    }
+    let a = Identity::generate("a").unwrap();
+    claim(&mut q.raw(&a).await.unwrap(), &live).await.expect("first use");
+    // reused: another device with the same token (keep one token live so it is admitted at all)
+    let _keep = q.token("other", Duration::from_secs(600));
+    let b = Identity::generate("b").unwrap();
+    let mut c = q.raw(&b).await.unwrap();
+    assert_eq!(claim(&mut c, &live).await.expect_err("reused").code, mmux_proto::error::ErrorCode::PermissionDenied);
+    assert!(!AuthorizedClients::load(&AuthorizedClients::path(&q.qdir)).unwrap().contains(&b.fingerprint()));
+}
+
+/// An unpaired cert may call nothing but pair.claim; with no live token it
+/// isn't even admitted (TLS refuses it, as before pairing existed).
+#[tokio::test]
+async fn unpaired_certificate_can_only_call_pair_claim() {
+    let q = start_quic().await;
+    let stranger = Identity::generate("stranger").unwrap();
+    let no_token = match q.raw(&stranger).await {
+        Err(_) => true,
+        Ok(mut c) => c.hello().await.is_err(),
+    };
+    assert!(no_token, "no live token: an unpaired cert is refused");
+    let _t = q.token("x", Duration::from_secs(600));
+    for method in ["hello", "session.list", "host.info"] {
+        let mut c = q.raw(&stranger).await.unwrap();
+        let r = tokio::time::timeout(T, c.call_raw(method, mmux_proto::value::nil())).await.unwrap().unwrap();
+        let e = r.expect_err(method);
+        assert_eq!(e.code, mmux_proto::error::ErrorCode::PermissionDenied, "{method}: {e}");
+        assert!(e.message.contains("pair.claim"), "{e}");
+        assert!(closed(&mut c).await, "{method}: closed");
+    }
+}
+
+/// 5 failed claims a minute from one source, then that source's unpaired
+/// connections are dropped, even with a valid token.
+#[tokio::test]
+async fn pair_claim_is_rate_limited_per_source() {
+    let q = start_quic().await;
+    let good = q.token("good", Duration::from_secs(600));
+    for i in 0..5 {
+        let mut c = q.raw(&Identity::generate("p").unwrap()).await.unwrap();
+        assert!(claim(&mut c, "wrong-token").await.is_err(), "attempt {i}");
+    }
+    let late = Identity::generate("late").unwrap();
+    let mut c = q.raw(&late).await.unwrap();
+    assert!(claim(&mut c, &good).await.is_err(), "limited: even a valid token is dropped");
+    assert!(!AuthorizedClients::load(&AuthorizedClients::path(&q.qdir)).unwrap().contains(&late.fingerprint()));
+    assert!(mmux_quic::pairing::PairTokens::any_live(&q.qdir), "the token was not spent");
+    // a paired client from the same source is unaffected
+    let _ = q.quic_client().await;
+}
+
+/// Revoking a paired phone (by label) blocks its next connection.
+#[tokio::test]
+async fn revoked_device_cannot_reconnect() {
+    let q = start_quic().await;
+    let phone = Identity::generate("phone").unwrap();
+    let token = q.token("iphone", Duration::from_secs(600));
+    let mut c = q.raw(&phone).await.unwrap();
+    claim(&mut c, &token).await.unwrap();
+    c.hello().await.unwrap();
+    drop(c);
+    let cfg = q.qdir.join("daemon.toml");
+    let r = mmuxd::quic::provision_files(&cfg, &q.qdir, &mmuxd::quic::ProvisionReq { revoke: Some("iphone".into()), ..Default::default() }).unwrap();
+    assert_eq!(r.revoked_fps, vec![phone.fingerprint().to_string()]);
+    let refused = match q.raw(&phone).await {
+        Err(_) => true,
+        Ok(mut c) => c.hello().await.is_err(),
+    };
+    assert!(refused, "revoked: reconnect refused");
+}
+
+fn free_udp_port() -> u16 { std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() }
+
+/// `[quic] listen = "tailnet:<port>"` binds only Tailscale-range addresses
+/// (here a fake interface list where loopback stands in for the tailnet),
+/// starts no listener without one, picks one up when it appears and drops it
+/// when it goes, without the daemon exiting.
+#[tokio::test]
+async fn tailnet_listener_follows_the_interfaces() {
+    let dir = tmpdir();
+    let home = dir.path();
+    let bin = env!("CARGO_BIN_EXE_mmuxd");
+    let sock = home.join("run/mmux/mmuxd.sock");
+    let port = free_udp_port();
+    let ifs = home.join("ifaddrs");
+    std::fs::write(&ifs, "en0 192.168.1.5\nen1 10.0.0.1\n").unwrap();
+    std::fs::create_dir_all(home.join("cfg/mmux")).unwrap();
+    std::fs::write(home.join("cfg/mmux/daemon.toml"), format!("[quic]\nlisten = \"tailnet:{port}\"\n")).unwrap();
+    let mut c = std::process::Command::new(bin);
+    c.args(["serve", "--daemonize", "--socket", sock.to_str().unwrap()])
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("cfg"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("TEST_EXIT_WITH_PID", std::process::id().to_string())
+        .env("MMUX_TEST_IFADDRS", &ifs)
+        .env("MMUX_TEST_TAILNET_RANGES", "127.0.0.0/8")
+        .env("MMUX_QUIC_RESCAN_MS", "100")
+        .env("SHELL", "/bin/sh")
+        .env_remove("MMUX_QUIC_LISTEN")
+        .env_remove("MMUX_SOCKET");
+    assert!(c.status().unwrap().success());
+    mmuxd::bridge::wait_for_socket(&sock, T).await.unwrap();
+    let pid: i32 = std::fs::read_to_string(sock.with_extension("pid")).unwrap().trim().parse().unwrap();
+    let status = || mmuxd::quic::DaemonQuicStatus::read(&sock).unwrap();
+    let sk = sock.clone();
+    let until = move |want: Vec<String>| {
+        let sk = sk.clone();
+        async move {
+            let t0 = std::time::Instant::now();
+            while t0.elapsed() < T {
+                if mmuxd::quic::DaemonQuicStatus::read(&sk).is_some_and(|s| s.addrs == want) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        }
+    };
+    let st = status();
+    assert_eq!(st.listen.as_deref(), Some(format!("tailnet:{port}").as_str()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(status().addrs.is_empty(), "no tailnet address: no listener (never 0.0.0.0 / the LAN)");
+    // the tailnet comes up
+    std::fs::write(&ifs, "en0 192.168.1.5\nen1 10.0.0.1\nutun4 127.0.0.1\n").unwrap();
+    assert!(until(vec![format!("127.0.0.1:{port}")]).await, "listener on the tailnet address only: {:?}", status());
+    let qdir = home.join("cfg/mmux/quic");
+    let client = Identity::generate("mac").unwrap();
+    AuthorizedClients::authorize(&AuthorizedClients::path(&qdir), client.fingerprint(), "mac").unwrap();
+    let fp = Identity::load(&qdir, "server").unwrap().fingerprint();
+    let mut q = TestClient::new(mmux_quic::connect(&format!("127.0.0.1:{port}"), &ClientOpts::new(client.clone(), fp)).await.expect("QUIC over the tailnet address"));
+    q.hello().await.unwrap();
+    drop(q);
+    // and goes away: listener closed, daemon still up
+    std::fs::write(&ifs, "en0 192.168.1.5\n").unwrap();
+    assert!(until(Vec::new()).await, "listener dropped with the address: {:?}", status());
+    assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the daemon keeps running");
+    // back again: rebinds
+    std::fs::write(&ifs, "utun4 127.0.0.1\n").unwrap();
+    assert!(until(vec![format!("127.0.0.1:{port}")]).await, "rebinds when the tailnet returns");
     unsafe { libc::kill(pid, libc::SIGTERM) };
     let t0 = std::time::Instant::now();
     while unsafe { libc::kill(pid, 0) } == 0 && t0.elapsed() < T {

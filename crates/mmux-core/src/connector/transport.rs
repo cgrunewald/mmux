@@ -7,12 +7,14 @@
 //! ```text
 //! $XDG_DATA_HOME/mmux/transport.json   (not config.toml; `$MMUX_TRANSPORT_STATE` overrides)
 //!   hosts.<name>: server_fp, port, client_fp   ← learned over ssh (provisioning)
+//!                 tailnet, dns_name, listen    ← the host's Tailscale address(es): what QUIC dials
 //!                 udp_failed.<network key>     ← QUIC failed here: ssh until quic_retry / a network change
 //!                 active                       ← transport in use + why (mmux hosts / host test / net status)
 //! ```
 //!
 //! Reusable entry points (the CLI's `mmux quic …`, mobile clients pairing a
-//! phone): [`authorize_client`], [`revoke_client`], [`list_clients`], [`unpair`].
+//! phone): [`authorize_client`], [`revoke_client`], [`list_clients`], [`unpair`],
+//! [`create_pair_token`] (QR pairing).
 
 use std::{
     collections::BTreeMap,
@@ -77,6 +79,12 @@ pub struct HostRecord {
     /// The daemon's certificate fingerprint (`sha256:<hex>`), learned over ssh.
     pub server_fp: Option<String>,
     pub port: Option<u16>,
+    /// The host's `[quic] listen` (`tailnet:7787`, or an explicit `quic_bind`).
+    pub listen: Option<String>,
+    /// The host's Tailscale IPs (IPv4 first) at the last provisioning: what QUIC dials.
+    pub tailnet: Vec<String>,
+    /// Its MagicDNS name, if known.
+    pub dns_name: Option<String>,
     /// This Mac's client fingerprint the host pinned.
     pub client_fp: Option<String>,
     pub provisioned_ms: Option<u64>,
@@ -94,6 +102,15 @@ impl HostRecord {
     pub fn endpoint(&self) -> Option<(Fingerprint, u16)> {
         let fp = self.server_fp.as_deref()?.parse().ok()?;
         Some((fp, self.port?))
+    }
+
+    /// The host listens on its Tailscale addresses only (the default).
+    pub fn tailnet_only(&self) -> bool { self.listen.as_deref().is_none_or(|l| l.starts_with("tailnet")) }
+
+    /// `ip:port` to dial on the tailnet (IPv4 first).
+    pub fn tailnet_addrs(&self) -> Vec<String> {
+        let Some(p) = self.port else { return Vec::new() };
+        self.tailnet.iter().filter_map(|ip| ip.parse::<std::net::IpAddr>().ok()).map(|ip| std::net::SocketAddr::new(ip, p).to_string()).collect()
     }
 
     /// QUIC failed on `network` within `retry`: the error.
@@ -251,15 +268,23 @@ pub fn this_machine() -> String {
     if short.is_empty() { "mac".into() } else { short }
 }
 
+/// This Mac is on a tailnet (has a Tailscale address).
+pub fn on_tailnet() -> bool { !mmux_quic::tailnet::local_tailnet_addrs().is_empty() }
+
 /// One `mmuxd quic-provision` request.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProvisionReq {
     pub authorize: Option<(Fingerprint, String)>,
-    pub revoke: Option<Fingerprint>,
+    /// A fingerprint, or a label (every client with it).
+    pub revoke: Option<String>,
     pub list: bool,
     /// Enable the host's QUIC listener (when it is off).
     pub listen: bool,
     pub port: Option<u16>,
+    /// `quic_bind`: listen here instead of the Tailscale addresses.
+    pub bind: Option<String>,
+    /// One-time pairing token (label, ttl).
+    pub pair_token: Option<(String, Duration)>,
 }
 
 impl ProvisionReq {
@@ -268,8 +293,14 @@ impl ProvisionReq {
         if let Some((fp, label)) = &self.authorize {
             a.extend(["--authorize".into(), fp.to_string(), "--label".into(), label.clone()]);
         }
-        if let Some(fp) = &self.revoke {
-            a.extend(["--revoke".into(), fp.to_string()]);
+        if let Some(who) = &self.revoke {
+            a.extend(["--revoke".into(), who.clone()]);
+        }
+        if let Some(b) = &self.bind {
+            a.extend(["--bind".into(), b.clone()]);
+        }
+        if let Some((label, ttl)) = &self.pair_token {
+            a.extend(["--pair-token".into(), "--label".into(), label.clone(), "--ttl".into(), ttl.as_secs().max(1).to_string()]);
         }
         if self.list {
             a.push("--list".into());
@@ -330,13 +361,133 @@ async fn provision_on(reg: &Registry, host: &str, ui: &Ui, req: &ProvisionReq) -
 /// The report carries what the new client pins: `fingerprint` (the daemon's)
 /// and `port`. For a phone: `authorize_client(&reg, "atlas", &phone_fp, "iphone", &ui)`.
 pub async fn authorize_client(reg: &Registry, host: &str, fp: &Fingerprint, label: &str, ui: &Ui) -> Result<ProvisionReport, Failure> {
-    let port = reg.host(host).quic_port;
-    provision_on(reg, host, ui, &ProvisionReq { authorize: Some((*fp, label.to_owned())), listen: true, port, list: true, ..Default::default() }).await
+    let h = reg.host(host);
+    provision_on(reg, host, ui, &ProvisionReq { authorize: Some((*fp, label.to_owned())), listen: true, port: h.quic_port, bind: h.quic_bind.clone(), list: true, ..Default::default() }).await
 }
 
-/// Remove client certificate `fp` from `host`'s pins (the listener stays as is).
-pub async fn revoke_client(reg: &Registry, host: &str, fp: &Fingerprint, ui: &Ui) -> Result<ProvisionReport, Failure> {
-    provision_on(reg, host, ui, &ProvisionReq { revoke: Some(*fp), list: true, ..Default::default() }).await
+/// Remove a client from `host`'s pins: `who` is a fingerprint (`sha256:…`)
+/// or a label (every client with it, e.g. a phone's). The listener stays as is.
+pub async fn revoke_client(reg: &Registry, host: &str, who: &str, ui: &Ui) -> Result<ProvisionReport, Failure> {
+    provision_on(reg, host, ui, &ProvisionReq { revoke: Some(who.trim().to_owned()), list: true, ..Default::default() }).await
+}
+
+/// A one-time pairing token for a new device (the Mac app's QR sheet).
+#[derive(Clone, PartialEq, Eq)]
+pub struct PairToken {
+    /// 32 random bytes, base64url (43 chars). Secret: show it once, never log it.
+    pub token: String,
+    /// `[hosts.X]` name.
+    pub host: String,
+    /// Stored with the device's fingerprint on the host.
+    pub label: String,
+    /// The daemon's certificate fingerprint (`sha256:<hex>`): the device pins it.
+    pub daemon_fp: String,
+    /// `ip:port` to dial: the host's Tailscale addresses (IPv4 first), or for a
+    /// `quic_bind` host its ssh target.
+    pub addrs: Vec<String>,
+    /// MagicDNS name (no trailing dot), if the host has one.
+    pub dns_name: Option<String>,
+    pub port: u16,
+    /// Unix ms.
+    pub expires_ms: u64,
+}
+
+/// Debug without the secret.
+impl std::fmt::Debug for PairToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairToken").field("token", &"<secret>").field("host", &self.host).field("label", &self.label).field("daemon_fp", &self.daemon_fp).field("addrs", &self.addrs).field("dns_name", &self.dns_name).field("port", &self.port).field("expires_ms", &self.expires_ms).finish()
+    }
+}
+
+fn pct(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
+
+fn unpct(s: &str) -> Result<String, String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = s.get(i + 1..i + 3).ok_or("truncated %-escape")?;
+            out.push(u8::from_str_radix(h, 16).map_err(|e| format!("%{h}: {e}"))?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|e| e.to_string())
+}
+
+impl PairToken {
+    /// The QR payload: `mmux://pair?v=1&host=…&label=…&fp=sha256:…&addr=<ip:port>[&addr=…][&dns=…]&port=…&token=…&exp=<ms>`
+    /// (values percent-encoded; `[`, `]` of IPv6 too).
+    pub fn uri(&self) -> String {
+        let mut q = vec![("v", "1".to_owned()), ("host", self.host.clone()), ("label", self.label.clone()), ("fp", self.daemon_fp.clone())];
+        q.extend(self.addrs.iter().map(|a| ("addr", a.clone())));
+        if let Some(d) = &self.dns_name {
+            q.push(("dns", d.clone()));
+        }
+        q.extend([("port", self.port.to_string()), ("token", self.token.clone()), ("exp", self.expires_ms.to_string())]);
+        format!("mmux://pair?{}", q.iter().map(|(k, v)| format!("{k}={}", pct(v))).collect::<Vec<_>>().join("&"))
+    }
+
+    /// Inverse of [`PairToken::uri`] (unknown keys ignored).
+    pub fn parse_uri(s: &str) -> Result<PairToken, String> {
+        let q = s.trim().strip_prefix("mmux://pair?").ok_or("not an mmux://pair link")?;
+        let mut t = PairToken { token: String::new(), host: String::new(), label: String::new(), daemon_fp: String::new(), addrs: Vec::new(), dns_name: None, port: 0, expires_ms: 0 };
+        let mut v = None;
+        for kv in q.split('&').filter(|x| !x.is_empty()) {
+            let (k, val) = kv.split_once('=').unwrap_or((kv, ""));
+            let val = unpct(val)?;
+            match k {
+                "v" => v = Some(val),
+                "host" => t.host = val,
+                "label" => t.label = val,
+                "fp" => t.daemon_fp = val,
+                "addr" => t.addrs.push(val),
+                "dns" => t.dns_name = Some(val),
+                "port" => t.port = val.parse().map_err(|e| format!("port: {e}"))?,
+                "token" => t.token = val,
+                "exp" => t.expires_ms = val.parse().map_err(|e| format!("exp: {e}"))?,
+                _ => {}
+            }
+        }
+        if v.as_deref() != Some("1") {
+            return Err(format!("unsupported pairing link version {v:?}"));
+        }
+        if t.token.is_empty() || t.daemon_fp.parse::<Fingerprint>().is_err() || (t.addrs.is_empty() && t.dns_name.is_none()) {
+            return Err("pairing link lacks token, fp or addr".into());
+        }
+        Ok(t)
+    }
+}
+
+/// A one-time pairing token on `host` for a device labelled `label`, valid
+/// for `ttl` (10 min is the CLI default; at most 24 h), over the host's
+/// connector (ssh; prompts via `ui`). Also enables the host's QUIC listener
+/// (Tailscale addresses unless `quic_bind`). Show [`PairToken::uri`] as a QR
+/// code; the device claims it with `pair.claim` over QUIC ([`mmux_quic::pairing`]).
+pub async fn create_pair_token(reg: &Registry, host: &str, label: &str, ttl: Duration, ui: &Ui) -> Result<PairToken, Failure> {
+    let h = reg.host(host);
+    let req = ProvisionReq { listen: true, port: h.quic_port, bind: h.quic_bind.clone(), pair_token: Some((label.to_owned(), ttl)), ..Default::default() };
+    let rep = provision_on(reg, host, ui, &req).await?;
+    let tok = rep.pair_token.clone().ok_or_else(|| Failure::new("provision", "mmuxd quic-provision returned no pairing token (mmuxd older than QR pairing?)"))?;
+    let port = rep.port.ok_or_else(|| Failure::new("provision", rep.note.clone().unwrap_or_else(|| "QUIC is off on this host".into())))?;
+    let tailnet_only = rep.listen.as_deref().is_none_or(|l| l.starts_with("tailnet"));
+    let mut addrs: Vec<String> = match &h.quic_addr {
+        Some(a) => vec![mmux_quic::net::with_default_port(&super::quic::expand_addr(a, &h)?)],
+        None if tailnet_only => rep.tailnet.iter().filter_map(|ip| ip.parse::<std::net::IpAddr>().ok()).map(|ip| std::net::SocketAddr::new(ip, port).to_string()).collect(),
+        None => Vec::new(),
+    };
+    if addrs.is_empty() && !tailnet_only {
+        let target = h.target.rsplit('@').next().unwrap_or(&h.target).to_owned();
+        addrs.push(format!("{target}:{port}"));
+    }
+    if addrs.is_empty() && rep.dns_name.is_none() {
+        return Err(Failure::new("provision", format!("{host} has no Tailscale address: a device can't reach its QUIC listener (install Tailscale there, or set quic_bind)")));
+    }
+    tracing::info!(host, label = %tok.label, addrs = ?addrs, expires_ms = tok.expires_ms, "quic: pairing token created");
+    Ok(PairToken { token: tok.token, host: host.to_owned(), label: tok.label, daemon_fp: rep.fingerprint, addrs, dns_name: rep.dns_name, port, expires_ms: tok.expires_ms })
 }
 
 /// The client certificates `host` has pinned.
@@ -349,7 +500,7 @@ pub async fn list_clients(reg: &Registry, host: &str, ui: &Ui) -> Result<Vec<Pro
 /// unless the host has `transport = "ssh"`.
 pub async fn unpair(reg: &Registry, host: &str, ui: &Ui, store: &Store, identity_dir: Option<&Path>) -> Result<ProvisionReport, Failure> {
     let me = client_identity(identity_dir)?.fingerprint();
-    let r = revoke_client(reg, host, &me, ui).await;
+    let r = revoke_client(reg, host, &me.to_string(), ui).await;
     // forget locally either way: a stale pin must not outlive an explicit unpair
     let had = store.remove(host);
     tracing::info!(host, had_state = had, ok = r.is_ok(), "quic: unpaired");
@@ -396,7 +547,39 @@ mod tests {
         let fp = Identity::generate("x").unwrap().fingerprint();
         let r = ProvisionReq { authorize: Some((fp, "mac".into())), listen: true, port: Some(9000), ..Default::default() };
         assert_eq!(r.args(), ["quic-provision", "--authorize", &fp.to_string(), "--label", "mac", "--port", "9000"]);
-        let r = ProvisionReq { revoke: Some(fp), list: true, ..Default::default() };
+        let r = ProvisionReq { revoke: Some(fp.to_string()), list: true, ..Default::default() };
         assert_eq!(r.args(), ["quic-provision", "--revoke", &fp.to_string(), "--list", "--no-listen"]);
+        let r = ProvisionReq { listen: true, bind: Some("0.0.0.0:7787".into()), pair_token: Some(("iphone".into(), Duration::from_secs(600))), ..Default::default() };
+        assert_eq!(r.args(), ["quic-provision", "--bind", "0.0.0.0:7787", "--pair-token", "--label", "iphone", "--ttl", "600"]);
+    }
+
+    #[test]
+    fn pair_token_uri_round_trips() {
+        let fp = Identity::generate("x").unwrap().fingerprint().to_string();
+        let t = PairToken {
+            token: "abc-_DEF".into(),
+            host: "atlas".into(),
+            label: "Maya's iPhone".into(),
+            daemon_fp: fp.clone(),
+            addrs: vec!["100.101.102.103:7787".into(), "[fd7a:115c:a1e0::1]:7787".into()],
+            dns_name: Some("atlas.tail1234.ts.net".into()),
+            port: 7787,
+            expires_ms: 1_800_000_000_000,
+        };
+        let u = t.uri();
+        assert!(u.starts_with("mmux://pair?v=1&host=atlas&label=Maya%27s%20iPhone&fp=sha256:"), "{u}");
+        assert!(u.contains("addr=%5Bfd7a:115c:a1e0::1%5D:7787"), "{u}");
+        assert_eq!(PairToken::parse_uri(&u).unwrap(), t);
+        assert!(!format!("{t:?}").contains("abc-_DEF"), "Debug hides the token");
+        assert!(PairToken::parse_uri("mmux://pair?v=2&token=x").is_err());
+        assert!(PairToken::parse_uri(&u.replace("token=abc-_DEF", "")).is_err());
+    }
+
+    #[test]
+    fn tailnet_record() {
+        let r = HostRecord { port: Some(7787), listen: Some("tailnet:7787".into()), tailnet: vec!["100.64.1.2".into(), "fd7a:115c:a1e0::2".into()], ..Default::default() };
+        assert!(r.tailnet_only());
+        assert_eq!(r.tailnet_addrs(), ["100.64.1.2:7787", "[fd7a:115c:a1e0::2]:7787"]);
+        assert!(!HostRecord { listen: Some("0.0.0.0:7787".into()), ..Default::default() }.tailnet_only());
     }
 }

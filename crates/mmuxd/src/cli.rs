@@ -73,8 +73,19 @@ enum Cmd {
         /// Label stored with --authorize.
         #[arg(long, default_value = "")]
         label: String,
-        #[arg(long, value_name = "FINGERPRINT")]
+        /// Fingerprint or label (every client with that label).
+        #[arg(long, value_name = "FINGERPRINT|LABEL")]
         revoke: Option<String>,
+        /// Bind the listener here instead of the Tailscale addresses
+        /// (e.g. 0.0.0.0:7787: every interface). Replaces an existing `listen`.
+        #[arg(long, value_name = "ADDR")]
+        bind: Option<String>,
+        /// Create a one-time pairing token for a new device (QR pairing); with --label, --ttl.
+        #[arg(long)]
+        pair_token: bool,
+        /// Token lifetime in seconds (default 600, max 86400).
+        #[arg(long, default_value_t = 600)]
+        ttl: u64,
         /// Include the authorized clients.
         #[arg(long)]
         list: bool,
@@ -238,8 +249,18 @@ pub fn run(args: Vec<String>) -> i32 {
                     }
                 }
             }
-            Some(Cmd::QuicProvision { authorize, label, revoke, list, no_listen, port, socket }) => {
-                quic_provision(authorize, label, revoke, list, !no_listen, port, socket.unwrap_or_else(paths::default_socket))
+            Some(Cmd::QuicProvision { authorize, label, revoke, bind, pair_token, ttl, list, no_listen, port, socket }) => {
+                let pair_token = pair_token.then(|| (label.clone(), std::time::Duration::from_secs(ttl)));
+                let req = authorize.map(|s| s.parse::<mmux_quic::Fingerprint>().map_err(|e| e.to_string())).transpose().map(|authorize| crate::quic::ProvisionReq {
+                    authorize: authorize.map(|f| (f, label)),
+                    revoke,
+                    list,
+                    listen: !no_listen,
+                    port,
+                    bind,
+                    pair_token,
+                });
+                quic_provision(req, socket.unwrap_or_else(paths::default_socket))
             }
             Some(Cmd::Bridge { socket }) => {
                 let socket = socket.unwrap_or_else(paths::default_socket);
@@ -271,17 +292,7 @@ pub fn run(args: Vec<String>) -> i32 {
 }
 
 /// `mmuxd quic-provision`: exit 0 with the JSON report, 1 with `{"error": …}`.
-fn quic_provision(authorize: Option<String>, label: String, revoke: Option<String>, list: bool, listen: bool, port: u16, socket: PathBuf) -> i32 {
-    let fp = |s: String| s.parse::<mmux_quic::Fingerprint>().map_err(|e| e.to_string());
-    let req = (|| {
-        Ok::<_, String>(crate::quic::ProvisionReq {
-            authorize: authorize.map(fp).transpose()?.map(|f| (f, label)),
-            revoke: revoke.map(fp).transpose()?,
-            list,
-            listen,
-            port,
-        })
-    })();
+fn quic_provision(req: Result<crate::quic::ProvisionReq, String>, socket: PathBuf) -> i32 {
     let cfg = crate::config::DaemonConfig::path();
     let dir = crate::quic::dir(&crate::config::DaemonConfig::load().quic);
     let r = req.and_then(|req| {
@@ -414,10 +425,11 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
         // kept for a re-exec handoff (H1): the socket stays bound across exec
         let listener_dup = crate::handoff::dup_cloexec(listener.as_raw_fd()).unwrap_or(-1);
         tracing::info!(socket = %socket.display(), host_id = %daemon.host_id, "mmuxd {} listening", crate::VERSION);
-        // H2: optional QUIC listener (flag, else daemon.toml [quic] listen).
-        // An explicit --quic that can't bind is an error; a config one is logged.
+        // H2: optional QUIC listener (flag, else daemon.toml [quic] listen;
+        // `tailnet:<port>` = the Tailscale addresses, followed as they come and go).
+        // An explicit --quic that can't parse or bind is an error; a config one is logged and retried.
         let quic_listen = quic.clone().or_else(|| daemon.cfg.daemon.quic.listen.clone()).filter(|l| !l.trim().is_empty());
-        let mut quic_listener = match quic_listen.as_deref().map(crate::quic::parse_listen) {
+        let spec = match quic_listen.as_deref().map(crate::quic::parse_spec) {
             None => None,
             Some(Err(e)) if quic.is_some() => {
                 eprintln!("mmuxd: {e}");
@@ -427,22 +439,15 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
                 tracing::error!("{e}; QUIC disabled");
                 None
             }
-            Some(Ok(addr)) => match crate::quic::bind(addr, &crate::quic::dir(&daemon.cfg.daemon.quic)) {
-                Ok(l) => Some(Arc::new(l)),
-                Err(e) if quic.is_some() => {
-                    eprintln!("mmuxd: QUIC {addr}: {e}");
-                    return 1;
-                }
-                Err(e) => {
-                    tracing::error!("QUIC {addr}: {e}; QUIC disabled");
-                    None
-                }
-            },
+            Some(Ok(s)) => Some(s),
         };
-        if let Some(l) = &quic_listener {
-            tokio::spawn(crate::quic::serve(Arc::clone(&daemon), Arc::clone(l)));
+        let quic_server = crate::quic::QuicServer::start(Arc::clone(&daemon), crate::quic::dir(&daemon.cfg.daemon.quic), spec, Some(socket.clone()));
+        if let (Some(_), Some(crate::quic::ListenSpec::Fixed(a))) = (&quic, spec) {
+            if quic_server.bound().is_empty() {
+                eprintln!("mmuxd: QUIC {a}: bind failed (see the log)");
+                return 1;
+            }
         }
-        quic_status(&socket, quic_listener.as_deref(), &daemon.cfg.daemon.quic);
         let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).expect("sighup");
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("sigterm");
         let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).expect("sigint");
@@ -459,14 +464,15 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
                 _ = term.recv() => { tracing::info!("SIGTERM"); break }
                 _ = int.recv() => { tracing::info!("SIGINT"); break }
                 _ = hup.recv() => {
-                    // `quic-provision` enabled [quic] listen: start it now, sessions untouched
-                    let cfg = crate::config::DaemonConfig::load().quic;
-                    if quic_listener.is_none() {
-                        quic_listener = quic_reload(&daemon, &cfg);
-                    } else {
-                        tracing::info!("SIGHUP: QUIC already listening; unchanged");
+                    // `quic-provision` changed [quic] listen: follow it now, sessions untouched
+                    // (an explicit --quic flag wins over daemon.toml)
+                    if quic.is_none() {
+                        let cfg = crate::config::DaemonConfig::load().quic;
+                        match cfg.listen.as_deref().filter(|l| !l.trim().is_empty()).map(crate::quic::parse_spec).transpose() {
+                            Ok(spec) => { tracing::info!(listen = ?cfg.listen, "SIGHUP: reload [quic]"); quic_server.set_spec(spec) }
+                            Err(e) => tracing::error!(err = %e, "SIGHUP: [quic] listen unchanged"),
+                        }
                     }
-                    quic_status(&socket, quic_listener.as_deref(), &cfg);
                 }
                 _ = usr2.recv() => {
                     tracing::info!("SIGUSR2: re-exec upgrade handoff");
@@ -478,9 +484,7 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
                 _ = pid_gone(exit_with) => { tracing::info!("TEST_EXIT_WITH_PID: the test process is gone"); break } // f43
             }
         }
-        if let Some(l) = &quic_listener {
-            l.close();
-        }
+        quic_server.close();
         let _ = std::fs::remove_file(crate::quic::status_path(&socket));
         daemon.shutdown().await;
         tracing::info!("state saved; exiting");
@@ -492,36 +496,6 @@ fn serve(daemonize: bool, socket: PathBuf, handoff_fd: Option<i32>, quic: Option
     let _ = std::fs::remove_file(&pid_path);
     drop(lock);
     code
-}
-
-/// SIGHUP: bind daemon.toml `[quic] listen` if it is set now.
-fn quic_reload(daemon: &Arc<Daemon>, cfg: &crate::config::QuicSection) -> Option<Arc<mmux_quic::Listener>> {
-    let listen = cfg.listen.as_deref().filter(|l| !l.trim().is_empty())?;
-    let r = crate::quic::parse_listen(listen).and_then(|a| crate::quic::bind(a, &crate::quic::dir(cfg)).map_err(|e| format!("QUIC {a}: {e}")));
-    match r {
-        Ok(l) => {
-            tracing::info!(listen, "SIGHUP: QUIC listener started");
-            let l = Arc::new(l);
-            tokio::spawn(crate::quic::serve(Arc::clone(daemon), Arc::clone(&l)));
-            Some(l)
-        }
-        Err(e) => {
-            tracing::error!(err = %e, "SIGHUP: QUIC listener not started");
-            None
-        }
-    }
-}
-
-/// Write `<socket>.quic` (the reload marker + the bound address).
-fn quic_status(socket: &std::path::Path, l: Option<&mmux_quic::Listener>, cfg: &crate::config::QuicSection) {
-    let fingerprint = l.and_then(|_| mmux_quic::Identity::load(&crate::quic::dir(cfg), "server").ok()).map(|id| id.fingerprint().to_string());
-    crate::quic::DaemonQuicStatus {
-        pid: std::process::id(),
-        reload: true,
-        addr: l.and_then(|l| l.local_addr().ok()).map(|a| a.to_string()),
-        fingerprint,
-    }
-    .write(socket);
 }
 
 /// The daemonized daemon's stderr file (`mmuxd.log`) is appended to across starts: past

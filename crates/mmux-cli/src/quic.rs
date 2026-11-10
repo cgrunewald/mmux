@@ -1,11 +1,12 @@
 //! `mmux quic …` and `mmux host unpair`: QUIC pins on hosts, over each host's
 //! connector (ssh). Wraps mmux-core `connector::transport::{authorize_client,
-//! revoke_client, list_clients, unpair}`.
+//! revoke_client, list_clients, unpair, create_pair_token}`.
 //!
 //! ```text
 //! mmux quic authorize <sha256:fp> --label <name> [--host H]… | --all-hosts   pin a client (a phone) + enable QUIC
-//! mmux quic revoke <sha256:fp> [--host H]… | --all-hosts                     drop a pin
-//! mmux quic clients [--host H]…                                              pinned clients per host
+//! mmux quic revoke <sha256:fp|label> [--host H]… | --all-hosts               drop a pin (a phone by label)
+//! mmux quic clients [--host H]…                                              pinned clients per host (paired / last seen)
+//! mmux quic pair-token --label <name> [--host H]… | --all-hosts [--ttl 10m]  one-time QR pairing link
 //! mmux host unpair <host>                                                    revoke this Mac there + forget locally
 //! ```
 
@@ -34,13 +35,29 @@ pub enum QuicCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Remove a pinned client certificate from hosts.
+    /// Remove a pinned client from hosts: a fingerprint, or a label (every client with it).
     Revoke {
+        #[arg(value_name = "FINGERPRINT|LABEL")]
         fingerprint: String,
         #[arg(long = "host", value_delimiter = ',')]
         hosts: Vec<String>,
         #[arg(long)]
         all_hosts: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// A one-time pairing token for a new device (shown as an mmux://pair link
+    /// for a QR code): the device claims it over QUIC and is pinned with --label.
+    PairToken {
+        #[arg(long)]
+        label: String,
+        #[arg(long = "host", value_delimiter = ',')]
+        hosts: Vec<String>,
+        #[arg(long)]
+        all_hosts: bool,
+        /// Lifetime (`10m`, `90s`, `1h`; max 24h).
+        #[arg(long, default_value = "10m")]
+        ttl: String,
         #[arg(long)]
         json: bool,
     },
@@ -78,6 +95,31 @@ fn pick(reg: &Registry, hosts: Vec<String>, all: bool, default_all: bool) -> Res
 
 fn fp(s: &str) -> Result<Fingerprint> { s.parse().map_err(|e| anyhow!("{e}")) }
 
+/// `600`, `90s`, `10m`, `1h`.
+fn parse_ttl(s: &str) -> Result<std::time::Duration> {
+    let s = s.trim();
+    let (n, mul) = match s.char_indices().last() {
+        Some((i, 's')) => (&s[..i], 1),
+        Some((i, 'm')) => (&s[..i], 60),
+        Some((i, 'h')) => (&s[..i], 3600),
+        _ => (s, 1),
+    };
+    let n: u64 = n.trim().parse().map_err(|_| anyhow!("--ttl {s:?}: want e.g. 10m, 90s, 1h"))?;
+    if n == 0 {
+        bail!("--ttl must be positive");
+    }
+    Ok(std::time::Duration::from_secs(n * mul).min(mmux_quic::pairing::MAX_TTL))
+}
+
+fn human(secs: u64) -> String {
+    match secs {
+        0..=89 => format!("{secs}s"),
+        90..=5399 => format!("{}m", secs / 60),
+        5400..=172_799 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86400),
+    }
+}
+
 pub async fn run(reg: &Registry, ui: &Ui, cmd: QuicCmd) -> Result<i32> {
     let mut code = 0;
     let mut out = Vec::new();
@@ -109,15 +151,46 @@ pub async fn run(reg: &Registry, ui: &Ui, cmd: QuicCmd) -> Result<i32> {
                 println!("{}", serde_json::Value::Array(out));
             }
         }
-        QuicCmd::Revoke { fingerprint, hosts, all_hosts, json } => {
-            let f = fp(&fingerprint)?;
+        QuicCmd::Revoke { fingerprint: who, hosts, all_hosts, json } => {
+            if who.trim().is_empty() {
+                bail!("revoke what? a fingerprint (sha256:…) or a label");
+            }
             for h in pick(reg, hosts, all_hosts, false)? {
-                match transport::revoke_client(reg, &h, &f, ui).await {
+                match transport::revoke_client(reg, &h, &who, ui).await {
                     Ok(r) => {
                         if !json {
-                            println!("{h}: {} {f}", if r.revoked == Some(true) { "revoked" } else { "was not authorized:" });
+                            if r.revoked == Some(true) {
+                                println!("{h}: revoked {}", r.revoked_fps.join(", "));
+                            } else {
+                                println!("{h}: was not authorized: {who}");
+                            }
                         }
                         out.push(serde_json::json!({"host": h, "report": r}));
+                    }
+                    Err(e) => {
+                        code = 1;
+                        eprintln!("{h}: {e}");
+                        out.push(serde_json::json!({"host": h, "error": e.to_string()}));
+                    }
+                }
+            }
+            if json {
+                println!("{}", serde_json::Value::Array(out));
+            }
+        }
+        QuicCmd::PairToken { label, hosts, all_hosts, ttl, json } => {
+            let ttl = parse_ttl(&ttl)?;
+            for h in pick(reg, hosts, all_hosts, false)? {
+                match transport::create_pair_token(reg, &h, &label, ttl, ui).await {
+                    Ok(t) => {
+                        if !json {
+                            println!("{h}: {}", t.uri());
+                            println!("{h}: one-time, for {label:?}, expires in {} s; addrs {}", t.expires_ms.saturating_sub(mmux_quic::pairing::now_ms()) / 1000, t.addrs.join(" "));
+                        }
+                        out.push(serde_json::json!({"host": h, "token": {
+                            "token": t.token, "host": t.host, "label": t.label, "daemon_fp": t.daemon_fp, "addrs": t.addrs,
+                            "dns_name": t.dns_name, "port": t.port, "expires_ms": t.expires_ms, "uri": t.uri(),
+                        }}));
                     }
                     Err(e) => {
                         code = 1;
@@ -139,7 +212,8 @@ pub async fn run(reg: &Registry, ui: &Ui, cmd: QuicCmd) -> Result<i32> {
                                 println!("{h}: no QUIC clients");
                             }
                             for c in &cs {
-                                println!("{h}  {}  {}", c.fingerprint, c.label);
+                                let ago = |t: Option<u64>| t.map(|t| format!("{} ago", human(mmux_quic::pairing::now_ms().saturating_sub(t) / 1000))).unwrap_or_else(|| "-".into());
+                                println!("{h}  {}  {:<16} paired {:<10} last seen {:<10} {}", c.fingerprint, c.label, ago(c.paired_at_ms), ago(c.last_seen_ms), c.via.as_deref().unwrap_or(""));
                             }
                         }
                         out.push(serde_json::json!({"host": h, "clients": cs}));
