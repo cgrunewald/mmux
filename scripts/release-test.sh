@@ -13,7 +13,8 @@ check() { if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi
 
 # a copy of the tracked files (working-tree contents) as its own git repo on main
 R="$T/repo"; mkdir -p "$R"
-( cd "$ROOT" && git ls-files -z | rsync -a --from0 --files-from=- ./ "$R/" )
+# (tar, not rsync: tracked symlinks may dangle on another machine)
+( cd "$ROOT" && git ls-files -z | tar --null -T - -cf - ) | tar -xf - -C "$R"
 ( cd "$R" && git init -q -b main && git add -A && git -c user.email=t@t -c user.name=t commit -qm base )
 
 echo "== 1. --bump-only"
