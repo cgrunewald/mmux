@@ -360,13 +360,13 @@ pub fn client_main(args: &[String]) -> i32 {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn peer_uid(fd: i32) -> Option<u32> {
     let (mut uid, mut gid) = (0, 0);
     (unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } == 0).then_some(uid)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn peer_uid(fd: i32) -> Option<u32> {
     let mut c = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;

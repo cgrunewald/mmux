@@ -1,0 +1,9 @@
+[bindings.swift]
+module_name = "MmuxClient"
+ffi_module_name = "MmuxClientFFI"
+ffi_module_filename = "MmuxClientFFI"
+generate_module_map = true
+
+[bindings.kotlin]
+package_name = "dev.mmux.client"
+cdylib_name = "mmux_client_ffi"

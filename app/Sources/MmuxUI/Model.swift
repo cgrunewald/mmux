@@ -492,6 +492,8 @@ public struct ViewModelUI: Codable, Equatable, Sendable {
     public var consent: ConsentSheetModel? = nil
     /// The hook sheet (HookSheet.swift; docs/hooks.md); nil = none.
     public var hook: HookSheetModel? = nil
+    /// The "Pair a phone…" sheet (PairSheet.swift; docs/mobile.md); nil = none.
+    public var pair: PairSheetModel? = nil
 
     public static func decode(_ data: Data) throws -> ViewModelUI {
         try JSONDecoder().decode(ViewModelUI.self, from: data)

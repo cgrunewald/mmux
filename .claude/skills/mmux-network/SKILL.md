@@ -70,6 +70,7 @@ session_ttl = "10h"
    - Pair a phone (QR): `mmux quic pair-token --label iphone --host atlas`; or `mmux quic authorize sha256:<fp> --label iphone --all-hosts`; `mmux quic clients`, `mmux quic revoke <fp|label>`.
    - `mmux host unpair <host>`: revoke this Mac there and forget the pin. Manual `kind = "quic"` connectors still work.
    - Details + security of the listener: references/connectors.md "QUIC".
+5. **Phone** (iOS/Android app on `mmux-client`): Tailscale on the phone and hosts; Mac "Pair a phone…" (palette/app menu) or `mmux pair --qr [--host H | --all-hosts] --label iPhone` shows one QR with a one-time token per host; the phone scans it and is paired (revoke: `mmux quic revoke <fp|label>`). Architecture, errors ("is Tailscale connected on this phone?"), Ghostty recipe: docs/mobile.md.
 
 ## C. Auto-connect and reconnect
 

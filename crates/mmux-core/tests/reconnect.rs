@@ -334,3 +334,39 @@ async fn retry_class_reconnect_has_no_attempt_cap() {
     assert_eq!(hc.stats().retries, 150);
     assert_eq!(hc.stats().connects, 2);
 }
+
+/// `kick()` (mobile `network_changed()` / `resume()`): a reconnect sleeping in
+/// a long backoff dials right away instead of waiting the delay out.
+#[tokio::test]
+async fn kick_cuts_the_backoff_short() {
+    let d = FakeDaemon::default();
+    let conn = Arc::new(FakeConnector::new(d.clone()));
+    let (_s, u) = ui();
+    // first retry waits 30 s: only a kick reconnects within the test's deadline
+    let o = ConnectOpts { backoff: Backoff::new(Duration::from_secs(30), Duration::from_secs(60)).exact(), healthy_after: Duration::from_secs(3600), ..opts() };
+    let hc = HostConn::connect("fake", conn.clone(), u, o).await.unwrap();
+    let mut st = hc.state();
+    d.drop_connections();
+    let t = std::time::Instant::now();
+    // wait until the supervisor is in its backoff sleep
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(&*st.borrow_and_update(), ConnState::Reconnecting { .. }) {
+            st.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("reconnecting");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    hc.kick();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(&*st.borrow_and_update(), ConnState::Connected(_)) {
+            st.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("kick must reconnect without waiting the 30 s backoff");
+    assert!(t.elapsed() < Duration::from_secs(10));
+    assert_eq!(hc.stats().connects, 2);
+    hc.kick(); // connected: no effect
+    assert!(matches!(&*hc.state().borrow(), ConnState::Connected(_)));
+}

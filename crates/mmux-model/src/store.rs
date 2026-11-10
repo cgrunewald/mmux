@@ -624,6 +624,9 @@ pub enum Effect {
     Js { cmd: crate::command::JsCmd, context: serde_json::Value }, // f64
     /// `hooks run|press|show`: the hook runner (mmux-ffi hooks.rs; docs/hooks.md).
     Hooks { cmd: crate::command::HooksCmd },
+    /// The pair sheet wants a QR: one-time tokens from `hosts` for `label` (mmux-ffi pair.rs);
+    /// the answer comes back as [`AppState::pair_done`] with the same `generation`.
+    PairPhone { hosts: Vec<String>, label: String, generation: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -899,6 +902,9 @@ pub struct AppState {
     /// The front hook sheet (set by the I/O layer's hook runner; docs/hooks.md).
     #[serde(default, skip)]
     pub hook_sheet: Option<crate::hooks::HookSheetView>,
+    /// The "Pair a phone…" sheet (`pair-phone`; docs/mobile.md).
+    #[serde(default, skip)]
+    pub pair: Option<crate::pair::PairSheet>,
     /// f62: bumped by every `say`; a `say --ttl` clears only its own line (`Effect::SayExpire`).
     #[serde(default)]
     pub say_seq: u64,
@@ -1013,6 +1019,7 @@ impl AppState {
             commands: Default::default(), // f62
             js_running: false, // f64
             hook_sheet: None,
+            pair: None,
             say_seq: 0, // f62
             next_id: 1,
             now_ms: 0,
@@ -2720,7 +2727,7 @@ impl AppState {
             Command::PaletteOp(_) | Command::Picker(_) | Command::Connect(_) | Command::ToastDismiss(_) | Command::HostReconnect(_) | Command::PluginView(_) | Command::Press(_) | Command::Copy(_) | Command::Open { .. } | Command::OpenUrl(_)
             | Command::SendKeysTo { .. } | Command::NvimOpenKeepFocus(_) | Command::SayTtl { .. } | Command::NotifySystem(_) | Command::TalkText(_) | Command::About | Command::Quit | Command::Run { .. } => {}
             Command::Js(_) => {} // f64: run_f62
-            Command::Hooks(_) => {} // run_f62
+            Command::Hooks(_) | Command::PairPhone(_) => {} // run_f62
         }
         fx
     }
@@ -3565,6 +3572,62 @@ impl AppState {
         crate::agents::sync(self, fx);
     }
 
+    // ---------------------------------------------------------------- pair a phone
+
+    /// `pair-phone …` (docs/mobile.md): the sheet's state; every change asks for a new QR.
+    fn pair_phone(&mut self, cmd: crate::command::PairCmd, fx: &mut Vec<Effect>) {
+        use crate::command::PairCmd;
+        let ask = match cmd {
+            PairCmd::Open => {
+                if self.pair.is_none() {
+                    let hosts = self.hosts_in_order().into_iter().map(|h| (h.name.clone(), h.state == ConnState::Connected)).collect::<Vec<_>>();
+                    self.pair = Some(crate::pair::PairSheet::new(hosts));
+                }
+                true
+            }
+            PairCmd::Close => {
+                self.pair = None;
+                false
+            }
+            _ if self.pair.is_none() => {
+                self.toast("pair-phone: the Pair a phone sheet is not open", "error");
+                false
+            }
+            PairCmd::Toggle(h) => {
+                let found = self.pair.as_mut().is_some_and(|p| p.toggle(&h));
+                if !found {
+                    self.toast(format!("pair-phone: no machine `{h}` on the sheet"), "error");
+                }
+                found
+            }
+            PairCmd::Label(None) => {
+                let cur = self.pair.as_ref().map(|p| p.label.clone()).unwrap_or_default();
+                self.open_prompt("Phone name", "pair-phone label", &format!("Name for this phone ({cur})"));
+                false
+            }
+            PairCmd::Label(Some(l)) => {
+                let l = l.trim();
+                if let Some(p) = self.pair.as_mut() {
+                    p.label = if l.is_empty() { crate::pair::DEFAULT_LABEL.into() } else { l.chars().take(64).collect() };
+                }
+                true
+            }
+            PairCmd::Regenerate => true,
+        };
+        if ask {
+            if let Some((hosts, label, generation)) = self.pair.as_mut().and_then(|p| p.request()) {
+                fx.push(Effect::PairPhone { hosts, label, generation });
+            }
+        }
+    }
+
+    /// The I/O layer's answer to [`Effect::PairPhone`]. A stale one (the sheet changed since, or closed) is dropped.
+    pub fn pair_done(&mut self, generation: u64, r: Result<crate::pair::PairDone, String>) {
+        if let Some(p) = self.pair.as_mut() {
+            p.finish(generation, r);
+        }
+    }
+
     // ---------------------------------------------------------------- view
 
     /// Hosts in sidebar order: an unconfigured local Mac first, then `[hosts.*]`
@@ -4016,6 +4079,7 @@ impl AppState {
             }),
             consent: self.apps.consent_view(),
             hook: self.hook_sheet.clone(),
+            pair: self.pair.as_ref().map(|p| p.view(|h| self.hosts.values().any(|x| x.name == h && x.state == ConnState::Connected))),
             theme: self.active.theme.clone(),
             host_colors: self.hosts.values().map(|h| (h.name.clone(), full(h.id))).collect(),
             focus: self.focus.name(),
@@ -4869,6 +4933,7 @@ impl AppState {
             Command::OpenUrl(url) => fx.push(Effect::OpenUrl { url }), // f63
             Command::Js(cmd) => fx.push(Effect::Js { cmd, context: self.plugin_context() }), // f64
             Command::Hooks(cmd) => fx.push(Effect::Hooks { cmd }),
+            Command::PairPhone(cmd) => self.pair_phone(cmd, fx),
             Command::Open { target, pane } => match pane.map(|r| self.resolve_pane_any(&r).ok_or(r)).unwrap_or_else(|| self.focused_pane().ok_or_else(|| "focused".into())) {
                 Ok(p) => fx.push(Effect::PaneOpen { pane: p, target }),
                 Err(r) => self.toast(format!("open: no pane `{r}`"), "error"),

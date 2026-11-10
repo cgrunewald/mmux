@@ -628,6 +628,13 @@ pub struct ClientListResult {
     pub clients: Vec<crate::model::Client>,
 }
 
+/// `pane.list` result ([`raw::PaneList`]).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaneListResult {
+    pub panes: Vec<Pane>,
+}
+
 // ------------------------------------------------------------- registry
 
 macro_rules! methods {
@@ -769,12 +776,23 @@ methods! {
 /// them by name keep working. Use `raw::X` with `Request::typed`, and
 /// [`raw::decode`] on the receiving side. Promote a method into the main table
 /// once every matcher uses its `Call` variant (`git.discard` was promoted to
-/// [`Call::GitDiscard`] this way; the module is empty for now).
+/// [`Call::GitDiscard`] this way).
 pub mod raw {
-    use super::Method;
+    use super::{Empty, Method, PaneListResult};
+
+    /// `pane.list {}` → every pane on the daemon with its title, cwd, size and
+    /// state (mobile clients: one call instead of following `pane.*` events).
+    /// Older daemons answer `unknown_method`; fall back to `session.list` ids.
+    #[derive(Debug, Clone, Copy)]
+    pub struct PaneList;
+    impl Method for PaneList {
+        const NAME: &'static str = "pane.list";
+        type Params = Empty;
+        type Result = PaneListResult;
+    }
 
     /// Every method name in this module.
-    pub const METHODS: &[&str] = &[];
+    pub const METHODS: &[&str] = &["pane.list"];
 
     /// Typed params of `M` if `call` is an unknown-to-`Call` request for it.
     /// `None` = a different method; `Some(Err)` = right method, bad params.
