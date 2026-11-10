@@ -34,6 +34,7 @@ pub(crate) use {
     inline_cache::InlineCache,
 };
 
+pub use interrupt::InterruptPoll; // mmux patch
 pub use runtime_limits::RuntimeLimits;
 pub use {
     call_frame::{CallFrame, GeneratorResumeKind},
@@ -47,6 +48,7 @@ mod call_frame;
 mod code_block;
 mod completion_record;
 mod inline_cache;
+mod interrupt; // mmux patch
 mod runtime_limits;
 
 pub(crate) mod opcode;
@@ -95,6 +97,10 @@ pub struct Vm {
     pub(crate) host_call_depth: usize,
 
     pub(crate) shadow_stack: ShadowStack,
+
+    // mmux patch: host interrupt + native stack guard (vm/interrupt.rs).
+    pub(crate) interrupt: Option<interrupt::Interrupt>,
+    pub(crate) native_stack_floor: usize,
 
     #[cfg(feature = "trace")]
     pub(crate) trace: bool,
@@ -421,6 +427,8 @@ impl Vm {
             native_active_function: None,
             host_call_depth: 0,
             shadow_stack: ShadowStack::default(),
+            interrupt: None,        // mmux patch
+            native_stack_floor: 0,  // mmux patch
             #[cfg(feature = "trace")]
             trace: false,
             #[cfg(feature = "trace")]
@@ -1029,7 +1037,8 @@ impl Context {
             return Err(RuntimeLimitError::StackSize.into());
         }
 
-        Ok(())
+        // mmux patch: every call (JS or native) checks the native stack guard.
+        self.vm.check_native_stack()
     }
 }
 

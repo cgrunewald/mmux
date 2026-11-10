@@ -7,8 +7,16 @@ license-file.workspace = true
 publish.workspace = true
 rust-version = "1.91"   # boa_engine 0.22 MSRV (same engine and features as mmux-herdr)
 
+[features]
+# The metered global allocator (heap.rs): every binary that links mmux-js counts allocations per thread, which is
+# how a JS run's heap cap ([js] memory_mb, herdr mod_memory_mb) is enforced. Off = no memory cap.
+default = ["metered-alloc"]
+metered-alloc = []
+
 [dependencies]
 boa_engine = { workspace = true }
+boa_gc = { workspace = true }
+libc = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 

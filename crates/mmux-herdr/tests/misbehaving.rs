@@ -329,3 +329,98 @@ fn scanner_keeps_ordinary_computed_keys_quiet() {
         assert!(f.is_empty(), "{src}: {f:?}");
     }
 }
+
+// ---------------------------------------------------------------- run limits (docs/fuzzing.md F11–F14)
+
+use mmux_herdr::js::limits::ModLimits;
+
+const SPIN: &str = "for (let i = 0; i < 9e6; i++);";
+
+fn limited(home: &TempDir, budget_ms: u64, memory_mb: u64) -> Runtime {
+    let mut rt = runtime(home);
+    rt.set_limits(ModLimits { budget_ms, memory_mb });
+    rt
+}
+
+/// Renders a bad mod once: (result, time).
+fn render_once(rt: &mut Runtime, m: &str) -> (Result<(), mmux_herdr::Diag>, Duration) {
+    let t = Instant::now();
+    let r = rt.open(m, serde_json::Value::Null).and_then(|c| rt.render(c).map(|_| ()));
+    rt.pump();
+    (r, t.elapsed())
+}
+
+/// A mod spinning inside a builtin's callback (render, a promise job) or blowing the heap is stopped by the run
+/// limits, disabled with a Diag that says why, and the other mods keep rendering (F11, F12).
+#[test]
+fn over_the_limits_a_mod_is_disabled_and_others_keep_working() {
+    let home = TempDir::new().unwrap();
+    write(home.path(), "mods/good/main.js", GOOD);
+    let mut rt = limited(&home, 300, 64);
+    render_good(&mut rt);
+    let cases = [
+        ("map", format!("return [...Array(1e4)].map(() => {{ {SPIN} }}).length + '';"), "300 ms"),
+        ("sort", format!("return [...Array(1e4).keys()].sort((a, b) => {{ {SPIN} return a - b }}).length + '';"), "300 ms"),
+        ("getter", format!("const o = {{ get x() {{ {SPIN} return 1 }} }}; for (;;) o.x;"), "300 ms"),
+        ("caught", format!("try {{ [...Array(1e4)].map(() => {{ {SPIN} }}) }} catch (e) {{}} return 'swallowed';"), "300 ms"),
+        ("job", format!("let p = Promise.resolve(); for (let k = 0; k < 1e4; k++) p = p.then(() => {{ {SPIN} }}); return 'x';"), "300 ms"),
+        ("heap", "let s = 'x'; for (;;) s += s;".to_string(), "64 MiB"),
+        // the budget or the cap, whichever comes first (a debug build fills slowly)
+        ("fill", "return Array(1e8).fill(0).length + '';".to_string(), ""),
+        // Boa's native JSON.stringify (herdr mods keep it): a 2^32 sparse array no longer reserves 96 GiB
+        ("sparse stringify", "const a = []; a.length = 2 ** 32 - 1; return JSON.stringify(a).length + '';".to_string(), ""),
+    ];
+    for (name, body, why) in cases {
+        let m = format!("lim-{}", name.replace(' ', "-"));
+        write(home.path(), &format!("mods/{m}/main.js"), &view(&body));
+        let (r, took) = render_once(&mut rt, &m);
+        assert!(took < Duration::from_secs(10), "{name}: took {took:?}");
+        let disabled = rt.disabled_mods();
+        let reason = disabled.get(&m).unwrap_or_else(|| panic!("{name}: not disabled ({r:?})"));
+        assert!(reason.contains(why), "{name}: {reason}");
+        assert!(rt.diags().iter().any(|d| d.file == format!("mods/{m}") && d.msg.contains("disabled")), "{name}: no Diag");
+        // its JS no longer runs: a second render is refused at once
+        let t = Instant::now();
+        let again = rt.open(&m, serde_json::Value::Null).and_then(|c| rt.render(c).map(|_| ()));
+        assert!(again.is_err() && t.elapsed() < Duration::from_millis(100), "{name}: {again:?}");
+        render_good(&mut rt);
+    }
+    // a reload gives them another chance
+    rt.reload();
+    assert!(rt.disabled_mods().is_empty());
+    render_good(&mut rt);
+}
+
+/// A spinning render through the whole engine: the frame comes back, the mod is reported disabled.
+#[test]
+fn spinning_module_top_level_is_disabled() {
+    let home = TempDir::new().unwrap();
+    write(home.path(), "mods/good/main.js", GOOD);
+    write(home.path(), "mods/spin/main.js", &format!("[...Array(1e4)].forEach(() => {{ {SPIN} }});\nexport default class {{}}\n"));
+    let mut rt = limited(&home, 300, 256);
+    let t = Instant::now();
+    let d = rt.load_mod("spin").unwrap_err();
+    assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
+    assert!(d.msg.contains("disabled"), "{d}");
+    render_good(&mut rt);
+}
+
+/// Native recursion (no VM frames) is a RangeError, not a stack overflow, on whatever thread runs the engine (F13).
+#[test]
+fn native_recursion_in_a_mod_is_an_error() {
+    let home = TempDir::new().unwrap();
+    write(home.path(), "mods/good/main.js", GOOD);
+    let mut rt = limited(&home, 30_000, 1024);
+    for (name, body) in [
+        ("flat", "let a = []; for (let i = 0; i < 1e6; i++) a = [a]; return a.flat(Infinity).length + '';"),
+        ("proxy chain", "let p = {}; for (let i = 0; i < 1e6; i++) p = new Proxy(p, {}); return String(p.x);"),
+        ("native stringify deep", "let o = {}; for (let i = 0; i < 1e6; i++) o = {a: o}; return JSON.stringify(o).length + '';"),
+    ] {
+        let m = format!("rec-{}", name.replace(' ', "-"));
+        write(home.path(), &format!("mods/{m}/main.js"), &view(body));
+        let (r, _) = render_once(&mut rt, &m);
+        let d = r.expect_err(name);
+        assert!(d.msg.contains("RangeError") || d.msg.contains("recursi"), "{name}: {d}");
+        render_good(&mut rt);
+    }
+}

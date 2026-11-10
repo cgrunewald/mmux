@@ -314,6 +314,9 @@ pub enum RuntimeLimitError {
     /// Error for reaching the maximum stack size
     #[error("reached the maximum stack size on this execution")]
     StackSize,
+    /// mmux patch: the host interrupted the execution (`Context::set_interrupt`).
+    #[error("the host interrupted this execution")]
+    Interrupted,
 }
 
 /// Internal panic error.

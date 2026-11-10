@@ -3183,6 +3183,8 @@ name = "mmux-js"
 version = "0.3.1"
 dependencies = [
  "boa_engine",
+ "boa_gc",
+ "libc",
  "mmux-testkit",
  "proptest",
  "serde_json",

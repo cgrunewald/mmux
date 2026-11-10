@@ -54,7 +54,7 @@ impl Host for Fake {
 fn sh_run_streams_to_on_output_and_waiting_is_not_cpu() {
     let fake = Arc::new(Fake::default());
     // 100 ms of CPU budget; the process takes 300 ms: waiting on it is free
-    let e = Engine::new(EngineConfig { budget_ms: 100, config_dir: None }, fake.clone());
+    let e = Engine::new(EngineConfig { budget_ms: 100, memory_mb: mmux_js::DEFAULT_MEMORY_MB, config_dir: None }, fake.clone());
     let src = r#"
         const seen = [];
         const r = await mmux.sh.run("ssh-add -K", { timeout: "90s", onOutput: (t) => seen.push(t.trim()) });

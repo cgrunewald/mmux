@@ -387,6 +387,7 @@ impl Json {
                     _ => None,
                 };
                 for i in 0..len {
+                    context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                     let child_node = children.and_then(|c| c.get(i as usize));
                     // 1. Let prop be ! ToString(𝔽(I)).
                     // 2. Let newElement be ? InternalizeJSONProperty(val, prop, reviver).
@@ -424,6 +425,7 @@ impl Json {
 
                 // ii. For each String P of keys, do
                 for p in keys {
+                    context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                     // This is safe, because EnumerableOwnPropertyNames with 'key' type only returns strings.
                     let p = p
                         .as_string()
@@ -655,6 +657,7 @@ impl Json {
 
                     // 4. Repeat, while k < len,
                     while k < len {
+                        context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
                         // a. Let prop be ! ToString(𝔽(k)).
                         // b. Let v be ? Get(replacer, prop).
                         let v = replacer_obj.get(k, context)?;
@@ -1015,6 +1018,7 @@ impl Json {
 
         // 8. For each element P of K, do
         for p in &k {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let strP be ? SerializeJSONProperty(state, P, value).
             let str_p = Self::serialize_json_property(state, p.clone(), value, context);
             let str_p = match str_p {
@@ -1145,13 +1149,15 @@ impl Json {
         };
 
         // 5. Let partial be a new empty List.
-        let mut partial = Vec::with_capacity(len as usize);
+        // mmux patch: grow as it goes (a sparse length of 2^32 reserved 96 GiB up front: abort).
+        let mut partial = Vec::with_capacity((len as usize).min(1024));
 
         // 7. Let index be 0.
         let mut index = 0;
 
         // 8. Repeat, while index < len,
         while index < len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
             let str_p = Self::serialize_json_property(state, index.into(), value, context);
             let str_p = match str_p {

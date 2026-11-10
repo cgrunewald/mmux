@@ -66,6 +66,9 @@ pub struct HostState {
     pub env: Vec<(String, String)>,
     /// The window's drawable size in logical px (`window.viewport_size()`), set by the engine on resize.
     pub viewport: (f32, f32),
+    /// Mods stopped by the run limits (over `mod_budget_ms` / `mod_memory_mb`) → why. Their JS no longer runs
+    /// (renders, handlers, timers, queued jobs) until the next reload.
+    pub disabled: std::collections::BTreeMap<String, String>,
 }
 
 pub type HostRef = Rc<RefCell<HostState>>;
@@ -92,6 +95,7 @@ impl HostState {
             stop_propagation: false,
             env: std::env::vars().collect(),
             viewport: (0.0, 0.0),
+            disabled: Default::default(),
         }
     }
 

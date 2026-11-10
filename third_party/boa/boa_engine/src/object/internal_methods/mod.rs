@@ -144,6 +144,7 @@ impl JsObject {
     /// [spec]: https://tc39.es/ecma262/#sec-ordinary-object-internal-methods-and-internal-slots-getprototypeof
     #[track_caller]
     pub(crate) fn __get_prototype_of__(&self, context: &mut Context) -> JsResult<JsPrototype> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__get_prototype_of__)(self, context)
     }
 
@@ -160,6 +161,7 @@ impl JsObject {
         val: JsPrototype,
         context: &mut Context,
     ) -> JsResult<bool> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__set_prototype_of__)(self, val, context)
     }
 
@@ -200,6 +202,7 @@ impl JsObject {
         key: &PropertyKey,
         context: &mut InternalMethodPropertyContext<'_>,
     ) -> JsResult<Option<PropertyDescriptor>> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__get_own_property__)(self, key, context)
     }
 
@@ -217,6 +220,7 @@ impl JsObject {
         desc: PropertyDescriptor,
         context: &mut InternalMethodPropertyContext<'_>,
     ) -> JsResult<bool> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__define_own_property__)(self, key, desc, context)
     }
 
@@ -233,6 +237,7 @@ impl JsObject {
         key: &PropertyKey,
         context: &mut InternalMethodPropertyContext<'_>,
     ) -> JsResult<bool> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__has_property__)(self, key, context)
     }
 
@@ -252,6 +257,7 @@ impl JsObject {
         receiver: JsValue,
         context: &mut InternalMethodPropertyContext<'_>,
     ) -> JsResult<Option<JsValue>> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__try_get__)(self, key, receiver, context)
     }
 
@@ -269,6 +275,7 @@ impl JsObject {
         receiver: JsValue,
         context: &mut InternalMethodPropertyContext<'_>,
     ) -> JsResult<JsValue> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__get__)(self, key, receiver, context)
     }
 
@@ -287,6 +294,7 @@ impl JsObject {
         receiver: JsValue,
         context: &mut InternalMethodPropertyContext<'_>,
     ) -> JsResult<bool> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__set__)(self, key, value, receiver, context)
     }
 
@@ -303,6 +311,7 @@ impl JsObject {
         key: &PropertyKey,
         context: &mut InternalMethodPropertyContext<'_>,
     ) -> JsResult<bool> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__delete__)(self, key, context)
     }
 
@@ -319,6 +328,7 @@ impl JsObject {
         &self,
         context: &mut Context,
     ) -> JsResult<Vec<PropertyKey>> {
+        context.vm.check_native_stack()?; // mmux patch: native recursion (proxy / prototype chains) guard
         (self.vtable().__own_property_keys__)(self, context)
     }
 

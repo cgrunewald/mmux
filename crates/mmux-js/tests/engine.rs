@@ -67,7 +67,7 @@ impl Host for Fake {
 
 fn engine(budget_ms: u64, dir: Option<&std::path::Path>) -> (Engine, Arc<Fake>) {
     let fake = Arc::new(Fake::default());
-    let e = Engine::new(EngineConfig { budget_ms, config_dir: dir.map(|d| d.to_path_buf()) }, fake.clone());
+    let e = Engine::new(EngineConfig { budget_ms, memory_mb: mmux_js::DEFAULT_MEMORY_MB, config_dir: dir.map(|d| d.to_path_buf()) }, fake.clone());
     (e, fake)
 }
 
@@ -246,7 +246,7 @@ fn warm_context_survives_runs_and_reconfigure_rebuilds_it() {
     assert_eq!(run(&e, bump), Outcome::Ok(json!(1)));
     assert_eq!(run(&e, bump), Outcome::Ok(json!(2)));
     assert_eq!(e.builds(), 1);
-    e.reconfigure(EngineConfig { budget_ms: 1500, config_dir: None });
+    e.reconfigure(EngineConfig { budget_ms: 1500, memory_mb: mmux_js::DEFAULT_MEMORY_MB, config_dir: None });
     assert_eq!(run(&e, bump), Outcome::Ok(json!(1)), "reload rebuilds the context");
     assert_eq!(e.builds(), 2);
 }
