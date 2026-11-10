@@ -111,7 +111,8 @@ runtime gate denies any other kind (`exec` from an unapproved-for-exec mod is re
   ignored (`cancel_run` returns true, nothing stops), and larger arrays effectively forever: the JS thread is
   wedged and every later binding gets `busy`. Same in the herdr engine. Needs an interrupt hook in Boa
   (budget / cancel in nested runs) or JS out of process; replacing every callback-taking builtin with JS is
-  not a complete fix.
+  not a complete fix. Until then `js_eval` can stop on `js run did not end after cancel`: check whether the
+  input is this class (a long loop inside a callback) before treating it as new.
 - **Native recursion at run time**: `flat(Infinity)` of a 10⁴-deep value (and `JSON.stringify` in herdr mods),
   a 10⁵-long prototype or Proxy chain, `eval` / `new Function` of deeply nested source: Boa recurses natively
   (no limit) and overflows the stack (abort). The 64 MiB JS stack raises the bar; a real fix is in Boa.
