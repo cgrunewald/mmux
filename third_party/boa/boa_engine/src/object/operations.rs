@@ -1418,11 +1418,13 @@ impl JsValue {
         let len = obj.length_of_array_like(context)?;
 
         // 4. Let list be a new empty List.
-        let mut list = Vec::with_capacity(len as usize);
+        // mmux patch: grow as it goes (`f.apply(null, {length: 2**32 - 1})` reserved 64 GiB up front: abort).
+        let mut list = Vec::with_capacity((len as usize).min(1024));
 
         // 5. Let index be 0.
         // 6. Repeat, while index < len,
         for index in 0..len {
+            context.check_interrupt()?; // mmux patch: long loop over a JS-controlled length
             // a. Let indexName be ! ToString(𝔽(index)).
             // b. Let next be ? Get(obj, indexName).
             let next = obj.get(index, context)?;

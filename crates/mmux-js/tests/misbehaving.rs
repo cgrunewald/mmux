@@ -110,6 +110,9 @@ const CORPUS: &[(&str, &str, &str)] = &[
     // over 2^32 holes ran until the loop limit; now refused up front
     ("huge sparse array stringified after await", "await mmux.notify([]); const a=[]; a.length=2**32-1; return JSON.stringify(a, new Map(), '.appl', 0)", "fail"),
     ("deeply nested object stringified", "let o={}; for(let i=0;i<100000;i++) o={a:o}; return JSON.stringify(o).length", "fail"),
+    // Boa's CreateListFromArrayLike reserved 64 GiB up front for a 2^32 length (vendored patch: grows as it goes)
+    ("apply with a huge array-like", "return Math.max.apply(null, {length: 2**32 - 1})", "fail"),
+    ("padStart with a huge length", "return String.prototype.padStart.call('x', 2**32 - 1, 'ab').length", "fail"),
     ("cyclic args into a native", "const o={}; o.o=o; return mmux.machine().call('m', o)", "fail"),
     ("bigint into a native", "return mmux.machine().call('m', {n: 10n})", "fail"),
     ("symbol into a native", "return mmux.machine().call('m', {n: Symbol('x')})", "fail"),
