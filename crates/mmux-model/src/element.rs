@@ -414,6 +414,7 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
         // the apps consent sheet (harness/apps/CONTRACTS.md §9.4, §12.3)
         let mut items: Vec<Element> =
             c.grants.iter().map(|g| Element::new(&g.id, "checkbox", format!("{} {}", g.node, g.grant)).at(f(&g.id, None)).st(g.checked, "checked")).collect();
+        items.extend(c.schedules.iter().map(|sc| Element::new(&sc.id, "text", format!("{}: {}", sc.role, sc.text)).at(f(&sc.id, None)))); // scheduled jobs, in plain words
         for (id, label) in [(&c.cancel_id, "Cancel"), (&c.approve_id, "Approve")] {
             items.push(Element::new(id, "button", label).at(f(id, None)));
         }

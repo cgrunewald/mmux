@@ -47,6 +47,9 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 redb = "5"
 sha2 = "0.10"
 async-trait = "0.1"
+# scheduled jobs (mmux-fleet schedule.rs): civil time + IANA zones from the system tzdb. MIT OR Unlicense;
+# already linked into mmuxd through gix-date with the same (default) features.
+jiff = "1"
 
 # Faster dev/test builds: dependencies optimised (smaller, faster test daemons), our crates stay
 # unoptimised for quick rebuilds; line tables keep backtraces and panics readable, cut link time and size.

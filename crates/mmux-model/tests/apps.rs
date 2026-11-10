@@ -661,6 +661,7 @@ fn logs_open_and_close() {
         ],
         next_seq: 4,
         truncated: false,
+        run: None,
     };
     h.run(Intent::AppLogs { key: key.into(), result: result.clone() });
     let l = h.inst(key).logs.expect("log view open");
@@ -1057,4 +1058,27 @@ fn app_badges_cannot_wear_the_agent_chip() {
     assert_eq!(unreserved_badge_text("gh-prs", "◆ Needs you"), "gh-prs: Needs you");
     assert_eq!(unreserved_badge_text("gh-prs", "gh-prs needs you"), "gh-prs needs you");
     assert_eq!(unreserved_badge_text("gh-prs", "3 open"), "3 open");
+}
+
+/// Scheduled jobs: the sheet shows each job role in plain words (an element per job), and a job
+/// between runs (`scheduled`) counts as up: the app is `running`, not degraded.
+#[test]
+fn consent_sheet_shows_schedules_and_scheduled_counts_as_up() {
+    let mut h = H::fixture();
+    let plan = json!({"app": "backup", "version": "0.1.0", "machines": {"devbox-1": {"roles": ["nightly"], "grants": []}},
+        "schedules": [{"role": "nightly", "text": "every day at 03:00 local on machines labelled devbox (3 now)",
+            "detail": "runs ./backup.sh · up to 5m late per machine · stopped after 30m · missed while off: run once · still running: skip", "nodes": ["devbox-1", "devbox-2", "devbox-3"]}],
+        "added": [], "removed": [], "needs_prompt": true});
+    h.run(Intent::AppConsent { plan });
+    let c = h.s.view().consent.expect("sheet");
+    assert_eq!(c.schedules.len(), 1);
+    assert_eq!((c.schedules[0].id.as_str(), c.schedules[0].text.as_str()), ("sheet.consent.schedule:nightly", "every day at 03:00 local on machines labelled devbox (3 now)"));
+    assert!(c.schedules[0].detail.starts_with("runs ./backup.sh"));
+    assert!(h.ids().contains(&"sheet.consent.schedule:nightly".to_owned()), "{:?}", h.ids());
+    // a job instance between runs keeps the app healthy
+    h.instance("atlas", BF, "server", InstanceState::Running, 1_767_225_600_000, 0);
+    h.instance("mbp", BF, "nightly", InstanceState::Scheduled, 1_767_225_600_000, 0);
+    let i = h.inst("beads-fleet/nightly@mbp");
+    assert_eq!(i.state, "scheduled");
+    assert_eq!(h.row(BF).state, "running", "a scheduled job is up between runs");
 }

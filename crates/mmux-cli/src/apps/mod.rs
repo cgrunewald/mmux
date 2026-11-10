@@ -36,16 +36,23 @@ use mmux_proto::fleet::{exit, InstanceState, InstanceStatus};
 use serde_json::{json, Value};
 
 /// The verbs, in usage order.
-pub const VERBS: &[&str] = &["new", "dev", "install", "status", "logs", "rollout", "rollback", "rm", "revoke", "secret"];
+pub const VERBS: &[&str] = &["new", "dev", "install", "status", "jobs", "run", "logs", "rollout", "rollback", "rm", "revoke", "secret"];
 
 /// Usage text (`mmux apps --help`).
-pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed on machines, supervised services
+pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed on machines, supervised services and scheduled jobs
   new <name> [--role R]… [--ts|--rust] [--dir D]   scaffold app.toml + a service into an empty dir (default ./<name>)
   new <name> --template cli-tool [--role R]       one role wrapping a CLI tool (execFile, cache, panel, test; see apps/gh-prs)
+  new <name> --template job [--role R]            one scheduled job role (job.sh nightly on machines labelled <name>, README)
   dev <dir> [--on a,b]                           install on those machines (auto-approved), re-push on change, stream logs
   install <dir|git+…#sha> [--yes] [--json]       print the consent plan, ask y/N (a tty), --yes approves it; else exit 7
           [--set k=v]…                           override [config] defaults at install (checked against app.toml; part of the bundle)
   status [<app>] [--node N] [--json]             every instance on every machine (--node: only N's)
+  jobs [<app>] [--node N] [--json]               scheduled jobs per machine: schedule, next run, last run, result, time taken
+  jobs <app>[.<role>] --history [--role R] [--on N] [-n 20] [--json]
+                                                 stored run history per machine: why, slot, started, result, time, output size
+  jobs <app>.<role> --log [<run-id>|last] [--on N] [--json]
+                                                 one run's stored stdout/stderr (secrets shown as ***); live output: apps logs
+  run <app>.<role> [--on N]                      fire a scheduled job now on its machines (--on: only N; overlap applies)
   logs <app>[/<role>] [--node N] [-f]            instance logs (-f: follow; --node = --on)
   rollout <app> --on a,b [<src>] [--yes]         canary the newest staged version (or <src>) on those machines
   rollback <app> [<tree>]                        activate an earlier version (default: the one before)
@@ -116,6 +123,12 @@ fn check_args(verb: &str, a: &Args) -> Result<(), String> {
         v if v != "install" && !a.sets.is_empty() => bad("--set applies to `apps install` only"), // f43
         "status" if n > 1 => bad("apps status [<app>] [--node N|--all-nodes] [--json]"), // f55
         "logs" if n != 1 => bad("apps logs <app>[/<role>] [--node N|--all-nodes] [-f]"), // f55
+        "jobs" if n > 1 => bad("apps jobs [<app>] [--node N] [--json]"),
+        "jobs" if a.log.is_some() && (n != 1 || split_job(&a.pos[1]).is_none()) => bad("apps jobs <app>.<role> --log [<run-id>|last] [--on N]"),
+        "jobs" if a.history && n != 1 => bad("apps jobs <app> --history [--role R] [--on N] [-n 20] [--json]"),
+        "jobs" if a.history && a.log.is_some() => bad("apps jobs: --history or --log, not both"),
+        _ if (a.history || a.log.is_some() || a.n.is_some()) && verb != "jobs" => bad("--history, --log and -n go with apps jobs"),
+        "run" if n != 1 || split_job(&a.pos[1]).is_none() => bad("apps run <app>.<role> [--on N]   (e.g. apps run backup.nightly)"),
         "rollout" if !(1..=2).contains(&n) || a.on.is_empty() => bad("apps rollout <app> --on a,b [<src>]"),
         "rollback" if !(1..=2).contains(&n) => bad("apps rollback <app> [<tree>]"),
         "rm" if n != 1 => bad("apps rm <app>"),
@@ -151,6 +164,28 @@ async fn headless(verb: &str, a: &Args, h: &Headless) -> i32 {
             h.connect_roster().await;
             logs(h, p(1), a).await
         }
+        "jobs" if a.log.is_some() => {
+            h.connect_roster().await;
+            job_log(&h.ctl, p(1), a.log.as_deref().unwrap_or("last"), &a.on, a.json).await
+        }
+        "jobs" if a.history => {
+            h.connect_roster().await;
+            job_history(&h.ctl, p(1), &a.roles, &a.on, a.n.unwrap_or(20), a.json).await
+        }
+        "jobs" => {
+            h.connect_roster().await;
+            match h.ctl.status().await {
+                Ok(mut s) => {
+                    on_nodes(&mut s, &a.on);
+                    jobs(s, (!p(1).is_empty()).then(|| p(1)), a.json)
+                }
+                Err(e) => fail(NOUN, &e),
+            }
+        }
+        "run" => {
+            h.connect_roster().await;
+            run_job(&h.ctl, p(1), &a.on, a.json).await
+        }
         "rollout" => {
             h.connect_roster().await;
             h.warn_failures(NOUN);
@@ -166,7 +201,7 @@ async fn headless(verb: &str, a: &Args, h: &Headless) -> i32 {
             h.warn_failures(NOUN);
             match h.ctl.remove(p(1)).await {
                 Ok(()) => {
-                    println!("removed {}: instances stopped, bundles removed (app state on the machines is kept)", p(1));
+                    println!("removed {}: instances stopped, bundles and job run history removed (app state on the machines is kept)", p(1));
                     exit::OK
                 }
                 Err(e) => fail(NOUN, &e),
@@ -245,6 +280,10 @@ fn print_consent(cp: &ConsentPlan) {
         if !mc.secrets.is_empty() {
             println!("  {:<w$}    secrets {}", "", mc.secrets.join(", "));
         }
+    }
+    for sc in &cp.schedules {
+        println!("  scheduled job {}: {}", sc.role, sc.text);
+        println!("    {}", sc.detail);
     }
     if !cp.added.is_empty() {
         println!("  new since the installed version: {}", cp.added.join("; "));
@@ -375,6 +414,187 @@ async fn status(ctl: &Controller, app: Option<&str>, on: &[String], json_out: bo
         return exit::NO_INSTANCE;
     }
     exit::OK
+}
+
+/// `app.role` or `app/role` (app names have no `.` or `/`).
+pub fn split_job(spec: &str) -> Option<(&str, &str)> {
+    let (a, r) = spec.split_once(['.', '/'])?;
+    (!a.is_empty() && !r.is_empty()).then_some((a, r))
+}
+
+/// `apps jobs [<app>]`: every scheduled job instance (see `format_jobs_at`).
+fn jobs(mut s: FleetStatus, app: Option<&str>, json_out: bool) -> i32 {
+    if let Some(app) = app {
+        s.apps.retain(|a| a.name == app);
+    }
+    for a in &mut s.apps {
+        a.instances.retain(|i| i.job.is_some());
+    }
+    s.apps.retain(|a| !a.instances.is_empty());
+    if json_out {
+        let rows: Vec<Value> = s.apps.iter().flat_map(|a| a.instances.iter()).map(|i| json!({"app": i.app, "role": i.role, "node": i.node, "state": i.state, "version": i.version, "job": i.job})).collect();
+        println!("{}", Value::Array(rows));
+    } else if s.apps.is_empty() {
+        match app {
+            Some(app) => eprintln!("mmux apps: {app} has no scheduled jobs (a job role has schedule = {{ cron = … }} and run = {{ exec = […] }})"),
+            None => println!("no scheduled jobs"),
+        }
+    } else {
+        print!("{}", mmux_fleetctl::status::format_jobs_at(&s, ctx::now_ms(), &mmux_fleet::schedule::TimeZone::system()));
+    }
+    if app.is_some() && s.apps.is_empty() {
+        return exit::NO_INSTANCE;
+    }
+    exit::OK
+}
+
+/// `(app, Option<role>)` of `app`, `app.role` or `app/role`.
+fn app_role<'a>(spec: &'a str, roles: &'a [String]) -> (&'a str, Option<&'a str>) {
+    match split_job(spec) {
+        Some((a, r)) => (a, Some(r)),
+        None => (spec, roles.first().map(String::as_str)),
+    }
+}
+
+/// The `(role, node)` pairs of `app`'s job roles (or `role`) in the placement, limited to `on`
+/// (a machine named in `on` that the job has left is still asked: its history stays there).
+fn job_targets(ctl: &Controller, app: &str, role: Option<&str>, on: &[String]) -> Result<Vec<(String, String)>, String> {
+    let m = ctl.apps().get(app).cloned().ok_or_else(|| format!("{app} is not installed"))?;
+    let jobs: Vec<String> = m.roles.iter().filter(|(r, d)| d.is_job() && role.is_none_or(|x| x == r.as_str())).map(|(r, _)| r.clone()).collect();
+    if jobs.is_empty() {
+        return Err(match role {
+            Some(r) => format!("{app}.{r} is not a scheduled job"),
+            None => format!("{app} has no scheduled jobs"),
+        });
+    }
+    let placement: Placement = ctl.placement().map(|p| p.1).unwrap_or_default();
+    let mut out = Vec::new();
+    for r in &jobs {
+        let placed: Vec<String> = placement.apps.get(app).and_then(|ap| ap.roles.get(r)).map(|rp| rp.nodes.clone()).unwrap_or_default();
+        let nodes: Vec<String> = if on.is_empty() { placed } else { on.to_vec() };
+        out.extend(nodes.into_iter().map(|n| (r.clone(), n)));
+    }
+    if out.is_empty() {
+        return Err(format!("{app} jobs run nowhere{}", if on.is_empty() { String::new() } else { format!(" on {}", on.join(", ")) }));
+    }
+    Ok(out)
+}
+
+/// `apps jobs <app> --history`: `app.job_runs` on each machine the jobs are placed on.
+async fn job_history(ctl: &Controller, spec: &str, roles: &[String], on: &[String], n: u32, json_out: bool) -> i32 {
+    let (app, role) = app_role(spec, roles);
+    let targets = match job_targets(ctl, app, role, on) {
+        Ok(t) => t,
+        Err(m) => {
+            eprintln!("mmux apps: {m}");
+            return exit::NO_INSTANCE;
+        }
+    };
+    let mut nodes: Vec<&String> = targets.iter().map(|(_, n)| n).collect();
+    nodes.dedup();
+    let (mut runs, mut code) = (Vec::new(), exit::OK);
+    for node in nodes {
+        match ctl.job_history(app, role, node, n).await {
+            Ok(v) => runs.extend(v),
+            Err(e) => code = fail(NOUN, &e),
+        }
+    }
+    runs.sort_by(|a, b| (a.started_ms, &a.id).cmp(&(b.started_ms, &b.id)));
+    if json_out {
+        println!("{}", serde_json::to_string(&runs).unwrap_or_default());
+    } else if runs.is_empty() {
+        println!("{app}: no runs recorded yet");
+    } else {
+        print!("{}", mmux_fleetctl::status::format_history_at(&runs, app, ctx::now_ms(), &mmux_fleet::schedule::TimeZone::system()));
+    }
+    code
+}
+
+/// `apps jobs <app>.<role> --log [run]`: the stored output of one run, from the first machine
+/// (in `--on` order, else placement order) that has it.
+async fn job_log(ctl: &Controller, spec: &str, run: &str, on: &[String], json_out: bool) -> i32 {
+    let Some((app, role)) = split_job(spec) else { return usage(NOUN, USAGE, "apps jobs <app>.<role> --log") };
+    let targets = match job_targets(ctl, app, Some(role), on) {
+        Ok(t) => t,
+        Err(m) => {
+            eprintln!("mmux apps: {m}");
+            return exit::NO_INSTANCE;
+        }
+    };
+    let mut best: Option<mmux_proto::fleet::AppLogsResult> = None;
+    let mut last_err = None;
+    for (_, node) in &targets {
+        match ctl.job_run_log(app, role, node, run).await {
+            // `last` over several machines: the newest run
+            Ok(r) => {
+                let newer = best.as_ref().is_none_or(|b| r.run.as_ref().map(|x| x.started_ms) > b.run.as_ref().map(|x| x.started_ms));
+                if newer {
+                    best = Some(r);
+                }
+                if run != "last" {
+                    break;
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    match best {
+        Some(r) if json_out => {
+            println!("{}", serde_json::to_string(&r).unwrap_or_default());
+            exit::OK
+        }
+        Some(r) => {
+            print!("{}", mmux_fleetctl::status::format_run_log(&r, app, &mmux_fleet::schedule::TimeZone::system()));
+            exit::OK
+        }
+        None => match last_err {
+            Some(e) => fail(NOUN, &e),
+            None => {
+                eprintln!("mmux apps: {app}.{role}: no stored run {run}");
+                exit::NO_INSTANCE
+            }
+        },
+    }
+}
+
+/// `apps run <app>.<role> [--on N]`: `app.run` on every machine the job is placed on (or N).
+async fn run_job(ctl: &Controller, spec: &str, on: &[String], json_out: bool) -> i32 {
+    let Some((app, role)) = split_job(spec) else { return usage(NOUN, USAGE, "apps run <app>.<role>") };
+    let (app, targets) = match targets(ctl, &format!("{app}/{role}"), on) {
+        Ok(t) => t,
+        Err(m) => {
+            eprintln!("mmux apps: {m}");
+            return exit::NO_INSTANCE;
+        }
+    };
+    if !ctl.apps().get(&app).and_then(|m| m.roles.get(role).map(|r| r.is_job())).unwrap_or(true) {
+        eprintln!("mmux apps: {app}.{role} is a service, not a scheduled job (restart it with the app's Restart, or `mmux apps rollout`)");
+        return exit::USAGE;
+    }
+    let mut code = exit::OK;
+    let mut out = Vec::new();
+    for (_, node) in &targets {
+        match ctl.run_job(&app, role, node).await {
+            Ok(r) => {
+                if !json_out {
+                    let why = r.reason.as_deref().map(|w| format!(": {w}")).unwrap_or_default();
+                    match r.outcome.as_str() {
+                        "started" | "restarted" => println!("{app}.{role}@{node}: {} run {}{why}", r.outcome, r.run),
+                        other => println!("{app}.{role}@{node}: {other}{why}"),
+                    }
+                }
+                out.push(serde_json::to_value(&r).unwrap_or_default());
+            }
+            Err(e) => {
+                out.push(json!({"node": node, "error": e.to_string()}));
+                code = fail(NOUN, &e);
+            }
+        }
+    }
+    if json_out {
+        println!("{}", Value::Array(out));
+    }
+    code
 }
 
 /// `--node`/`--on`: only those machines' instances and node rows (empty: every machine). // f55
@@ -698,6 +918,56 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
             } // f55
         }, // f55
         "logs" => ctx::ctl_print(NOUN, sock, "apps.logs", json!({"target": p(1), "on": a.on, "follow": false}), a.json),
+        "jobs" if a.log.is_some() => match ctx::ctl(sock, "apps.jobs.log", json!({"target": p(1), "run": a.log, "on": a.on})) {
+            Ok(v) if a.json => {
+                println!("{v}");
+                exit::OK
+            }
+            Ok(v) => {
+                let r: mmux_proto::fleet::AppLogsResult = serde_json::from_value(v["log"].clone()).unwrap_or_default();
+                print!("{}", mmux_fleetctl::status::format_run_log(&r, split_job(&p(1)).map_or("", |x| x.0), &mmux_fleet::schedule::TimeZone::system()));
+                exit::OK
+            }
+            Err(e) => {
+                eprintln!("mmux {NOUN}: {e}");
+                ctx::ctl_exit(&e)
+            }
+        },
+        "jobs" if a.history => match ctx::ctl(sock, "apps.jobs.history", json!({"target": p(1), "role": a.roles.first(), "on": a.on, "n": a.n.unwrap_or(20)})) {
+            Ok(v) if a.json => {
+                println!("{}", v["runs"]);
+                exit::OK
+            }
+            Ok(v) => {
+                let runs: Vec<mmux_proto::fleet::JobRun> = serde_json::from_value(v["runs"].clone()).unwrap_or_default();
+                let spec = p(1);
+                let app = app_role(&spec, &a.roles).0;
+                match runs.is_empty() {
+                    true => println!("{app}: no runs recorded yet"),
+                    false => print!("{}", mmux_fleetctl::status::format_history_at(&runs, app, ctx::now_ms(), &mmux_fleet::schedule::TimeZone::system())),
+                }
+                exit::OK
+            }
+            Err(e) => {
+                eprintln!("mmux {NOUN}: {e}");
+                ctx::ctl_exit(&e)
+            }
+        },
+        "jobs" => match ctx::ctl(sock, "apps.status", json!({"app": a.pos.get(1)})).map(serde_json::from_value::<FleetStatus>) {
+            Ok(Ok(mut s)) => {
+                on_nodes(&mut s, &a.on);
+                jobs(s, a.pos.get(1).map(String::as_str), a.json)
+            }
+            Ok(Err(e)) => {
+                eprintln!("mmux {NOUN}: apps.status: {e}");
+                ERROR
+            }
+            Err(e) => {
+                eprintln!("mmux {NOUN}: {e}");
+                ctx::ctl_exit(&e)
+            }
+        },
+        "run" => ctx::ctl_print(NOUN, sock, "apps.run", json!({"target": p(1), "on": a.on}), a.json),
         "rollout" => ctx::ctl_print(NOUN, sock, "apps.rollout", json!({"app": p(1), "on": a.on, "source": a.pos.get(2), "approve": a.yes}), a.json),
         "rollback" => ctx::ctl_print(NOUN, sock, "apps.rollback", json!({"app": p(1), "tree": a.pos.get(2)}), a.json),
         "rm" => ctx::ctl_print(NOUN, sock, "apps.rm", json!({"app": p(1)}), a.json),
@@ -726,5 +996,16 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
             }
         }
         _ => usage(NOUN, USAGE, ""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn split_job_takes_dot_or_slash() {
+        assert_eq!(super::split_job("backup.nightly"), Some(("backup", "nightly")));
+        assert_eq!(super::split_job("backup/nightly"), Some(("backup", "nightly")));
+        assert_eq!(super::split_job("backup"), None);
+        assert_eq!(super::split_job(".nightly"), None);
     }
 }

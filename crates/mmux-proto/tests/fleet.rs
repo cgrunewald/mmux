@@ -94,6 +94,7 @@ fn instance() -> InstanceStatus {
         last_exit: Some(-9),
         reason: Some(reason::CRASH_LOOP.into()),
         health_ms: Some(12),
+        job: None,
     }
 }
 
@@ -158,7 +159,7 @@ fn every_method_round_trips_and_decodes_as_unknown() {
     call_rt::<m::FleetFacts>(Empty {}, facts, FleetCall::Facts);
     let st = AppStatusParams { app: Some("beads-fleet".into()) };
     call_rt::<m::AppStatus>(st.clone(), AppStatusResult { instances: vec![instance(), InstanceStatus::default()] }, FleetCall::AppStatus(st));
-    let logs = AppLogsParams { app: "beads-fleet".into(), role: "worker".into(), since_seq: 10, max_bytes: 4096 };
+    let logs = AppLogsParams { app: "beads-fleet".into(), role: "worker".into(), since_seq: 10, max_bytes: 4096, run: None };
     let lines = AppLogsResult {
         lines: vec![
             LogLine { seq: 11, t_ms: 1, stream: LogStream::Out, text: "claimed bd-142".into() },
@@ -166,8 +167,15 @@ fn every_method_round_trips_and_decodes_as_unknown() {
         ],
         next_seq: 12,
         truncated: true,
+        run: None,
     };
     call_rt::<m::AppLogs>(logs.clone(), lines, FleetCall::AppLogs(logs));
+    // scheduled jobs: a run's stored output, and the history
+    let stored = AppLogsParams { app: "nightly".into(), role: "backup".into(), run: Some("last".into()), ..Default::default() };
+    let rec = JobRun { id: "01JF".into(), result: "ok".into(), trigger: "manual".into(), role: "backup".into(), node: "atlas".into(), log: Some("01JF.log".into()), log_bytes: 12, ..Default::default() };
+    call_rt::<m::AppLogs>(stored.clone(), AppLogsResult { run: Some(rec.clone()), ..Default::default() }, FleetCall::AppLogs(stored));
+    let h = AppJobRunsParams { app: "nightly".into(), role: Some("backup".into()), limit: 5 };
+    call_rt::<m::AppJobRuns>(h.clone(), AppJobRunsResult { runs: vec![rec] }, FleetCall::AppJobRuns(h));
     let target = AppTargetParams { app: "beads-fleet".into(), role: Some("server".into()) };
     call_rt::<m::AppRestart>(target.clone(), Empty {}, FleetCall::AppRestart(target.clone()));
     call_rt::<m::AppStart>(target.clone(), Empty {}, FleetCall::AppStart(target.clone()));
@@ -215,6 +223,8 @@ fn method_and_topic_lists_are_complete_and_new() {
         "app.restart",
         "app.start",
         "app.stop",
+        "app.run",
+        "app.job_runs",
         "app.ui.request",
         "bundle.have",
         "bundle.put",

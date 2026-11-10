@@ -63,6 +63,9 @@ pub fn control_node(d: &Daemon) -> String {
 pub struct Secrets {
     /// `mmux.secret.get` requests sent to the control node (tests: no cache).
     requests: AtomicU64,
+    /// The values handed to each app's instances in this daemon's life (memory only): scheduled
+    /// jobs redact them from stored and live output ([`Secrets::handed`]).
+    handed: Arc<std::sync::Mutex<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>>>,
 }
 
 fn internal(m: &str) -> RpcError { RpcError::new(ErrorCode::Internal, m) }
@@ -103,6 +106,14 @@ fn write_persisted(p: &Path, value: &str) -> std::io::Result<()> {
 impl Secrets {
     pub fn new() -> Secrets { Secrets::default() }
 
+    /// The values handed to `app`'s instances so far (for redaction; never logged).
+    pub fn handed(&self) -> impl Fn(&str) -> Vec<String> + Send + Sync + 'static {
+        let h = self.handed.clone();
+        move |app: &str| h.lock().unwrap().get(app).map(|s| s.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    fn hand(&self, app: &str, value: &str) { self.handed.lock().unwrap().entry(app.to_owned()).or_default().insert(value.to_owned()); }
+
     /// `mmux.secret.get` requests sent so far.
     pub fn requests(&self) -> u64 { self.requests.load(Ordering::SeqCst) }
 
@@ -118,6 +129,7 @@ impl Secrets {
         }
         if let Some(v) = read_persisted(&path) {
             tracing::debug!(app = %ident.app, %name, "secret.get: served from the persisted copy");
+            self.hand(&ident.app, &v);
             return Ok(v);
         }
         let (key, epk) = EphemeralOpenKey::new().map_err(|e| internal(&e.to_string()))?;
@@ -136,6 +148,7 @@ impl Secrets {
             }
         }
         tracing::debug!(app = %ident.app, %name, persist = reply.persist, "secret.get: delivered");
+        self.hand(&ident.app, &value);
         Ok(value)
     }
 

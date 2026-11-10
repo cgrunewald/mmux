@@ -29,6 +29,8 @@ AS_HUMAN="as-01JFXA0000000000000000HMN1"   # f52
 AGENTS_PLAN='{"app":"beads-fleet","version":"2.0.0","machines":{"forge":{"roles":["worker"],"grants":["agents.read","agents.spawn","agents.control","agents.approve","agents.tag","agents.tools"],"tools":[{"name":"bead_done","description":"Report the bead done with a one-line summary (ends the job)"},{"name":"bead_note","description":"Add a progress note to the bead (shown on the board)"}],"talk":["worker -> server topic:beads.*"]},"atlas":{"roles":["server"],"grants":[],"talk":["worker -> server topic:beads.*"]}},"added":["forge: agents.spawn","forge: agents.control","forge: agents.approve","forge: agents.tag","forge: agents.tools","forge: tool bead_done","forge: tool bead_note"],"removed":[],"needs_prompt":true}'   # f52; f43: a real update (added listed)
 # f43: gh-prs first install: ui.commands:open-url asked on the Mac (powerful), its palette command, gh on omarchy
 CMDS_PLAN='{"app":"gh-prs","version":"0.1.0","machines":{"omarchy":{"roles":["prs"],"grants":[],"talk":["mac -> prs topic:prs.list, topic:prs.summary, topic:prs.refresh"]},"mbp":{"roles":[],"grants":["ui.commands:open-url"],"talk":["mac -> prs topic:prs.list, topic:prs.summary, topic:prs.refresh"]}},"commands":["gh-prs.refresh — Refresh pull requests"],"added":["mbp: ui.commands:open-url","talk mac -> prs topic:prs.list, topic:prs.summary, topic:prs.refresh"],"removed":[],"needs_prompt":true}'   # f43
+# scheduled jobs: a first install whose job role runs nightly on the devboxes (consent::schedule_words)
+SCHED_PLAN='{"app":"backup","version":"0.1.0","machines":{"devbox-1":{"roles":["nightly"],"grants":[]},"devbox-2":{"roles":["nightly"],"grants":[]},"devbox-3":{"roles":["nightly"],"grants":[]}},"schedules":[{"role":"nightly","text":"every day at 03:00 local on machines labelled devbox (3 now)","detail":"runs ./backup.sh · up to 5m late per machine · stopped after 30m · missed while off: run once · still running: skip","nodes":["devbox-1","devbox-2","devbox-3"]}],"added":[],"removed":[],"needs_prompt":true}'
 # f43 (f64 gap): a JS binding's mmux.prompt (palette input) and a long-running snippet cancelled with Esc
 JS_PROMPT="@intent {\"intent\":\"command\",\"text\":\"js 'const b = await mmux.prompt(\\\"Branch to check out?\\\"); mmux.notify(\\\"checking out \\\" + b)'\"}"   # f43
 JS_SPIN="@intent {\"intent\":\"command\",\"text\":\"js 'while (true) {}'\"}"   # fu-ui
@@ -152,6 +154,8 @@ check_for() {
       done ;;   # f52
     apps-consent-commands)   # f43: the Mac's ui.commands allowlist grant is drawn (a row you can untick)
       grep -q '"id":"sheet.consent.grant:mbp:ui.commands:open-url","label":"[^"]*","rect":{' "$2" || { echo "grant mbp:ui.commands:open-url not drawn"; return 1; } ;;   # f43
+    apps-consent-schedule)   # scheduled jobs: the job's plain-words row is drawn
+      grep -q '"id":"sheet.consent.schedule:nightly","label":"[^"]*","rect":{' "$2" || { echo "schedule row nightly not drawn"; return 1; } ;;
     *apps-board|*apps-health)   # f43: the real app's web panel opened (its tab) and drew from the bridge
       grep -q '"id":"apppanel:[a-z-]*/board"' "$2" || { echo "the panel never opened: $(grep -o '"id":"\(apppanel\|insp.tab\):[^}]*' "$2" | head -4 | tr '\n' ' ')"; return 1; } ;;   # f43
     js-prompt)   # f43: mmux.prompt opened the palette as a prompt with its title
@@ -366,6 +370,9 @@ steps_for() {
     # f43: a fresh install asking ui.commands (allowlisted) on the Mac, with the command it registers
     apps-consent-commands) echo "$CANCEL_SHEET"; echo "@intent {\"intent\":\"app_consent\",\"plan\":$CMDS_PLAN}"; echo "SLEEP 0.8"; j find '{"query":"id:sheet.consent*"}'   # f43
                      echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
+    # scheduled jobs: a backup app's nightly job, in plain words
+    apps-consent-schedule) echo "$CANCEL_SHEET"; echo "@intent {\"intent\":\"app_consent\",\"plan\":$SCHED_PLAN}"; echo "SLEEP 0.8"; j find '{"query":"id:sheet.consent*"}'
+                     echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
     # f43: the real apps (fixtures/apps-real.json): the Apps tab, the beads board and the fleet-health panel (+ themes)
     apps-real)        echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.8" ;;   # f43
     apps-board)       echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.6"; j click '{"el":"insp.apps.action:panel:beads-fleet"}'; echo "SLEEP 2.5"; j find '{"query":"id:apppanel:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
@@ -600,6 +607,7 @@ AGENTS="agents-badges agents-narrow agents-narrow-tab agents-view agents-view-ne
 APPS="apps-view apps-view-logs apps-view-failed apps-panel apps-panel-close apps-consent apps-status-item apps-old-daemon paper-apps-view dracula-apps-panel apps-consent-agents"   # f52: + apps-consent-agents
 APPS="$APPS apps-consent-commands apps-real apps-confirm apps-board paper-apps-board dracula-apps-board nightfall-apps-board apps-health paper-apps-health dracula-apps-health nightfall-apps-health js-prompt js-cancel"   # f43: apps-real* = fixtures/apps-real.json
 APPS="$APPS apps-undo paper-apps-undo js-error"   # fu-ui
+APPS="$APPS apps-consent-schedule"   # scheduled jobs
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
 # hooks (docs/hooks.md): the hook sheet running and failed

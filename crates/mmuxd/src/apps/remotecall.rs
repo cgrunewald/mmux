@@ -409,7 +409,7 @@ pub(crate) async fn handle(d: &Arc<Daemon>, sink: &Arc<AppSink>, method: &str, p
     let ident = sink.ident();
     match method {
         "app.status" => {
-            let instances: Vec<_> = d.apps.supervisor.status().into_iter().filter(|i| i.app == ident.app).collect();
+            let instances: Vec<_> = d.apps.instances().into_iter().filter(|i| i.app == ident.app).collect();
             Ok(json!({"node": d.bus.node(), "instances": instances}))
         }
         "app.logs" if p.get("follow").and_then(Json::as_bool).unwrap_or(false) => {
@@ -421,7 +421,7 @@ pub(crate) async fn handle(d: &Arc<Daemon>, sink: &Arc<AppSink>, method: &str, p
             let role = role_param(ident, &p);
             let since = p.get("since_seq").and_then(Json::as_u64).unwrap_or(0);
             let max = p.get("max_bytes").and_then(Json::as_u64).unwrap_or(0);
-            let r = d.apps.supervisor.logs(&ident.app, &role, since, max).ok_or_else(|| no_instance(d, &ident.app, &role))?;
+            let r = d.apps.instance_logs(&ident.app, &role, since, max).ok_or_else(|| no_instance(d, &ident.app, &role))?;
             serde_json::to_value(r).map_err(|e| rpc(ErrorCode::Internal, e.to_string()))
         }
         "remote.nodes" => Ok(json!({"nodes": nodes(d, ident, p.get("selector").unwrap_or(&json!("*")))?})),

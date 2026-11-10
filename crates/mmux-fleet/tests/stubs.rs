@@ -14,7 +14,7 @@ use std::{
 use mmux_fleet::{
     consent, network, placement, route, seal, selector, AgentToolDecl /* f52 */, AppManifest, AppPlacement, AuthDecl, AuthKind, CommandDecl, ConfigField, ConfigType, Consent,
     ConsentPlan, Decision, Diag, DocKind, DriverDecl, End, FabricDecl, Failover, FleetError, FleetPolicy, FleetRule, GatewayDecl, Grant, Health, HubDecl, HubTls, Limits,
-    LinkDecl, Machine, MachineConsent, MachineNet, MsgCtx, Need, NetworkConfig, NetworkNeeds, NextHop, PanelDecl, Place, Placement, PlanWarning, PublicKey, Restart, Role,
+    LinkDecl, Machine, MachineConsent, MachineNet, MsgCtx, ScheduleConsent, Need, NetworkConfig, NetworkNeeds, NextHop, PanelDecl, Place, Placement, PlanWarning, PublicKey, Restart, Role,
     RolePlacement, Roster, Runtime, SecretDecl, Selector, Service, SignedDoc, StatusDecl, Topology, UiDecl,
 };
 use mmux_proto::fleet as wire;
@@ -154,6 +154,7 @@ fn every_type_round_trips_msgpack_and_json() {
         added: vec!["forge: pane.write".into()],
         removed: vec![],
         needs_prompt: true,
+        schedules: vec![ScheduleConsent { role: "nightly".into(), text: "every day at 03:00 local on 1 machine (now forge)".into(), detail: "runs ./backup.sh".into(), nodes: vec!["forge".into()] }],
     });
     rt(MsgCtx { app: "a".into(), from: "forge".into(), to: "atlas".into(), topic: "beads.claim".into() });
     rt(Decision { allow: false, rule: None, reason: "denied".into(), hint: Some("talk".into()) });
@@ -183,7 +184,7 @@ fn proto_fleet_types_round_trip_json() {
     rt(FleetDocsResult { fleet: Some("fp".into()), docs: vec![DocVersion { kind: "policy".into(), version: 1, issued_ms: 2, sha: "ab".into() }] });
     rt(Facts { os: "macos".into(), arch: "arm64".into(), cpus: 10, mem_bytes: 1, disk_free_bytes: 2, gpu: vec![], power: Power::Battery, tailscale: None, mmuxd: "x".into(), caps: vec![] });
     rt(InstanceStatus { app: "a".into(), state: InstanceState::Failed, last_exit: Some(-1), reason: Some("crash_loop".into()), ..Default::default() });
-    rt(AppLogsResult { lines: vec![LogLine { seq: 1, t_ms: 2, stream: LogStream::Err, text: "boom".into() }], next_seq: 1, truncated: false });
+    rt(AppLogsResult { lines: vec![LogLine { seq: 1, t_ms: 2, stream: LogStream::Err, text: "boom".into() }], next_seq: 1, truncated: false, run: None });
     rt(BundleCommitParams { app: "a".into(), version: "1".into(), files: vec![BundleEntry { path: "p".into(), mode: 0o755, size: 3, chunks: vec!["c".into()] }], tree: "t".into() });
     rt(BundlePutParams { sha: "s".into(), bytes: vec![9, 0, 255] });
     rt(BundleInfo { app: "a".into(), version: "1".into(), tree: "t".into(), active: true, files: 1, bytes: 3, committed_ms: 4 });

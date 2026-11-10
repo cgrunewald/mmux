@@ -125,12 +125,18 @@ pub struct Args {
     pub template: Option<String>, // f61
     /// `--set k=v` (repeatable, `apps install`): config overrides. // f43
     pub sets: Vec<(String, String)>, // f43
+    /// `apps jobs --history`: the durable run history.
+    pub history: bool,
+    /// `apps jobs <app>.<role> --log [run-id|last]`: a run's stored output (`last` when bare).
+    pub log: Option<String>,
+    /// `-n N` (`apps jobs --history`): the newest N runs per job and machine.
+    pub n: Option<u32>,
 }
 
 /// Parse flags anywhere on the line; `--` ends flags.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args::default();
-    let mut it = args.iter();
+    let mut it = args.iter().peekable();
     let mut flags = true;
     while let Some(s) = it.next() {
         if !flags || !s.starts_with('-') || s == "-" {
@@ -157,6 +163,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--dir" => a.dir = Some(PathBuf::from(val("--dir")?)),
             "--template" => a.template = Some(val("--template")?), // f61
             "--set" => a.sets.push(mmux_fleetctl::stage::parse_set(&val("--set")?)?), // f43
+            "--history" => a.history = true,
+            "-n" => a.n = Some(val("-n")?.parse().map_err(|_| "-n wants a number of runs".to_owned())?),
+            "--log" => {
+                // optional value: a run id or `last` (a following flag or nothing = `last`)
+                let v = it.next_if(|n| !n.starts_with('-') && (n.as_str() == "last" || n.len() >= 20)).cloned();
+                a.log = Some(v.unwrap_or_else(|| "last".into()));
+            }
             f => return Err(format!("unknown flag {f}")),
         }
     }

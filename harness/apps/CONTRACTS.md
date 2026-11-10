@@ -960,3 +960,60 @@ and from JS. Intents stay as the transport; an Intent that *is* a user action ca
      `[js] budget_ms`), cancel on Esc; errors → toast + log (no snippet text above trace).
      `mmux js "<snippet>"` / `mmux js -f file` runs the same runtime headless (Linux too).
      Size: Boa is already linked via herdr; the x86_64 musl binary must stay ≤ 35 MB (dist.sh --print-budget).
+
+## 20. Scheduled jobs (`schedule` + `run`)
+
+Docs: docs/apps.md §15. User ask 2026-12-09.
+
+20.1 Manifest. `[roles.<r>]` has `service` XOR (`schedule` + `run`). `schedule = {cron, tz?, jitter?,
+     catch_up = once|skip, overlap = skip|queue|kill, timeout?}`, `run = {exec, env?, limits?}`
+     (`mmux_fleet::{Schedule, RunDecl, CatchUp, Overlap}`). Cron: `mmux_fleet::schedule` (5 fields,
+     names, `@hourly…@yearly`, `@every <dur>` ≥ 1m; DOM+DOW both set = either). tz `local` | IANA
+     (jiff; DST `compatible`: gap → later, fold → earlier). Jitter ≤ min period,
+     `jitter_offset_ms(app, role, node)` = sha256 → u64 mod (max+1) s. Job roles may not use
+     `serve on queue kv streams exposes`. Errors carry `roles.<r>.schedule.<key>`.
+20.2 Consent. `ConsentPlan.schedules[] {role, text, detail, nodes}` (`consent::schedule_words`,
+     `place_words`): text `every day at 03:00 local on machines labelled devbox (3 now)`. Model
+     `ConsentView.schedules[]` → Swift rows `sheet.consent.schedule:<role>`; CLI prints them.
+20.3 Daemon. `mmuxd::apps::jobs::Jobs` (`Apps.jobs`): reconcile `ensure`s job roles instead of
+     the supervisor; new version → `stop` (state kept), left placement / `app.stop` / rm →
+     `remove` (slot resets). State `<state>/apps/<app>/jobs/<role>.json` (tmp + rename).
+     One loop: ≤ 30 s or next fire; due slots in (last_slot, now − jitter]; >1 due, > 90 s late or
+     wall−mono jump > 60 s → `catch_up`. Runs via `supervisor::spawn_contained` (same env/sandbox),
+     own process group; timeout → SIGTERM group, SIGKILL after grace; group SIGKILLed after the
+     leader exits. Shutdown/handoff: runs end `interrupted`, schedules stay.
+20.3a State file `<state>/apps/<app>/jobs/<role>.json` (serde, all fields default):
+     `{cron, tz, last_slot_ms?, tick_ms, last?: JobRun, last_skip?: JobRun, runs, queued, removed_ms?}`.
+     Fresh (no file, `removed_ms` set, or cron/tz differ) → `last_slot_ms = now` (nothing caught up);
+     else resumed: slots after `last_slot_ms` are due (first late look after load words the reason
+     "mmuxd was not running (last checked … before)"). `tick_ms` persisted ≤ every 10 min.
+     Upgrade / handoff (execv) / restart: `shutdown_all` ends runs (`interrupted`), keeps files; the
+     next daemon resumes them. rollout / rollback (new bundle version): `stop` + `ensure` (state
+     carried; same cron/tz → resumes). Placement leaves this node, `app.stop`, `apps rm` → `remove`
+     (`removed_ms` set; a later placement starts from then). Placement moves = remove here + fresh there.
+20.3b Run history + output (user decision 2026-12-09). `mmuxd::apps::jobruns`:
+     `<app>/jobs/<role>.runs.jsonl` (JobRun per line, runs and skips; append, rotate newest 500 /
+     1 MB via tmp + rename), `<app>/jobs/<role>/runs/<run-id>.log` (`<t_ms> out|err|sup <text>`;
+     cap 1 MB per run = head 512 KB + `… N bytes dropped …` + tail 512 KB; newest 50 / 20 MB per
+     job). 0600 / 0700. Redaction: `Secrets::handed()` values per app → `***` in stored + live job
+     output (≥ 4 bytes). Kept across restart / upgrade / rollback; `bundle.remove{app}` (rm) →
+     `Jobs::purge` deletes `<app>/jobs/`. `Retention` fixed for now (configurable later).
+20.4 Wire. `InstanceState::Scheduled`; `InstanceStatus.job: Option<Box<JobStatus>>` (`{cron, tz, text,
+     next_ms, jitter_ms, queued, last, last_skip, runs}`); `JobRun{id, slot_ms, started_ms,
+     finished_ms, duration_ms, exit, signal?, result: running|ok|failed|timeout|killed|interrupted|skipped,
+     trigger: scheduled|caught_up|manual|queued, reason, role, node, version, log?, log_bytes,
+     truncated}`. `app.job_runs {app, role?, limit}` → `{runs}` (topic `mmux.app.job_runs`);
+     `app.logs {…, run: id|last}` → the stored output + `run` record. Method `app.run {app, role}` →
+     `AppRunResult{node, outcome: started|skipped|queued|restarted, run, reason}`; bus topic
+     `mmux.app.run` (controlsink). `app.status`/`app.logs` include jobs. Install / health treat
+     `scheduled` as up.
+20.5 CLI. `mmux apps jobs [app] [--node N] [--json]` (`status::format_jobs_at`), `mmux apps run
+     <app>.<role> [--on N]` (`Controller::run_job`; ctl verb `apps.run`), `apps jobs <app>
+     --history [--role R] [--on N] [-n 20] [--json]` (`Controller::job_history`,
+     `format_history_at`; ctl `apps.jobs.history`), `apps jobs <app>.<role> --log [id|last]`
+     (`Controller::job_run_log`, `format_run_log`; ctl `apps.jobs.log`), `apps new --template job`.
+20.6 Proof. Clock seam `jobs::Clock` (`SystemClock`, `FakeClock{advance, advance_to, suspend}`),
+     `FakeFleet::fake_clock`, `Jobs::looks()` for condition waits. Tests: mmux-fleet
+     `schedule` unit + `tests/{manifest,schedule}.rs`; mmuxd `apps::jobs::tests`; fakefleet
+     `tests/schedules.rs`; fleetctl `tests/jobs_table.rs`; model `tests/apps.rs`
+     (`consent_sheet_shows_schedules…`); ui-test state `apps-consent-schedule`.

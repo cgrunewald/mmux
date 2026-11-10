@@ -33,6 +33,8 @@ pub mod compat;
 pub mod controlsink; // f45
 pub mod facts;
 pub mod fleetdocs;
+pub mod jobruns; // scheduled jobs: durable run history + stored run output (retention, redaction)
+pub mod jobs; // scheduled job roles (schedule + run): the scheduler, durable state, runs
 pub mod localpolicy; // f44
 pub mod remotecall; // f55
 pub mod secrets;
@@ -112,6 +114,8 @@ type InstanceKey = (String, String);
 struct Planned {
     ident: appsock::AppIdent,
     spec: supervisor::InstanceSpec,
+    /// A scheduled job role: the jobs scheduler runs it, not the supervisor.
+    job: Option<mmux_fleet::Schedule>,
 }
 
 /// One instance reconcile started: its bundle version and its bound app socket.
@@ -130,6 +134,8 @@ pub struct Apps {
     state_dir: PathBuf,
     pub fleetdocs: fleetdocs::FleetDocs,
     pub supervisor: Arc<supervisor::Supervisor>,
+    /// Scheduled job roles placed here.
+    pub jobs: Arc<jobs::Jobs>,
     pub bundles: bundles::BundleStore,
     pub state: state::AppStates,
     pub secrets: secrets::Secrets,
@@ -164,6 +170,7 @@ impl Apps {
             runtime_dir,
             fleetdocs: fleetdocs::FleetDocs::open(&cfg.state_dir),
             supervisor: supervisor::Supervisor::with_opts(cfg.socket.clone(), node, supervisor::SupervisorOpts { backoff_base_ms: cfg.daemon.apps.restart_backoff_ms.max(1), health_grace_ms: cfg.daemon.apps.health_grace_ms, ..Default::default() }), // f41: [apps] restart_backoff_ms, health_grace_ms
+            jobs: jobs::Jobs::new(state_dir.clone(), cfg.socket.clone(), { let bus = bus.clone(); Arc::new(move || bus.node()) as supervisor::NodeFn }, supervisor::STOP_GRACE.as_millis() as u64),
             bundles: bundles::BundleStore::open(&data_dir),
             state: state::AppStates::new(&state_dir),
             secrets: secrets::Secrets::new(),
@@ -185,6 +192,8 @@ impl Apps {
         self.fleetdocs.boot(d); // f18: bus signer, verifier, mmux.fleet.* topics
         localpolicy::install(&self.bus, &self.fleetdocs); // f44: signed Policy + Placement on the bus (local talk check, fence); none → app messages denied
         self.supervisor.set_emit(supervisor::event_emitter(d.events.clone())); // f09: topic app.instance to subscribers
+        self.jobs.set_emit(supervisor::event_emitter(d.events.clone())); // job roles: scheduled / running / failed on app.instance
+        self.jobs.set_secrets(Arc::new(self.secrets.handed())); // job output (live + stored): secret values handed to the app → ***
         self.supervisor.set_probe(Arc::new(SinkProbe { apps: Arc::downgrade(&d.apps) })); // f09: req:<topic> health checks
         self.bundles.recover(); // f10: boot recovery (stale staging / tmp files, GC sweep)
         self.state.boot(d); // f19: mmux.kv.* / mmux.queue.* bus sink, 1 s queue expiry
@@ -204,6 +213,19 @@ impl Apps {
             });
             self.bus.set_sinks(BUNDLE_SINK_SOURCE, vec![bundles::BundleSink::new(self.bundles.clone(), is_control, Some(on_activate)) as Arc<dyn BusSink>]);
         }
+    }
+
+    /// Every instance here: the supervisor's services, then the scheduled jobs (sorted by app, role).
+    pub fn instances(&self) -> Vec<mmux_proto::fleet::InstanceStatus> {
+        let mut v = self.supervisor.status();
+        v.extend(self.jobs.status());
+        v.sort_by(|a, b| (&a.app, &a.role).cmp(&(&b.app, &b.role)));
+        v
+    }
+
+    /// An instance's log: the supervisor's ring, else the job's. `None` = neither here.
+    pub fn instance_logs(&self, app: &str, role: &str, since_seq: u64, max_bytes: u64) -> Option<mmux_proto::fleet::AppLogsResult> {
+        self.supervisor.logs(app, role, since_seq, max_bytes).or_else(|| self.jobs.logs(app, role, since_seq, max_bytes))
     }
 
     /// `health.ok` from an instance's app socket (`health = "push"`). // f09
@@ -274,6 +296,16 @@ impl Apps {
         let want = if node.is_empty() { BTreeMap::new() } else { self.planned(&node) };
         let gone: Vec<InstanceKey> = placed.iter().filter(|(k, p)| want.get(*k).is_none_or(|w| w.spec.version != p.version)).map(|(k, _)| k.clone()).collect();
         for key in gone {
+            if self.jobs.has(&key.0, &key.1) {
+                if want.contains_key(&key) {
+                    self.jobs.stop(&key.0, &key.1, "a new version is active").await; // its schedule state carries over
+                } else {
+                    tracing::info!(app = %key.0, role = %key.1, "apps: job no longer placed here");
+                    self.jobs.remove(&key.0, &key.1).await;
+                }
+                placed.remove(&key);
+                continue;
+            }
             tracing::info!(app = %key.0, role = %key.1, "apps: stopping (no longer placed here)");
             if let Err(e) = self.supervisor.stop(&key.0, &key.1).await {
                 tracing::debug!(app = %key.0, role = %key.1, "apps: stop: {}", e.message);
@@ -282,7 +314,10 @@ impl Apps {
         }
         let running: BTreeMap<InstanceKey, InstanceState> = self.supervisor.status().into_iter().map(|s| ((s.app, s.role), s.state)).collect();
         for (key, plan) in want {
-            let up = matches!(running.get(&key), Some(InstanceState::Starting | InstanceState::Running | InstanceState::Unhealthy | InstanceState::Backoff));
+            let up = match plan.job {
+                Some(_) => self.jobs.version(&key.0, &key.1).is_some_and(|v| v == plan.spec.version),
+                None => matches!(running.get(&key), Some(InstanceState::Starting | InstanceState::Running | InstanceState::Unhealthy | InstanceState::Backoff)),
+            };
             if placed.contains_key(&key) && up {
                 continue;
             }
@@ -295,6 +330,11 @@ impl Apps {
                     }
                 };
                 placed.insert(key.clone(), Placed { version: plan.spec.version.clone(), _socket: socket });
+            }
+            if let Some(sch) = plan.job {
+                tracing::info!(app = %key.0, role = %key.1, version = %plan.spec.version, "apps: scheduling job");
+                self.jobs.ensure(plan.spec, sch);
+                continue;
             }
             tracing::info!(app = %key.0, role = %key.1, version = %plan.spec.version, "apps: starting");
             if let Err(e) = self.supervisor.ensure(plan.spec).await {
@@ -348,7 +388,8 @@ impl Apps {
                     tracing::warn!(%app, %role, "apps: placed role is not in the active bundle's manifest");
                     continue;
                 };
-                let mut env: BTreeMap<String, String> = self.daemon.get().and_then(Weak::upgrade).map(|d| d.cfg.pane_env.iter().cloned().chain(r.service.env.clone()).collect()).unwrap_or_else(|| r.service.env.clone()); // f38: Config.pane_env (in-process test daemons: own HOME/XDG) under the manifest env
+                let service = match &r.run { Some(run) if r.is_job() => run.as_service(), _ => r.service.clone() }; // a job role runs `run` (never restarted)
+                let mut env: BTreeMap<String, String> = self.daemon.get().and_then(Weak::upgrade).map(|d| d.cfg.pane_env.iter().cloned().chain(service.env.clone()).collect()).unwrap_or_else(|| service.env.clone()); // f38: Config.pane_env (in-process test daemons: own HOME/XDG) under the manifest env
                 for (k, v) in &config {
                     env.insert(format!("MMUX_CONFIG_{}", k.to_uppercase()), v.as_str().map_or_else(|| v.to_string(), str::to_owned));
                 }
@@ -368,13 +409,13 @@ impl Apps {
                     role: role.clone(),
                     version: version.clone(),
                     dir: dir.clone(),
-                    service: r.service.clone(),
+                    service,
                     env,
                     socket: self.socket_path(app, role),
                     state_dir: self.instance_state_dir(app),
                     ready_gate: !r.serve.is_empty(), // f41: starting until the service serves its declared topics
                 };
-                out.insert(key, Planned { ident, spec });
+                out.insert(key, Planned { ident, spec, job: r.schedule.clone() });
             }
         }
         out
@@ -408,15 +449,26 @@ impl Apps {
             FleetCall::Get(p) => ok(&self.fleetdocs.get(&p)?),
             FleetCall::Facts => ok(&tokio::task::spawn_blocking(facts::collect).await.map_err(|e| rpc(ErrorCode::Internal, format!("fleet.facts: {e}")))?), // f08: collect can block ~500 ms
             FleetCall::AppStatus(p) => {
-                let instances = self.supervisor.status().into_iter().filter(|i| p.app.as_deref().is_none_or(|a| a == i.app)).collect();
+                let instances = self.instances().into_iter().filter(|i| p.app.as_deref().is_none_or(|a| a == i.app)).collect();
                 self.state.with_queues(ok(&AppStatusResult { instances })?, p.app.as_deref()).await // f19: + queues [{app, name, stats}]
             }
             FleetCall::AppLogs(p) => {
-                let r = self.supervisor.logs(&p.app, &p.role, p.since_seq, p.max_bytes);
-                ok(&r.ok_or_else(|| fleet_error(ErrorCode::NotFound, reason::NO_INSTANCE, format!("no instance {}/{} on this node", p.app, p.role)))?)
+                let r = match p.run.as_deref() {
+                    // a scheduled job's stored run output (`mmux apps jobs <app>.<role> --log`)
+                    Some(run) => self.jobs.run_log(&p.app, &p.role, run, p.since_seq),
+                    None => self.instance_logs(&p.app, &p.role, p.since_seq, p.max_bytes),
+                };
+                let what = match p.run.as_deref() {
+                    Some(run) => format!("no stored run {run} of job {}/{} on this node", p.app, p.role),
+                    None => format!("no instance {}/{} on this node", p.app, p.role),
+                };
+                ok(&r.ok_or_else(|| fleet_error(ErrorCode::NotFound, reason::NO_INSTANCE, what))?)
             }
             FleetCall::AppRestart(p) => {
                 for role in self.roles_of(&p) {
+                    if self.jobs.has(&p.app, &role) {
+                        continue; // a job has no process to restart (`app.run` fires it)
+                    }
                     self.supervisor.restart(&p.app, &role).await?;
                 }
                 ok(&Empty {})
@@ -424,6 +476,10 @@ impl Apps {
             FleetCall::AppStop(p) => {
                 for role in self.roles_of(&p) {
                     self.held.lock().unwrap().insert((p.app.clone(), role.clone()));
+                    if self.jobs.has(&p.app, &role) {
+                        self.jobs.remove(&p.app, &role).await; // paused: `app.start` sets it up again from then
+                        continue;
+                    }
                     self.supervisor.stop(&p.app, &role).await?;
                 }
                 ok(&Empty {})
@@ -434,6 +490,8 @@ impl Apps {
                 self.reconcile_now(d).await;
                 ok(&Empty {})
             }
+            FleetCall::AppRun(p) => ok(&self.jobs.fire_now(&p.app, &p.role)?),
+            FleetCall::AppJobRuns(p) => ok(&mmux_proto::fleet::AppJobRunsResult { runs: self.jobs.history(&p.app, p.role.as_deref(), p.limit) }),
             FleetCall::AppUiRequest(p) => {
                 // f34: a bus request to role:<app>/<role> as app `p.app`, from this node; only on the roster's control node (the Mac)
                 let node = self.bus.node();
@@ -460,6 +518,9 @@ impl Apps {
             FleetCall::BundleList(p) => ok(&self.bundles.list(&p)?),
             FleetCall::BundleRemove(p) => {
                 self.bundles.remove(&p)?;
+                if p.tree.is_none() {
+                    self.jobs.purge(&p.app).await; // apps rm: job state, run history and stored output go too (rollback keeps them)
+                }
                 ok(&Empty {})
             }
             FleetCall::BusForward(p) => ok(&self.bus.forward(conn, p).await?),
@@ -473,7 +534,7 @@ impl Apps {
         match &p.role {
             Some(r) => vec![r.clone()],
             None => {
-                let mut v: Vec<String> = self.supervisor.status().into_iter().filter(|i| i.app == p.app).map(|i| i.role).collect();
+                let mut v: Vec<String> = self.instances().into_iter().filter(|i| i.app == p.app).map(|i| i.role).collect();
                 v.dedup();
                 v
             }
