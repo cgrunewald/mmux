@@ -570,7 +570,8 @@ fn split_chord(tok: &str, notation: Notation) -> Result<Vec<String>, String> {
     if tok == "prefix" {
         return Err("`prefix` needs a key after it (prefix+h)".into());
     }
-    let has_plus = tok.len() > 1 && tok[..tok.len() - 1].contains('+');
+    // `+` anywhere but the last char (`ctrl++` is ctrl and `+`); char-wise: a key may be any Unicode char
+    let has_plus = tok.char_indices().any(|(i, c)| c == '+' && i + 1 < tok.len());
     let sep = match notation {
         Notation::Herdr => '+',
         Notation::Aerospace => '-',

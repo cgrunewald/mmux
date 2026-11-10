@@ -102,16 +102,29 @@ pub enum Trigger<'a> {
     Signal(&'a str),
 }
 
-/// Glob with `*` wildcards anywhere (`pr-status.*`, `*`, `a*b`).
+/// Glob with `*` wildcards anywhere (`pr-status.*`, `*`, `a*b`). Linear: a manifest pattern like `*a*a*a…b`
+/// used to backtrack exponentially on every event (fuzz/regressions/plugin_manifest/star-backtrack).
 pub fn glob(pat: &str, s: &str) -> bool {
-    fn go(p: &[u8], s: &[u8]) -> bool {
-        match p.split_first() {
-            None => s.is_empty(),
-            Some((b'*', rest)) => (0..=s.len()).any(|i| go(rest, &s[i..])),
-            Some((c, rest)) => s.split_first().is_some_and(|(d, srest)| c == d && go(rest, srest)),
+    let (p, s) = (pat.as_bytes(), s.as_bytes());
+    let (mut i, mut j) = (0, 0);
+    // after the last `*`: its pattern index and the text index it currently absorbs up to
+    let mut star: Option<(usize, usize)> = None;
+    while j < s.len() {
+        if i < p.len() && p[i] == b'*' {
+            star = Some((i, j));
+            i += 1;
+        } else if i < p.len() && p[i] == s[j] {
+            i += 1;
+            j += 1;
+        } else if let Some((si, sj)) = star {
+            i = si + 1;
+            j = sj + 1;
+            star = Some((si, sj + 1));
+        } else {
+            return false;
         }
     }
-    go(pat.as_bytes(), s.as_bytes())
+    p[i..].iter().all(|&c| c == b'*')
 }
 
 /// Worktree events: `worktree.*` and `git.*` topics.
@@ -202,6 +215,11 @@ mod tests {
     fn globs() {
         assert!(glob("*", "") && glob("pr-status.*", "pr-status.open") && glob("a*c", "abbbc"));
         assert!(!glob("pr-status.*", "other.open") && !glob("a*c", "abcd"));
+        assert!(glob("a**", "a") && glob("*.*", "a.b") && !glob("*.*", "ab") && glob("a*b*c", "aXbYbZc") && !glob("", "a"));
+        // fuzz finding: exponential backtracking
+        let t = std::time::Instant::now();
+        assert!(!glob(&format!("{}b", "*a".repeat(40)), &"a".repeat(200)));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]
