@@ -235,11 +235,13 @@ async fn open(inner: &Arc<Inner>, arrival: &str, msg: &BusMsg) -> Result<Value, 
         Ok((a, b)) => {
             let counters = Arc::new(SpliceCounters::default());
             inner.streams.st.lock().unwrap().live.insert(info.id.clone(), (info.clone(), counters.clone()));
+            tracing::info!(stream = %id, app = %msg.app, from = %from, role = %to_role, node = %to, "app stream opened");
             inner.emit(RelayEvent::BridgeUp { id: format!("{ID_PREFIX}{id}") });
             tokio::spawn(run(inner.clone(), info, ends, a, b, counters));
             Ok(Value::Map(vec![(Value::from("stream"), Value::from(id)), (Value::from("node"), Value::from(to.as_str()))]))
         }
         Err(e) => {
+            tracing::warn!(stream = %id, app = %msg.app, node = %to, err = %e.message, "app stream open failed");
             inner.streams.release(&ends);
             Err(e)
         }
@@ -300,5 +302,6 @@ async fn run(inner: Arc<Inner>, info: StreamInfo, ends: [Instance; 2], a: ChanSt
         None => format!("closed ({} B up, {} B down)", done.bytes_ab, done.bytes_ba),
         Some(e) => format!("ended: {e}"),
     };
+    tracing::info!(stream = %info.id, app = %info.app, bytes = done.bytes_ab + done.bytes_ba, err = done.error.as_deref().unwrap_or(""), "app stream closed");
     inner.emit(RelayEvent::BridgeDown { id: format!("{ID_PREFIX}{}", info.id), reason });
 }

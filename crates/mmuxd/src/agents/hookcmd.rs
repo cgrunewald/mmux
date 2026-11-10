@@ -235,7 +235,11 @@ pub async fn control_call(d: &Arc<Daemon>, conn: &Arc<ConnCtx>, c: &Call) -> Opt
     if conn.internal {
         return Some(Err(fleet_error(ErrorCode::PermissionDenied, reason::DENIED, format!("{METHOD}: harness hooks only (control socket)"))));
     }
-    Some(apply(d, mp_to_json(params)).await.map(|v| json_to_mp(&v)))
+    let r = apply(d, mp_to_json(params)).await;
+    if let Err(e) = &r {
+        tracing::debug!(conn = conn.id, err = %e, "agents.hook: not applied");
+    }
+    Some(r.map(|v| json_to_mp(&v)))
 }
 
 /// Apply one hook note → `{applied: n}` (events emitted).

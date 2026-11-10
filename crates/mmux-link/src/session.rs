@@ -442,7 +442,8 @@ impl SessionClient {
         let current = Arc::new(Mutex::new(None));
         let heard = Arc::new(AtomicU64::new(0)); // f57
         let dialer = Dialer { driver, target, hello, signer, opts, state: state_tx, streams: streams_tx, closing: closing_rx, current: current.clone(), heard: heard.clone() }; // f57: heard
-        tokio::spawn(dialer.run());
+        let span = tracing::info_span!(target: "mmux_link", "link", peer = %dialer.target.peer, node = %dialer.hello.node, fabric = %dialer.hello.fabric);
+        tokio::spawn(tracing::Instrument::instrument(dialer.run(), span));
         (streams, SessionHandle { state, closing, current, heard }) // f57: heard
     }
 }
@@ -475,6 +476,7 @@ impl Dialer {
     async fn run(mut self) {
         let mut cur: Option<Arc<Shared>> = None;
         let mut backoff = self.opts.backoff_min;
+        let mut fails: u32 = 0; // consecutive dial/handshake failures (the first one warns)
         loop {
             if self.closing() {
                 break;
@@ -483,6 +485,13 @@ impl Dialer {
             let reason = match self.connect(&mut cur).await {
                 Ok(Attached { conn, shared, stop }) => {
                     let up = Instant::now();
+                    if fails > 0 {
+                        tracing::info!(target: "mmux_link", session = %shared.id, after_failures = fails, "link up");
+                    } else {
+                        tracing::info!(target: "mmux_link", session = %shared.id, "link up");
+                    }
+                    fails = 0;
+                    let sid = shared.id.clone();
                     self.heard.store(mono_ms(), Ordering::Relaxed); // f57: the ack after proof was just heard
                     self.state.send_replace(LinkState::Up { since_ms: unix_ms(), rtt_ms: None });
                     if self.closing() {
@@ -493,11 +502,16 @@ impl Dialer {
                     if up.elapsed() >= BACKOFF_RESET {
                         backoff = self.opts.backoff_min;
                     }
+                    let up_ms = up.elapsed().as_millis() as u64;
                     match end {
-                        End::Lost(r) => r,
+                        End::Lost(r) => {
+                            tracing::warn!(target: "mmux_link", session = %sid, err = %r, up_ms, "link lost; reconnecting");
+                            r
+                        }
                         End::Bye | End::Detached => {
                             // the session is over; start a fresh one unless closing
                             // or nobody takes streams any more
+                            tracing::info!(target: "mmux_link", up_ms, "link session ended");
                             cur = None;
                             self.set_current(None);
                             if self.closing() || self.streams.is_closed() {
@@ -507,14 +521,20 @@ impl Dialer {
                         }
                     }
                 }
-                Err(e) => e.to_string(),
+                Err(e) => {
+                    fails += 1;
+                    if fails == 1 {
+                        tracing::warn!(target: "mmux_link", err = %e, code = e.code(), "link connect failed; retrying with backoff");
+                    }
+                    e.to_string()
+                }
             };
             if self.closing() {
                 break;
             }
             let delay = jitter(backoff);
             backoff = (backoff * 2).min(self.opts.backoff_max);
-            tracing::debug!(target: "mmux_link", peer = %self.target.peer, %reason, retry_in_ms = delay.as_millis() as u64, "link down");
+            tracing::debug!(target: "mmux_link", peer = %self.target.peer, %reason, retry_in_ms = delay.as_millis() as u64, attempt = fails, "link down");
             self.state.send_replace(LinkState::Down { reason, retry_in_ms: delay.as_millis() as u64 });
             tokio::select! {
                 _ = sleep(delay) => {}
@@ -526,6 +546,7 @@ impl Dialer {
         }
         self.set_current(None);
         self.state.send_replace(LinkState::Closed);
+        tracing::info!(target: "mmux_link", "link closed");
     }
 
     /// Dial, handshake, and attach to the current session (or a new one).
@@ -692,7 +713,11 @@ async fn serve_conn(inner: Arc<ServerInner>, mut conn: LinkConn, remote: String)
     let opts = inner.opts(); // f57
     let deadline = Instant::now() + opts.handshake;
     let fail = |conn: &LinkConn, code: &str, why: String| {
-        tracing::debug!(target: "mmux_link", %remote, code, %why, "link handshake refused");
+        if code == "auth" {
+            tracing::warn!(target: "mmux_link", %remote, code, err = %why, "link handshake refused: auth");
+        } else {
+            tracing::debug!(target: "mmux_link", %remote, code, %why, "link handshake refused");
+        }
         send_close(conn, code, &why);
     };
     let (node, fabric, want, peer_rx, dialer_nonce, token) = match recv_until(&mut conn, deadline).await {
@@ -724,7 +749,11 @@ async fn serve_conn(inner: Arc<ServerInner>, mut conn: LinkConn, remote: String)
     };
     let attempt = AuthAttempt { node: node.clone(), fabric: fabric.clone(), token, transcript: transcript(&hub_nonce, &dialer_nonce, &node, &fabric, &session), sig, remote: remote.clone() };
     if let Err(why) = inner.auth.verify(&attempt) {
+        tracing::debug!(target: "mmux_link", %node, %fabric, "link auth rejected");
         return fail(&conn, "auth", why);
+    }
+    if resumed {
+        tracing::debug!(target: "mmux_link", %node, %fabric, %session, %remote, "link session resumed");
     }
     // authenticated: attach (resume) or create
     let (shared, stop, gen, is_new) = {
@@ -787,6 +816,7 @@ fn detached(inner: &Arc<ServerInner>, shared: &Arc<Shared>, gen: u64, why: Strin
             }
         };
         if expired {
+            tracing::info!(target: "mmux_link", session = %shared.id, "link session expired (resume window over)");
             shared.fail(RESUME_LOST);
         }
     });

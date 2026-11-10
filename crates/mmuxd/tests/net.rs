@@ -99,6 +99,9 @@ impl tracing::Subscriber for Capture {
 
 // ------------------------------------------------------------------ helpers
 
+/// Some captured log line holds every one of `parts`.
+fn logged(parts: &[&str]) -> bool { log().lock().unwrap().lines().any(|l| parts.iter().all(|p| l.contains(p))) }
+
 async fn wait_for(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
     let end = tokio::time::Instant::now() + timeout;
     while tokio::time::Instant::now() < end {
@@ -511,8 +514,12 @@ async fn ws_cut_shows_down_then_up_and_loses_nothing() {
     let mut on_hub = w.d("beads-hub").listener(&["f22.**"]).await;
     let conns = w.hub().hub.nodes.conns_created();
 
+    log();
     dev.cut.down();
     assert!(wait_for(T, || dev.state("devboxes") == "down").await, "{:?}", dev.status());
+    // the daemon log has the trail: the link went down and the fabric detached (warn)
+    assert!(wait_for(T, || logged(&["net: link state", "fabric=devboxes", "to=down"])).await, "no `net: link state … to=down` line");
+    assert!(wait_for(T, || logged(&["net: fabric detached", "fabric=devboxes"])).await, "no `net: fabric detached` line");
     let mut c = dev.client().await;
     let mut ids = BTreeSet::new();
     for i in 0..20 {
@@ -521,6 +528,8 @@ async fn ws_cut_shows_down_then_up_and_loses_nothing() {
     }
     dev.cut.heal();
     assert!(wait_for(T, || dev.state("devboxes") == "up").await, "{:?}", dev.status());
+    assert!(wait_for(T, || logged(&["net: link state", "fabric=devboxes", "from=down", "to=up"])).await, "no `net: link state … to=up` line");
+    assert!(wait_for(T, || logged(&["net: fabric attached", "fabric=devboxes"])).await, "no `net: fabric attached` line");
     assert!(on_hub.wait_until(T, |c| ids.iter().all(|id| inbound(c).iter().any(|m| &m.id == id))).await, "lost signals across the cut");
     let got: Vec<String> = inbound(&on_hub).into_iter().map(|m| m.id).filter(|i| ids.contains(i)).collect();
     assert_eq!(got.len(), ids.len(), "duplicates after resume");
@@ -624,6 +633,7 @@ async fn hub_gone_queues_durable_then_flushes() {
 /// A network doc that drops devbox from devboxes closes its session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn network_doc_removing_the_fabric_closes_the_session() {
+    log();
     let mut w = World::start(&["beads-hub", "devbox"], false).await;
     w.joined("devbox").await;
     w.push(&["beads-hub"]).await;
@@ -631,6 +641,7 @@ async fn network_doc_removing_the_fabric_closes_the_session() {
     assert!(wait_for(T, || dev.daemon.bus.relay_of("devboxes").is_none() && fabric(&dev.status(), "devboxes").is_none()).await, "{:?} {:?}", dev.status(), dev.daemon.bus.relay_conns());
     assert!(wait_for(T, || !w.hub().attached("devbox")).await, "the hub still has devbox attached");
     assert!(wait_for(T, || w.hub().hub.sessions() == 0).await, "the hub still holds {} session(s)", w.hub().hub.sessions());
+    assert!(logged(&["net: link plan gone or changed", "fabric=devboxes"]), "no `link plan gone` line");
     assert_eq!(dev.status().network_version, 2);
     let mut c = dev.client().await;
     let e = c.call::<m::BusPublish>(&signal("f22.gone", "beads-hub", false)).await.unwrap().unwrap_err();

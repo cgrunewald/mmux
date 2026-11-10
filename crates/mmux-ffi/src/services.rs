@@ -219,6 +219,7 @@ fn loaded(i: &Arc<Inner>, host_id: HostId, kind: &str, uri: &str, body: Resource
 /// Errors replace the body only when nothing was loaded before (fixture content and
 /// the last good diff survive a transient failure).
 fn failed(i: &Arc<Inner>, host_id: HostId, kind: &str, uri: &str, message: String) {
+    tracing::warn!(host = %host_id, kind, uri, err = %message, "resource load failed");
     let k = key(host_id, kind, uri);
     let have =
         i.st.lock()
@@ -1117,7 +1118,7 @@ pub async fn sync_layouts(i: &Arc<Inner>) {
             .insert((host_id, sid), l.clone());
         match h.conn.call::<m::LayoutPut>(&LayoutPutParams { session: sid, blob: l.encode() }).await {
             Ok(_) => i.emit_event(json!({"type": "layout_put", "host": h.name, "session": sid.to_string(), "updated_ms": l.updated_ms})),
-            Err(e) => tracing::debug!("layout.put: {e}"),
+            Err(e) => tracing::debug!(err = %e, "layout.put failed"),
         }
     }
 }

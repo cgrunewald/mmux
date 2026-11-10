@@ -279,9 +279,13 @@ pub fn start(
         // inotify: one watch per non-ignored directory so node_modules,
         // target/ ... cost nothing. New dirs are added as they appear.
         for d in dirs {
-            let _ = w.watch(d, RecursiveMode::NonRecursive);
+            if let Err(e) = w.watch(d, RecursiveMode::NonRecursive) {
+                tracing::debug!(dir = %d.display(), err = %e, "inotify watch failed");
+            }
         }
-        let _ = w.watch(&paths.root, RecursiveMode::NonRecursive);
+        if let Err(e) = w.watch(&paths.root, RecursiveMode::NonRecursive) {
+            tracing::warn!(root = %paths.root.display(), err = %e, "inotify watch of the repo root failed");
+        }
     }
     let (ops, n_required) = watch_plan(paths, mode, cfg!(target_os = "linux"));
     let mut pending = ops;

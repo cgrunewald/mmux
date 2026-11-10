@@ -106,11 +106,17 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 /// Accept loop.
 pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener) -> io::Result<()> {
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = match listener.accept().await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(err = %e, "accept failed; the socket listener stops");
+                return Err(e);
+            }
+        };
         let (uid, pid) = match stream.peer_cred() {
             Ok(c) => (c.uid(), c.pid()),
             Err(e) => {
-                tracing::warn!("peer credentials: {e}; rejecting");
+                tracing::warn!(err = %e, "peer credentials unavailable; rejecting the connection");
                 continue;
             }
         };
@@ -180,7 +186,10 @@ where
     daemon.register_conn(&out);
     let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT));
     let mut bucket = TokenBucket::new(daemon.cfg.ctrl_rate.0, daemon.cfg.ctrl_rate.1);
+    let peer_pid = peer.as_ref().map(|p| p.pid);
     let ctx = Arc::new(ConnCtx { peer, ..ConnCtx::new(id, out.clone(), false) });
+    let opened = std::time::Instant::now();
+    tracing::debug!(conn = id, peer_pid = ?peer_pid, "connection opened");
 
     // Writer: CTRL first, then DATA within credit. Exits once closed and drained.
     let wout = out.clone();
@@ -198,13 +207,13 @@ where
             // the reader stops, the socket closes, the client reconnects.
             for f in frames {
                 if let Err(e) = writer.feed(f).await {
-                    tracing::warn!(conn = wout.id, "write: {e}; closing connection");
+                    tracing::warn!(conn = wout.id, err = %e, "write failed; closing the connection");
                     wout.kill();
                     return;
                 }
             }
             if let Err(e) = SinkExt::<Frame>::flush(&mut writer).await {
-                tracing::debug!(conn = wout.id, "flush: {e}; closing connection");
+                tracing::debug!(conn = wout.id, err = %e, "flush failed; closing the connection");
                 wout.kill();
                 return;
             }
@@ -231,8 +240,11 @@ where
             match bus.recv().await {
                 Ok(ev) => {
                     if ectx.subs.lock().unwrap().matches(&ev.topic) {
-                        if let Ok(f) = Frame::ctrl(&Envelope::Event(ev)) {
-                            ectx.out.push_event(f);
+                        match Frame::ctrl(&Envelope::Event(ev)) {
+                            Ok(f) => {
+                                ectx.out.push_event(f);
+                            }
+                            Err(e) => tracing::warn!(conn = ectx.id, err = %e, "encode event"),
                         }
                     }
                 }
@@ -264,7 +276,7 @@ where
         let f = match fr {
             Ok(f) => f,
             Err(e) => {
-                tracing::debug!(conn = id, "frame error: {e}");
+                tracing::debug!(conn = id, err = %e, "frame error; closing the connection");
                 break;
             }
         };
@@ -274,19 +286,21 @@ where
                     Ok(Envelope::Request(r)) => r,
                     Ok(_) => continue, // responses/events from a client are ignored
                     Err(e) => {
-                        tracing::debug!(conn = id, "bad envelope: {e}");
+                        tracing::debug!(conn = id, err = %e, "bad envelope");
                         continue;
                     }
                 };
                 if !greeted {
                     match handshake(&req) {
                         Ok(hello) => {
+                            tracing::debug!(conn = id, client = %hello.client_name, proto = hello.proto, caps = hello.caps.len(), "hello");
                             *ctx.hello.lock().unwrap() = Some(hello);
                             greeted = true;
                             let resp = to_value(&daemon.welcome()).map(|v| Response::ok_raw(req.id, v));
                             respond(&out, resp.unwrap_or_else(|e| Response::err(req.id, e.to_rpc())));
                         }
                         Err(e) => {
+                            tracing::warn!(conn = id, method = %req.method, code = ?e.code, err = %e.message, "handshake refused; closing");
                             respond(&out, Response::err(req.id, e));
                             flush_then_close = true;
                             break;
@@ -295,11 +309,13 @@ where
                     continue;
                 }
                 if !bucket.take() {
+                    tracing::debug!(conn = id, req = req.id, method = %req.method, "rate limited");
                     respond(&out, Response::err(req.id, RpcError::new(ErrorCode::Busy, "rate limited: too many control requests")));
                     continue;
                 }
                 // Bounded in-flight requests per connection (review F7).
                 let Ok(permit) = inflight.clone().try_acquire_owned() else {
+                    tracing::debug!(conn = id, req = req.id, method = %req.method, max = MAX_INFLIGHT, "too many requests in flight");
                     respond(&out, Response::err(req.id, RpcError::new(ErrorCode::Busy, "too many requests in flight")));
                     continue;
                 };
@@ -352,7 +368,13 @@ where
                 let o = out.clone();
                 let ch = f.channel;
                 tokio::spawn(async move {
-                    let msgs = tokio::task::spawn_blocking(move || server.handle(&msg)).await.unwrap_or_default();
+                    let msgs = match tokio::task::spawn_blocking(move || server.handle(&msg)).await {
+                        Ok(m) => m,
+                        Err(e) => {
+                            tracing::warn!(channel = ch.0, err = %e, "fetch handler panicked");
+                            Vec::new()
+                        }
+                    };
                     let frames: Vec<Frame> = msgs.iter().filter_map(|m| Frame::fetch(ch, m).ok()).collect();
                     o.push_ctrl_batch(frames);
                 });
@@ -374,6 +396,8 @@ where
     }
     drop(reader);
 
+    let client = ctx.hello.lock().unwrap().as_ref().map(|h| h.client_name.clone()).unwrap_or_default();
+    tracing::debug!(conn = id, client = %client, dur_ms = opened.elapsed().as_millis() as u64, "connection closed");
     daemon.conn_gone(&ctx);
     etask.abort();
     rtask.abort();

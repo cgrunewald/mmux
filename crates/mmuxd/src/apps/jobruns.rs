@@ -143,7 +143,7 @@ impl RunLog {
     /// `<runs_dir>/<id>.log` (0600). A file that cannot be created: the run still runs (logged).
     pub fn create(runs_dir: &Path, id: &str, cap: u64) -> RunLog {
         let name = format!("{id}.log");
-        let file = private_file(&runs_dir.join(&name), false).inspect_err(|e| tracing::warn!("jobs: run log {}: {e}", runs_dir.display())).ok();
+        let file = private_file(&runs_dir.join(&name), false).inspect_err(|e| tracing::warn!(dir = %runs_dir.display(), run = id, err = %e, "jobs: run log create failed")).ok();
         RunLog { file, name, head_left: cap / 2, tail: VecDeque::new(), tail_bytes: 0, tail_cap: cap - cap / 2, dropped: 0, total: 0 }
     }
 
@@ -182,7 +182,9 @@ impl RunLog {
         for l in &self.tail {
             let _ = f.write_all(l.as_bytes());
         }
-        let _ = f.sync_all();
+        if let Err(e) = f.sync_all() {
+            tracing::debug!(file = %self.name, err = %e, "jobs: run log sync failed");
+        }
         self.tail.clear();
         (Some(self.name.clone()), self.total, self.dropped > 0)
     }
@@ -221,7 +223,9 @@ pub fn prune_logs(runs_dir: &Path, ret: &Retention) {
             kept += 1;
             bytes += len;
         } else {
-            let _ = std::fs::remove_file(runs_dir.join(n));
+            if let Err(e) = std::fs::remove_file(runs_dir.join(n)) {
+                tracing::debug!(file = %n, err = %e, "jobs: prune run log failed");
+            }
         }
     }
 }

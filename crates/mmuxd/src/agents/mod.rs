@@ -351,7 +351,7 @@ impl Daemon {
                 }
             }
         }
-        tracing::debug!(pane = %c.pane, seq, gone = c.gone, "agent.state {} {} ({})", ev.agent.app, ev.agent.state.as_str(), ev.agent.source.as_str());
+        tracing::debug!(pane = %c.pane, seq, gone = c.gone, agent = %ev.agent.app, state = ev.agent.state.as_str(), source = ev.agent.source.as_str(), "agent.state");
         if let Ok(event) = Event::typed::<agents::t::AgentStateChanged>(&ev) {
             let _ = self.events.send(event);
         }
@@ -428,7 +428,7 @@ impl Daemon {
         g.sessions.retain(|_, pane| self.panes.lock().unwrap().contains_key(pane));
         if let Some(pane) = session.as_ref().and_then(|s| g.sessions.get(s)).copied().filter(|p| running.contains(p)) {
             if running.len() > 1 || pane != id {
-                tracing::info!(from = %id, to = %pane, why = "session", "agent.report {app}: routed");
+                tracing::info!(from = %id, to = %pane, why = "session", agent = %app, "agent.report routed");
             }
             return pane;
         }
@@ -464,7 +464,7 @@ impl Daemon {
             g.sessions.insert(s, to);
         }
         if running.len() > 1 || to != id {
-            tracing::info!(from = %id, to = %to, why, "agent.report {app}: routed");
+            tracing::info!(from = %id, to = %to, why, agent = %app, "agent.report routed");
         }
         to
     }
@@ -540,7 +540,7 @@ impl Daemon {
                 if eng.get(pane).is_some() { None } else { fingerprint::identify(eng.table(), &tail) }
             };
             if let Some(app) = seen {
-                tracing::debug!(%pane, "agent UI on screen: {app}");
+                tracing::debug!(%pane, agent = %app, "agent UI on screen");
                 self.agent_observe(pane, Obs::Seen { app });
             }
         }
@@ -641,7 +641,9 @@ impl Daemon {
                 .collect();
             let table = self.agents.engine.lock().unwrap().table().clone();
             let roots_by: HashMap<PaneId, u32> = roots.iter().copied().collect(); // fu-agents
+            let t0 = std::time::Instant::now();
             let scans: Vec<(PaneId, Option<nested::Found>)> = roots.into_iter().map(|(id, pid)| (id, nested::detect(&table, pid))).collect();
+            tracing::trace!(panes = scans.len(), found = scans.iter().filter(|(_, f)| f.as_ref().is_some_and(|f| f.app.is_some())).count(), dur_ms = t0.elapsed().as_millis() as u64, "agents: process scan");
             let fp_any = table.enabled && table.heuristics && fingerprint::KNOWN.iter().any(|a| table.programs.get(*a).is_some_and(|r| fingerprint::on(a, r)));
             let mut rehint = Vec::new();
             {

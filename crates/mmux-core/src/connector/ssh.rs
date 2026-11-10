@@ -139,7 +139,13 @@ impl SshConnector {
         let mut c = tokio::process::Command::new(process::program(&self.ssh));
         c.args(&self.args).arg("-G").arg(&self.target);
         process::prepare_cmd(&mut c);
-        let g = process::run(c, None, "prepare").await.map(|o| o.stdout_str()).unwrap_or_default();
+        let g = match process::run(c, None, "prepare").await {
+            Ok(o) => o.stdout_str(),
+            Err(e) => {
+                tracing::debug!(host = %self.target, err = %e, "ssh -G failed; using defaults");
+                String::new()
+            }
+        };
         let user = g.lines().find_map(|l| l.strip_prefix("user ")).map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned).unwrap_or_else(|| std::env::var("USER").unwrap_or_default());
         let host = self.target.rsplit_once('@').map(|(_, h)| h).unwrap_or(&self.target);
         let mux = match (self.user_mux(&g), askpass::runtime_dir()) {
@@ -153,6 +159,7 @@ impl SshConnector {
             ],
             _ => Vec::new(),
         };
+        tracing::debug!(host = %self.target, control_master = !mux.is_empty(), "ssh: resolved");
         let r = (format!("{user}@{host}"), mux);
         *self.auth.resolved.lock().unwrap() = Some(r.clone());
         r
@@ -164,7 +171,7 @@ impl SshConnector {
         if g.is_none() {
             match Askpass::start(&self.target, account, self.auth.store.clone()) {
                 Ok(a) => *g = Some(Arc::new(a)),
-                Err(e) => eprintln!("mmux: ssh askpass unavailable ({e}); password auth won't work"),
+                Err(e) => tracing::warn!(host = %self.target, err = %e, "ssh askpass unavailable; password auth won't work"),
             }
         }
         g.clone()
@@ -201,7 +208,13 @@ impl SshConnector {
         // the sheet's prompt (if ssh asks) sits under this step
         let step = SIGN_IN_STEP;
         ui.step(step, StepState::Running);
+        let t0 = Instant::now();
+        tracing::debug!(host = %self.target, "ssh: starting ControlMaster");
         let r = self.start_master(ap).await;
+        match &r {
+            Ok(()) => tracing::info!(host = %self.target, dur_ms = t0.elapsed().as_millis() as u64, "ssh: signed in (ControlMaster up)"),
+            Err(f) => tracing::warn!(host = %self.target, err = %f, dur_ms = t0.elapsed().as_millis() as u64, "ssh: sign-in failed"),
+        }
         if r.is_err() {
             // its ssh is gone: no prompt may stay open (or answer a later ssh) in this connect
             ap.give_up();
@@ -301,6 +314,7 @@ impl Connector for SshConnector {
                 if classify::classify_ssh(&f) == Class::Fatal {
                     return Err(f);
                 }
+                tracing::debug!(host = %self.target, err = %f, "ssh: ControlMaster failed (not fatal); leaving it to the probe");
             }
         }
         Ok(())
