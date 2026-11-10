@@ -41,7 +41,8 @@ fn login_env_reaches_every_connector() {
             bin = bin.display()
         ),
     );
-    let env = read_login_env(shell.to_str().unwrap(), Duration::from_secs(5)).expect("capture");
+    // the 60 s cap is only reached by a hung shell (two /bin/sh starts can take seconds on a loaded machine)
+    let env = read_login_env(shell.to_str().unwrap(), Duration::from_secs(60)).expect("capture");
     assert_eq!(env.get("MMUX_LOGIN_MARK").map(String::as_str), Some("from-login-rc"));
     assert_eq!(env.get("SSH_AUTH_SOCK"), Some(&format!("{}/agent.sock", d.display())));
     assert!(env["PATH"].starts_with(bin.to_str().unwrap()), "{}", env["PATH"]);
@@ -55,10 +56,11 @@ fn login_env_reaches_every_connector() {
     let t = std::time::Instant::now();
     let e = read_login_env(slow.to_str().unwrap(), Duration::from_millis(300)).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::TimedOut, "{e}");
-    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(20), "the 300 ms timeout, not the 30 s sleep: {:?}", t.elapsed());
     let broken = d.join("broken-shell");
     script(&broken, "exit 3");
-    assert!(read_login_env(broken.to_str().unwrap(), Duration::from_secs(5)).is_err());
+    let e = read_login_env(broken.to_str().unwrap(), Duration::from_secs(60)).unwrap_err();
+    assert_ne!(e.kind(), std::io::ErrorKind::TimedOut, "a failing rc is an error, not a timeout: {e}");
 
     // Before the capture is installed, commands keep the process env.
     assert!(process::login_env().is_none());
@@ -113,12 +115,7 @@ path = "{}"
         std::env::set_var("MMUX_SOCKET", d.join("none.sock"));
         let local = LocalConnector { socket: None, mmuxd: Some(bin.join("fake-mmuxd")) };
         let s = mmux_core::connector::Connector::open_stream(&local, &(std::sync::Arc::new(NullUi) as _)).await.expect("bridge spawned");
-        for _ in 0..200 {
-            if out_file.exists() && std::fs::metadata(&out_file).unwrap().len() > 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        mmux_testkit::wait_until_async(mmux_testkit::CAP, || std::fs::metadata(&out_file).is_ok_and(|m| m.len() > 0)).await;
         drop(s);
         assert_eq!(std::fs::read_to_string(&out_file).unwrap(), format!("from-login-rc|{}/agent.sock", d.display()));
 

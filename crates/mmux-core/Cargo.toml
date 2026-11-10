@@ -32,6 +32,7 @@ toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+mmux-testkit = { path = "../mmux-testkit" }
 mmux-core = { path = ".", features = ["fake"] }
 tempfile = { workspace = true }
 # tests/logs.rs: capture tracing events (already in the workspace lockfile)

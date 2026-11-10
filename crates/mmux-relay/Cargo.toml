@@ -31,6 +31,7 @@ tracing = { workspace = true }
 ulid = { workspace = true }
 
 [dev-dependencies]
+mmux-testkit = { path = "../mmux-testkit" }
 mmux-app-sdk = { path = "../mmux-app-sdk" }
 mmuxd = { path = "../mmuxd" }
 tempfile = { workspace = true }

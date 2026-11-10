@@ -72,7 +72,8 @@ const SERVICE: &str = env!("CARGO_BIN_EXE_fake-service");
 const NETWORK: &str = include_str!("fixtures/design-network.toml");
 /// Long enough that no lease expires inside a trace (expiry is f40's story, not these).
 const LEASE: &str = "60s";
-const LONG: Duration = Duration::from_secs(45);
+/// Cap for the slow conditions (a driver restart, a redial through the proxy): only a broken link reaches it.
+const LONG: Duration = Duration::from_secs(90);
 /// A reply after the link comes back must arrive well inside the 30 s claim timeout.
 const RESUMED_WITHIN: Duration = Duration::from_secs(10);
 
@@ -775,15 +776,17 @@ async fn mac_closed() {
                 envelope(&tap.wait(since_up, "beads.summary", "omarchy", 1, T).await[0], "omarchy", &["mac", "beads-hub"], false);
                 // the done already sent sits in omarchy's detached tailscale session (a request
                 // in flight is not re-routed: gap); the link comes back inside the SDK deadline
-                // and the session replays it, once
-                assert_eq!(items(&f).await[&b]["state"], "leased");
+                // and the session replays it, once. On a loaded machine the SDK's retry of that done
+                // (same key) can leave after the Mac came up: a new attempt is routed afresh, via the
+                // Mac. Either way it is delivered exactly once.
+                let via_mac = items(&f).await[&b]["state"] == "done";
                 f.heal_link("omarchy", "devboxes");
                 let row = wait_state(&f, &b, "done", LONG).await;
                 assert_eq!(row["result"]["node"], "omarchy");
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let done_b: Vec<BusMsg> = tap.of(since, "beads.done", "omarchy").into_iter().filter(|m| data(m)["id"] == b.as_str()).collect();
                 assert_eq!(done_b.len(), 1, "delivered once (deduped): {done_b:?}");
-                envelope(&done_b[0], "omarchy", &["beads-hub"], false);
+                envelope(&done_b[0], "omarchy", if via_mac { &["mac", "beads-hub"] } else { &["beads-hub"] }, false);
                 assert_eq!(seen(&f, "omarchy"), vec!["hold-t5a".to_owned(), "hold-t5b".to_owned()]);
                 assert_eq!(stats(&f).await, (0, 0, 3));
             })

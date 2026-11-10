@@ -30,7 +30,9 @@ use mmux_model::store::{ConnState, Intent};
 use mmux_proto::agents::AgentSource;
 use serde_json::{json, Value};
 
-const T: Duration = Duration::from_secs(30);
+/// Cap on condition waits: only a broken pipeline reaches it (two daemons, a bridge and three fake agents
+/// start slowly on a loaded machine).
+const T: Duration = Duration::from_secs(60);
 const QUIET_MS: u64 = 1500;
 
 fn manifest() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")) }

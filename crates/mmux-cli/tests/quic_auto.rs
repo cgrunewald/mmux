@@ -101,7 +101,10 @@ impl Remote {
         let home = root.join("h");
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
         std::os::unix::fs::symlink(MMUX, home.join(".local/bin/mmuxd")).unwrap();
-        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        mmux_testkit::warm(MMUX); // a fresh build's first-exec scan is paid here, not inside a connect
+        // the daemon binds this from daemon.toml: below the ephemeral range, so no parallel client socket
+        // (a QUIC endpoint binds :0) can take it between this pick and that bind
+        let port = mmux_testkit::free_port();
         let r = Remote { _dir: dir, root, home, port };
         r.set_tailnet(true);
         r

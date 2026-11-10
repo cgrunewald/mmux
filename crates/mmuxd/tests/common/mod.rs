@@ -22,7 +22,9 @@ pub mod logcap; // test-only tracing capture (logs*.rs)
 pub trait IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin {}
 impl<X: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> IO for X {}
 
-pub const T: Duration = Duration::from_secs(15);
+/// Cap on condition waits (`wait_until`): only a broken daemon reaches it; a loaded machine starts panes,
+/// shells and nvim slowly.
+pub const T: Duration = Duration::from_secs(60);
 
 pub struct Env {
     pub dir: tempfile::TempDir,

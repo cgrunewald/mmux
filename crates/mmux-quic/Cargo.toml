@@ -24,6 +24,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+mmux-testkit = { path = "../mmux-testkit" }
 mmux-proto = { path = "../mmux-proto" }
 # examples/quic_e2e_client (docker e2e): mmux-core's HostConn over the quic connector
 mmux-core = { path = "../mmux-core" }

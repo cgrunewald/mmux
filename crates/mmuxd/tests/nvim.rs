@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::{sync::OnceLock, time::Duration};
+use std::sync::OnceLock;
 
 use common::*;
 use mmux_proto::{
@@ -89,13 +89,7 @@ async fn nvim_broker_open_exec_list_mksession_restore() {
 
     // :mksession on idle → <state>/nvim/<pane>.vim
     let vim = env.dir.path().join("state/nvim").join(format!("{pane}.vim"));
-    for _ in 0..100 {
-        if vim.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(vim.exists(), "session file written on idle");
+    assert!(mmux_testkit::wait_until_async(mmux_testkit::CAP, || vim.exists()).await, "session file written on idle");
     assert!(std::fs::read_to_string(&vim).unwrap().contains("f.txt"));
 
     // restore: a new daemon on the same state dir runs `nvim -S <session>`

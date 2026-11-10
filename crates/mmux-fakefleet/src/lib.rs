@@ -64,10 +64,11 @@ use serde_json::{json, Value};
 
 pub use mmux_app_sdk::QueueStats;
 
-/// Default wait for conditions.
-pub const T: Duration = Duration::from_secs(15);
-/// `start` / `mac_up`: every planned link up within this.
-pub const LINKS_UP: Duration = Duration::from_secs(10);
+/// Default cap on condition waits: only a broken fleet reaches it (on a loaded machine starting a fleet
+/// of daemons and services takes seconds).
+pub const T: Duration = Duration::from_secs(60);
+/// `start` / `mac_up`: every planned link up within this (a cap, like [`T`]).
+pub const LINKS_UP: Duration = Duration::from_secs(60);
 
 /// The fleet to start.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -725,7 +726,7 @@ impl FakeFleet {
         let secrets = Arc::new(FileSecrets::new(sdir));
         let c = Controller::new(self.ctl_link.clone(), keys, secrets, &state).map_err(|e| anyhow!("controller: {e}"))?;
         c.set_config(self.ctl_cfg.clone());
-        c.set_wait_running(Duration::from_secs(30));
+        c.set_wait_running(mmux_fleetctl::install::WAIT_RUNNING); // the shipped cap: a loaded machine needs it
         *self.ctl.lock().unwrap() = Some(Arc::new(c));
         Ok(())
     }
