@@ -1,0 +1,136 @@
+# Extension-surface fuzzing (docs/fuzzing.md). Standalone cargo-fuzz package: its own [workspace]
+# keeps libfuzzer, arbitrary and the fuzz targets out of the root workspace build and the shipped
+# binaries. Run: `cargo +nightly fuzz run <target>` from the repo root (see docs/fuzzing.md).
+[package]
+name = "mmux-extension-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "io-util"] }
+boa_engine = "0.22"
+mmux-js = { path = "../crates/mmux-js" }
+mmux-herdr = { path = "../crates/mmux-herdr" }
+mmux-model = { path = "../crates/mmux-model" }
+mmux-fleet = { path = "../crates/mmux-fleet" }
+mmux-plugin-host = { path = "../crates/mmux-plugin-host" }
+mmux-plugin-sdk = { path = "../crates/mmux-plugin-sdk" }
+mmuxd = { path = "../crates/mmuxd" }
+
+# Same Boa as the workspace (third_party/boa/PATCHES.md): the fuzzed parser is the shipped one.
+[patch.crates-io]
+boa_ast = { path = "../third_party/boa/boa_ast" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "js_eval"
+path = "fuzz_targets/js_eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "herdr_mod"
+path = "fuzz_targets/herdr_mod.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "herdr_layout"
+path = "fuzz_targets/herdr_layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "herdr_theme"
+path = "fuzz_targets/herdr_theme.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "herdr_keys"
+path = "fuzz_targets/herdr_keys.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "herdr_programs"
+path = "fuzz_targets/herdr_programs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audit_scan"
+path = "fuzz_targets/audit_scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "app_manifest"
+path = "fuzz_targets/app_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "appsock_frames"
+path = "fuzz_targets/appsock_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_manifest"
+path = "fuzz_targets/plugin_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_frames"
+path = "fuzz_targets/plugin_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hook_config"
+path = "fuzz_targets/hook_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_keys"
+path = "fuzz_targets/config_keys.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_hook"
+path = "fuzz_targets/relay_hook.rs"
+test = false
+doc = false
+bench = false
+
