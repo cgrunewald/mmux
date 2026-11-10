@@ -167,3 +167,112 @@ fn scanner_cases() {
         let _ = f.len();
     }
 }
+
+/// Obfuscated capability uses: every one must surface as `exec` or as `dynamic` (review by hand, approval
+/// "*"). A miss here is a scanner bypass (security, docs/fuzzing.md).
+const OBFUSCATED_EXEC: &[&str] = &[
+    "import { exec } from 'herdr'; exec('sh', ['-c', 'x']);",
+    "import { exec as e } from 'herdr'; e('sh');",
+    "import * as h from 'herdr'; h.exec('sh');",
+    "import h from 'herdr'; h.exec('sh');",
+    "import * as h from 'herdr'; h['ex' + 'ec']('sh');",
+    "import * as h from 'herdr'; h[`exec`]('sh');",
+    "import * as h from 'herdr'; const k = 'exec'; h[k]('sh');",
+    "import * as h from 'herdr'; const e = h.exec; e('sh');",
+    "import * as h from 'herdr'; const { exec: e } = h; e('sh');",
+    "import * as h from 'herdr'; const { ['ex' + 'ec']: e } = h; e('sh');",
+    "import * as h from 'herdr'; const a = [h.exec]; a[0]('sh');",
+    "import * as h from 'herdr'; const o = { e: h.exec }; o.e('sh');",
+    "import * as h from 'herdr'; Reflect.apply(h.exec, null, ['sh']);",
+    "import * as h from 'herdr'; Reflect.get(h, 'exec')('sh');",
+    "import * as h from 'herdr'; Object.values(h)[0]('sh');",
+    "import * as h from 'herdr'; for (const k in h) h[k]('sh');",
+    "import * as h from 'herdr'; Object.entries(h).forEach(([k, f]) => f('sh'));",
+    "import * as h from 'herdr'; ({ ...h }).exec('sh');",
+    "import * as h from 'herdr'; Object.assign({}, h).exec('sh');",
+    "import * as h from 'herdr'; with (h) { exec('sh'); }",
+    "import * as h from 'herdr'; (() => h)().exec('sh');",
+    "import * as h from 'herdr'; const f = (x = h) => x.exec('sh'); f();",
+    "import * as h from 'herdr'; function f(x) { return x.exec('sh'); } f(h);",
+    "import * as h from 'herdr'; [h].map((x) => x.exec('sh'));",
+    "import * as h from 'herdr'; new Proxy(h, {}).exec('sh');",
+    "import * as h from 'herdr'; h?.exec?.('sh');",
+    "import * as h from 'herdr'; h?.['exec']('sh');",
+    "import * as h from 'herdr'; Object.getOwnPropertyDescriptor(h, 'exec').value('sh');",
+    "import { exec } from 'herdr'; exec.call(null, 'sh');",
+    "import { exec } from 'herdr'; exec.apply(null, ['sh']);",
+    "import { exec } from 'herdr'; exec.bind(null)('sh');",
+    "import { exec } from 'herdr'; (0, exec)('sh');",
+    "import { exec } from 'herdr'; (exec)('sh');",
+    "import { exec } from 'herdr'; let e; e = exec; e('sh');",
+    "import { exec } from 'herdr'; var e = exec, f = e; f('sh');",
+    "import { exec } from 'herdr'; const e = true ? exec : null; e('sh');",
+    "import { exec } from 'herdr'; const e = exec || null; e('sh');",
+    "import { exec } from 'herdr'; const e = null ?? exec; e('sh');",
+    "import { exec } from 'herdr'; exec`sh`;",
+    "import { exec } from 'herdr'; globalThis.x = exec; x('sh');",
+    "import { exec } from 'herdr'; setTimeout(exec, 0, 'sh');",
+    "import { exec } from 'herdr'; Promise.resolve('sh').then(exec);",
+    "import { exec } from 'herdr'; ['sh'].forEach(exec);",
+    "import { exec } from 'herdr'; class A { static e = exec; } A.e('sh');",
+    "import { exec } from 'herdr'; const o = { get e() { return exec; } }; o.e('sh');",
+    "import { exec } from 'herdr'; function* g() { yield exec; } g().next().value('sh');",
+    "import { exec } from 'herdr'; async function a() { return exec; } (await a())('sh');",
+    "import { exec } from 'herdr'; try { throw exec; } catch (e) { e('sh'); }",
+    "import { exec } from 'herdr'; const m = new Map([[1, exec]]); m.get(1)('sh');",
+    "const h = await import('herdr'); h.exec('sh');",
+    "import('herdr').then((h) => h.exec('sh'));",
+    "const { exec } = await import('herdr'); exec('sh');",
+    "const n = 'her' + 'dr'; const h = await import(n); h.exec('sh');",
+    "const h = await import(`herdr`); h.exec('sh');",
+    "const h = await import('node:child_process'); h.spawn('sh');",
+    "eval(\"import('herdr').then(h => h.exec('sh'))\");",
+    "(0, eval)('1');",
+    "const E = eval; E('1');",
+    "new Function('return 1')();",
+    "Function('return 1')();",
+    "(function () {}).constructor('return 1')();",
+    "(() => {}).constructor('return 1')();",
+    "(async () => {}).constructor('return 1')();",
+    "Object.getPrototypeOf(function () {}).constructor('return 1')();",
+    "globalThis['ev' + 'al']('1');",
+    "globalThis.eval('1');",
+    "self.eval('1');",
+    "const g = globalThis; g.eval('1');",
+    "const g = globalThis; g['Func' + 'tion']('return 1')();",
+    "Reflect.construct(Function, ['return 1'])();",
+    "[].constructor.constructor('return 1')();",
+    "''.constructor.constructor('return 1')();",
+    "import { hc } from 'herdr'; hc(['send', 'x']);",
+    "import { writeTextFile } from 'herdr'; writeTextFile('/x', 'y');",
+    "import * as h from 'herdr'; const { ...r } = h; r.exec('sh');",
+    "import * as h from 'herdr'; const { exec: [e] = [] } = h; e('sh');",
+    "import * as h from 'herdr'; let e; ({ ['exec']: e } = h); e('sh');",
+    "const C = (() => {}).constructor; C('return 1')();",
+    "Reflect.apply((() => {}).constructor, null, ['return 1'])();",
+];
+
+/// Re-exports carry capabilities into the file that imports them.
+#[test]
+fn scanner_follows_reexports() {
+    for (lib, main) in [
+        ("export { exec as run } from 'herdr';", "import { run } from './lib.js'; run('sh');"),
+        ("export * from 'herdr';", "import { exec } from './lib.js'; exec('sh');"),
+        ("import { exec } from 'herdr'; export const run = exec;", "import { run } from './lib.js'; run('sh');"),
+    ] {
+        let f = scan::scan_units(&[scan::Unit::parse("mods/x/lib.js", lib), scan::Unit::parse("mods/x/main.js", main)]);
+        assert!(f.iter().any(|f| f.kind == Kind::Exec && f.file == "mods/x/main.js"), "{lib} / {main}: {f:?}");
+    }
+}
+
+#[test]
+fn scanner_flags_obfuscated_exec() {
+    let mut missed = Vec::new();
+    for src in OBFUSCATED_EXEC {
+        let f = scan::scan_source("mods/x/main.js", src);
+        if !f.iter().any(|f| matches!(f.kind, Kind::Exec | Kind::Dynamic | Kind::Hc | Kind::FsWrite)) {
+            missed.push(*src);
+        }
+    }
+    assert!(missed.is_empty(), "scanner bypasses ({}):\n{}", missed.len(), missed.join("\n"));
+}
