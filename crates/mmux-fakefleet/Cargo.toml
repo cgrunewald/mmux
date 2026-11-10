@@ -25,5 +25,4 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-mmux-testkit = { path = "../mmux-testkit" }
 mmux-log = { path = "../mmux-log" }
