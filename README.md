@@ -79,10 +79,15 @@ stream = "corp-ssh --bastion bastion.corp {target} -- {remote_mmuxd} bridge"
 exec   = "corp-ssh --bastion bastion.corp {target} -- {cmd}"
 ```
 
+ssh hosts use **QUIC by default**: the first connect installs mmuxd and pairs QUIC over ssh (pinned
+certificates, UDP 7787), then the stream goes over QUIC, which survives Wi-Fi changes. Where UDP is blocked
+(many corporate networks) it falls back to ssh on its own; `mmux hosts` shows which one a machine uses and
+why. `transport = "ssh"` in a host table opts out.
+
 Then open mmux and pick a machine, or use the terminal:
 
 ```sh
-mmux hosts                 # configured machines and their state
+mmux hosts                 # configured machines and their transport (quic, or ssh and why)
 mmux new atlas             # new session on atlas, attached in this terminal (C-\ d detaches)
 mmux attach atlas:dev      # reattach later, from anywhere
 mmux ls                    # sessions and panes on every machine

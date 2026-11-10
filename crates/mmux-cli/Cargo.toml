@@ -22,6 +22,7 @@ mmux-fleet = { path = "../mmux-fleet" }
 mmux-fleetctl = { path = "../mmux-fleetctl" }
 mmux-link = { path = "../mmux-link" }
 mmux-core = { path = "../mmux-core" }
+mmux-quic = { path = "../mmux-quic" }
 mmux-model = { path = "../mmux-model" }
 serde_json = { workspace = true }
 mmux-proto = { path = "../mmux-proto" }

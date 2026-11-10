@@ -8,9 +8,11 @@
 //!
 //! Kinds: [`local::LocalConnector`], [`ssh::SshConnector`],
 //! [`command::CommandConnector`], [`script::ScriptConnector`],
-//! [`quic::QuicConnector`] (H2). Build one from
-//! config with [`registry::Registry`].
+//! [`quic::QuicConnector`] (H2), and [`auto::AutoConnector`]: an ssh host
+//! with `transport = "auto"` (the default), QUIC with ssh fallback. Build one
+//! from config with [`registry::Registry`].
 
+pub mod auto;
 pub mod classify;
 pub mod command;
 pub mod config;
@@ -23,6 +25,7 @@ pub mod registry;
 pub mod script;
 pub mod ssh;
 pub mod template;
+pub mod transport;
 pub mod secret;
 pub mod ui;
 
@@ -34,7 +37,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use classify::{Class, ReauthRule};
 pub use prepare::Need;
-pub use config::{Config, ConnectorConfig, HostConfig};
+pub use auto::TransportInfo;
+pub use config::{Config, ConnectorConfig, HostConfig, Transport};
 pub use registry::Registry;
 pub use ui::{PromptUi, StepState, UiPrompt};
 
@@ -195,6 +199,10 @@ pub trait Connector: Send + Sync {
 
     /// `session_ttl`: re-run `prepare` proactively this often (F9).
     fn session_ttl(&self) -> Option<std::time::Duration> { None }
+
+    /// The transport the current / last stream uses (`transport = "auto"`
+    /// ssh hosts: quic or ssh + why). None = the connector's own kind.
+    fn transport(&self) -> Option<TransportInfo> { None }
 
     /// Restart the running daemon onto the installed binary: `mmuxd upgrade`
     /// (systemd/launchd restart, else SIGTERM + `serve --daemonize`). Used
