@@ -99,6 +99,10 @@ const CORPUS: &[(&str, &str, &str)] = &[
     ("huge sparse array joined", "const a=[]; a.length=2**32-1; return String(a).length", "fail"),
     ("deeply nested array to string", "let o=[]; for(let i=0;i<100000;i++) o=[o]; return String(o).length", "fail"),
     // fuzz/regressions/js_eval/sparse-stringify: Boa's JSON.stringify reserved 96 GiB up front and aborted
+    // fuzz/regressions/js_eval/repeat-2-28: Boa's repeat asked for 6 GiB for a 2^28-char result and aborted
+    ("huge repeat", "return String.prototype.repeat.call(' ', 268470528).length", "fail"),
+    ("huge padStart", "return 'x'.padStart(1e9).length", "fail"),
+    ("huge padEnd", "return 'x'.padEnd(2**30, 'ab').length", "fail"),
     ("huge sparse array stringified", "const a=[]; a.length=2**32-1; return JSON.stringify(a).length", "fail"),
     // fuzz/regressions/js_eval/sparse-stringify-after-await: after an `await` (job pump, no budget) the walk
     // over 2^32 holes ran until the loop limit; now refused up front
@@ -315,6 +319,8 @@ fn sort_semantics() {
         ("const a = [1, null, undefined, , 'x']; return [a.join(), a.join(undefined), [1, 2].join(null), String([1, [2, 3]])]", json!(["1,,,,x", "1,,,,x", "1null2", "1,2,3"])),
         ("const a = [1, 2]; a.push(a); return [String(a), [].join(), Array.prototype.join.call({length: 2, 0: 'a'}, '-')]", json!(["1,2,", "", "a-"])),
         ("return [Array(5000).fill('ab').join('').length, Array.prototype.join.name, Array.prototype.join.length]", json!([10000, "join", 1])),
+        ("const r = []; for (const f of [() => 'ab'.repeat(-1), () => 'ab'.repeat(Infinity), () => ''.repeat(Infinity), () => String.prototype.repeat.call(null, 1)]) { try { f(); r.push('ok') } catch (e) { r.push(e.constructor.name) } } return [...r, 'ab'.repeat(3), ''.repeat(1e9), 'ab'.repeat(2.7), 'ab'.repeat(NaN), 'x'.padStart(4, 'ab'), 'x'.padEnd(3), 'x'.padStart(1e9, ''), String.prototype.repeat.name, String.prototype.padStart.length]",
+            json!(["RangeError", "RangeError", "RangeError", "TypeError", "ababab", "", "abab", "", "abax", "x  ", "x", "repeat", 1])),
         ("return JSON.stringify({a: [1, 'x', null, undefined, () => 1, NaN, -0, new Number(3), new String('s'), new Boolean(false)], b: undefined, d: new Date(0), n: {}}, null, 2)",
             json!("{\n  \"a\": [\n    1,\n    \"x\",\n    null,\n    null,\n    null,\n    null,\n    0,\n    3,\n    \"s\",\n    false\n  ],\n  \"d\": \"1970-01-01T00:00:00.000Z\",\n  \"n\": {}\n}")),
         ("return [JSON.stringify({a: 1, b: [1, {c: 2}]}, ['a', 'b', 'c']), JSON.stringify({a: 1, b: 2}, (k, v) => k === 'a' ? undefined : v), JSON.stringify([[]], null, '--'), JSON.stringify({toJSON(k) { return 'k=' + k }}), JSON.stringify([new Map(), {x: Symbol()}]), JSON.stringify('q\"\\n'), typeof JSON.stringify(undefined)]",
