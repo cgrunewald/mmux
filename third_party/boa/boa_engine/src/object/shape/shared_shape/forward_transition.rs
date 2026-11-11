@@ -14,6 +14,9 @@ struct TransitionMap<T: Debug + Trace + Finalize> {
 
     /// This counts the number of insertions after a prune operation.
     insertion_count_since_prune: u8,
+
+    // mmux patch: entries left by the last prune (all alive then).
+    survived: usize,
 }
 
 impl<T: Debug + Trace + Finalize> Default for TransitionMap<T> {
@@ -21,6 +24,7 @@ impl<T: Debug + Trace + Finalize> Default for TransitionMap<T> {
         Self {
             map: FxHashMap::default(),
             insertion_count_since_prune: 0,
+            survived: 0, // mmux patch
         }
     }
 }
@@ -35,6 +39,19 @@ impl<T: Debug + Trace + Finalize> TransitionMap<T> {
 
         result
     }
+
+    // mmux patch: prune every 256 insertions, but only once the map has at least doubled since the last
+    // mmux patch: prune. Every entry of a long prototype chain stays alive, so pruning a map of n live entries
+    // mmux patch: every 256 insertions made building the chain O(n²) (10⁶ `Object.create(o)`: minutes).
+    fn prune_due(&mut self) -> bool { // mmux patch
+        self.get_and_increment_count() == u8::MAX && self.map.len() >= 2 * self.survived // mmux patch
+    } // mmux patch
+
+    // mmux patch: drop the collected entries, remember how many are left.
+    fn prune(&mut self) { // mmux patch
+        self.map.retain(|_, v| v.is_upgradable()); // mmux patch
+        self.survived = self.map.len(); // mmux patch
+    } // mmux patch
 }
 
 /// The internal representation of [`ForwardTransition`].
@@ -58,8 +75,8 @@ impl ForwardTransition {
         let mut this = self.inner.borrow_mut();
         let properties = this.properties.get_or_insert_with(Box::default);
 
-        if properties.get_and_increment_count() == u8::MAX {
-            properties.map.retain(|_, v| v.is_upgradable());
+        if properties.prune_due() { // mmux patch
+            properties.prune(); // mmux patch
         }
 
         properties.map.insert(key, WeakGc::new(value));
@@ -70,8 +87,8 @@ impl ForwardTransition {
         let mut this = self.inner.borrow_mut();
         let prototypes = this.prototypes.get_or_insert_with(Box::default);
 
-        if prototypes.get_and_increment_count() == u8::MAX {
-            prototypes.map.retain(|_, v| v.is_upgradable());
+        if prototypes.prune_due() { // mmux patch
+            prototypes.prune(); // mmux patch
         }
 
         prototypes.map.insert(key, WeakGc::new(value));
@@ -99,7 +116,7 @@ impl ForwardTransition {
         };
 
         transitions.insertion_count_since_prune = 0;
-        transitions.map.retain(|_, v| v.is_upgradable());
+        transitions.prune(); // mmux patch
     }
 
     /// Prunes the [`WeakGc`]s that have been garbage collected.
@@ -110,7 +127,7 @@ impl ForwardTransition {
         };
 
         transitions.insertion_count_since_prune = 0;
-        transitions.map.retain(|_, v| v.is_upgradable());
+        transitions.prune(); // mmux patch
     }
 
     #[cfg(test)]
