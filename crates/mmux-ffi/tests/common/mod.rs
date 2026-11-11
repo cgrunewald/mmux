@@ -173,11 +173,16 @@ pub fn view(h: &H) -> Value {
 // ================================================================ f48: live tests (real daemons)
 //
 // ```text
-//  bin("mmuxd" | "mmux") ─▶ ONE `cargo build -p mmuxd -p mmux-cli --target-dir <target>/ffi-bins` per
+//  bin("mmuxd" | "mmux") ─▶ <target>/<profile>/{mmuxd,mmux} when fresh: a workspace run's build (`cargo
+//                           nextest run --workspace`, the CI gate) linked them for mmuxd's / mmux-cli's own
+//                           tests; no cargo at all
+//                         └▶ else ONE `cargo build -p mmuxd -p mmux-cli --target-dir <target>/ffi-bins` per
 //                           nextest run (flock + a stamp named by $NEXTEST_RUN_ID), not one per test
 //                           process: under nextest every test is a process, and 20+ concurrent no-op
 //                           builds queued on one cargo lock (and relinked target/debug/mmuxd, which other
-//                           crates' tests exec) cost 40+ s per test in a full run.
+//                           crates' tests exec) cost 40+ s per test in a full run. Never in a workspace
+//                           run: a cold ffi-bins is a second build of the whole dependency graph (minutes on
+//                           CI's 3 cores) inside the first live test's 2-minute gate timeout.
 //  spawn_daemon(cmd)    ─▶ child + reap::Watchdog (dies with the test process) + 60 s socket wait
 //  Live::drop           ─▶ SIGCONT + SIGKILL each daemon, stop watchdogs, assert nothing names the root
 // ```
@@ -204,8 +209,9 @@ fn bins_dir() -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target")).join("ffi-bins")
 }
 
-/// `$MMUXD_BIN` / `$MMUX_BIN`, else `name` (`mmuxd` or `mmux`) from [`bins_dir`], built at most once
-/// per nextest run (once per process under `cargo test`).
+/// `$MMUXD_BIN` / `$MMUX_BIN`, else `name` (`mmuxd` or `mmux`) of the workspace build when both are
+/// fresh ([`mmux_testkit::workspace_bin`]), else from [`bins_dir`], built at most once per nextest run
+/// (once per process under `cargo test`).
 pub fn bin(name: &str) -> PathBuf {
     exit_with_this_process(); // f43
     let var = match name {
@@ -217,7 +223,12 @@ pub fn bin(name: &str) -> PathBuf {
         return PathBuf::from(b);
     }
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
-    let dir = BUILT.get_or_init(build_bins);
+    let dir = BUILT.get_or_init(|| {
+        if let (Some(d), Some(_)) = (mmux_testkit::workspace_bin("mmuxd"), mmux_testkit::workspace_bin("mmux")) {
+            return d.parent().unwrap().to_path_buf();
+        }
+        build_bins()
+    });
     let b = dir.join(name).canonicalize().unwrap();
     // a fresh build's first exec waits on macOS's scan (seconds under load): paid here, not in a timed wait
     mmux_testkit::warm(&b);
@@ -239,7 +250,7 @@ fn build_bins() -> PathBuf {
     }
     let t = Instant::now();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if fresh(&root, &out) {
+    if fresh(&out) {
         eprintln!("f48: mmuxd + mmux in {} are newer than every source they were built from: no cargo", out.display());
     } else {
         cargo_build(&root, &target);
@@ -257,29 +268,10 @@ fn build_bins() -> PathBuf {
     out
 }
 
-/// Both binaries exist and are newer than every file their dep-info (`<bin>.d`, cargo's own list of
-/// the workspace sources each was built from) names, and than every manifest and the lockfile.
+/// Both binaries are at least as new as their sources ([`mmux_testkit::cargo_bin_fresh`]).
 /// A no-op `cargo build` of the two costs 7–15 s on a loaded machine; this costs a few ms.
 /// `MMUX_TEST_REBUILD=1` always asks cargo.
-fn fresh(root: &Path, out: &Path) -> bool {
-    if std::env::var_os("MMUX_TEST_REBUILD").is_some() {
-        return false;
-    }
-    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let mut manifests = vec![root.join("Cargo.toml"), root.join("Cargo.lock")];
-    for e in std::fs::read_dir(root.join("crates")).into_iter().flatten().flatten() {
-        manifests.push(e.path().join("Cargo.toml"));
-    }
-    ["mmuxd", "mmux"].iter().all(|b| {
-        let (Some(built), Ok(d)) = (mtime(&out.join(b)), std::fs::read_to_string(out.join(format!("{b}.d")))) else { return false };
-        let Some((_, deps)) = d.lines().next().and_then(|l| l.split_once(": ")) else { return false };
-        let deps = deps.replace("\\ ", "\0");
-        let srcs: Vec<PathBuf> = deps.split(' ').filter(|x| !x.is_empty()).map(|x| PathBuf::from(x.replace('\0', " "))).collect();
-        // a dep-info path that doesn't exist (an optional build-script input such as
-        // target/dist/SHA256SUMS) can't be newer
-        !srcs.is_empty() && srcs.iter().chain(manifests.iter()).all(|p| !p.exists() || mtime(p).is_some_and(|m| m <= built))
-    })
-}
+fn fresh(out: &Path) -> bool { ["mmuxd", "mmux"].iter().all(|b| mmux_testkit::cargo_bin_fresh(&out.join(b))) }
 
 fn cargo_build(root: &Path, target: &Path) {
     let mut c = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));

@@ -39,13 +39,18 @@ fn mmuxd_bin() -> PathBuf {
     bin("mmuxd")
 }
 
-/// f59: `$FAKE_SERVICE_BIN`, else mmux-fakefleet's `fake-service` in `tests/common`'s bins dir
+/// f59: `$FAKE_SERVICE_BIN`, else the workspace run's own `fake-service` when fresh
+/// ([`mmux_testkit::workspace_bin`]), else mmux-fakefleet's `fake-service` in `tests/common`'s bins dir
 /// (`<target>/ffi-bins`, under its lock): no cargo at all when the binary is newer than every source
 /// its dep-info names and every manifest (a no-op `cargo build` costs 7–15 s on a loaded machine and
 /// queues on cargo's lock). Call it before the test changes HOME (cargo needs the real toolchain).
 fn fake_service_bin() -> PathBuf {
     if let Some(b) = std::env::var_os("FAKE_SERVICE_BIN") {
         return PathBuf::from(b);
+    }
+    // a workspace run linked it for mmux-fakefleet's own tests: no cargo
+    if let Some(b) = mmux_testkit::workspace_bin("fake-service") {
+        return b;
     }
     let root = manifest().join("../..");
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target")).join("ffi-bins");
@@ -54,7 +59,7 @@ fn fake_service_bin() -> PathBuf {
     // SAFETY: a valid open fd; the lock is released when `lock` drops (end of this fn).
     assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) }, 0, "flock");
     let out = target.join("debug/fake-service");
-    if std::env::var_os("MMUX_TEST_REBUILD").is_some() || !fresh(&root, &out) {
+    if !mmux_testkit::cargo_bin_fresh(&out) {
         let t = Instant::now();
         let st = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .args(["build", "-q", "-p", "mmux-fakefleet", "--bin", "fake-service", "--target-dir"])
@@ -66,22 +71,6 @@ fn fake_service_bin() -> PathBuf {
         eprintln!("f59: built fake-service into {} in {:.1}s", target.display(), t.elapsed().as_secs_f64());
     }
     out.canonicalize().unwrap()
-}
-
-/// `bin` exists and is newer than every path its dep-info (`<bin>.d`) names that exists, and than
-/// every manifest and the lockfile (as `tests/common`'s check for mmuxd / mmux).
-fn fresh(root: &Path, bin: &Path) -> bool {
-    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let (Some(built), Ok(d)) = (mtime(bin), std::fs::read_to_string(bin.with_extension("d"))) else { return false };
-    let Some((_, deps)) = d.lines().next().and_then(|l| l.split_once(": ")) else { return false };
-    let deps = deps.replace("\\ ", "\0");
-    let mut paths: Vec<PathBuf> = deps.split(' ').filter(|x| !x.is_empty()).map(|x| PathBuf::from(x.replace('\0', " "))).collect();
-    if paths.is_empty() {
-        return false;
-    }
-    paths.extend([root.join("Cargo.toml"), root.join("Cargo.lock")]);
-    paths.extend(std::fs::read_dir(root.join("crates")).into_iter().flatten().flatten().map(|e| e.path().join("Cargo.toml")));
-    paths.iter().all(|p| !p.exists() || mtime(p).is_some_and(|m| m <= built))
 }
 
 /// A real `mmuxd serve` on a temp socket, HOME = its own dir.
