@@ -1,18 +1,19 @@
 # Boa patches
 
-`boa_ast` and `boa_engine` are vendored. Everything else (`boa_gc`, `boa_parser`, `boa_interner`, `boa_macros`,
+`boa_ast`, `boa_engine` and `boa_gc` are vendored. Everything else (`boa_parser`, `boa_interner`, `boa_macros`,
 `boa_string`) still comes from crates.io 0.22.0. Wired in the root `Cargo.toml` (and `fuzz/Cargo.toml`):
 
 ```toml
 [patch.crates-io]
 boa_ast = { path = "third_party/boa/boa_ast" }
 boa_engine = { path = "third_party/boa/boa_engine" }
+boa_gc = { path = "third_party/boa/boa_gc" }
 ```
 
 `third_party/boa/boa_engine/` = the crates.io `boa_engine-0.22.0` package unchanged (minus `.cargo_vcs_info.json`,
-`.cargo-ok`, `Cargo.lock`) + the same `LICENSE-*` files, plus patches §2–§4 (commit `vendor boa_engine 0.22.0
+`.cargo-ok`, `Cargo.lock`) + the same `LICENSE-*` files, plus patches §2–§5 (commit `vendor boa_engine 0.22.0
 unchanged` holds the pristine copy: `git diff <that commit> -- third_party/boa/boa_engine` is the whole patch,
-~220 added lines in 10 files, every changed line marked `// mmux patch`; `vm/interrupt.rs` is new).
+~240 added lines in 11 files, every changed line marked `// mmux patch`; `vm/interrupt.rs` is new).
 
 `third_party/boa/boa_ast/` = the crates.io `boa_ast-0.22.0` package unchanged (minus `.cargo_vcs_info.json`,
 `.cargo-ok` and its own `Cargo.lock`), plus `LICENSE-MIT` / `LICENSE-UNLICENSE` from boa-dev/boa tag `v0.22`,
@@ -187,6 +188,55 @@ open, 2026-10-31) lists the same sites; no PR yet.
 
 **Proof (§2–§4).** Each mmux regression test fails without the patch (the interrupt not installed, the
 reservations restored): see the PR "failing before" table; `cargo test -p mmux-js -p mmux-herdr` pass with it.
+
+## 5. boa_engine: prototype transitions pruned in amortized O(1)
+
+**Symptom.** `let o = {}; for (let i = 0; i < 1e6; i++) o = Object.create(o)` (or `{__proto__: o}`,
+`Object.setPrototypeOf`) is quadratic: 10⁵ 0.1 s, 4·10⁵ 1.5 s, 10⁶ ~10 s of CPU in a debug build (plain
+`Context`, no mmux limits). `mmux-js::misbehaving::native_recursion_is_a_range_error` builds such a chain and
+ran past its 20 s ceiling on the Linux CI runner.
+
+**Root cause.** Each new prototype adds a transition to the root shape (`ForwardTransition::insert_prototype`:
+a map prototype → weak shape). Every 256 insertions the map is pruned of collected shapes by walking all of
+it. In a chain every entry stays alive, so each prune walks n live entries for nothing: n²/512 steps.
+
+**Patch (`object/shape/shared_shape/forward_transition.rs`, ~20 lines).** `TransitionMap` remembers how many
+entries survived the last prune; the 256-insertion prune runs only once the map has at least doubled since
+(same for property transitions; the explicit prune when a lookup finds a dead entry is unchanged). Garbage is
+still pruned every 256 insertions while few entries are alive (Boa's own `test_prune_*_on_counter_limit` tests
+are unchanged and pass); a map of live entries is walked once per doubling.
+
+**Upstream status.** No issue or PR found (searched 2026-12-11); `main` still prunes on the counter alone.
+
+**Proof.** `mmux-js` `limits::tests::prototype_chain_builds_in_linear_time` (4× the chain: < 8× the CPU) fails
+with the original file (10⁵ 0.10 s, 4·10⁵ 1.44 s) and passes with the patch.
+
+## 6. boa_gc: no realloc of the collector's lists after every collection
+
+`third_party/boa/boa_gc/` = the crates.io `boa_gc-0.22.0` package unchanged (minus `.cargo_vcs_info.json`,
+`.cargo-ok`, `Cargo.lock`) + the `LICENSE-*` files (commit `vendor boa_gc 0.22.0 unchanged` holds the pristine
+copy), plus this patch (`src/lib.rs`, every changed line marked `// mmux patch`).
+
+**Symptom.** Under the mmux heap cap (`[js] memory_mb`), a run whose heap is near the cap stops making progress:
+`const m = new Map(); for (let i = 0; ; i++) m.set(i, {i})` with a 16 MiB cap never reaches "out of memory"
+(one forced collection per loop iteration: `mmux-js::misbehaving::heap_cap_stops_runaway_allocation`, "hung",
+macOS and Linux); a 10⁶-long prototype chain under 256 MiB ran for minutes (`native_recursion_is_a_range_error`,
+Linux CI). Without mmux: every collection costs an extra O(n) copy.
+
+**Root cause.** `Collector::collect` ends with `gc.strongs.shrink_to(gc.strongs.len() >> 2)` (same for `weaks`,
+`weak_maps`). `shrink_to` keeps at least the length, so each list is shrunk to exactly its length after every
+collection, and the next GC allocation reallocates it to twice that: len × 8 bytes at once (10 MiB for 1.3·10⁶
+objects). mmux's heap meter (`mmux_js::heap`) sees that growth right after its forced collection brought the run
+under the cap, crosses the cap again, forces another collection (which shrinks the list again), and so on.
+
+**Patch (~15 lines).** A list is shrunk (to twice its length) only when it is at most a quarter full. mmux also
+spaces its own forced collections (`Meter::rearm`, crates/mmux-js/src/heap.rs).
+
+**Upstream status.** `main` still has the `shrink_to(len >> 2)` lines (checked 2026-12-11); no issue found.
+
+**Proof.** `heap_cap_stops_runaway_allocation` ("Map growth": hung past 20 s) and
+`limits::tests::live_heap_near_the_cap_does_not_collect_at_every_check_point` pass with it; Boa's own
+`boa_engine` lib tests (1114) pass against the patched crates.
 
 ## Draft upstream issue (not submitted)
 
