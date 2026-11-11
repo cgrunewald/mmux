@@ -48,6 +48,8 @@ jobs:
         with:
           shared-key: gate-clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # a red test must not cost the next run its cache (a failed job saved nothing: every run built cold)
+          cache-on-failure: true
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -69,6 +71,7 @@ jobs:
         with:
           shared-key: gate-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       - name: git identity for tests
         run: |
           git config --global user.name "mmux ci"
@@ -80,5 +83,13 @@ jobs:
       - name: TS SDK dev deps (tests compile sdk/app-ts with its own tsc)
         run: npm ci --no-audit --no-fund
         working-directory: sdk/app-ts
+      - name: build tests
+        run: cargo nextest run --workspace --profile gate --no-run
+      # macOS scans a binary on its first exec (seconds per binary on a busy runner, CLAUDE.md "Tests under
+      # load"): run every freshly built helper binary once, in parallel, before any test times one
+      - name: warm binaries
+        run: |
+          find target/debug -maxdepth 1 -type f -perm -111 ! -name '*.d' ! -name '*.dylib' -print0 \
+            | xargs -0 -P 8 -I{} perl -e 'alarm 20; exec @ARGV' {} --version >/dev/null 2>&1 </dev/null || true
       - name: cargo test (nextest, fast tests)
         run: cargo nextest run --workspace --profile gate
