@@ -20,3 +20,4 @@ toml_edit = { version = "0.22", features = ["parse", "serde"] }
 proptest = { workspace = true }
 mmux-js = { path = "../mmux-js" } # f64: tests/js_bindings.rs
 tempfile = { workspace = true } # f64
+mmux-testkit = { path = "../mmux-testkit" }
