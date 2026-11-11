@@ -1,6 +1,6 @@
 ---
 name: mmux-apps
-description: Build, install and operate mmux fleet apps (and plugins). Scaffolds with `mmux apps new` (incl. `--template cli-tool`, `--template job`), writes app.toml (roles, place, grants, [talk], [[commands]], [ui] status/panels, [config], secrets, agent_tools, scheduled jobs: schedule + run), uses the TS/Rust app SDK, walks consent (powerful grants), install/dev/status/logs/rollout/rollback/rm/revoke/secret, and tests on the fake fleet; reference apps gh-prs, fleet-health, beads-fleet. Use when someone says "build an app that…", "wrap <tool> as an mmux app", "show X in a panel/status item", "run a service on every machine", "run X nightly on my devboxes" / "schedule a cron job on machines", "add a palette command from an app", "install/upgrade/roll back an app", "write a plugin", or an app install fails/exits 7.
+description: Build, install and operate mmux fleet apps (and plugins). Scaffolds with `mmux apps new` (incl. `--template cli-tool`, `--template job`), writes app.toml (roles, place, grants, [talk], [[commands]], [ui] status/panels, [config], secrets, agent_tools, scheduled jobs: schedule + run), uses the TS/Rust app SDK, walks consent (powerful grants), install/dev/status/logs/rollout/rollback/rm/revoke/secret, installs from GitHub with `mmux install owner/repo` (`mmux sources`, `mmux update`), publishes with `mmux publish`, finds apps with `mmux search`, and tests on the fake fleet; reference apps gh-prs, fleet-health, beads-fleet. Use when someone says "build an app that…", "wrap <tool> as an mmux app", "show X in a panel/status item", "run a service on every machine", "run X nightly on my devboxes" / "schedule a cron job on machines", "add a palette command from an app", "install/upgrade/roll back an app", "install an app from GitHub", "update my apps", "publish/release my app", "write a plugin", or an app install fails/exits 7.
 ---
 
 # mmux fleet apps
@@ -94,6 +94,13 @@ Panel/status requests arrive `from = mac`, so each needs a `"mac -> <role>"` tal
    - Powerful grants start **unticked** in the app's consent sheet: `agents.approve`, `agents.tools`, `pane.write`, `ui.commands[:<cmd>]`, `secrets:*`.
    - Override config at install: `--set repos="acme/web acme/api"` (repeatable, type-checked; needs `--headless` today).
    - From git: `mmux apps install 'git+https://…#<sha>'`.
+   - From GitHub, updatable: `mmux install owner/repo[/path][@ref]` (also `https://github.com/o/r/tree/<ref>/<path>`,
+     any git URL, a folder; `mmux apps install owner/repo` is the same). No `@ref` = newest `v*` tag, else the default
+     branch; `@v1.2.0` pins, `@main` follows, `@<sha>` exact. Keeps a git checkout in `~/.local/share/mmux/sources/`
+     (`$MMUX_SOURCES_DIR`), records `sources.json`, same consent plan (names `owner/repo@<sha> (<tag>)`).
+     Repo root `mmux.toml` with several `[[package]] path, kind` → lists them, exit 2: pick `--path <p>` or `--all`.
+   - `mmux sources` (update available?) · `mmux update <app>|--all [--yes]` (old → new sha + files changed; same
+     permissions: no prompt; new ones: y/N, no tty → exit 7, nothing changes).
 2. `mmux apps status [gh-prs] [--node N] [--json]` · `mmux apps logs gh-prs/prs [--node N] [-f]` · mmux's own logs on that machine (daemon placing/supervising it): `mmux logs mmuxd --node N --grep gh-prs`
 3. Canary: `mmux apps rollout gh-prs --on atlas [<src>] [--yes]` · back: `mmux apps rollback gh-prs [<tree>]` (last 3 kept).
 4. Secrets: `mmux apps secret set gh-prs GH_TOKEN < token.txt` (stdin only) + `grants = ["secrets:GH_TOKEN"]` + `[[secrets]] name = "GH_TOKEN", roles = ["prs"]`.
@@ -104,6 +111,17 @@ Panel/status requests arrive `from = mac`, so each needs a `"mac -> <role>"` tal
    page has the keyboard (docs/apps.md §8 "Panels as panes").
 
 Exit codes: 0 ok · 1 error · 2 usage · 3 denied · 4 unreachable · 5 timeout · 6 no instance · 7 consent declined · 8 verification failed.
+
+### Publish an app / plugin / skin
+
+1. Repo layout: the package at the root, or several in folders listed by a root `mmux.toml`
+   (`[[package]] path = "apps/x"  kind = "app|plugin|skin"`).
+2. `mmux publish --dry-run` → validates manifests (skins: `mmux herdr check`), prints the audit (grants per role,
+   secrets, skin calls), needs a clean, pushed tree and an unused tag. Exit 1 on any problem.
+3. `mmux publish --version 1.2.0` → writes the version into app.toml/plugin.toml (commit `release v1.2.0` + push),
+   tags `v1.2.0`, pushes it, `gh release create` (no gh: prints how). Skins need `--version`.
+4. Add the topic so `mmux search` finds it: `gh repo edit --add-topic mmux-app` (or `mmux-plugin`, `mmux-skin`).
+5. Find others: `mmux search <words> [--kind app|skin|plugin]`.
 
 ## D. Commands and key bindings from apps
 

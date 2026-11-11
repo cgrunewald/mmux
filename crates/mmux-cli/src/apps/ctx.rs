@@ -135,6 +135,9 @@ pub struct Args {
     pub log: Option<String>,
     /// `-n N` (`apps jobs --history`): the newest N runs per job and machine.
     pub n: Option<u32>,
+    /// `--label <text>` (hidden; `mmux install`): what the consent plan names as the source
+    /// (`owner/repo@<short sha> (<tag>)`) instead of the checkout folder it stages from.
+    pub label: Option<String>,
 }
 
 /// Parse flags anywhere on the line; `--` ends flags.
@@ -170,6 +173,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--timeout" => a.timeout = Some(val("--timeout")?),
             "--set" => a.sets.push(mmux_fleetctl::stage::parse_set(&val("--set")?)?), // f43
             "--history" => a.history = true,
+            "--label" => a.label = Some(val("--label")?),
             "-n" => a.n = Some(val("-n")?.parse().map_err(|_| "-n wants a number of runs".to_owned())?),
             "--log" => {
                 // optional value: a run id or `last` (a following flag or nothing = `last`)

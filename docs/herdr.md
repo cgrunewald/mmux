@@ -18,6 +18,11 @@ stay mmux panes on every machine you connect to. herdr draws everything around t
    - `--as <name>` installs the layout under another name (its preview, same-named theme and `layout:<name>`
      keys follow): for a layout whose name you already have.
    - A repo with exactly one layout folder installs it without `--path`.
+   - To keep it updatable: `mmux install owner/repo[/folder][@ref]` takes the same sources, keeps a git checkout
+     (`~/.local/share/mmux/sources/github.com/<owner>/<repo>`), pins the newest `v*` tag (else the default
+     branch), runs the same audit and approval and copies the files in. `mmux sources` shows updates,
+     `mmux update <skin>` installs them without asking when every capability call was already approved
+     (a new one asks; no terminal: exit 3). See [apps.md §9](apps.md#install-from-github-mmux-install).
 2. Pick it: `mmux herdr use pixel-hq`, or in the app run the command `herdr layout pixel-hq`.
 3. Turn it off: `mmux herdr use off` (`herdr layout off`) brings mmux's own UI back. To take a skin out of the
    pickers (its mods stop too) or remove it: `mmux herdr disable|enable|rm <skin>` ([§9](#9-skins-on-off-removed)).
