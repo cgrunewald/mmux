@@ -25,6 +25,9 @@ mmux-core = { path = "../mmux-core" }
 mmux-quic = { path = "../mmux-quic" }
 mmux-model = { path = "../mmux-model" }
 serde_json = { workspace = true }
+# `mmux install` / `sources` / `update`: sources.json, mmux.toml index
+serde = { workspace = true }
+toml = { workspace = true }
 mmux-proto = { path = "../mmux-proto" }
 mmux-vt = { path = "../mmux-vt" }
 mmux-herdr = { path = "../mmux-herdr" }
