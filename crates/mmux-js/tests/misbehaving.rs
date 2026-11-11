@@ -532,8 +532,9 @@ fn heap_cap_stops_runaway_allocation() {
         assert!(t.elapsed() < mmux_testkit::scaled(Duration::from_secs(15)), "{name}: took {:?}", t.elapsed());
         still_works(&e);
     }
-    // garbage is not a leak: a forced collection runs before a run is called out of memory
-    let (o, _) = run(&e, "let n = 0; for (let i = 0; i < 400; i++) n += new Array(1e5).fill(i).length; return n");
+    // garbage is not a leak: a forced collection runs before a run is called out of memory (320 MiB of buffers
+    // under the 16 MiB cap; typed arrays, not `Array(1e5).fill`: 4·10⁷ element writes are ~30 s of a debug build)
+    let (o, _) = run(&e, "let n = 0; for (let i = 0; i < 400; i++) n += new Float64Array(1e5).length; return n");
     assert_eq!(o, Outcome::Ok(json!(40_000_000)));
 }
 
