@@ -5,16 +5,17 @@
 //! says why, and its renders, handlers, timers and queued jobs no longer run, so one bad mod cannot hang the UI.
 //!
 //! ```text
-//!  entry(mod) ─ Guard::enter ─ deadline = now + budget (each entry, nested ones too)
+//!  entry(mod) ─ Guard::enter ─ deadline = thread CPU now + budget (each entry, nested ones too; a busy machine
+//!               does not count: time waiting for a core is not CPU time)
 //!     JS … loop back edge / call / builtin loop ─► poll: past the deadline? heap over the cap after a GC?
 //!  Guard::leave → Some(stop) ─► disable(mod) + Diag; the stop is cleared, the outer entry goes on
 //! ```
 
 use std::cell::{Cell, RefCell};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use boa_engine::Context;
-use mmux_js::limits::{Limiter, Stop};
+use mmux_js::limits::{thread_cpu, Limiter, Stop};
 
 use super::host;
 use crate::Diag;
@@ -22,16 +23,20 @@ use crate::Diag;
 /// Limits of one mod entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModLimits {
-    /// CPU (wall) time one entry may run, ms.
+    /// CPU time one entry may use, ms (time waiting for a core does not count).
     pub budget_ms: u64,
     /// Heap growth one entry may cause, MiB.
     pub memory_mb: u64,
 }
 
-/// Defaults: a render is normally a few ms; one second is a hang the user sees once, not a frozen UI.
+/// Default CPU budget: a render is normally a few ms; one second is a hang the user sees once, not a frozen UI.
+/// A debug build runs Boa 10-30x slower (the built-in `files` mod: ~300 ms of CPU for one call), so the same
+/// JS gets 10x the budget there; an explicit `mod_budget_ms` is taken as is.
+pub const DEFAULT_BUDGET_MS: u64 = if cfg!(debug_assertions) { 10_000 } else { 1000 };
+
 impl Default for ModLimits {
     fn default() -> Self {
-        ModLimits { budget_ms: 1000, memory_mb: 256 }
+        ModLimits { budget_ms: DEFAULT_BUDGET_MS, memory_mb: 256 }
     }
 }
 
@@ -49,7 +54,7 @@ pub struct Guard {
     limits: Cell<ModLimits>,
     /// Deadlines of the entries in progress, outermost first (an inner entry gets its own budget; the outer one's
     /// deadline is restored when it returns).
-    deadlines: RefCell<Vec<Instant>>,
+    deadlines: RefCell<Vec<Duration>>,
 }
 
 impl Guard {
@@ -69,9 +74,9 @@ impl Guard {
     pub fn enter(&self) {
         let l = self.limits.get();
         self.lim.begin((l.memory_mb as usize).saturating_mul(1024 * 1024));
-        let d = Instant::now() + Duration::from_millis(l.budget_ms);
+        let d = thread_cpu() + Duration::from_millis(l.budget_ms);
         self.deadlines.borrow_mut().push(d);
-        self.lim.set_deadline(Some(d));
+        self.lim.set_cpu_deadline(Some(d));
     }
 
     /// Ends the entry [`Self::enter`] started: `Some` when the limits stopped it (the stop is cleared so an outer
@@ -84,7 +89,7 @@ impl Guard {
         match ds.last() {
             Some(d) => {
                 self.lim.clear();
-                self.lim.set_deadline(Some(*d));
+                self.lim.set_cpu_deadline(Some(*d));
                 stop
             }
             None => outer_end.or(stop),

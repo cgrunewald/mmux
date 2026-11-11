@@ -1,7 +1,7 @@
 //! The engine thread: owns the (`!Send`) Boa context, runs one snippet at a time (later ones wait
 //! in a queue), settles host replies, enforces the CPU budget and cancel.
 //!
-//! CPU accounting = time spent executing JS (the budgeted top-level evaluation + every job pump);
+//! CPU accounting = CPU time of this thread while it executes JS ([`thread_cpu`]: a busy machine does not count; the budgeted top-level evaluation + every job pump);
 //! time waiting on the host (a machine call, a palette prompt, `mmux.sleep`) is free. Each JS segment gets
 //! the rest of the budget as its deadline in the [`Limiter`]; the vendored Boa interrupt enforces it (and
 //! Esc, and the heap cap) at every loop back edge / JS call / builtin loop, inside callbacks too.
@@ -21,7 +21,7 @@ use boa_engine::builtins::promise::PromiseState;
 use boa_engine::{Context, JsError, JsValue, NativeFunction, Script as BoaScript, Source};
 use serde_json::Value;
 
-use crate::limits::{Limiter, Stop};
+use crate::limits::{thread_cpu, Limiter, Stop};
 use crate::natives::{self, Exec, JsState, StateRef};
 use crate::{EngineConfig, Host, HostError, Outcome, RunId, Script, LOOP_BACKSTOP, MAX_QUEUED, MAX_SOURCE_BYTES};
 
@@ -368,13 +368,13 @@ impl Worker {
     fn segment(&self, cpu: Duration) {
         if let Some(js) = &self.js {
             let rest = Duration::from_millis(self.cfg.budget_ms).saturating_sub(cpu);
-            js.lim.set_deadline(Some(Instant::now() + rest));
+            js.lim.set_cpu_deadline(Some(thread_cpu() + rest));
         }
     }
 
     fn segment_end(&self) {
         if let Some(js) = &self.js {
-            js.lim.set_deadline(None);
+            js.lim.set_cpu_deadline(None);
         }
     }
 
@@ -397,7 +397,7 @@ impl Worker {
         // 1. the top level, budgeted: Boa yields every YIELD_EVERY cycles; CPU + cancel are checked
         //    at each yield and the evaluation is abandoned (dropped) when either trips.
         let wrapped = format!("(async () => {{{src}\n}})()");
-        let t0 = Instant::now();
+        let t0 = thread_cpu();
         self.segment(cpu);
         let top = {
             let js = self.js.as_mut().expect("built");
@@ -414,7 +414,7 @@ impl Worker {
                         if self.shared.cancel.load(Ordering::SeqCst) == id || self.shared.shutdown.load(Ordering::SeqCst) {
                             break Top::Abandoned(Outcome::Cancelled);
                         }
-                        if t0.elapsed() > budget {
+                        if thread_cpu().saturating_sub(t0) > budget {
                             break Top::Abandoned(killed.clone()); // the budget interrupt
                         }
                     }
@@ -422,7 +422,7 @@ impl Worker {
             }
         };
         self.segment_end();
-        cpu += t0.elapsed();
+        cpu += thread_cpu().saturating_sub(t0);
         let promise = match top {
             Top::Abandoned(o) => return (o, cpu),
             Top::Done(Err(e)) => {
@@ -437,7 +437,7 @@ impl Worker {
 
         // 2. promise jobs + host replies until the snippet's promise settles
         loop {
-            let t = Instant::now();
+            let t = thread_cpu();
             self.segment(cpu);
             let fatal = {
                 let js = self.js.as_mut().expect("built");
@@ -445,7 +445,7 @@ impl Worker {
                 js.exec.take_fatal()
             };
             self.segment_end();
-            cpu += t.elapsed();
+            cpu += thread_cpu().saturating_sub(t);
             if self.js.as_ref().is_some_and(|js| js.lim.stopped().is_some()) {
                 return (Outcome::Cancelled, cpu); // the interrupt stopped a job: `exec` reports why
             }
@@ -493,19 +493,19 @@ impl Worker {
             match rx.recv_timeout(wait) {
                 Ok(Msg::Reply { op, result }) => {
                     // resolving can run JS (a thenable's `then` getter): its time is CPU
-                    let t = Instant::now();
+                    let t = thread_cpu();
                     self.segment(cpu);
                     self.settle(op, result);
                     self.segment_end();
-                    cpu += t.elapsed();
+                    cpu += thread_cpu().saturating_sub(t);
                 }
                 Ok(Msg::Event { op, value }) => {
                     // the listener runs JS: its time is CPU
-                    let t = Instant::now();
+                    let t = thread_cpu();
                     self.segment(cpu);
                     self.event(op, value);
                     self.segment_end();
-                    cpu += t.elapsed();
+                    cpu += thread_cpu().saturating_sub(t);
                 }
                 Ok(m @ Msg::Run { .. }) => self.enqueue(m),
                 Ok(Msg::Reconfigure(c)) => self.next_cfg = Some(c),
