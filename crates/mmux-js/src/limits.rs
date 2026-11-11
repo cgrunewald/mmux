@@ -300,9 +300,9 @@ mod tests {
 
     /// A run whose live heap sits just under the cap keeps going at full speed: after a forced collection that
     /// brings it back under, the next one waits for more growth ([`Meter::rearm`]). Before, the next few KiB
-    /// past the cap forced another full collection, and the next, and so on (a 10⁶-long prototype chain under
-    /// the default 256 MiB cap ran for minutes: Boa's collector regrows its object lists right after each
-    /// collection, tens of MiB).
+    /// past the cap forced another full collection, and the next, and so on: 6× the CPU of the uncapped run
+    /// here, and no progress at all (minutes) while Boa's collector also regrew its lists right after each
+    /// collection (third_party/boa/PATCHES.md §6).
     #[test]
     fn live_heap_near_the_cap_does_not_collect_at_every_check_point() {
         // a 3·10⁵-long prototype chain (live to the end), then small garbage

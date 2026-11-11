@@ -139,12 +139,12 @@ impl Meter {
     }
 
     /// After a collection that brought the run back under the cap (to `L` bytes of growth): the flag fires
-    /// again at `max(cap, 1.5 L)`, not at the cap. With `L` just under the cap the very next allocations would
-    /// cross it again (Boa's collector itself shrinks its object lists to fit after each collection and grows
-    /// them on the next allocation: tens of MiB for 10⁶ objects), and every check point would force another
-    /// full collection: no progress for minutes. This way a forced collection (O(L)) comes at most once per
-    /// L/2 of growth, and the heap may exceed the cap by at most half of it between collections; live data
-    /// over the cap at a collection still stops the run.
+    /// again at `max(cap, 1.5 L)`, not at the cap. With `L` just under the cap a little more growth would
+    /// cross it again and force another full collection, and the next, and so on: one O(L) collection per few
+    /// KiB (6× slower in `limits::tests`; unbounded while Boa's collector regrew its lists right after each
+    /// collection, third_party/boa/PATCHES.md §6). This way a forced collection comes at most once per L/2 of
+    /// growth, and the heap may exceed the cap by at most half of it between collections; live data over the
+    /// cap at a collection still stops the run.
     pub fn rearm(&self) {
         let l = self.grown().max(0);
         let next = self.cap.max(l.saturating_add(l / 2));
