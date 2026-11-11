@@ -14,6 +14,14 @@ use serde::{Deserialize, Serialize};
 pub const MIN_COLS: i32 = 12;
 pub const MIN_ROWS: i32 = 4; // header + ~2 terminal rows
 
+/// Web panes: the reserved host of a layout leaf that is a fleet-app web panel (`app:<app>/<panel>`),
+/// not a terminal. A web pane is an ordinary `Leaf { pane }` whose `PaneRef` is `(WEB_HOST, <fresh id>)`, so
+/// split / move / swap / zoom / resize / close / focus navigation treat it like any pane and the saved
+/// layout JSON keeps its shape (old layouts load unchanged; older readers see one more leaf). Which panel a
+/// web pane shows lives next to the layout (`AppState::web_panes`, persisted with the workspaces). No daemon
+/// ever has this host: web panes are Mac-local and are never synced to a session layout (docs/apps.md §8).
+pub const WEB_HOST: HostId = HostId::from_u128(0x7EB);
+
 /// A pane anywhere: `(host_id, pane_id)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PaneRef {
@@ -24,6 +32,14 @@ pub struct PaneRef {
 impl PaneRef {
     pub fn new(host_id: HostId, pane_id: PaneId) -> Self {
         PaneRef { host_id, pane_id }
+    }
+    /// A fresh web pane leaf (see [`WEB_HOST`]).
+    pub fn new_web() -> Self {
+        PaneRef { host_id: WEB_HOST, pane_id: PaneId::new() }
+    }
+    /// This leaf is a web pane, not a terminal.
+    pub fn is_web(&self) -> bool {
+        self.host_id == WEB_HOST
     }
 }
 
@@ -321,6 +337,16 @@ impl LayoutNode {
 
     pub fn contains(&self, p: PaneRef) -> bool {
         self.path_to(p).is_some()
+    }
+
+    /// The tree without its web pane leaves (terminal-only consumers: herdr layouts, session sync);
+    /// None when nothing but web panes is left.
+    pub fn without_web(&self) -> Option<LayoutNode> {
+        let mut n = self.clone();
+        for p in self.leaves().into_iter().filter(|p| p.is_web()) {
+            n.remove(p)?;
+        }
+        Some(n)
     }
 
     pub fn first_leaf(&self) -> PaneRef {

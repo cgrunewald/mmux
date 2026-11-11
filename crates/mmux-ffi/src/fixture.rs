@@ -736,6 +736,7 @@ pub fn load(i: &Arc<Inner>, path: &Path) -> Result<(), String> {
             },
         }],
         next_id: next + 1,
+        web_panes: Default::default(),
     };
     // inspector resource bodies (before Restore, which opens every restored tab: a body
     // already here stays when the live load can't serve it)

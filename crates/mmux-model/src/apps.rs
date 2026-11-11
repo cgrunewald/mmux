@@ -86,7 +86,9 @@ pub fn parse_panel_uri(uri: &str) -> Option<(String, String)> {
 /// that pane's git worktree. Nothing else (no cwd, command line, env, other apps' data).
 pub fn panel_context(s: &crate::store::AppState, app: &str, panel: &str) -> Value {
     let uri = panel_uri(app, panel);
-    let shows = |ws: &str| s.workspaces.get(ws).is_some_and(|w| w.inspector.tabs.iter().any(|t| t.resource.kind == APP_PANEL_KIND && t.resource.uri == uri));
+    // its home: an inspector tab, or a web pane (the tile's own record, never the page)
+    let tiled = |w: &crate::store::Workspace| w.tabs.iter().flat_map(|t| t.layout.leaves()).any(|p| p.is_web() && s.web_panes.get(&p.pane_id).is_some_and(|u| *u == uri));
+    let shows = |ws: &str| s.workspaces.get(ws).is_some_and(|w| tiled(w) || w.inspector.tabs.iter().any(|t| t.resource.kind == APP_PANEL_KIND && t.resource.uri == uri));
     let focused = s.window().workspace.clone();
     let ws_id = if shows(&focused) { focused.clone() } else { s.windows.iter().map(|w| w.workspace.clone()).find(|w| shows(w)).unwrap_or(focused) };
     let ws = s.workspaces.get(&ws_id);
@@ -95,7 +97,11 @@ pub fn panel_context(s: &crate::store::AppState, app: &str, panel: &str) -> Valu
         "index": ws.map(|w| w.index.clone()).unwrap_or_else(|| ws_id.clone()),
         "name": ws.map(|w| w.name.clone()).unwrap_or_else(|| ws_id.clone()),
     });
-    let focus = ws.and_then(|w| w.tabs.get(w.active_tab)).map(|t| t.focused).and_then(|p| s.panes.get(&p).map(|i| (p, i)));
+    // a focused web pane isn't a terminal: the tab's last focused terminal is "the pane"
+    let focus = ws
+        .and_then(|w| w.tabs.get(w.active_tab))
+        .and_then(|t| std::iter::once(t.focused).chain(t.mru.iter().copied()).find(|p| !p.is_web() && t.layout.contains(*p)))
+        .and_then(|p| s.panes.get(&p).map(|i| (p, i)));
     let (pane, worktree) = match focus {
         Some((p, info)) => {
             let node = s.host_name(p.host_id);

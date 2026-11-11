@@ -1,0 +1,9 @@
+<!doctype html>
+<!-- On-screen keyboard test panel (scripts/os-e2e.sh part 9): every edit of a field is sent over the bridge as
+     `echo typed {field, value}`, which the fixture fleet records (`ctl apps requests typer`). -->
+<meta charset="utf-8">
+<title>typer</title>
+<link rel="stylesheet" href="typer.css">
+<label>title <input id="title" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" autofocus></label>
+<label>notes <textarea id="notes" rows="4" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea></label>
+<script src="typer.js"></script>

@@ -10,6 +10,8 @@ public final class PaneView: ChromeView {
     /// Resize/other non-main mode outline colour (nil = none).
     public var outline: NSColor? { didSet { if oldValue != outline { needsDisplay = true } } }
     public private(set) var framesApplied = 0
+    /// Web panes: the panel follows the theme (CSS variables, light/dark).
+    public override var theme: UITheme { didSet { webPanel?.theme = theme } }
     /// Set by RootView when this pane does not touch the pane area's left / top edge.
     public var hairlineLeft = false { didSet { if oldValue != hairlineLeft { needsDisplay = true } } }
     public var hairlineTop = false { didSet { if oldValue != hairlineTop { needsDisplay = true } } }
@@ -44,7 +46,7 @@ public final class PaneView: ChromeView {
     public func attach(_ s: FrameSource?) {
         detach()
         source = s
-        guard let s else { return }
+        guard let s, model.web == nil else { return }   // a web pane has no terminal frames
         let id = model.pane.string
         subscribedId = id
         PaneView.owners[id] = ObjectIdentifier(self)
@@ -55,7 +57,19 @@ public final class PaneView: ChromeView {
         let old = model
         model = m
         if old.pane != m.pane { attach(source) }
-        if old != m { needsDisplay = true }
+        if old != m { needsDisplay = true; syncWeb() }
+    }
+
+    /// Web panes (WebPane.swift): the panel loads once the pane is in the window's view tree (offscreen
+    /// runs host the page in a separate window, found through the RootView above).
+    public override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        if superview != nil { syncWeb() }
+    }
+
+    public override func setFrameSize(_ s: NSSize) {
+        super.setFrameSize(s)
+        layoutWeb()
     }
 
     /// Feed a frame (from the FrameSource). Invalidates only the changed rows.
