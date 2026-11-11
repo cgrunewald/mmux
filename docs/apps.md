@@ -337,7 +337,8 @@ off();                                                                          
 2. Changes (workspace switch, focus move, the pane's worktree or branch) are pushed only after the
    first `onContext`, only when the value changed, coalesced to at most one push per 150 ms.
 3. Nothing else is in it: no cwd, command lines, env, titles or other apps' data.
-4. The window: the focused one if it shows the panel, else the first that does, else the focused one.
+4. The window: the focused one if it shows the panel (a tab or a web pane), else the first that does, else
+   the focused one. In a web pane that has the focus, `pane` is the tab's last focused terminal.
 5. Headless: `mmux ctl apps panel <app>/<panel> call '{"id":1,"op":"context"}'`.
 
 ### Panels as panes

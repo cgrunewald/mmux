@@ -255,3 +255,17 @@ fn palette_offers_each_panel_as_a_pane() {
     assert!(c.iter().any(|c| c.title == "Move web pane to the inspector"));
     assert!(c.iter().any(|c| c.title == "Move app panel to a pane"));
 }
+
+#[test]
+fn panel_context_sees_a_web_pane_as_the_panels_home() {
+    let (mut s, t) = state();
+    reduce(&mut s, Intent::PaneUpdate { pane: t, info: PaneInfo { pane: Some(t), worktree: Some("/src/x".into()), ..Default::default() } });
+    run(&mut s, "open app:beads-fleet/board --split right");
+    // the web pane itself is focused: "the pane" is the terminal next to it (the tab's last focused terminal)
+    assert!(s.focused_pane().is_some_and(|p| p.is_web()));
+    let c = mmux_model::apps::panel_context(&s, "beads-fleet", "board");
+    assert_eq!(c["workspace"]["id"], "1", "{c}");
+    assert_eq!(c["pane"]["pane"], t.pane_id.to_string(), "{c}");
+    assert_eq!(c["worktree"]["path"], "/src/x", "{c}");
+    assert_eq!(c["panel"]["app"], "beads-fleet");
+}
