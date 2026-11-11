@@ -185,6 +185,65 @@ pub fn parse_duration_ms(s: &str) -> Option<u64> {
     n.checked_mul(mul).filter(|&ms| ms > 0)
 }
 
+/// `[blobs] quota_mb` when unset (per machine).
+pub const BLOB_DEFAULT_QUOTA_MB: u64 = 256;
+/// `[blobs] ttl` when unset.
+pub const BLOB_DEFAULT_TTL: &str = "7d";
+/// The largest `quota_mb` a manifest may ask for (each machine also caps it, daemon.toml).
+pub const BLOB_MAX_QUOTA_MB: u64 = 1 << 20;
+/// The longest `ttl` a manifest may ask for.
+pub const BLOB_MAX_TTL_MS: u64 = 365 * 86_400_000;
+
+/// A blob ttl: [`parse_duration_ms`] plus days (`"7d"`), at least one minute.
+pub fn blob_ttl_ms(s: &str) -> Option<u64> {
+    let s = s.trim();
+    let ms = match s.strip_suffix('d') {
+        Some(n) => n.parse::<u64>().ok()?.checked_mul(86_400_000)?,
+        None => parse_duration_ms(s)?,
+    };
+    (60_000..=BLOB_MAX_TTL_MS).contains(&ms).then_some(ms)
+}
+
+impl AppManifest {
+    /// Whether any role holds the `blobs` grant.
+    pub fn uses_blobs(&self) -> bool { self.roles.values().any(|r| r.grants.contains(&Grant::Blobs)) }
+
+    /// `(quota_mb, ttl_ms)` this app asks for (defaults filled in; before a machine's ceilings).
+    pub fn blob_limits(&self) -> (u64, u64) {
+        let d = self.blobs.clone().unwrap_or_default();
+        let quota = d.quota_mb.unwrap_or(BLOB_DEFAULT_QUOTA_MB);
+        let ttl = d.ttl.as_deref().and_then(blob_ttl_ms).unwrap_or_else(|| blob_ttl_ms(BLOB_DEFAULT_TTL).unwrap_or(7 * 86_400_000));
+        (quota, ttl)
+    }
+}
+
+/// `7d`, `12h`, `30m`: a ttl in the largest whole unit.
+pub fn ttl_words(ms: u64) -> String {
+    for (unit, n) in [("d", 86_400_000), ("h", 3_600_000), ("m", 60_000), ("s", 1_000)] {
+        if ms >= n && ms % n == 0 {
+            return format!("{}{unit}", ms / n);
+        }
+    }
+    format!("{ms}ms")
+}
+
+fn check_blobs(cx: &mut Cx, m: &AppManifest) {
+    let Some(b) = &m.blobs else { return };
+    if let Some(q) = b.quota_mb {
+        if q == 0 || q > BLOB_MAX_QUOTA_MB {
+            cx.err(&[K("blobs"), K("quota_mb")], At::Val, format!("blobs.quota_mb = {q}: want 1..={BLOB_MAX_QUOTA_MB}"));
+        }
+    }
+    if let Some(t) = &b.ttl {
+        if blob_ttl_ms(t).is_none() {
+            cx.err(&[K("blobs"), K("ttl")], At::Val, format!("blobs.ttl = {t:?}: want a duration from 1m to 365d (\"30m\", \"12h\", \"7d\")"));
+        }
+    }
+    if !m.uses_blobs() {
+        cx.err(&[K("blobs")], At::Key, "[blobs] but no role has grants = [\"blobs\"]");
+    }
+}
+
 /// A role's `failover_after` in ms (default 120 s; an unparsable value is a
 /// validation error, here also the default).
 pub fn failover_after_ms(role: &Role) -> u64 { role.failover_after.as_deref().and_then(parse_duration_ms).unwrap_or(DEFAULT_FAILOVER_AFTER_MS) }
@@ -419,7 +478,8 @@ impl Cx<'_> {
 
 // ------------------------------------------------------------------ unknown keys
 
-const TOP_KEYS: &[&str] = &["name", "version", "description", "roles", "talk", "network", "ui", "config", "secrets", "driver", "commands"]; // f63: commands
+const TOP_KEYS: &[&str] = &["name", "version", "description", "roles", "talk", "network", "ui", "config", "secrets", "driver", "commands", "blobs"]; // f63: commands; blobs (§16)
+const BLOBS_KEYS: &[&str] = &["quota_mb", "ttl"];
 const ROLE_KEYS: &[&str] = &["place", "service", "serve", "on", "queue", "kv", "grants", "exposes", "streams", "failover", "failover_after", "agent_tools", "schedule", "run"]; // f52: agent_tools; jobs: schedule, run
 const PLACE_KEYS: &[&str] = &["count", "every", "where", "prefer"];
 const SERVICE_KEYS: &[&str] = &["exec", "restart", "health", "env", "limits", "runtime"];
@@ -469,6 +529,7 @@ fn unknown_keys(cx: &mut Cx, root: &Node) {
                 }
             }
             "network" => keys_in(cx, v, NETWORK_KEYS, "[network]"),
+            "blobs" => keys_in(cx, v, BLOBS_KEYS, "[blobs]"),
             "ui" => {
                 keys_in(cx, v, UI_KEYS, "[ui]");
                 for (k2, v2) in v.entries() {
@@ -620,6 +681,7 @@ fn check(cx: &mut Cx, m: &AppManifest) {
     check_talk(cx, m, &roles);
     check_ui(cx, m, &roles);
     check_config(cx, m);
+    check_blobs(cx, m);
     let mut seen = BTreeSet::new();
     for (i, s) in m.secrets.iter().enumerate() {
         let p = [K("secrets"), I(i), K("name")];

@@ -13,6 +13,7 @@ private typealias PasteboardFn = @convention(c) (UnsafePointer<CChar>?, UnsafeMu
 @_silgen_name("mmux_set_secret_provider") private func mmux_set_secret_provider(_ get: AppContrib.SecretGetFn?, _ set: AppContrib.SecretSetFn?)   // f37: Keychain (AppContrib.swift)
 // f36: app web panels (harness/apps/CONTRACTS.md §12.2; mmux-ffi apps.rs). WebPanel.swift (MmuxUI, no FFI) calls these.
 @_silgen_name("mmux_app_panel_call") private func mmux_app_panel_call(_ panel: UnsafePointer<CChar>?, _ json: UnsafePointer<CChar>?) -> Int32 // f36
+@_silgen_name("mmux_app_panel_blob") private func mmux_app_panel_blob(_ app: UnsafePointer<CChar>?, _ id: UnsafePointer<CChar>?, _ start: Int64, _ end: Int64, _ len: UnsafeMutablePointer<Int>?, _ offset: UnsafeMutablePointer<UInt64>?, _ total: UnsafeMutablePointer<UInt64>?, _ type: UnsafeMutablePointer<CChar>?, _ typeCap: Int) -> UnsafeMutablePointer<UInt8>? // blobs §16
 @_silgen_name("mmux_app_panel_file") private func mmux_app_panel_file(_ app: UnsafePointer<CChar>?, _ path: UnsafePointer<CChar>?, _ len: UnsafeMutablePointer<Int>?) -> UnsafeMutablePointer<UInt8>? // f36
 
 /// Core asks for the pasteboard (clipboard bridge): a malloc'ed copy core frees.
@@ -156,7 +157,13 @@ final class CoreBridge: CoreObserver, CoreSink, FrameSource, SchemeFetcher {
     /// Register the pasteboard provider for the clipboard bridge (after the core exists).
     func installPasteboardProvider() { mmux_set_pasteboard_provider(pasteboardProvider); PasteBridge.send = { [weak self] in self?.pasteFiles(pane: $0, $1, input: $2) }
         WebPanelView.call = { p, j in _ = p.withCString { pp in j.withCString { mmux_app_panel_call(pp, $0) } } } // f36
-        WebPanelView.file = { a, f in var n = 0; guard let b = a.withCString({ ap in f.withCString { mmux_app_panel_file(ap, $0, &n) } }) else { return nil }; return Data(bytesNoCopy: b, count: n, deallocator: .free) } } // f36
+        WebPanelView.file = { a, f in var n = 0; guard let b = a.withCString({ ap in f.withCString { mmux_app_panel_file(ap, $0, &n) } }) else { return nil }; return Data(bytesNoCopy: b, count: n, deallocator: .free) } // f36
+        WebPanelView.blob = { a, id, s, e in // blobs §16
+            var n = 0, off: UInt64 = 0, total: UInt64 = 0
+            var ty = [CChar](repeating: 0, count: 128)
+            guard let b = a.withCString({ ap in id.withCString { mmux_app_panel_blob(ap, $0, s, e, &n, &off, &total, &ty, ty.count) } }) else { return nil }
+            return BlobSlice(bytes: Data(bytesNoCopy: b, count: n, deallocator: .free), offset: off, total: total, type: ty.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+        } }
 
     func viewport(window: UInt64, w: Double, h: Double, cellW: Double, cellH: Double, scale: Double) {
         core?.viewport(window: window, w: w, h: h, cellW: cellW, cellH: cellH, scale: scale)

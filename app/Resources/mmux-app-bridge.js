@@ -14,6 +14,7 @@
 //   mmux.app.onContext(cb) -> unsubscribe   cb(context) now and on every change (coalesced, ≥ 150 ms apart)
 //   mmux.app.commands.run(commands, {context}) -> Promise<{ok, results, node}>   (f63, §19.3: grant
 //     ui.commands on the Mac, its allowlist; forbidden commands are refused whatever the grant)
+//   mmux.app.blobs.url(id) -> "mmux-app://<app>/_blob/<id>"   (an <img>/<video> src; docs/apps.md §16)
 //
 // Transport: webkit.messageHandlers.mmuxApp.postMessage({id, op, args}); replies
 // window.__mmuxAppReply(id, ok, value); events window.__mmuxAppEvent(sub, msg);
@@ -164,6 +165,12 @@
         return call("commands.run", [list, opts && opts.context !== undefined ? opts.context : null], DEFAULT_TIMEOUT); // f63
       }, // f63
     }), // f63
+    blobs: Object.freeze({
+      url: function (id) {
+        if (!/^sha256-[0-9a-f]{64}$/.test(String(id))) throw new TypeError("blobs.url(id): id is sha256-<64 hex>");
+        return "mmux-app://" + String(init.name) + "/_blob/" + String(id);
+      },
+    }),
   };
   Object.defineProperty(app, "name", { value: String(init.name), enumerable: true });
   Object.defineProperty(app, "panel", { value: String(init.panel), enumerable: true });

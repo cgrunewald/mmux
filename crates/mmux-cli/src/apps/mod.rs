@@ -289,6 +289,9 @@ fn print_consent(cp: &ConsentPlan) {
             println!("  {:<w$}    secrets {}", "", mc.secrets.join(", "));
         }
     }
+    if let Some(b) = &cp.blobs {
+        println!("  {b}"); // docs/apps.md §16
+    }
     for sc in &cp.schedules {
         println!("  scheduled job {}: {}", sc.role, sc.text);
         println!("    {}", sc.detail);

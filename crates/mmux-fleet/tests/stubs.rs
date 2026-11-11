@@ -87,6 +87,7 @@ fn manifest() -> AppManifest {
         secrets: vec![SecretDecl { name: "DB_TOKEN".into(), roles: vec!["server".into()], persist: false }],
         driver: vec![DriverDecl { name: "corp-proxy".into(), exec: vec!["node".into(), "driver.mjs".into()], sha256: "ab".repeat(32) }],
         commands: Vec::new(), // f63
+        blobs: Some(mmux_fleet::BlobsDecl { quota_mb: Some(64), ttl: Some("12h".into()) }),
     }
 }
 
@@ -155,6 +156,7 @@ fn every_type_round_trips_msgpack_and_json() {
         removed: vec![],
         needs_prompt: true,
         schedules: vec![ScheduleConsent { role: "nightly".into(), text: "every day at 03:00 local on 1 machine (now forge)".into(), detail: "runs ./backup.sh".into(), nodes: vec!["forge".into()] }],
+        blobs: Some("blobs: up to 64 MB per machine · unpinned blobs kept 12h after last use".into()),
     });
     rt(MsgCtx { app: "a".into(), from: "forge".into(), to: "atlas".into(), topic: "beads.claim".into() });
     rt(Decision { allow: false, rule: None, reason: "denied".into(), hint: Some("talk".into()) });
@@ -215,6 +217,7 @@ fn grants_needs_health_parse_and_print() {
         "queue",
         "stream",
         "ui.commands", // f63 (CONTRACTS §19.3)
+        "blobs",       // fleet blobs (CONTRACTS §21)
     ]);
     for bad in ["pane.spwan", "secrets:", "secrets:a b", "", "PANE.SPAWN"] {
         assert!(bad.parse::<Grant>().is_err(), "{bad}");

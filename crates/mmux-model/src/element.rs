@@ -421,6 +421,7 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
         let mut items: Vec<Element> =
             c.grants.iter().map(|g| Element::new(&g.id, "checkbox", format!("{} {}", g.node, g.grant)).at(f(&g.id, None)).st(g.checked, "checked")).collect();
         items.extend(c.schedules.iter().map(|sc| Element::new(&sc.id, "text", format!("{}: {}", sc.role, sc.text)).at(f(&sc.id, None)))); // scheduled jobs, in plain words
+        items.extend(c.blobs.iter().map(|b| Element::new("sheet.consent.blobs", "text", &b.text).at(f("sheet.consent.blobs", None)))); // §16
         for (id, label) in [(&c.cancel_id, "Cancel"), (&c.approve_id, "Approve")] {
             items.push(Element::new(id, "button", label).at(f(id, None)));
         }
