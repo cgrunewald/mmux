@@ -51,7 +51,7 @@ fn build_once(target: &Path, profile_dir: &Path) {
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let t = Instant::now();
-    if fresh(&root, profile_dir) {
+    if fresh(profile_dir) {
         eprintln!("f43: fakes in {} are newer than every source they were built from: no cargo", profile_dir.display());
     } else {
         cargo_build(&root, target, profile_dir);
@@ -67,24 +67,11 @@ fn build_once(target: &Path, profile_dir: &Path) {
     }
 }
 
-/// Both fakes exist and are newer than every file their dep-info names and every manifest.
-fn fresh(root: &Path, out: &Path) -> bool {
-    if std::env::var_os("MMUX_TEST_REBUILD").is_some() {
-        return false;
-    }
-    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let mut manifests = vec![root.join("Cargo.toml"), root.join("Cargo.lock")];
-    for e in std::fs::read_dir(root.join("crates")).into_iter().flatten().flatten() {
-        manifests.push(e.path().join("Cargo.toml"));
-    }
-    BINS.iter().all(|b| {
-        let (Some(built), Ok(d)) = (mtime(&out.join(b)), std::fs::read_to_string(out.join(format!("{b}.d")))) else { return false };
-        let Some((_, deps)) = d.lines().next().and_then(|l| l.split_once(": ")) else { return false };
-        let deps = deps.replace("\\ ", "\0");
-        let srcs: Vec<PathBuf> = deps.split(' ').filter(|x| !x.is_empty()).map(|x| PathBuf::from(x.replace('\0', " "))).collect();
-        !srcs.is_empty() && srcs.iter().chain(manifests.iter()).all(|p| !p.exists() || mtime(p).is_some_and(|m| m <= built))
-    })
-}
+/// Both fakes are at least as new as their sources ([`mmux_testkit::cargo_bin_fresh`]: with or without the
+/// `<bin>.d` only `cargo build` writes; a `cargo nextest run --workspace` build links the fakes, as
+/// mmux-fakefleet's own tests need them, but leaves no `.d`, and without this check every such run (the CI
+/// gate) ran a `cargo build -p mmux-fakefleet` that rebuilt ~90 crates inside a test's timeout).
+fn fresh(out: &Path) -> bool { BINS.iter().all(|b| mmux_testkit::cargo_bin_fresh(&out.join(b))) }
 
 fn cargo_build(root: &Path, target: &Path, profile_dir: &Path) {
     let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));

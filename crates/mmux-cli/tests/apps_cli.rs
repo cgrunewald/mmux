@@ -144,7 +144,8 @@ fn host_toml(n: &str, sock: &Path) -> String {
 /// as soon as its condition holds).
 const LOAD: Duration = Duration::from_secs(45);
 
-/// f65: `$FAKE_SERVICE_BIN`, else `fake-service` built into `<target>/cli-bins` (its own target dir:
+/// f65: `$FAKE_SERVICE_BIN`, else the workspace run's own `fake-service` when fresh
+/// ([`mmux_testkit::workspace_bin`]: no cargo), else `fake-service` built into `<target>/cli-bins` (its own target dir:
 /// a `-p` build never relinks the `target/debug` binaries other tests exec, nor waits on their
 /// lock), with the HOME this process started with; one builder at a time (flock), cargo only when
 /// the binary is older than a source its dep-info names or a manifest (as mmux-ffi's
@@ -154,6 +155,14 @@ fn fake_service() -> PathBuf {
     if let Some(b) = std::env::var_os("FAKE_SERVICE_BIN") {
         return PathBuf::from(b);
     }
+    let out = mmux_testkit::workspace_bin("fake-service").unwrap_or_else(build_fake_service);
+    let st = Command::new(&out).env_remove("MMUX_APP_SOCKET").env("FAKE_SERVICE", "warm").stdout(Stdio::null()).stderr(Stdio::null()).status().expect("fake-service");
+    assert_eq!(st.code(), Some(2), "fake-service without an app socket exits 2");
+    out.canonicalize().unwrap()
+}
+
+/// `fake-service` in `<target>/cli-bins` (not built by the workspace run, or stale).
+fn build_fake_service() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = mmux_bin().parent().and_then(Path::parent).expect("<target>/debug/mmux").join("cli-bins");
     std::fs::create_dir_all(&target).unwrap();
@@ -161,7 +170,7 @@ fn fake_service() -> PathBuf {
     // SAFETY: a valid open fd; the lock is released when `lock` drops (end of this fn).
     assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) }, 0, "flock");
     let out = target.join("debug/fake-service");
-    if std::env::var_os("MMUX_TEST_REBUILD").is_some() || !fresh(&root, &out) {
+    if !mmux_testkit::cargo_bin_fresh(&out) {
         let t = Instant::now();
         let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
         if let Some(h) = ORIG_HOME.get_or_init(|| std::env::var_os("HOME")) {
@@ -171,25 +180,7 @@ fn fake_service() -> PathBuf {
         assert!(st.success(), "cargo build -p mmux-fakefleet --bin fake-service --target-dir {} failed", target.display());
         eprintln!("f65: built fake-service into {} in {:.1}s", target.display(), t.elapsed().as_secs_f64());
     }
-    let st = Command::new(&out).env_remove("MMUX_APP_SOCKET").env("FAKE_SERVICE", "warm").stdout(Stdio::null()).stderr(Stdio::null()).status().expect("fake-service");
-    assert_eq!(st.code(), Some(2), "fake-service without an app socket exits 2");
-    out.canonicalize().unwrap()
-}
-
-/// `bin` exists and is newer than every path its dep-info (`<bin>.d`) names that exists, and than
-/// every manifest and the lockfile (mmux-ffi tests' check, f48/f59).
-fn fresh(root: &Path, bin: &Path) -> bool {
-    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let (Some(built), Ok(d)) = (mtime(bin), std::fs::read_to_string(bin.with_extension("d"))) else { return false };
-    let Some((_, deps)) = d.lines().next().and_then(|l| l.split_once(": ")) else { return false };
-    let deps = deps.replace("\\ ", "\0");
-    let mut paths: Vec<PathBuf> = deps.split(' ').filter(|x| !x.is_empty()).map(|x| PathBuf::from(x.replace('\0', " "))).collect();
-    if paths.is_empty() {
-        return false;
-    }
-    paths.extend([root.join("Cargo.toml"), root.join("Cargo.lock")]);
-    paths.extend(std::fs::read_dir(root.join("crates")).into_iter().flatten().flatten().map(|e| e.path().join("Cargo.toml")));
-    paths.iter().all(|p| !p.exists() || mtime(p).is_some_and(|m| m <= built))
+    out
 }
 
 /// f65: `mmux <args>` again (every 200 ms, ≤ [`LOAD`]) until its stdout contains `needle`

@@ -603,9 +603,10 @@ impl Actor {
                 let replay = resume_seq.and_then(|s| self.ring.since(s).map(|b| (s, b)));
                 let start = match replay {
                     Some((s, bytes)) => {
-                        if self.alive {
-                            sub.out.push_data(sub.channel, s, Bytes::from(bytes));
-                        }
+                        // also when the program already ended: `pane.spawn` attaches its caller from byte 0
+                        // only after the child started, and a quick `sh -c 'echo …'` can print and exit
+                        // first. The replay goes out ahead of the CLOSE below (one ordered queue).
+                        sub.out.push_data(sub.channel, s, Bytes::from(bytes));
                         AttachStart::Resumed { seq: s }
                     }
                     None => AttachStart::Snapshot(self.snapshot()),
