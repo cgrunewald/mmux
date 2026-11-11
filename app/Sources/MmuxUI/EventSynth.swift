@@ -200,7 +200,7 @@ public enum EventSynth {
     public static func shot(_ r: CtlUIRequest, root: RootView, done: @escaping ([String: Any]) -> Void) {
         guard case .shot(_, let out, let scale, let crop, let marks) = r else { done(["ok": false, "error": "not a shot"]); return }
         root.layoutSubtreeIfNeeded()
-        root.inspector.prepareSnapshot {
+        root.prepareWebPaneSnapshots { root.inspector.prepareSnapshot {   // web panes (WebPane.swift), then the inspector
             root.allChromeNeedsDisplay()
             guard let rep = Snapshot.render(root, scale: CGFloat(scale), crop: crop?.cg, marks: marks, theme: root.theme) else {
                 done(["ok": false, "error": "render failed"]); return
@@ -211,7 +211,7 @@ public enum EventSynth {
             } catch {
                 done(["ok": false, "error": "\(error.localizedDescription)"])
             }
-        }
+        } }
     }
 }
 

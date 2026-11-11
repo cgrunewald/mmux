@@ -309,11 +309,14 @@ Client      { id, name, attached_panes[], active_pane?, focused_at }
 // app-side (mmux-core), not on any one daemon
 Workspace   { id, name, index (1..9, a..z), tabs[], active_tab, last_focused }   // aerospace/herdr workspaces; name defaults to the index
 Tab         { id, name, layout: LayoutNode, focused: PaneRef, zoomed?: PaneRef }
-LayoutNode  = Split { dir: h|v, ratios[], children[] } | Leaf { PaneRef { host_id, pane_id } }</code></pre>
+LayoutNode  = Split { dir: h|v, ratios[], children[] } | Leaf { PaneRef { host_id, pane_id } }
+WebPane     { PaneRef { host_id: WEB_HOST, pane_id }, uri: "app:&lt;app&gt;/&lt;panel&gt;" }  // a Leaf on the reserved web host;
+                                                                                // uri in AppState.web_panes (saved)</code></pre>
 <ol class="dense">
   <li>IDs are ULIDs, unique on each daemon. The app addresses things as <code>(host_id, id)</code>.</li>
   <li>A session tied to a worktree gets <code>cwd = worktree.path</code> by default. New panes start there.</li>
   <li>Sessions can exist without a worktree (plain shells), so the git features are optional.</li>
+  <li><b>Web panes.</b> A leaf can be a fleet-app web panel instead of a terminal (docs/apps.md §8). It is a plain <code>Leaf</code> whose <code>PaneRef</code> has the reserved host <code>layout::WEB_HOST</code> (<code>pane:web/&lt;id&gt;</code>), so split, move, swap, zoom, resize, close and focus navigation treat it like any pane and the layout JSON keeps its shape: old saved layouts load unchanged, and older readers see one more leaf. Which panel it shows lives next to the layout (<code>web_panes: {pane_id → uri}</code>, saved with the workspaces). Web panes are Mac-only: never a daemon's pane, never in a session's layout blob (the session gets the tab's terminals; another client's layout keeps the web pane, re-added on the right), never in herdr layouts. Effects addressed to one (keys, resize, close, focus) are dropped in core.</li>
   <li><b>Pane size policy:</b> the <i>latest active</i> client decides (like tmux <code>window-size latest</code>). Other clients show the pane letterboxed.</li>
 </ol>
 
@@ -711,6 +714,7 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
     </ol></li>
   <li><b>Following:</b> the Changes tab follows the focused pane's worktree by default. Pinning a tab stops that. Opened tabs are saved with each workspace.</li>
   <li>Picker rows come from each connected machine's daemon (<code>resource.list</code> for the typed text: worktree diffs as <i>Changes · branch</i>, files, pages, logs, listening ports), plus inspector tabs closed this run. With no text: the focused pane's Changes first, then tabs you closed, then that machine's pages and files; ports last.</li>
+  <li><b>App panels</b> (<code>app-panel</code>, uri <code>app:&lt;app&gt;/&lt;panel&gt;</code>) live in one of two homes per workspace: an inspector tab or a <b>web pane</b> in the layout. <code>web-pane tile [dir]</code> moves the active panel tab into the layout, <code>web-pane dock</code> moves the focused web pane back to a tab; opening a panel that already has a home in the workspace focuses it. Both homes use the same sandboxed web view (WebPanel.swift). In a web pane its keys go to core first: <code>⌃S</code> and global bindings work while the page has the keyboard, the rest reach the page.</li>
   <li>Keys: <code>⌃S o</code> opens the picker, <code>+</code> in the tab strip opens the picker too (element <code>insp.add</code>), <code>⌃S i</code> (with no tabs open: the picker) or <code>›</code> (<code>insp.collapse</code>) collapses the inspector to a rail and <code>‹</code> (<code>insp.expand</code>) brings it back, <code>⌃S [ / ]</code> switches tabs. In the inspector, <code>when focus == 'inspector:diff'</code> bindings apply.</li>
 </ol>
 
@@ -906,7 +910,7 @@ passthrough = "all-but-cmd"        # every ctrl/alt key, ⌃S included, goes to 
 <table>
   <tr><th>Group</th><th>Commands</th></tr>
   <tr><td>focus / move</td><td><code>focus left|down|up|right|next|prev|last</code> · <code>focus pane &lt;ref&gt;</code> · <code>focus panel &lt;name&gt;</code> · <code>move left|…</code> · <code>swap left|…</code> · <code>join-with left|…</code></td></tr>
-  <tr><td>layout</td><td><code>split right|down [--host h] [--cmd …]</code> · <code>resize left|…|smart ±n</code> · <code>balance-sizes</code> · <code>zoom</code> · <code>flatten-tab</code> · <code>layout tiles|accordion horizontal|vertical</code></td></tr>
+  <tr><td>layout</td><td><code>split right|down [--host h] [--cmd …]</code> · <code>resize left|…|smart ±n</code> · <code>balance-sizes</code> · <code>zoom</code> · <code>flatten-tab</code> · <code>layout tiles|accordion horizontal|vertical</code> · <code>open app:&lt;app&gt;/&lt;panel&gt; [--split right|down|left|up]</code> (= <code>web-pane open …</code>) · <code>web-pane tile [dir]</code> · <code>web-pane dock</code></td></tr>
   <tr><td>workspace / tab</td><td><code>workspace &lt;n|name&gt;</code> · <code>workspace rename [name]</code> · <code>workspace-back-and-forth</code> · <code>move-pane-to-workspace &lt;n&gt;</code> · <code>tab next|prev|close|rename</code> (the session being shown; <code>new_tab</code> keys run <code>session new</code>)</td></tr>
   <tr><td>pane / session</td><td><code>pane new [--host] [--kind nvim]</code> · <code>pane close|kill|respawn</code> · <code>session new|attach|rename</code> (<code>new</code> also opens it) · <code>send-keys &lt;keys&gt;</code> · <code>send-prefix</code></td></tr>
   <tr><td>git / worktree / nvim</td><td><code>worktree new [--branch] [--base] [--prompt]</code> · <code>git stage hunk|file</code> · <code>git commit --prompt</code> · <code>nvim open [hunk|file]</code></td></tr>

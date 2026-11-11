@@ -72,6 +72,8 @@ public struct PaneModel: Codable, Equatable, Sendable {
     public var content_alpha: Double? = nil
     /// Final fix (ffi-api §7 S→R4): next steps for an exited/dead pane, e.g. ⏎ restart · ⌃S x close.
     public var actions: [PaneActionModel]? = nil
+    /// A web pane (docs/apps.md §8): the app panel shown in the pane instead of a terminal (WebPane.swift).
+    public var web: AppPanelModel? = nil
     /// The pane's program is gone (exited, or its host is dead): no live cursor.
     public var isDeadEnd: Bool { exited || conn == "dead" }
 }

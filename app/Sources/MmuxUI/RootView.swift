@@ -101,6 +101,7 @@ public final class RootView: NSView {
         updatePulse()
         needsLayout = true
         layoutSubtreeIfNeeded()
+        syncWebFocus()   // web panes (WebPane.swift)
         herdrCanvas?.rootModelChanged()
     }
 
@@ -158,7 +159,7 @@ public final class RootView: NSView {
                 paneArea.addSubview(v)
             }
         }
-        for (id, v) in panes where !keep.contains(id) { v.removeFromSuperview(); panes[id] = nil }
+        for (id, v) in panes where !keep.contains(id) { v.closeWeb(); v.removeFromSuperview(); panes[id] = nil }
     }
 
     public override func layout() {
@@ -308,7 +309,13 @@ public final class RootView: NSView {
         let k = RawKey(keycode: e.keyCode, chars: e.charactersIgnoringModifiers ?? "", text: e.characters,
                        mods: RootView.mods(e.modifierFlags), isRepeat: e.isARepeat, isRelease: release,
                        synthetic: RootView.synthesizing)
-        sink?.key(k)
+        // a focused web pane: what core passes through is the page's (WebPane.swift)
+        if sink?.key(k) == .passthrough { _ = deliverToWebPane(e) }
+    }
+
+    /// Web panes: points inside the focused web pane's page go to its web view (WebPane.swift); the rest here.
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        webPaneHit(point) ?? super.hitTest(point)
     }
 
     // Native text inputs (ffi-api.md §KeyEvent): the palette field and the connect-sheet prompt are

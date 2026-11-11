@@ -144,6 +144,11 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
         } // f52
         // app badges (`pane.appbadge:<app>/<host>/<pane>`, harness/apps/CONTRACTS.md §12.3)
         chip.extend(p.header.app_badges.iter().map(|b| Element::new(&b.id, "badge", b.label.clone()).at(f(&b.id, None))));
+        // a web pane (docs/apps.md §8): its panel's web view fills the pane under the header
+        if let Some(wp) = &p.web {
+            let id = format!("webpane:{}/{}", wp.app, wp.panel);
+            chip.push(Element::new(&id, "webpanel", format!("{} {}", wp.app, wp.title)).at(f(&id, Some(p.term_rect))));
+        }
         panes.push(
             Element::new(&p.id, "pane", label)
                 .at(f(&p.id, Some(p.rect)))
@@ -151,6 +156,7 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
                 .st(p.dimmed, "dimmed")
                 .st(p.zoomed, "zoomed")
                 .st(p.exited, "exited")
+                .st(p.web.is_some(), "web")
                 .kids(chip),
         );
     }
