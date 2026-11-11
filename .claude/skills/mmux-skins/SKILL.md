@@ -1,6 +1,6 @@
 ---
 name: mmux-skins
-description: Change how mmux looks. Installs, switches, turns on/off and removes herdr layouts, themes and mods (Pixel HQ and others) with `mmux herdr add/use/theme/check/import/enable/disable/rm/restore`, writes your own layout, theme, mod, keys.json or programs.json, wires agent states (OSC 7501) and HP/SP labels (`hc label`), and sets or overrides mmux's own built-in themes (graphite, paper, dracula, nightfall) in config.toml. Use when someone says "make mmux look like X", "install Pixel HQ", "turn Pixel HQ off/on", "uninstall/remove a skin", "change the theme", "dark/light mode", "custom colors", "write a herdr layout/mod", "skin mmux", or "show my agents' context/quota".
+description: Change how mmux looks. Installs, switches, turns on/off and removes herdr layouts, themes and mods (Pixel HQ and others) with `mmux herdr add/use/theme/check/import/enable/disable/rm/restore`, writes your own layout, theme, mod, keys.json or programs.json, wires agent states (OSC 7501) and HP/SP labels (`hc label`), and sets or overrides mmux's own built-in themes (graphite, paper, dracula, nightfall) in config.toml. Use when someone says "make mmux look like X", "install Pixel HQ", "update my skins", "publish my layout", "turn Pixel HQ off/on", "uninstall/remove a skin", "change the theme", "dark/light mode", "custom colors", "write a herdr layout/mod", "skin mmux", or "show my agents' context/quota".
 ---
 
 # mmux skins: herdr layouts, themes, mods + mmux's own themes
@@ -46,6 +46,12 @@ A mod that spins, recurses, throws or nests too deeply fails alone with a diag; 
    - `--force` replaces files and key bindings that differ from yours (default: keeps yours, prints `key kept …`).
    - Name clash with a layout you have: `--as <new-name>` (renames layout, preview, same-named theme, `layout:` keys).
    - A repo with exactly one layout folder installs it directly (no `--path`).
+   - Updatable instead: `mmux install bnhan2710/pixel-hq[@ref]` (same sources, same audit + `--approve`/`--yes`,
+     copies files in) keeps a git checkout (`~/.local/share/mmux/sources/`) pinned to the newest `v*` tag (else the
+     default branch) and records it in `sources.json`. `mmux sources` shows updates; `mmux update <skin>` re-audits:
+     same calls as approved → no prompt, a new call → asks (no terminal: exit 3, nothing changes).
+   - Publishing your own: `mmux publish --version 1.0.0 [--dry-run]` (runs `herdr check` + the audit, tags, release),
+     then `gh repo edit --add-topic mmux-skin`; others find it with `mmux search <words> --kind skin`.
 3. Validate: `mmux herdr check pixel-hq` (exit 1 on errors; `--strict` fails on warnings). Runs headless on a temp copy, writes nothing. Also
    prints each capability use as `info:` with its approval status (never changes the exit code).
 4. Switch: `mmux herdr use pixel-hq` (switches a running app too, else applies at its next start), or the

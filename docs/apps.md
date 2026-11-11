@@ -375,6 +375,7 @@ mmux fleet enroll atlas forge gamma      → enrolled atlas  machine key sha256:
 mmux fleet network network.toml          → network v1 signed
 mmux apps new demo --ts --role server --role worker
 mmux apps install ./echo --yes           → installed echo 0.1.0
+mmux install acme/gh-prs[@v1.2.0]        from GitHub: kept checkout, consent plan, sources.json (below)
 mmux apps status [echo] [--json]         → echo/server@atlas running …
 mmux apps logs echo/server [--on atlas] [-f]
 mmux apps jobs [backup] [--json]         → backup/nightly@devbox-1  every day at 03:00 local  Dec 11 03:02 (in 17h) …
@@ -394,6 +395,70 @@ Exit codes: `0` ok · `1` error · `2` usage · `3` denied · `4` unreachable ·
 `6` no instance · `7` consent declined · `8` verification failed. The CLI uses the running app's
 controller when its ctl socket answers (`$MMUX_CTL`); `--headless` makes the CLI process the
 controller (keys and secrets in `$XDG_CONFIG_HOME/mmux/fleet/`, state in `$XDG_DATA_HOME/mmux/fleet/`).
+
+### Install from GitHub: `mmux install`
+
+One command for apps, plugins and skins from GitHub, any git URL or a folder
+(`crates/mmux-cli/src/sources/`, tests `crates/mmux-cli/tests/sources_cli.rs`):
+
+```text
+mmux install acme/gh-prs                 → newest v* tag (else the default branch) → consent plan → installed
+mmux install acme/gh-prs@v1.2.0          a tag: pinned          @main: follows the branch     @<sha>: exact
+mmux install acme/kit/apps/hello         a folder of the repo (= --path apps/hello)
+mmux install https://github.com/acme/kit/tree/main/skins/calm    a GitHub tree link (ref + folder)
+mmux install git@git.example.com:team/tool.git@v2   ·   mmux install ./my-app
+mmux sources [--json] [--offline]        hello  app  acme/kit apps/hello@4f1c2ab (v1.0.0)  ·  update available: 4f1c2ab → 9e03d11 (v1.1.0)
+mmux update hello | --all [--yes]        hello (app): 4f1c2ab → 9e03d11 (v1.1.0)  + git diff --shortstat + changed files
+mmux search panel [--kind app]           acme/gh-prs  app  ★42  v1.2.0  PRs in a panel
+```
+
+1. **Ref → commit.** No `@ref`: the newest stable `vX.Y.Z` tag (semver order; `-rc` tags skipped), else the
+   default branch. `@v1.2.0` pins that tag, `@main` follows that branch, `@<sha>` (7–40 hex) is exact.
+2. **Kept checkout.** `$MMUX_SOURCES_DIR`, else `$XDG_DATA_HOME/mmux/sources` (`~/.local/share/mmux/sources`):
+   `<host>/<owner>/<repo>/`, a real git clone, fetched again on every install / update and checked out
+   detached at the resolved commit (`clean -ffdx`). git runs with your own config and credentials (gh, ssh
+   agent: private repos work), never prompts (`GIT_TERMINAL_PROMPT=0`, ssh `BatchMode`), each command ≤ 300 s
+   (`MMUX_GIT_TIMEOUT`).
+3. **What it is.** `app.toml` → app, `plugin.toml` → plugin, herdr `layouts/ mods/ themes/ keys.json` (or
+   subfolders laid out so) → skin. A repo-root `mmux.toml` lists several:
+   `[[package]] path = "apps/hello"  kind = "app"` (kind `app | plugin | skin`). Several packages and no
+   `--path` / `--all`: they are listed with the command for each, exit `2`.
+4. **The existing pipelines, unchanged.** Apps and plugins: `mmux apps install <checkout>/<path>` (this Mac
+   stages the bundle from the checkout; machines never need GitHub), the consent plan names
+   `owner/repo@<short sha> (<tag>)`. Skins: the herdr audit, approval, then a **copy** into the herdr home
+   (approvals are hashes of the installed files; never a symlink). `--yes` (= `--approve`) approves; no
+   terminal and no `--yes`: exit `7` (app consent) or `3` (skin capabilities), nothing changed.
+   `mmux apps install owner/repo…` is the same front door.
+5. **`sources.json`** next to the checkouts, one entry per installed app / plugin / skin bundle:
+   `{source, ref, sha, kind, installed_as, installed_at, tag | branch, path, url, checkout}`.
+6. **Updates.** `mmux sources` fetches each checkout quietly and compares the ref's tip (no ref: the newest
+   tag) with the installed commit; a tag pin says when a newer tag exists. `mmux update <name>|--all` shows
+   old → new and the files changed, checks the new commit out and runs the same pipeline: an app with the
+   same permissions installs without asking (`no new permissions`), new ones ask (no terminal and no `--yes`:
+   exit `7`); a skin whose capability calls were all approved for the old commit updates without asking, a
+   new call asks (exit `3`). Declined: the checkout goes back to the installed commit, `sources.json` is
+   unchanged. A folder source is re-installed from the folder.
+
+### Publishing
+
+```text
+mmux publish [<dir>] [--version X.Y.Z] [--dry-run]
+```
+
+1. Layout: one package at the repo root (`app.toml`, `plugin.toml` or a herdr bundle), or several in folders
+   listed by a root `mmux.toml`. `.mmuxignore` keeps files out of an app bundle (§9.7.2 rules).
+2. Checks: every manifest loads and validates; a skin passes `mmux herdr check`; the install audit is printed
+   (grants per role, secrets; a skin's exec / hc / fetch / file writes); the tree is clean, the branch has an
+   upstream and nothing is unpushed; tag `vX.Y.Z` exists neither here nor on the remote. Any failure: exit `1`.
+3. Version: `--version` writes it into each `app.toml` / `plugin.toml` that differs, commits
+   `release vX.Y.Z` and pushes; without it the manifests' (equal) version is used. Skins have no version
+   field: pass `--version`.
+4. Release: `git tag -a vX.Y.Z` → push the tag → `gh release create vX.Y.Z --generate-notes`. Without `gh`
+   the tag is pushed and the command to make the release is printed. `--dry-run` runs every check and says
+   what it would do; nothing is written, tagged or pushed.
+5. Findable: add the topic `mmux-app`, `mmux-plugin` or `mmux-skin` (`gh repo edit --add-topic mmux-app`;
+   publish prints it). `mmux search <words> [--kind …]` lists repos with those topics (stars, newest tag)
+   through `gh api`, else GitHub's unauthenticated API.
 
 ## 10. Failure modes
 

@@ -2977,10 +2977,12 @@ dependencies = [
  "mmuxd",
  "nix",
  "qrcodegen",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
+ "toml 0.8.23",
  "toml_edit 0.22.27",
 ]
 

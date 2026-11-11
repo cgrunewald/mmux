@@ -21,6 +21,8 @@
 //! mmux relay … | bridge … | push …           the Mac-side relay, its rules, bridges and pushes
 //! mmux agents ls|watch|report|hooks …       coding agents on every machine (harness/agents/CONTRACTS.md)
 //! mmux apps new|dev|install|status|logs|rollout|rollback|rm|revoke …   fleet apps (harness/apps/CONTRACTS.md)
+//! mmux install <owner/repo[/path][@ref]|URL|dir>   an app, plugin or skin from GitHub (kept checkout, sources.json)
+//! mmux sources | update [<name>|--all] | publish [<dir>] | search <words>   what came from where; updates; releases
 //! mmux net status|path …                    the network layer: link state per fabric, the path between two machines
 //! mmux fleet enroll|label|network …         machines, labels and network.toml of the fleet
 //! mmux hub run --fabric F --listen URL …    a headless accept-mode hub on any box
@@ -50,6 +52,7 @@ mod net;
 mod quic;
 mod pair; // `mmux pair --qr`: phone pairing QR (docs/mobile.md)
 mod relay;
+mod sources; // `mmux install | sources | update | publish | search`
 
 use std::{sync::Arc, time::Duration};
 
@@ -248,6 +251,8 @@ fn multi_call(args: &[String]) -> Option<i32> {
         "js" => Some(js::run(&args[2..])), // f64: the JS runtime of key bindings, headless
         "hooks" => Some(hooks::run(&args[2..])), // lifecycle hooks: list / log / run (docs/hooks.md)
         "logs" => Some(logs::run(&args[2..])), // docs/logging.md
+        // apps, plugins and skins from GitHub / git / a folder (docs/apps.md §9); args start at the verb
+        "install" | "sources" | "update" | "publish" | "search" => Some(sources::run(&args[1..])),
         // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
         "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,
