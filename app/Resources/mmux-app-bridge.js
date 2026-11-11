@@ -9,11 +9,15 @@
 //   mmux.app.subscribe(pattern, cb) -> unsubscribe                   (unsubscribe.ready: Promise)
 //   mmux.app.status() -> Promise<{instances}>
 //   mmux.app.focusPane({node, pane}) · mmux.app.openExpose(name) · mmux.app.notify(title, body)
+//   mmux.app.context() -> Promise<{workspace: {id, index, name}, pane: {node, pane} | null,
+//     worktree: {node, path, branch?} | null, panel: {app, panel}}>   (the window showing the panel)
+//   mmux.app.onContext(cb) -> unsubscribe   cb(context) now and on every change (coalesced, ≥ 150 ms apart)
 //   mmux.app.commands.run(commands, {context}) -> Promise<{ok, results, node}>   (f63, §19.3: grant
 //     ui.commands on the Mac, its allowlist; forbidden commands are refused whatever the grant)
 //
 // Transport: webkit.messageHandlers.mmuxApp.postMessage({id, op, args}); replies
 // window.__mmuxAppReply(id, ok, value); events window.__mmuxAppEvent(sub, msg);
+// context changes window.__mmuxAppContext(context) (after `context [{watch: true}]`);
 // theme window.__mmuxAppTheme(vars, scheme); panel closed window.__mmuxAppClosed().
 // Errors: {code: "denied"|"timeout"|"not_found"|"relay_down"|"invalid"|"busy"|"internal", message}.
 // window.mmux, mmux.app and the window.__mmuxApp* hooks are frozen / non-writable.
@@ -30,6 +34,11 @@
   var subs = new Map(); // core sub id -> callback
   var nextId = 1;
   var closed = false;
+  var ctxCbs = []; // onContext listeners ({cb}: the same function may be added twice)
+  // the core pushes changes once context [{watch: true}] is sent; it stays on for the page's life
+  // (no watch: false: two calls race in the core, so a quick off/on could end up off)
+  var ctxOn = false;
+  var ctxLast = null; // the newest context (kept current while no one listens)
 
   function err(code, message) {
     return Object.freeze({ code: code, message: String(message) });
@@ -113,6 +122,32 @@
     return Object.freeze(unsubscribe);
   }
 
+  function emitContext(v, only) {
+    ctxLast = v;
+    (only ? [only] : ctxCbs.slice()).forEach(function (l) {
+      if (ctxCbs.indexOf(l) < 0) return;
+      try { l.cb(v); } catch (e) { setTimer(function () { throw e; }, 0); }
+    });
+  }
+
+  function onContext(cb) {
+    if (typeof cb !== "function") throw err("invalid", "onContext(callback)");
+    var l = { cb: cb };
+    ctxCbs.push(l);
+    if (!ctxOn) {
+      ctxOn = true;
+      call("context", [{ watch: true }], DEFAULT_TIMEOUT).then(function (v) {
+        if (ctxLast === null) emitContext(v); // a push that beat this reply is newer
+      }, function () { ctxOn = false; });
+    } else if (ctxLast !== null) {
+      setTimer(function () { emitContext(ctxLast, l); }, 0);
+    }
+    return Object.freeze(function () {
+      var i = ctxCbs.indexOf(l);
+      if (i >= 0) ctxCbs.splice(i, 1);
+    });
+  }
+
   var app = {
     request: request,
     subscribe: subscribe,
@@ -120,6 +155,8 @@
     focusPane: function (target) { return call("focusPane", [target || null], DEFAULT_TIMEOUT); },
     openExpose: function (name) { return call("openExpose", [String(name)], DEFAULT_TIMEOUT); },
     notify: function (title, body) { return call("notify", [String(title), body === undefined ? "" : String(body)], DEFAULT_TIMEOUT); },
+    context: function () { return call("context", [], DEFAULT_TIMEOUT); },
+    onContext: onContext,
     commands: Object.freeze({ // f63
       run: function (commands, opts) { // f63
         var list = typeof commands === "string" ? [commands] : commands; // f63
@@ -151,6 +188,9 @@
     if (!cb) return;
     try { cb(msg); } catch (e) { setTimer(function () { throw e; }, 0); }
   });
+  hook("__mmuxAppContext", function (v) {
+    if (ctxOn && v && typeof v === "object") emitContext(v);
+  });
   hook("__mmuxAppTheme", function (vars, sch) {
     theme = freezeVars(vars);
     scheme = sch === "light" ? "light" : "dark";
@@ -162,5 +202,7 @@
     pending.forEach(function (p) { clearTimer(p.timer); p.reject(err("internal", "panel closed")); });
     pending.clear();
     subs.clear();
+    ctxCbs = [];
+    ctxOn = false;
   });
 })(/*@MMUX_INIT@*/null);

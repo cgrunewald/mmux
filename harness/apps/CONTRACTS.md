@@ -753,6 +753,9 @@ mmux.app.status() -> Promise<{instances}>
 mmux.app.focusPane({node, pane})          // only panes on nodes running this app
 mmux.app.openExpose(name)                 // B4, opens in the Mac browser
 mmux.app.notify(title, body)
+mmux.app.context() -> Promise<{workspace: {id, index, name}, pane: {node, pane} | null,
+                              worktree: {node, path, branch?} | null, panel: {app, panel}}>
+mmux.app.onContext(cb) -> unsubscribe     // cb(context) now and on every change
 ```
 Transport: `webkit.messageHandlers.mmuxApp.postMessage({id, op, args})`; replies
 `window.__mmuxAppReply(id, ok, value)`; events `window.__mmuxAppEvent(sub, msg)`. Errors:
@@ -760,6 +763,15 @@ Transport: `webkit.messageHandlers.mmuxApp.postMessage({id, op, args})`; replies
 100 calls/s per panel (`busy`), 64 subscriptions, message ≤ 256 KiB. The ffi handler
 (`webpanel.rs`) is the enforcement point: it ignores whatever app name the page claims and uses the
 panel's.
+
+Context (`op: "context"`, args `[]` or `[{watch: bool}]`): computed by the core from the model
+(`mmux_model::apps::panel_context`) for the window showing the panel (focused window if it shows
+it, else the first that does, else the focused one): its workspace, the active tab's focused pane
+and that pane's worktree; nothing else (no cwd, command line, env, other apps' data). After
+`watch: true` the core pushes changes as `app_panel_reply` `{panel, event: {context}}` →
+`window.__mmuxAppContext(context)`: only when the value differs from the last one the page got,
+at most one push per 150 ms (`CONTEXT_DEBOUNCE`, apps.rs). The JS bridge sends `watch: true` on
+the first `onContext` and keeps it for the page's life (`watch: false` exists for ctl/tests).
 
 ### 12.3 Element ids (ctl + ui-test)
 

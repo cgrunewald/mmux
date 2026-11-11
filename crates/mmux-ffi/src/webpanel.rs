@@ -13,6 +13,9 @@
 //!                 ─► `{"panel", "event": {"sub", "msg": {topic, from, data}}}` (apps.rs)
 //!     unsubscribe [sub] · status [] ─► {instances} · notify [title, body]
 //!     focusPane   [{node, pane}] ─► only nodes running this app · openExpose [name] ─► URL opened
+//!     context     [{watch?}] ─► PanelHost::context = {workspace, pane, worktree, panel} of the window
+//!                 showing the panel; watch: true ─► changes pushed (apps.rs, ≥ 150 ms apart, deduped)
+//!                 ─► `{"panel", "event": {"context": {..}}}` · watch: false stops them
 //!  ─► {id, ok, value}; errors value = {code: denied|timeout|not_found|relay_down|invalid|busy|internal, message}
 //! ```
 //!
@@ -138,6 +141,10 @@ pub trait PanelHost: Send + Sync {
     /// Open the app's exposed port `name` in the Mac browser; the URL.
     async fn open_expose(&self, app: &str, name: &str) -> Result<String, PanelErr>;
     fn notify(&self, app: &str, title: &str, body: &str);
+    /// What the user is looking at in the window showing `panel` (`mmux_model::apps::panel_context`).
+    fn context(&self, panel: &Panel) -> Value {
+        json!({"workspace": null, "pane": null, "worktree": null, "panel": {"app": panel.app, "panel": panel.panel}})
+    }
     /// f63: `mmux.app.commands.run`: commands in this UI as `app` (grant `ui.commands` on this
     /// node, checked by the host). Default: refused.
     async fn run_commands(&self, app: &str, _commands: Vec<String>, _context: Value) -> Result<Value, PanelErr> {
@@ -145,12 +152,14 @@ pub trait PanelHost: Send + Sync {
     }
 }
 
-/// Per-panel bridge state (rate window, subscriptions).
+/// Per-panel bridge state (rate window, subscriptions, context watch).
 #[derive(Debug, Default)]
 pub struct PanelBridge {
     calls: Mutex<VecDeque<Instant>>,
     subs: Mutex<BTreeMap<u64, String>>,
     next_sub: Mutex<u64>,
+    /// `context [{watch: true}]`: Some(last context the page has) — pushes only when it differs.
+    context: Mutex<Option<Value>>,
 }
 
 fn str_arg(args: &Value, i: usize, key: &str) -> Option<String> {
@@ -194,6 +203,24 @@ impl PanelBridge {
 
     pub fn subscriptions(&self) -> usize {
         self.subs.lock().unwrap().len()
+    }
+
+    /// The page asked for context changes (`context [{watch: true}]`).
+    pub fn watching_context(&self) -> bool {
+        self.context.lock().unwrap().is_some()
+    }
+
+    /// A context push: `true` (and remembered) when the page watches and `ctx` differs from the
+    /// last one it got; `false` otherwise (nothing to send).
+    pub fn context_changed(&self, ctx: &Value) -> bool {
+        let mut c = self.context.lock().unwrap();
+        match c.as_mut() {
+            Some(last) if last != ctx => {
+                *last = ctx.clone();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Handle one bridge message (`{id, op, args}` JSON) from `panel`; returns the reply
@@ -281,6 +308,20 @@ impl PanelBridge {
                 let name = str_arg(&args, 0, "name").ok_or_else(|| PanelErr::new(panel_err::INVALID, "openExpose(name)"))?;
                 Ok(json!({"url": host.open_expose(app, &name).await?}))
             }
+            "context" => {
+                let ctx = host.context(panel);
+                match arg(&args, 0, "opts").and_then(|o| o.get("watch").cloned()) {
+                    Some(Value::Bool(true)) => *self.context.lock().unwrap() = Some(ctx.clone()),
+                    Some(Value::Bool(false)) => *self.context.lock().unwrap() = None,
+                    None | Some(Value::Null) => {
+                        if let Some(last) = self.context.lock().unwrap().as_mut() {
+                            *last = ctx.clone(); // the page has this one now
+                        }
+                    }
+                    Some(_) => return Err(PanelErr::new(panel_err::INVALID, "context({watch?: boolean})")),
+                }
+                Ok(ctx)
+            }
             "notify" => {
                 let title = str_arg(&args, 0, "title").unwrap_or_default();
                 let body = str_arg(&args, 1, "body").unwrap_or_default();
@@ -348,6 +389,7 @@ mod tests {
     struct Host {
         sent: AtomicUsize,
         last_app: Mutex<String>,
+        ws: Mutex<String>,
     }
 
     #[async_trait::async_trait]
@@ -375,6 +417,9 @@ mod tests {
             Err(PanelErr::new(panel_err::NOT_FOUND, "none"))
         }
         fn notify(&self, _app: &str, _title: &str, _body: &str) {}
+        fn context(&self, p: &Panel) -> Value {
+            json!({"workspace": {"id": *self.ws.lock().unwrap()}, "pane": null, "worktree": null, "panel": {"app": p.app, "panel": p.panel}})
+        }
     }
 
     fn rt() -> tokio::runtime::Runtime {
@@ -423,6 +468,33 @@ mod tests {
             assert_eq!(b.call(&h, &p, r#"{"id":99,"op":"subscribe","args":["beads.*"]}"#).await["value"]["code"], "busy");
             assert_eq!(b.matching("beads.done").len(), MAX_SUBSCRIPTIONS);
             assert!(b.matching("other.done").is_empty());
+        });
+    }
+
+    #[test]
+    fn context_is_the_panels_and_pushes_only_changes_while_watched() {
+        rt().block_on(async {
+            let (b, h) = (PanelBridge::new(), Host::default());
+            *h.ws.lock().unwrap() = "1".into();
+            let p = Panel { app: "todo".into(), panel: "list".into() };
+            let r = b.call(&h, &p, r#"{"id":1,"op":"context","app":"other"}"#).await;
+            assert_eq!(r["ok"], true, "{r}");
+            assert_eq!(r["value"]["panel"], json!({"app": "todo", "panel": "list"}), "the page never names the app: {r}");
+            assert!(!b.watching_context(), "a plain read does not watch");
+            assert!(!b.context_changed(&json!({"x": 1})), "nothing pushed unless watched");
+            let r = b.call(&h, &p, r#"{"id":2,"op":"context","args":[{"watch":true}]}"#).await;
+            assert_eq!(r["value"]["workspace"]["id"], "1");
+            assert!(b.watching_context());
+            assert!(!b.context_changed(&r["value"]), "the page already has it");
+            *h.ws.lock().unwrap() = "2".into();
+            let now = h.context(&p);
+            assert!(b.context_changed(&now));
+            assert!(!b.context_changed(&now), "deduped");
+            assert_eq!(b.call(&h, &p, r#"{"id":3,"op":"context","args":[{"watch":"yes"}]}"#).await["value"]["code"], "invalid");
+            b.call(&h, &p, r#"{"id":4,"op":"context","args":[{"watch":false}]}"#).await;
+            assert!(!b.watching_context());
+            *h.ws.lock().unwrap() = "3".into();
+            assert!(!b.context_changed(&h.context(&p)));
         });
     }
 
