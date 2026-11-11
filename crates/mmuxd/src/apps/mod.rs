@@ -28,6 +28,7 @@
 //! | [`secrets`] | f26 |
 
 pub mod appsock;
+pub mod blobs; // fleet blobs (docs/apps.md §16)
 pub mod bundles;
 pub mod compat;
 pub mod controlsink; // f45
@@ -140,6 +141,8 @@ pub struct Apps {
     pub state: state::AppStates,
     pub secrets: secrets::Secrets,
     pub streams: streams::Streams,
+    /// Content-addressed blobs (docs/apps.md §16).
+    pub blobs: blobs::Blobs,
     /// App bus sinks of bound instance sockets ([`appsock::AppSocket::bind`]).
     sinks: Mutex<Vec<Arc<appsock::AppSink>>>,
     /// The owning daemon ([`Apps::bind`]): app sockets need it.
@@ -175,6 +178,7 @@ impl Apps {
             state: state::AppStates::new(&state_dir),
             secrets: secrets::Secrets::new(),
             streams: streams::Streams::new(),
+            blobs: blobs::Blobs::new(&data_dir, &cfg.daemon.apps),
             state_dir,
             bus,
             sinks: Mutex::new(Vec::new()),
@@ -197,6 +201,7 @@ impl Apps {
         self.supervisor.set_probe(Arc::new(SinkProbe { apps: Arc::downgrade(&d.apps) })); // f09: req:<topic> health checks
         self.bundles.recover(); // f10: boot recovery (stale staging / tmp files, GC sweep)
         self.state.boot(d); // f19: mmux.kv.* / mmux.queue.* bus sink, 1 s queue expiry
+        self.blobs.boot(d); // §16: mmux.blob.* bus sink (holders serve reads), the gc loop
         controlsink::serve(d); // f45: mmux.app.status|logs|restart|start|stop, mmux.net.status|path, mmux.fleet.identity over the bus (control node only; never fleet.enroll)
         remotecall::serve(d); // f55: mmux.call (every app-socket method on any node, authorized here)
         crate::agents::sessions::serve_bus(d); // f49: mmux.agents.<method> from the control node (the user)
@@ -525,6 +530,7 @@ impl Apps {
                 if p.tree.is_none() {
                     tracing::info!(app = %p.app, "apps: app removed (apps rm)");
                     self.jobs.purge(&p.app).await; // apps rm: job state, run history and stored output go too (rollback keeps them)
+                    self.blobs.purge(&p.app); // apps rm: the app's blob refs here (files at the next gc)
                 }
                 ok(&Empty {})
             }
@@ -553,6 +559,7 @@ impl Daemon {
     pub async fn apps_call(self: &Arc<Self>, conn: &Arc<ConnCtx>, call: &Call) -> Option<Result<Value, RpcError>> {
         if let Some(r) = self.apps.streams.relay_call(self, conn, call) { return Some(r); } // f24: relay.stream (relay-only)
         if let Some(r) = crate::logs::control_call(self, conn, call).await { return Some(r); } // docs/logging.md: logs.* (the user)
+        if let Some(r) = self.apps.blobs.control_call(self, conn, call).await { return Some(r); } // §16: blobs.* (mmux blobs, the Mac's panel blob URLs)
         if let Some(r) = crate::agents::sessions::control_call(self, conn, call).await { return Some(r); } // f49: agents.* sessions (control socket = the user)
         if let Some(r) = crate::agents::hookcmd::control_call(self, conn, call).await { return Some(r); } // f50: agents.hook (mmuxd agent-hook)
         let fc = match wire::decode(call)? {

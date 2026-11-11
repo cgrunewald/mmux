@@ -349,7 +349,7 @@ fn unique(xs: &[&str]) -> usize { xs.iter().collect::<BTreeSet<_>>().len() }
 
 #[test]
 fn reasons_topics_and_caps_are_unique_and_named() {
-    assert_eq!(reason::ALL.len(), 24, "§13 lists 24 reasons");
+    assert_eq!(reason::ALL.len(), 26, "§13 lists 26 reasons");
     assert_eq!(unique(reason::ALL), reason::ALL.len(), "reasons unique");
     assert!(reason::ALL.iter().all(|r| r.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')));
     assert_eq!(unique(topics::ALL), topics::ALL.len(), "reserved topics unique");

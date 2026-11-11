@@ -50,6 +50,9 @@ pub enum Grant {
     Secrets(String),
     UiCommands,        // f63: `ui.commands` (CONTRACTS §19.3): the app may run commands on this node's UI
     UiCommand(String), // f63: `ui.commands:<name>`: allowlist entry (only listed commands run; implies `ui.commands`)
+    /// `blobs`: put / get / pin this app's content-addressed blobs (docs/apps.md §16; quota and
+    /// ttl from `[blobs]`, shown at consent).
+    Blobs,
 }
 
 impl Grant {
@@ -66,6 +69,7 @@ impl Grant {
         Grant::Queue,
         Grant::Stream,
         Grant::UiCommands, // f63
+        Grant::Blobs,
     ];
 
     pub fn as_str(&self) -> Cow<'static, str> {
@@ -80,6 +84,7 @@ impl Grant {
             Grant::Kv => "kv",
             Grant::Queue => "queue",
             Grant::Stream => "stream",
+            Grant::Blobs => "blobs",
             Grant::Secrets(n) => return Cow::Owned(format!("secrets:{n}")),
             Grant::UiCommands => "ui.commands",                                         // f63
             Grant::UiCommand(n) => return Cow::Owned(format!("ui.commands:{n}")), // f63
@@ -355,6 +360,9 @@ pub struct ConsentPlan {
     /// Scheduled job roles, in plain words (the sheet and `apps install` show them).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<ScheduleConsent>,
+    /// The `blobs` grant in plain words, with the quota and ttl (`None`: no role uses blobs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blobs: Option<String>,
 }
 
 /// One scheduled job role on the consent sheet.
@@ -574,6 +582,20 @@ pub struct AppManifest {
     /// `[[commands]]`: commands this app registers in the UI as `<app>.<name>` (CONTRACTS §19.4). // f63
     #[serde(skip_serializing_if = "Vec::is_empty")] // f63
     pub commands: Vec<crate::commands::AppCommandDecl>, // f63
+    /// `[blobs]`: this app's blob quota and ttl per machine (docs/apps.md §16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blobs: Option<BlobsDecl>,
+}
+
+/// `[blobs]` in app.toml. Both keys optional: defaults [`crate::manifest::BLOB_DEFAULT_QUOTA_MB`],
+/// [`crate::manifest::BLOB_DEFAULT_TTL`]; each machine caps them at its own ceilings.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlobsDecl {
+    /// Bytes this app may hold on one machine, in MB (pinned + cached + unpinned).
+    pub quota_mb: Option<u64>,
+    /// How long an unpinned blob is kept after its last put / read / unpin: `"30m"`, `"12h"`, `"7d"`.
+    pub ttl: Option<String>,
 }
 
 /// `[network]`.

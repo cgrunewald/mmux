@@ -212,7 +212,7 @@ fn hint_of(e: &CtlError) -> Option<String> {
 /// Exit code of a §13 reason (node outcomes and plan warnings carry one).
 pub fn reason_exit(r: &str) -> i32 {
     match r {
-        reason::BUNDLE_SHA | reason::DRIVER_SHA | reason::BAD_SIGNATURE | reason::UNSIGNED | reason::FLEET_MISMATCH => exit::VERIFY,
+        reason::BUNDLE_SHA | reason::DRIVER_SHA | reason::BAD_SIGNATURE | reason::UNSIGNED | reason::FLEET_MISMATCH | reason::VERIFY_FAILED => exit::VERIFY,
         reason::DENIED | reason::APP_SCOPE | reason::GRANT_MISSING | reason::NOT_IN_ROSTER => exit::DENIED,
         reason::NO_INSTANCE | reason::STALE_PLACEMENT => exit::NO_INSTANCE,
         reason::CONSENT_REQUIRED => exit::CONSENT_DECLINED,

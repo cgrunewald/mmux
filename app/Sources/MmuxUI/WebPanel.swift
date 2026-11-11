@@ -2,6 +2,7 @@
 // `InspectorContentView::AppPanel{app, panel, entry}` (tab `app:<app>/<panel>`, element `apppanel:<app>/<panel>`).
 //
 //   mmux-app://<app>/<entry> ─► AppSchemeHandler ─► WebPanelView.file(app, path) = mmux_app_panel_file
+//   mmux-app://<app>/_blob/<id> (+ Range) ─► WebPanelView.blob = mmux_app_panel_blob (200 / 206)
 //                                 (only host == the panel's app; §12.2 CSP + nosniff + no-store headers)
 //   WKContentRuleList        ─► block every URL, then ignore-previous-rules for ^mmux-app://<app>/
 //   WKNavigationDelegate     ─► cancel any other origin, target=_blank, downloads; uiDelegate opens no windows
@@ -39,6 +40,9 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
     nonisolated(unsafe) public static var call: ((_ panel: String, _ json: String) -> Void)?
     /// `mmux_app_panel_file(app, path)` (blocking; called off the main thread). Set by the app target.
     nonisolated(unsafe) public static var file: ((_ app: String, _ path: String) -> Data?)?
+    /// `mmux_app_panel_blob(app, id, start, end)` → (bytes, offset, total, type) (blocking; off the main
+    /// thread): `mmux-app://<app>/_blob/<id>`, `start < 0` = no Range. Set by the app target.
+    nonisolated(unsafe) public static var blob: ((_ app: String, _ id: String, _ start: Int64, _ end: Int64) -> BlobSlice?)?
     /// app/Resources/mmux-app-bridge.js (Contents/Resources in the bundle); override for tests.
     nonisolated(unsafe) public static var bridgeSource: String? = WebPanelView.loadBridge()
     nonisolated(unsafe) static var verbose = ProcessInfo.processInfo.environment["MMUX_WEBPANEL_LOG"] == "1"
@@ -535,7 +539,17 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// `mmux-app://<app>/<path>` → the panel's bundle files (core: relative, no `..`, no symlink out).
+/// One answer to a `_blob/<id>` request (docs/apps.md §16).
+public struct BlobSlice: Sendable {
+    public let bytes: Data
+    public let offset: UInt64
+    public let total: UInt64
+    public let type: String
+    public init(bytes: Data, offset: UInt64, total: UInt64, type: String) { self.bytes = bytes; self.offset = offset; self.total = total; self.type = type }
+}
+
+/// `mmux-app://<app>/<path>` → the panel's bundle files (core: relative, no `..`, no symlink out);
+/// `mmux-app://<app>/_blob/<sha256-…>` → the app's blob through the Mac's daemon (Range → 206).
 final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
     /// §12.2 response CSP, plus `style-src mmux-app: 'unsafe-inline'`: without it `default-src` blocks every
     /// inline `<style>` (the fixture board, fleet-health and beads-fleet all use one). CSS `url()` loads stay
@@ -580,6 +594,10 @@ final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let path = String(url.path.drop(while: { $0 == "/" }))
+        if path.hasPrefix("_blob/") {
+            blob(task, key: key, url: url, id: String(path.dropFirst("_blob/".count)))
+            return
+        }
         let fetch = WebPanelView.file
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let body = path.isEmpty ? nil : fetch?(app, path)
@@ -590,11 +608,54 @@ final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
         }
     }
 
-    private func finish(_ task: WKURLSchemeTask, key: ObjectIdentifier, url: URL?, status: Int, body: Data, mime: String) {
+    /// `bytes=a-b` / `bytes=a-` / `bytes=-n` → (start, end) for the core (`end < 0`: to the end; a
+    /// suffix asks for the size first); nil: no (single) range.
+    static func range(_ h: String?) -> (Int64, Int64)? {
+        guard let h, h.hasPrefix("bytes="), !h.contains(",") else { return nil }
+        let spec = h.dropFirst("bytes=".count)
+        let parts = spec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2 else { return nil }
+        if parts[0].isEmpty { return Int64(parts[1]).map { (-2 - $0, -1) } } // suffix: resolved below
+        guard let a = Int64(parts[0]), a >= 0 else { return nil }
+        if parts[1].isEmpty { return (a, -1) }
+        guard let b = Int64(parts[1]), b >= a else { return nil }
+        return (a, b)
+    }
+
+    private func blob(_ task: WKURLSchemeTask, key: ObjectIdentifier, url: URL, id: String) {
+        let app = self.app
+        let rangeHeader = task.request.value(forHTTPHeaderField: "Range")
+        let fetch = WebPanelView.blob
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var r = AppSchemeHandler.range(rangeHeader)
+            if let (s, _) = r, s <= -2 { // bytes=-n: the last n bytes, once the size is known
+                let n = -2 - s
+                let total = fetch?(app, id, 0, 0)?.total ?? 0
+                r = (max(0, Int64(total) - n), -1)
+            }
+            let slice = fetch?(app, id, r?.0 ?? -1, r?.1 ?? -1)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard let slice else {
+                    self.finish(task, key: key, url: url, status: rangeHeader == nil ? 404 : 416, body: Data(), mime: "text/plain")
+                    return
+                }
+                var extra = ["Accept-Ranges": "bytes"]
+                if r != nil {
+                    let last = slice.bytes.isEmpty ? slice.offset : slice.offset + UInt64(slice.bytes.count) - 1
+                    extra["Content-Range"] = "bytes \(slice.offset)-\(last)/\(slice.total)"
+                }
+                self.finish(task, key: key, url: url, status: r == nil ? 200 : 206, body: slice.bytes, mime: slice.type, extra: extra)
+            }
+        }
+    }
+
+    private func finish(_ task: WKURLSchemeTask, key: ObjectIdentifier, url: URL?, status: Int, body: Data, mime: String, extra: [String: String] = [:]) {
         lock.lock(); let gone = stopped.remove(key) != nil; lock.unlock()
         if gone { return }
-        let headers = ["Content-Type": mime, "Content-Security-Policy": AppSchemeHandler.csp,
+        var headers = ["Content-Type": mime, "Content-Security-Policy": AppSchemeHandler.csp,
                        "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Content-Length": "\(body.count)"]
+        headers.merge(extra) { _, b in b }
         let resp = HTTPURLResponse(url: url ?? URL(string: "mmux-app://invalid/")!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         task.didReceive(resp)
         task.didReceive(body)

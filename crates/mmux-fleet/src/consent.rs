@@ -103,7 +103,17 @@ pub fn plan(m: &AppManifest, placement: &AppPlacement, roster: &Roster, previous
             ScheduleConsent { role: name.clone(), text, detail, nodes }
         })
         .collect();
-    ConsentPlan { app: m.name.clone(), version: m.version.clone(), machines, warnings, added, removed, needs_prompt, schedules }
+    ConsentPlan { app: m.name.clone(), version: m.version.clone(), machines, warnings, added, removed, needs_prompt, schedules, blobs: blob_words(m) }
+}
+
+/// The `blobs` grant in plain words: `blobs: up to 256 MB per machine · unpinned blobs kept 7d
+/// after last use` (`None`: no role holds it). Each machine may cap both lower (daemon.toml).
+pub fn blob_words(m: &AppManifest) -> Option<String> {
+    if !m.uses_blobs() {
+        return None;
+    }
+    let (quota, ttl) = m.blob_limits();
+    Some(format!("blobs: up to {quota} MB per machine · unpinned blobs kept {} after last use", crate::manifest::ttl_words(ttl)))
 }
 
 /// Where a role runs, in words: `on machines labelled devbox (3 now)`, `on every machine (5 now)`,

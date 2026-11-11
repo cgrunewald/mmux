@@ -2,6 +2,7 @@
 // module (only `node:` imports), vendored as-is by apps. Edit the sources, then `npm run build`.
 
 import * as net from "node:net";
+import type { Readable } from "node:stream";
 
 // ---- src/core.ts
 /** JSON-RPC codes the app socket uses (mmux_proto::fleet::appsock; f16). */
@@ -304,6 +305,87 @@ export interface Streams {
     /** Call `cb` for every incoming stream named `name` (the role must list it in `streams`). */
     accept(name: string, cb: (s: IncomingStream) => void | Promise<void>): void;
 }
+/** One blob as this app sees it on a machine (docs/apps.md §16). */
+export interface BlobInfo {
+    /** `sha256-<64 hex>`. */
+    id: string;
+    size: number;
+    /** MIME type (`application/octet-stream` when none was given). */
+    type: string;
+    name?: string | null;
+    /** Pin labels on this machine. */
+    labels?: string[];
+    created_ms?: number;
+    touched_ms?: number;
+    /** The machine that wrote it. */
+    origin?: string;
+    /** A copy fetched from another machine. */
+    cached?: boolean;
+    /** `stat`: this machine holds it (else `holder` does). */
+    local?: boolean;
+    holder?: string;
+}
+/** What `blobs.put` takes: bytes, a string (UTF-8), a stream / async iterable of chunks, or `{path}` (streamed). */
+export type BlobSource = Uint8Array | string | AsyncIterable<Uint8Array | string> | {
+    path: string;
+};
+export interface BlobPutOpts {
+    /** MIME type, e.g. `image/png`. */
+    type?: string;
+    name?: string;
+}
+export interface BlobGetOpts {
+    offset?: number;
+    /** Bytes from `offset` (default: to the end). */
+    len?: number;
+    /** A machine known to hold it (asked first). */
+    from?: string;
+}
+/** `blobs.get`: the bytes as a stream, plus what the daemon said about them. */
+export interface BlobRead {
+    info: BlobInfo;
+    offset: number;
+    len: number;
+    stream: Readable;
+}
+export interface BlobList {
+    blobs: BlobInfo[];
+    used: number;
+    quota: number;
+    ttl_ms: number;
+    max_bytes: number;
+}
+export interface BlobWhere {
+    id: string;
+    holders: Array<{
+        node: string;
+        size: number;
+        type: string;
+        pinned?: boolean;
+        cached?: boolean;
+    }>;
+    unreachable: Array<{
+        node: string;
+        error: string;
+    }>;
+}
+/** `app.blobs` (needs the `blobs` grant on the role). */
+export interface Blobs {
+    put(src: BlobSource, opts?: BlobPutOpts): Promise<BlobInfo>;
+    get(id: string, opts?: BlobGetOpts): Promise<BlobRead>;
+    getBytes(id: string, opts?: BlobGetOpts): Promise<Buffer>;
+    stat(id: string): Promise<BlobInfo>;
+    pin(id: string, label: string): Promise<BlobInfo>;
+    unpin(id: string, label?: string): Promise<BlobInfo>;
+    list(opts?: {
+        label?: string;
+    }): Promise<BlobList>;
+    where(id: string): Promise<BlobWhere>;
+    /** `mmux-app://<app>/_blob/<id>`: what a panel of this app puts in `<img src>`. */
+    url(id: string): string;
+}
+/** How long a blob get / pin may take (the daemon may fetch up to 2 GB from another machine first). */
+export declare const BLOB_GET_TIMEOUT_MS = 600000;
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
 /** `app.hello` result. */
 export interface Hello {
@@ -444,6 +526,8 @@ export declare class App {
     /** @internal Run `cb` after every reconnect (not the first connect). */ onReconnect(cb: () => void): void;
     get secrets(): Secrets;
     get streams(): Streams;
+    /** Content-addressed blobs, fleet-wide (docs/apps.md §16). */
+    get blobs(): Blobs;
     private incoming;
     /**
      * Run `fn` for ever. A throw is logged and the next run starts after 1 s. SIGTERM / SIGINT: the

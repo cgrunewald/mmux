@@ -2,6 +2,7 @@
 // module (only `node:` imports), vendored as-is by apps. Edit the sources, then `npm run build`.
 
 import * as net from "node:net";
+import * as fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import * as readline from "node:readline";
 
@@ -339,6 +340,8 @@ export function topicMatches(pattern, topic) {
     }
     return p.length === t.length;
 }
+/** How long a blob get / pin may take (the daemon may fetch up to 2 GB from another machine first). */
+export const BLOB_GET_TIMEOUT_MS = 600_000;
 // ---------------------------------------------------------------------- App
 /** SDK name sent in `app.hello`. */
 export const SDK_NAME = "ts";
@@ -879,6 +882,10 @@ export class App {
             },
         };
     }
+    /** Content-addressed blobs, fleet-wide (docs/apps.md §16). */
+    get blobs() {
+        return blobsApi(this);
+    }
     async incoming(p) {
         const cb = this.acceptors.get(String(p.name));
         if (!cb)
@@ -1011,6 +1018,92 @@ export class App {
         process.on("SIGTERM", h);
         process.on("SIGINT", h);
     }
+}
+// ------------------------------------------------------------------ blobs (docs/apps.md §16)
+function blobsApi(app) {
+    const call = (m, p, timeout) => app.call(m, p, timeout === undefined ? {} : { timeout });
+    return {
+        async put(src, opts = {}) {
+            const r = await call("blob.put", { type: opts.type ?? null, name: opts.name ?? (isPath(src) ? src.path.split("/").pop() : null) });
+            const sock = await connectPath(r.path);
+            return blobUpload(sock, src);
+        },
+        async get(id, o = {}) {
+            const r = await call("blob.get", { id, offset: o.offset ?? 0, len: o.len ?? null, from: o.from ?? null }, BLOB_GET_TIMEOUT_MS);
+            const stream = await connectPath(r.path);
+            return { info: { id: r.id, size: r.size, type: r.type, name: r.name }, offset: r.offset, len: r.len, stream };
+        },
+        async getBytes(id, o = {}) {
+            const r = await this.get(id, o);
+            const parts = [];
+            for await (const c of r.stream)
+                parts.push(Buffer.from(c));
+            const b = Buffer.concat(parts);
+            if (b.length !== r.len)
+                throw new RpcError(ErrorCodes.Internal, `blob.get ${id}: ${b.length} of ${r.len} bytes`);
+            return b;
+        },
+        stat: (id) => call("blob.stat", { id }),
+        pin: (id, label) => call("blob.pin", { id, label }, BLOB_GET_TIMEOUT_MS),
+        unpin: (id, label) => call("blob.unpin", { id, label: label ?? null }),
+        list: (o = {}) => call("blob.list", { label: o.label ?? null }),
+        where: (id) => call("blob.where", { id }),
+        url: (id) => `mmux-app://${app.app}/_blob/${id}`,
+    };
+}
+function isPath(src) {
+    return typeof src === "object" && src !== null && !(src instanceof Uint8Array) && typeof src.path === "string";
+}
+/** Write `src` to the upload socket, half-close, read the daemon's one JSON line (`{ok}` | `{error}`). */
+async function blobUpload(sock, src) {
+    let line = "";
+    const answered = new Promise((resolve) => {
+        sock.setEncoding("utf8");
+        sock.on("data", (d) => {
+            line += d;
+        });
+        sock.on("end", () => resolve(line));
+        sock.on("close", () => resolve(line));
+        sock.on("error", () => resolve(line)); // a refused upload (quota) breaks the pipe: the line says why
+    });
+    let writeErr;
+    try {
+        const body = isPath(src) ? fs.createReadStream(src.path) : src;
+        if (typeof body === "string" || body instanceof Uint8Array) {
+            await writeChunk(sock, body);
+        }
+        else {
+            for await (const c of body)
+                await writeChunk(sock, c);
+        }
+    }
+    catch (e) {
+        writeErr = e;
+    }
+    if (!sock.destroyed)
+        sock.end();
+    const text = (await answered).trim();
+    let reply;
+    try {
+        reply = text ? JSON.parse(text.split("\n")[0]) : undefined;
+    }
+    catch {
+        reply = undefined;
+    }
+    if (reply?.error)
+        throw new RpcError(reply.error.code, reply.error.message, reply.error.data);
+    if (writeErr)
+        throw asRpcError(writeErr);
+    if (!reply?.ok)
+        throw new RpcError(ErrorCodes.Internal, "blob.put: the daemon closed the upload without an answer");
+    return reply.ok;
+}
+function writeChunk(sock, c) {
+    return new Promise((resolve, reject) => {
+        if (sock.destroyed)
+            return reject(new RpcError(ErrorCodes.Internal, "blob.put: upload socket closed"));
+        sock.write(c, (e) => (e ? reject(e) : resolve()));
+    });
 }
 function connectPath(path) {
     return new Promise((resolve, reject) => {

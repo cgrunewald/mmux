@@ -2942,6 +2942,7 @@ dependencies = [
  "redb",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2959,6 +2960,7 @@ dependencies = [
  "bytes",
  "clap",
  "libc",
+ "mmux-appstate",
  "mmux-core",
  "mmux-fakefleet",
  "mmux-ffi",
@@ -3051,6 +3053,7 @@ version = "0.3.1"
 dependencies = [
  "anyhow",
  "mmux-app-sdk",
+ "mmux-appstate",
  "mmux-core",
  "mmux-fleet",
  "mmux-fleetctl",
