@@ -334,6 +334,8 @@ pub struct Rt {
     /// `ctl apps consent …` waiting for the consent action's outcome, by app.
     waiters: Mutex<BTreeMap<String, Vec<Waiter>>>,
     polls: Mutex<BTreeMap<String, (StatusPoll, tokio::task::JoinHandle<()>)>>,
+    /// The context-push task runs (started by the first `context [{watch: true}]`).
+    ctx_task: std::sync::atomic::AtomicBool,
 }
 
 /// Fixture apps (module doc).
@@ -353,7 +355,7 @@ fn rt(i: &Arc<Inner>) -> Arc<Rt> {
     if let Some(r) = all.iter().find(|r| std::ptr::eq(r.core.as_ptr(), Arc::as_ptr(i))) {
         return r.clone();
     }
-    let r = Arc::new(Rt { core: Arc::downgrade(i), live: OnceLock::new(), fx: Mutex::default(), bridges: Mutex::default(), waiters: Mutex::default(), polls: Mutex::default() });
+    let r = Arc::new(Rt { core: Arc::downgrade(i), live: OnceLock::new(), fx: Mutex::default(), bridges: Mutex::default(), waiters: Mutex::default(), polls: Mutex::default(), ctx_task: Default::default() });
     all.push(r.clone());
     r
 }
@@ -1054,6 +1056,13 @@ impl PanelHost for HostImpl {
         Ok(url)
     }
 
+    fn context(&self, panel: &Panel) -> Value {
+        match self.i.upgrade() {
+            Some(i) => mmux_model::apps::panel_context(&i.st.lock().unwrap().app, &panel.app, &panel.panel),
+            None => json!({"workspace": null, "pane": null, "worktree": null, "panel": {"app": panel.app, "panel": panel.panel}}),
+        }
+    }
+
     fn notify(&self, app: &str, title: &str, body: &str) {
         if let Some(i) = self.i.upgrade() {
             handle_effect(&i, Effect::AppNotify { app: app.to_owned(), title: title.to_owned(), body: body.to_owned() });
@@ -1096,7 +1105,60 @@ pub async fn panel_call(i: &Arc<Inner>, panel: &str, json: &str) -> Result<Value
     let p = Panel::parse(panel).ok_or_else(|| format!("panel `{panel}`: <app>/<panel>"))?;
     let r = rt(i);
     let host = HostImpl { i: Arc::downgrade(i), rt: r.clone() };
-    Ok(r.bridge(&p.id()).call(&host, &p, json).await)
+    let b = r.bridge(&p.id());
+    let reply = b.call(&host, &p, json).await;
+    if b.watching_context() {
+        context_task(i, &r);
+    }
+    Ok(reply)
+}
+
+/// Context pushes are at least this far apart: changes inside the window are coalesced into one
+/// (rapid focus moves don't flood the page; far under the bridge's 100 calls/s per panel).
+pub const CONTEXT_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// Start (once per core) the task that pushes context changes to watching panels: on each state
+/// change, wait [`CONTEXT_DEBOUNCE`], then send each watching panel its context if it changed
+/// (`{"panel", "event": {"context": {..}}}`, routed by Swift to `window.__mmuxAppContext`).
+fn context_task(i: &Arc<Inner>, r: &Arc<Rt>) {
+    if r.ctx_task.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let (w, rw) = (Arc::downgrade(i), Arc::downgrade(r));
+    let mut seq = i.state_seq.subscribe();
+    i.spawn(async move {
+        // a change between the watch reply and this subscribe is caught here
+        match (w.upgrade(), rw.upgrade()) {
+            (Some(i), Some(r)) => push_contexts(&i, &r),
+            _ => return,
+        }
+        while seq.changed().await.is_ok() {
+            tokio::time::sleep(CONTEXT_DEBOUNCE).await;
+            seq.borrow_and_update(); // everything up to now is in this push
+            let (Some(i), Some(r)) = (w.upgrade(), rw.upgrade()) else { return };
+            push_contexts(&i, &r);
+        }
+    });
+}
+
+/// Each watching panel's context, sent when it differs from what the page has.
+fn push_contexts(i: &Arc<Inner>, r: &Rt) {
+    let watching: Vec<(Panel, Arc<PanelBridge>)> = r.bridges.lock().unwrap().iter().filter(|(_, b)| b.watching_context()).filter_map(|(k, b)| Panel::parse(k).map(|p| (p, b.clone()))).collect();
+    if watching.is_empty() {
+        return;
+    }
+    let ctxs: Vec<(Panel, Arc<PanelBridge>, Value)> = {
+        let s = i.st.lock().unwrap();
+        watching.into_iter().map(|(p, b)| {
+            let c = mmux_model::apps::panel_context(&s.app, &p.app, &p.panel);
+            (p, b, c)
+        }).collect()
+    };
+    for (p, b, c) in ctxs {
+        if b.context_changed(&c) {
+            i.send(Out::AppPanelReply(json!({"panel": p.id(), "event": {"context": c}}).to_string()));
+        }
+    }
 }
 
 /// The panel bundle dir of `app`: the controller's staged copy of the placed tree, or the

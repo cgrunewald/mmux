@@ -118,7 +118,10 @@ until `timeout` (default 30 s). Limits per instance: 200 req/s, 256 in-flight in
 
 `name`, `panel`, `theme` (CSS vars; `mmux:theme` event), `request(role, topic, data, {timeout, key})`,
 `subscribe(pattern, cb)`, `status()`, `focusPane({node, pane})`, `openExpose(name)`, `notify(title, body)`,
-`commands.run(cmd)`. Served from `mmux-app://<app>/`; CSP blocks every other origin (`connect-src 'none'`).
+`commands.run(cmd)`, `context()` → `{workspace: {id, index, name}, pane: {node, pane} | null,
+worktree: {node, path, branch?} | null, panel: {app, panel}}` (the window showing the panel),
+`onContext(cb)` → unsubscribe (cb now + on each workspace / focus / worktree change, ≥ 150 ms apart;
+key per-workspace data by `workspace.id`). Served from `mmux-app://<app>/`; CSP blocks every other origin (`connect-src 'none'`).
 100 calls/s, 64 subscriptions, ≤ 256 KiB per message.
 
 ## plugin.toml

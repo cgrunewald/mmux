@@ -11,6 +11,8 @@
 //      (main frame of mmux-app://<app> only; the body's own `app` is never read — webpanel.rs ignores it too)
 //   core `app_panel_reply` {panel, id, json} ─► reply(): window.__mmuxAppReply(id, ok, value) (main thread)
 //   core `app_panel_reply` {panel, event: {sub, msg}} ─► window.__mmuxAppEvent(sub, msg)
+//   core `app_panel_reply` {panel, event: {context}}  ─► window.__mmuxAppContext(context)
+//      (workspace / focused pane / worktree, computed + coalesced in mmux-ffi apps.rs; Swift only forwards)
 //   theme change ─► window.__mmuxAppTheme(vars, scheme) ("mmux:theme" event) · tab closed ─► __mmuxAppClosed()
 //   offscreen shots: prepareSnapshot() → takeSnapshot, drawn by draw() (cacheDisplay can't see a WKWebView)
 //
@@ -324,12 +326,23 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         w.evaluateJavaScript("window.__mmuxAppEvent(\(Self.json(sub)), \(Self.json(msg)))")
     }
 
-    /// `app_panel_reply` callback kind: `{panel, id, json: {id, ok, value}}` or `{panel, event: {sub, msg}}`.
+    private func contextEvent(_ ctx: Any) {
+        guard let w = web else { return }
+        Self.log("\(panel?.key ?? "-") context")
+        w.evaluateJavaScript("window.__mmuxAppContext && window.__mmuxAppContext(\(Self.json(ctx)))")
+    }
+
+    /// `app_panel_reply` callback kind: `{panel, id, json: {id, ok, value}}`, `{panel, event: {sub, msg}}`
+    /// or `{panel, event: {context}}`.
     public static func reply(_ json: String) {
         let route = {
             guard let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])) as? [String: Any],
                   let key = o["panel"] as? String else { return }
             let views = live.allObjects.filter { $0.panel?.key == key && $0.web != nil }
+            if let ev = o["event"] as? [String: Any], let ctx = ev["context"] {
+                for v in views { v.contextEvent(ctx) }
+                return
+            }
             if let ev = o["event"] as? [String: Any] {
                 for v in views { v.event(sub: ev["sub"] ?? NSNull(), msg: ev["msg"] ?? NSNull()) }
                 return
