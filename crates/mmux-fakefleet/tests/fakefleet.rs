@@ -106,7 +106,7 @@ async fn design_topology_links_cuts_and_the_mac_going_away() {
     assert!(net.fabric.iter().find(|x| x.name == "devboxes").unwrap().hub_pin.as_deref().is_some_and(|p| p.starts_with("sha256:")));
     let hub = f.hub("devboxes").unwrap();
     for n in ["mac", "omarchy", "devbox-7", "beads-hub"] {
-        assert!(hub.relay.state().nodes.iter().any(|s| s.name == n && s.attached), "{n} not attached to the devboxes hub");
+        assert!(hub.relay.state().nodes.iter().any(|s| s.name == n && s.attached), "{n} not attached to the devboxes hub; hub nodes {:?}; {n} net.status {:?}", hub.relay.state().nodes, f.net_status(n));
     }
     // the controller: roster of 5, network v1, the Mac relay holds its docs
     let ctl = f.ctl();
