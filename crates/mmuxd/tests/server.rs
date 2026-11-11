@@ -289,6 +289,30 @@ async fn resume_seq_within_and_outside_ring() {
     assert!(matches!(r.start, AttachStart::Snapshot(_)));
 }
 
+/// A pane whose program ended before the attach reached its actor: `pane.spawn` attaches the spawner from
+/// byte 0 only after the child runs, so a quick `sh -c 'echo …'` can print and exit first (under load the
+/// spawner's task is descheduled in between). The attach must still replay the output, then close: it
+/// used to close at once with no DATA, and the spawner waited for output that never came
+/// (bridge_starts_daemon_and_splices, 60 s, CI). Same for any resume of an exited pane.
+#[tokio::test]
+async fn attach_after_exit_replays_the_output_then_closes() {
+    let env = start().await;
+    let mut a = env.client().await;
+    subscribe(&mut a, &["pane.*"]).await;
+    let s = session(&mut a, None).await;
+    let p = spawn(&mut a, s, sh("echo quick-$((6*7))"), (80, 24)).await;
+    let id = p.pane.id;
+    assert!(a.wait_until(T, |c| has::<t::PaneExited>(c, id, |_| true)).await);
+    let mut b = env.client().await;
+    let r = b.ok::<m::PaneAttach>(&PaneAttachParams { pane: id, resume_seq: Some(0) }).await;
+    assert_eq!(r.start, AttachStart::Resumed { seq: 0 });
+    b.credit(r.channel, 64 * 1024).await.unwrap();
+    assert!(b.wait_until(T, |c| c.chan(r.channel).closed.is_some()).await, "the channel of an exited pane closes");
+    assert!(b.text(r.channel).contains("quick-42"), "replayed before the close: {:?}", b.text(r.channel));
+    assert_eq!(b.chan(r.channel).gaps, 0);
+    assert_eq!(b.chan(r.channel).next_seq, Some(b.chan(r.channel).data.len() as u64));
+}
+
 async fn pane_size(c: &mut TestClient, pane: mmux_proto::ids::PaneId) -> Size { c.ok::<m::PaneSnapshot>(&PaneRef { pane }).await.size }
 
 async fn wait_size(c: &mut TestClient, pane: mmux_proto::ids::PaneId, want: Size) -> Size {

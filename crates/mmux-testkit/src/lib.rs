@@ -10,8 +10,10 @@
 //!    not seen: 0.2 s idle, 10-20 s while builds link). Helper binaries are run once, without a deadline, before
 //!    a test times anything that starts them ([`warm`]), and staged by symlink rather than by copy
 //!    ([`link_exec`]) so the scan is not paid again per test.
+//! 4. A test never builds a binary inside its own timeout when the workspace build already has it: a binary of
+//!    another package comes from [`workspace_bin`] (fresh per [`cargo_bin_fresh`]); cargo only when it is stale.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -137,6 +139,133 @@ pub fn warm(bin: impl AsRef<Path>) {
     let _ = c.wait();
 }
 
+/// The workspace root (this crate is `<root>/crates/mmux-testkit`).
+pub fn workspace_root() -> PathBuf {
+    let r = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    r.canonicalize().unwrap_or(r)
+}
+
+/// `<target>/<profile>` of the running test binary (`<target>/<profile>/deps/<test>-<hash>`): where cargo also
+/// put the workspace's binaries (`mmuxd`, `mmux`, `fake-claude`, …) for this build.
+pub fn profile_dir() -> PathBuf {
+    let exe = std::env::current_exe().expect("current_exe");
+    exe.parent().and_then(Path::parent).expect("<target>/<profile>/deps/<test>").to_path_buf()
+}
+
+/// `<profile>/<name>` when [`cargo_bin_fresh`]: the binary the workspace build of this run (`cargo nextest run
+/// --workspace`, `cargo test --workspace`, `cargo build`) already linked. A test that needs a binary of another
+/// package uses it instead of running cargo itself: a `cargo build -p <pkg>` unifies features differently from
+/// the workspace build, so it rebuilds ~100 dependencies (minutes on a 3-core CI runner, inside one test's
+/// timeout). `None`: not built or older than its sources (e.g. `nextest run -p <other crate>` after an edit);
+/// the caller builds it.
+pub fn workspace_bin(name: &str) -> Option<PathBuf> {
+    let b = profile_dir().join(name);
+    cargo_bin_fresh(&b).then_some(b)
+}
+
+/// `bin` (a cargo-built binary in `<target>/<profile>`) exists and is at least as new as every source it can
+/// have been built from, and as every manifest and the lockfile. `MMUX_TEST_REBUILD=1`: never fresh.
+///
+/// The sources: `<bin>.d`, cargo's dep-info for the binary (every workspace and registry file it was built
+/// from), when there is one. Only `cargo build` writes that file: `cargo test` (and so nextest) links and
+/// uplifts the binaries integration tests need but leaves no `<bin>.d` beside them. Without it: the workspace
+/// files the rustc dep-info in `<profile>/deps` names that lie in the binary's package or a local package it
+/// depends on (normal and build dependencies, from `cargo metadata --no-deps`), outside `tests/`, `benches/`
+/// and `examples/` (a superset of what it was built from: an edit to its own test files or to a dev-only
+/// crate leaves it fresh, any edit it can depend on makes it stale). Build-script output (in the target dir)
+/// and the registry (immutable) are not looked at.
+pub fn cargo_bin_fresh(bin: &Path) -> bool {
+    if std::env::var_os("MMUX_TEST_REBUILD").is_some() {
+        return false;
+    }
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(built) = mtime(bin) else { return false };
+    let root = workspace_root();
+    let mut paths = vec![root.join("Cargo.toml"), root.join("Cargo.lock")];
+    paths.extend(std::fs::read_dir(root.join("crates")).into_iter().flatten().flatten().map(|e| e.path().join("Cargo.toml")));
+    let mut dep_info = PathBuf::from(bin);
+    dep_info.as_mut_os_string().push(".d");
+    if let Ok(d) = std::fs::read_to_string(&dep_info) {
+        let srcs = dep_info_sources(&d);
+        if srcs.is_empty() {
+            return false;
+        }
+        paths.extend(srcs.into_iter().map(|p| root.join(p)));
+    } else {
+        let (Some(profile), Some(name)) = (bin.parent(), bin.file_name().and_then(|n| n.to_str())) else { return false };
+        let Some(dirs) = local_closure(&root, name) else { return false };
+        let target = profile.parent().unwrap_or(profile).canonicalize().unwrap_or_else(|_| profile.to_path_buf());
+        let input = |p: &Path| {
+            !p.starts_with(&target)
+                && dirs.iter().any(|d| p.starts_with(d) && !["tests", "benches", "examples"].iter().any(|x| p.starts_with(d.join(x))))
+        };
+        let mut any = false;
+        for e in std::fs::read_dir(profile.join("deps")).into_iter().flatten().flatten() {
+            if e.path().extension().is_none_or(|x| x != "d") {
+                continue;
+            }
+            let Ok(d) = std::fs::read_to_string(e.path()) else { continue };
+            for p in dep_info_sources(&d).into_iter().map(|p| root.join(p)).filter(|p| input(p)) {
+                any = true;
+                paths.push(p);
+            }
+        }
+        if !any {
+            return false;
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths.iter().all(|p| !p.exists() || mtime(p).is_some_and(|m| m <= built))
+}
+
+/// The directories of the workspace package with a `bin` target `bin` and of every local (path) package it
+/// depends on through normal or build dependencies, transitively. `cargo metadata --no-deps --offline`: no
+/// resolve, no registry, no build lock. `None` when cargo fails or no package has that binary.
+fn local_closure(root: &Path, bin: &str) -> Option<Vec<PathBuf>> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = Command::new(cargo)
+        .args(["metadata", "--format-version", "1", "--no-deps", "--offline"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let m: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let pkgs = m["packages"].as_array()?;
+    let dir_of = |p: &serde_json::Value| p["manifest_path"].as_str().and_then(|m| Path::new(m).parent()).map(Path::to_path_buf);
+    let start = pkgs.iter().find(|p| {
+        p["targets"].as_array().is_some_and(|ts| ts.iter().any(|t| t["name"] == bin && t["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "bin"))))
+    })?;
+    let mut dirs = vec![dir_of(start)?];
+    let mut todo = vec![start];
+    while let Some(p) = todo.pop() {
+        for d in p["dependencies"].as_array().into_iter().flatten() {
+            let (Some(path), false) = (d["path"].as_str(), d["kind"] == "dev") else { continue };
+            let path = PathBuf::from(path);
+            if dirs.contains(&path) {
+                continue;
+            }
+            match pkgs.iter().find(|q| dir_of(q).as_deref() == Some(path.as_path())) {
+                Some(q) => todo.push(q),
+                // outside the workspace members (third_party/boa/boa_engine): its parent, which holds the
+                // sibling crates it depends on in turn; not walked further
+                None => dirs.extend(path.parent().map(Path::to_path_buf)),
+            }
+            dirs.push(path);
+        }
+    }
+    Some(dirs)
+}
+
+/// The prerequisites of a make-style dep-info file's first rule (`out: a b\ c …`), as written (absolute, or
+/// relative to the workspace root).
+fn dep_info_sources(d: &str) -> Vec<PathBuf> {
+    let Some((_, deps)) = d.lines().next().and_then(|l| l.split_once(": ")) else { return Vec::new() };
+    deps.replace("\\ ", "\0").split(' ').filter(|x| !x.is_empty()).map(|x| PathBuf::from(x.replace('\0', " "))).collect()
+}
+
 /// Stage `bin` at `to` as a symlink (parents created): the staged path runs the already-scanned file instead
 /// of a fresh copy the OS scans again. Warms `bin` too.
 pub fn link_exec(bin: impl AsRef<Path>, to: impl AsRef<Path>) {
@@ -183,6 +312,76 @@ mod tests {
         assert!(wait_until(CAP, || t.elapsed() > Duration::from_millis(50)));
         assert!(t.elapsed() < Duration::from_secs(30));
         assert!(!wait_until(Duration::from_millis(50), || false));
+    }
+
+    fn touch(p: &Path, t: std::time::SystemTime) {
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        if !p.exists() {
+            std::fs::write(p, "").unwrap();
+        }
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+    }
+
+    /// The CI gate's case: `cargo nextest run --workspace` uplifts a binary with no `<bin>.d` beside it. It is
+    /// fresh when it is newer than the files of its package and local dependencies the rustc dep-info in
+    /// `deps/` names; stale once one of those is newer; an edit to its tests or to a dev-only crate (testkit)
+    /// doesn't count.
+    #[test]
+    fn a_binary_without_its_dep_info_is_judged_by_its_packages_sources_in_deps() {
+        let d = std::env::temp_dir().join(format!("mmux-testkit-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (profile, root) = (d.join("debug"), workspace_root());
+        let mtime = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let src = "crates/mmux-fakefleet/src/lib.rs"; // fake-claude's package
+        let dev_only = "crates/mmux-testkit/src/lib.rs";
+        let its_test = "crates/mmux-fakefleet/tests/agent_fleet.rs";
+        let mut newest = mtime(&root.join(src));
+        for m in [root.join("Cargo.toml"), root.join("Cargo.lock")]
+            .into_iter()
+            .chain(std::fs::read_dir(root.join("crates")).unwrap().flatten().map(|e| e.path().join("Cargo.toml")))
+        {
+            if let Ok(t) = std::fs::metadata(&m).and_then(|m| m.modified()) {
+                newest = newest.max(t);
+            }
+        }
+        let after = newest + Duration::from_secs(60);
+        let bin = profile.join("fake-claude");
+        assert!(!cargo_bin_fresh(&bin), "missing binary");
+        touch(&bin, after);
+        assert!(!cargo_bin_fresh(&bin), "no dep-info at all: can't tell, not fresh");
+        let far = profile.join("build/x/out/gen.rs"); // build-script output: newer, but in the target dir
+        touch(&far, after + Duration::from_secs(60));
+        std::fs::create_dir_all(profile.join("deps")).unwrap();
+        std::fs::write(profile.join("deps/fake_claude-0123.d"), format!("{0}/deps/fake_claude-0123: {src} /nonexistent/registry/x.rs {1}\n", profile.display(), far.display())).unwrap();
+        std::fs::write(profile.join("deps/other-4567.d"), format!("{0}/deps/other-4567: {dev_only} {its_test}\n", profile.display())).unwrap();
+        // a dev-only crate's or the package's test file newer than the binary doesn't make it stale
+        let bin_t = after.max(mtime(&root.join(dev_only))).max(mtime(&root.join(its_test))) - Duration::from_secs(1);
+        let bin_t = bin_t.max(after);
+        touch(&bin, bin_t);
+        assert!(cargo_bin_fresh(&bin), "newer than its package's sources in deps/*.d");
+        touch(&bin, mtime(&root.join(src)) - Duration::from_secs(60));
+        assert!(!cargo_bin_fresh(&bin), "older than {src}");
+        // cargo build's own `<bin>.d` wins when present
+        let other = d.join("src/other.rs");
+        touch(&other, after + Duration::from_secs(120));
+        std::fs::write(profile.join("fake-claude.d"), format!("{}: {}\n", bin.display(), other.display())).unwrap();
+        touch(&bin, after + Duration::from_secs(60));
+        assert!(!cargo_bin_fresh(&bin), "older than a source its .d names");
+        touch(&bin, after + Duration::from_secs(180));
+        assert!(cargo_bin_fresh(&bin));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_closure_follows_normal_deps_not_dev_deps() {
+        let root = workspace_root();
+        let dirs = local_closure(&root, "mmuxd").expect("cargo metadata");
+        assert!(dirs.contains(&root.join("crates/mmuxd")));
+        assert!(dirs.contains(&root.join("crates/mmux-proto")), "{dirs:?}");
+        assert!(!dirs.contains(&root.join("crates/mmux-testkit")), "dev-dependency: {dirs:?}");
+        assert!(local_closure(&root, "no-such-binary").is_none());
     }
 
     #[test]
