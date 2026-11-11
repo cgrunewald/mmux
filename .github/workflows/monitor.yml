@@ -56,6 +56,8 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: git identity for tests
         run: |
           git config --global user.name "mmux ci"
@@ -98,6 +100,8 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: git identity for tests
         run: |
           git config --global user.name "mmux ci"
