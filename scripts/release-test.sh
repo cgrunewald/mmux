@@ -7,7 +7,10 @@
 #   3. NOTARY_PROFILE set but not usable: release.sh stops in its checks, before any commit or build.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+# temp repos: no auto gc / background maintenance (a detached gc still writing into $T made
+# the clone hardlink check and the cleanup flaky); cleanup never fails the run
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0 GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false
+T="$(mktemp -d)"; trap 'rm -rf "$T" 2>/dev/null || true' EXIT
 fail=0
 check() { if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
 
@@ -58,7 +61,7 @@ check "none anywhere → error" "[[ '$(which_dmg "$P")' == '<none>' ]]"
 
 echo "== 3. notary profile precheck"
 # a clone whose origin is the copy, so the git checks would pass; fake xcrun: notarytool history fails
-git clone -q "$R" "$T/clone"
+git clone -q --no-hardlinks "$R" "$T/clone"
 mkdir -p "$T/clone/.venv-dmg/bin"; cp "$T/bin/dmgbuild" "$T/clone/.venv-dmg/bin/"
 printf '#!/bin/sh\necho "$@" >> "%s/xcrun.log"\nexit 69\n' "$T" > "$T/bin/xcrun"
 # guard: a release.sh that misses the check must not build for real (cargo metadata passes, anything else fails)
