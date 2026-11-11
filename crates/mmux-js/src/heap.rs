@@ -7,6 +7,8 @@
 //!        └─ while T is metered ([`Meter`]) and live > start + cap: set the run's interrupt flag
 //!              └─► Boa's next check point (loop back edge, JS call, builtin loop) asks the poll
 //!                    └─► forced GC, still over the cap → uncatchable stop, the host reports "out of memory"
+//!                        └─ back under it (to L) → [`Meter::rearm`]: the flag fires again at max(cap, 1.5 L), not
+//!                           on the next allocation (no forced GC per check point while the heap sits near the cap)
 //! ```
 //!
 //! A Boa context is `!Send`: everything a JS run allocates is allocated and freed on its thread, so the
@@ -134,6 +136,23 @@ impl Meter {
 
     pub fn cap(&self) -> usize {
         self.cap as usize
+    }
+
+    /// After a collection that brought the run back under the cap (to `L` bytes of growth): the flag fires
+    /// again at `max(cap, 1.5 L)`, not at the cap. With `L` just under the cap a little more growth would
+    /// cross it again and force another full collection, and the next, and so on: one O(L) collection per few
+    /// KiB (6× slower in `limits::tests`; unbounded while Boa's collector regrew its lists right after each
+    /// collection, third_party/boa/PATCHES.md §6). This way a forced collection comes at most once per L/2 of
+    /// growth, and the heap may exceed the cap by at most half of it between collections; live data over the
+    /// cap at a collection still stops the run.
+    pub fn rearm(&self) {
+        let l = self.grown().max(0);
+        let next = self.cap.max(l.saturating_add(l / 2));
+        let _ = T.try_with(|t| {
+            if t.flag.get() == Arc::as_ptr(&self.flag) {
+                t.limit.set(self.start.saturating_add(next));
+            }
+        });
     }
 }
 

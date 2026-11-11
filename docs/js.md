@@ -88,7 +88,10 @@ running), `internal`. Calls time out after 30 s unless `{timeout}` says otherwis
    after an `await`. `try` / `catch` / `finally` cannot catch the stop. A frame that loops 10 million times is
    also stopped (backstop).
 4. **Memory** (`[js] memory_mb`): heap growth of one run. Over it (after a forced garbage collection), the
-   run stops ("used more than … MiB of memory" toast) and the context is rebuilt. Native recursion that
+   run stops ("used more than … MiB of memory" toast) and the context is rebuilt. A collection that brings
+   the run back under it (to L) puts the next one off until the heap reaches max(cap, 1.5 L): live data near
+   the cap does not cost a full collection per step, and garbage may overshoot the cap by up to half of it
+   in between. Native recursion that
    would overflow the stack (`flat(Infinity)` of a deep value, long Proxy / prototype chains) throws
    `RangeError: Maximum call stack size exceeded`.
 5. **Esc** cancels at once, inside callbacks too; the context is rebuilt.

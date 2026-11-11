@@ -61,6 +61,10 @@ impl State {
                 self.stop.set(Some(Stop::Memory));
                 return true;
             }
+            // back under the cap: the next forced collection only after more growth ([`Meter::rearm`])
+            if let Some(m) = self.meter.borrow().as_ref() {
+                m.rearm();
+            }
         }
         if (self.cancel)() {
             self.stop.set(Some(Stop::Cancelled));
@@ -293,4 +297,51 @@ mod tests {
         assert!(spin.is_err());
         assert_eq!(lim.end(), Some(Stop::Budget));
     }
+
+    /// A run whose live heap sits just under the cap keeps going at full speed: after a forced collection that
+    /// brings it back under, the next one waits for more growth ([`Meter::rearm`]). Before, the next few KiB
+    /// past the cap forced another full collection, and the next, and so on: 6× the CPU of the uncapped run
+    /// here, and no progress at all (minutes) while Boa's collector also regrew its lists right after each
+    /// collection (third_party/boa/PATCHES.md §6).
+    #[test]
+    fn live_heap_near_the_cap_does_not_collect_at_every_check_point() {
+        // a 3·10⁵-long prototype chain (live to the end), then small garbage
+        const SRC: &str = "let o = {}; for (let i = 0; i < 3e5; i++) o = Object.create(o); for (let i = 0; i < 2e6; i++) ({i}); 1";
+        let run = |cap: usize| {
+            boa_gc::force_collect(); // nothing left from an earlier context
+            let mut ctx = Context::default();
+            let lim = Limiter::install(&mut ctx, || false);
+            lim.begin(cap);
+            let (live, cpu) = (crate::heap::live(), thread_cpu());
+            let r = ctx.eval(Source::from_bytes(SRC));
+            let took = thread_cpu() - cpu;
+            boa_gc::force_collect(); // what stays: the chain
+            (r.is_ok(), lim.end(), crate::heap::live() - live, took)
+        };
+        let (ok, stop, chain, free_run) = run(usize::MAX / 4);
+        assert!(ok && stop.is_none(), "{stop:?}");
+        // the chain fills 98% of the cap: the garbage crosses it, forced collections bring the run back under
+        let cap = (chain.max(0) as usize) / 98 * 100;
+        let (ok, stop, _, capped) = run(cap);
+        assert!(ok && stop.is_none(), "{stop:?} (cap {cap} B)");
+        assert!(capped < free_run * 2 + Duration::from_secs(1), "{capped:?} under a {cap} B cap vs {free_run:?} uncapped");
+    }
+
+    /// A long prototype chain builds in linear time (third_party/boa/PATCHES.md §5): Boa pruned the root
+    /// shape's prototype transitions (one per prototype, all alive in a chain) every 256 insertions, O(n²).
+    #[test]
+    fn prototype_chain_builds_in_linear_time() {
+        let cpu = |n: u32| {
+            boa_gc::force_collect();
+            let mut ctx = Context::default();
+            let t = thread_cpu();
+            let r = ctx.eval(Source::from_bytes(&format!("let o = {{}}; for (let i = 0; i < {n}; i++) o = Object.create(o); 1")));
+            assert!(r.is_ok(), "{r:?}");
+            thread_cpu() - t
+        };
+        let (small, big) = (cpu(100_000), cpu(400_000));
+        // 4× the chain: ~4× the work (quadratic: ~16×)
+        assert!(big < small * 8 + Duration::from_millis(200), "1e5: {small:?}, 4e5: {big:?}");
+    }
 }
+

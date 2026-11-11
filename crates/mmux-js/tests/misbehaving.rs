@@ -513,8 +513,9 @@ fn slow_native_steps_stop_on_time() {
 fn heap_cap_stops_runaway_allocation() {
     assert!(mmux_js::heap::installed(), "the metered allocator is the global allocator of every mmux-js binary");
     let h = Arc::new(Echo::default());
-    // a long budget: the cap, not the clock, must be what stops these
-    let e = Engine::new(EngineConfig { budget_ms: 60_000, memory_mb: 64, config_dir: None }, h);
+    // a long budget: the cap, not the clock, must be what stops these. A small cap: reaching it is the work
+    // (Array(1e8).fill reaches 64 MiB after millions of element writes: ~16 s of a debug build on a CI runner)
+    let e = Engine::new(EngineConfig { budget_ms: 60_000, memory_mb: 16, config_dir: None }, h);
     for (name, src) in [
         ("string doubling", "let s = 'x'; for (;;) s += s"),
         ("Array(1e8).fill", "return Array(1e8).fill(0).length"),
@@ -526,13 +527,14 @@ fn heap_cap_stops_runaway_allocation() {
     ] {
         let t = mmux_testkit::Stopwatch::start();
         let (o, _) = run(&e, src);
-        assert_eq!(o, Outcome::OutOfMemory { memory_mb: 64 }, "{name}");
-        assert!(o.toast().unwrap().contains("64 MiB"), "{name}: {:?}", o.toast());
+        assert_eq!(o, Outcome::OutOfMemory { memory_mb: 16 }, "{name}");
+        assert!(o.toast().unwrap().contains("16 MiB"), "{name}: {:?}", o.toast());
         assert!(t.elapsed() < mmux_testkit::scaled(Duration::from_secs(15)), "{name}: took {:?}", t.elapsed());
         still_works(&e);
     }
-    // garbage is not a leak: a forced collection runs before a run is called out of memory
-    let (o, _) = run(&e, "let n = 0; for (let i = 0; i < 400; i++) n += new Array(1e5).fill(i).length; return n");
+    // garbage is not a leak: a forced collection runs before a run is called out of memory (320 MiB of buffers
+    // under the 16 MiB cap; typed arrays, not `Array(1e5).fill`: 4·10⁷ element writes are ~30 s of a debug build)
+    let (o, _) = run(&e, "let n = 0; for (let i = 0; i < 400; i++) n += new Float64Array(1e5).length; return n");
     assert_eq!(o, Outcome::Ok(json!(40_000_000)));
 }
 
