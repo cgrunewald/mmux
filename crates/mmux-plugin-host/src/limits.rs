@@ -1,4 +1,4 @@
-//! Plugin → host request limits (docs/fuzzing.md F12): per running plugin, an in-flight cap and a token
+//! Plugin → host request limits (docs/fuzzing.md F17): per running plugin, an in-flight cap and a token
 //! bucket. Every JSON-RPC request or notification a plugin sends (`bus.publish`, `notify`, `pane.write`, …)
 //! takes one token and one in-flight slot until the host has answered it.
 //!

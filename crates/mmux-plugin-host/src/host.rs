@@ -77,7 +77,7 @@ pub struct HostConfig {
     pub crash_window: Duration,
     /// Plugin→host requests: token bucket rate per second and size, in-flight cap per plugin (a plugin's
     /// `[limits]` may change them up to the `max_*` ceilings), and how long a plugin may stay over the limit
-    /// before it is stopped and disabled (docs/fuzzing.md F12).
+    /// before it is stopped and disabled (docs/fuzzing.md F17).
     pub request_rate: u32,
     pub request_burst: u32,
     pub max_in_flight: u32,
