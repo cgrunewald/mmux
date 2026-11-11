@@ -12,6 +12,8 @@
 //      loop(fn): fn forever; error → log + 1 s; SIGTERM → current iteration (≤ 5 s) → exit 0
 
 import * as net from "node:net";
+import * as fs from "node:fs";
+import type { Readable } from "node:stream";
 import { randomBytes } from "node:crypto";
 import { ErrorCodes, RpcError, parseDuration } from "./core.js"; // f51: the leaf module (no cycle)
 import type { Duration } from "./core.js"; // f51
@@ -387,6 +389,83 @@ export interface Streams {
   /** Call `cb` for every incoming stream named `name` (the role must list it in `streams`). */
   accept(name: string, cb: (s: IncomingStream) => void | Promise<void>): void;
 }
+
+/** One blob as this app sees it on a machine (docs/apps.md §16). */
+export interface BlobInfo {
+  /** `sha256-<64 hex>`. */
+  id: string;
+  size: number;
+  /** MIME type (`application/octet-stream` when none was given). */
+  type: string;
+  name?: string | null;
+  /** Pin labels on this machine. */
+  labels?: string[];
+  created_ms?: number;
+  touched_ms?: number;
+  /** The machine that wrote it. */
+  origin?: string;
+  /** A copy fetched from another machine. */
+  cached?: boolean;
+  /** `stat`: this machine holds it (else `holder` does). */
+  local?: boolean;
+  holder?: string;
+}
+
+/** What `blobs.put` takes: bytes, a string (UTF-8), a stream / async iterable of chunks, or `{path}` (streamed). */
+export type BlobSource = Uint8Array | string | AsyncIterable<Uint8Array | string> | { path: string };
+
+export interface BlobPutOpts {
+  /** MIME type, e.g. `image/png`. */
+  type?: string;
+  name?: string;
+}
+
+export interface BlobGetOpts {
+  offset?: number;
+  /** Bytes from `offset` (default: to the end). */
+  len?: number;
+  /** A machine known to hold it (asked first). */
+  from?: string;
+}
+
+/** `blobs.get`: the bytes as a stream, plus what the daemon said about them. */
+export interface BlobRead {
+  info: BlobInfo;
+  offset: number;
+  len: number;
+  stream: Readable;
+}
+
+export interface BlobList {
+  blobs: BlobInfo[];
+  used: number;
+  quota: number;
+  ttl_ms: number;
+  max_bytes: number;
+}
+
+export interface BlobWhere {
+  id: string;
+  holders: Array<{ node: string; size: number; type: string; pinned?: boolean; cached?: boolean }>;
+  unreachable: Array<{ node: string; error: string }>;
+}
+
+/** `app.blobs` (needs the `blobs` grant on the role). */
+export interface Blobs {
+  put(src: BlobSource, opts?: BlobPutOpts): Promise<BlobInfo>;
+  get(id: string, opts?: BlobGetOpts): Promise<BlobRead>;
+  getBytes(id: string, opts?: BlobGetOpts): Promise<Buffer>;
+  stat(id: string): Promise<BlobInfo>;
+  pin(id: string, label: string): Promise<BlobInfo>;
+  unpin(id: string, label?: string): Promise<BlobInfo>;
+  list(opts?: { label?: string }): Promise<BlobList>;
+  where(id: string): Promise<BlobWhere>;
+  /** `mmux-app://<app>/_blob/<id>`: what a panel of this app puts in `<img src>`. */
+  url(id: string): string;
+}
+
+/** How long a blob get / pin may take (the daemon may fetch up to 2 GB from another machine first). */
+export const BLOB_GET_TIMEOUT_MS = 600_000;
 
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
 
@@ -950,6 +1029,11 @@ export class App {
     };
   }
 
+  /** Content-addressed blobs, fleet-wide (docs/apps.md §16). */
+  get blobs(): Blobs {
+    return blobsApi(this);
+  }
+
   private async incoming(p: Record<string, any>): Promise<void> {
     const cb = this.acceptors.get(String(p.name));
     if (!cb) return;
@@ -1081,6 +1165,90 @@ export class App {
     process.on("SIGTERM", h);
     process.on("SIGINT", h);
   }
+}
+
+// ------------------------------------------------------------------ blobs (docs/apps.md §16)
+
+function blobsApi(app: App): Blobs {
+  const call = <R>(m: string, p: Record<string, unknown>, timeout?: number) => app.call<R>(m, p, timeout === undefined ? {} : { timeout });
+  return {
+    async put(src, opts = {}) {
+      const r = await call<{ upload: string; path: string }>("blob.put", { type: opts.type ?? null, name: opts.name ?? (isPath(src) ? src.path.split("/").pop() : null) });
+      const sock = await connectPath(r.path);
+      return blobUpload(sock, src);
+    },
+    async get(id, o = {}) {
+      const r = await call<{ path: string; id: string; size: number; type: string; name?: string; offset: number; len: number }>(
+        "blob.get",
+        { id, offset: o.offset ?? 0, len: o.len ?? null, from: o.from ?? null },
+        BLOB_GET_TIMEOUT_MS,
+      );
+      const stream = await connectPath(r.path);
+      return { info: { id: r.id, size: r.size, type: r.type, name: r.name }, offset: r.offset, len: r.len, stream };
+    },
+    async getBytes(id, o = {}) {
+      const r = await this.get(id, o);
+      const parts: Buffer[] = [];
+      for await (const c of r.stream) parts.push(Buffer.from(c as Uint8Array));
+      const b = Buffer.concat(parts);
+      if (b.length !== r.len) throw new RpcError(ErrorCodes.Internal, `blob.get ${id}: ${b.length} of ${r.len} bytes`);
+      return b;
+    },
+    stat: (id) => call<BlobInfo>("blob.stat", { id }),
+    pin: (id, label) => call<BlobInfo>("blob.pin", { id, label }, BLOB_GET_TIMEOUT_MS),
+    unpin: (id, label) => call<BlobInfo>("blob.unpin", { id, label: label ?? null }),
+    list: (o = {}) => call<BlobList>("blob.list", { label: o.label ?? null }),
+    where: (id) => call<BlobWhere>("blob.where", { id }),
+    url: (id) => `mmux-app://${app.app}/_blob/${id}`,
+  };
+}
+
+function isPath(src: BlobSource): src is { path: string } {
+  return typeof src === "object" && src !== null && !(src instanceof Uint8Array) && typeof (src as { path?: unknown }).path === "string";
+}
+
+/** Write `src` to the upload socket, half-close, read the daemon's one JSON line (`{ok}` | `{error}`). */
+async function blobUpload(sock: net.Socket, src: BlobSource): Promise<BlobInfo> {
+  let line = "";
+  const answered = new Promise<string>((resolve) => {
+    sock.setEncoding("utf8");
+    sock.on("data", (d: string) => {
+      line += d;
+    });
+    sock.on("end", () => resolve(line));
+    sock.on("close", () => resolve(line));
+    sock.on("error", () => resolve(line)); // a refused upload (quota) breaks the pipe: the line says why
+  });
+  let writeErr: unknown;
+  try {
+    const body: AsyncIterable<Uint8Array | string> | Uint8Array | string = isPath(src) ? fs.createReadStream(src.path) : src;
+    if (typeof body === "string" || body instanceof Uint8Array) {
+      await writeChunk(sock, body);
+    } else {
+      for await (const c of body) await writeChunk(sock, c);
+    }
+  } catch (e) {
+    writeErr = e;
+  }
+  if (!sock.destroyed) sock.end();
+  const text = (await answered).trim();
+  let reply: { ok?: BlobInfo; error?: { code: number; message: string; data?: unknown } } | undefined;
+  try {
+    reply = text ? JSON.parse(text.split("\n")[0]) : undefined;
+  } catch {
+    reply = undefined;
+  }
+  if (reply?.error) throw new RpcError(reply.error.code, reply.error.message, reply.error.data);
+  if (writeErr) throw asRpcError(writeErr);
+  if (!reply?.ok) throw new RpcError(ErrorCodes.Internal, "blob.put: the daemon closed the upload without an answer");
+  return reply.ok;
+}
+
+function writeChunk(sock: net.Socket, c: Uint8Array | string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (sock.destroyed) return reject(new RpcError(ErrorCodes.Internal, "blob.put: upload socket closed"));
+    sock.write(c, (e) => (e ? reject(e) : resolve()));
+  });
 }
 
 function connectPath(path: string): Promise<net.Socket> {

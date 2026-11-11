@@ -1,6 +1,6 @@
 ---
 name: mmux-apps
-description: Build, install and operate mmux fleet apps (and plugins). Scaffolds with `mmux apps new` (incl. `--template cli-tool`, `--template job`), writes app.toml (roles, place, grants, [talk], [[commands]], [ui] status/panels, [config], secrets, agent_tools, scheduled jobs: schedule + run), uses the TS/Rust app SDK, walks consent (powerful grants), install/dev/status/logs/rollout/rollback/rm/revoke/secret, installs from GitHub with `mmux install owner/repo` (`mmux sources`, `mmux update`), publishes with `mmux publish`, finds apps with `mmux search`, and tests on the fake fleet; reference apps gh-prs, fleet-health, beads-fleet. Use when someone says "build an app that…", "wrap <tool> as an mmux app", "show X in a panel/status item", "run a service on every machine", "run X nightly on my devboxes" / "schedule a cron job on machines", "add a palette command from an app", "install/upgrade/roll back an app", "install an app from GitHub", "update my apps", "publish/release my app", "write a plugin", or an app install fails/exits 7.
+description: Build, install and operate mmux fleet apps (and plugins). Scaffolds with `mmux apps new` (incl. `--template cli-tool`, `--template job`), writes app.toml (roles, place, grants, [talk], [[commands]], [ui] status/panels, [config], secrets, agent_tools, scheduled jobs: schedule + run, [blobs]), uses the TS/Rust app SDK, walks consent (powerful grants), install/dev/status/logs/rollout/rollback/rm/revoke/secret, installs from GitHub with `mmux install owner/repo` (`mmux sources`, `mmux update`), publishes with `mmux publish`, finds apps with `mmux search`, and tests on the fake fleet; reference apps gh-prs, fleet-health, beads-fleet. Use when someone says "build an app that…", "wrap <tool> as an mmux app", "show X in a panel/status item", "run a service on every machine", "run X nightly on my devboxes" / "schedule a cron job on machines", "add a palette command from an app", "share screenshots/files/media between machines" (fleet blobs), "install/upgrade/roll back an app", "install an app from GitHub", "update my apps", "publish/release my app", "write a plugin", or an app install fails/exits 7.
 ---
 
 # mmux fleet apps
@@ -190,6 +190,13 @@ run      = { exec = ["./backup.sh"] }
    - States: `scheduled` (healthy, between runs) · `running` · `failed` (last run failed; next fire still happens).
 5. Test: `FakeFleet::fake_clock(t)` then `clock.advance_to(slot)` / `clock.suspend(ms)` (simulated sleep); see `crates/mmux-fakefleet/tests/schedules.rs`.
 
+## I. Blobs: files and media across machines
+
+Grant `blobs` + optional `[blobs] quota_mb / ttl`; `app.blobs.put` → `sha256-…` id; send the id in a signal; any
+role/the CLI/a panel reads it (`getBytes`, `get` ranges, `<img src=mmux.app.blobs.url(id)>`). The reading machine
+fetches it from a holder, verifies the hash, caches it. Pin what must survive; unpinned blobs go after the ttl.
+Example: `apps/shot-feed`. CLI: `mmux blobs put|get|ls|stat|where|pin|unpin|gc --app <app>`. Details: docs/apps.md §16.
+
 ## Verify
 
 1. `mmux apps status gh-prs` → `gh-prs/prs@<node>  running …`.
@@ -207,5 +214,7 @@ run      = { exec = ["./backup.sh"] }
 | `NotFound no_instance` / `no handler` | role not placed (labels/`where`) / service not serving yet (≤ 5 s `starting`) |
 | `crash_loop` (≥ 10 crashes in 10 min) | `mmux apps logs <app>/<role>`; fix; `apps restart` or install a new version |
 | `old_daemon` | update the host's mmuxd: `mmux host test <host>` |
+| `quota` / `too_large` on a blob put | raise `[blobs] quota_mb` (≤ host ceiling), unpin old blobs, `mmux blobs gc` |
+| `verify_failed` on a blob get | every holder's copy was bad (dropped); put it again |
 | unknown key in app.toml | manifest is strict per section: see references/manifest.md key lists |
 | fleet secret error mentioning `MMUX_KEYS=keychain` | fleet secrets need the file store: unset `MMUX_KEYS`, set the secret again |

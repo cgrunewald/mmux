@@ -26,6 +26,8 @@
 //!           `replies` answer panel requests, `files` = the panel's bundle dir
 //!  C ABI (bound with @_silgen_name, not in mmux_core.h yet):
 //!    mmux_set_secret_provider(get, set) · mmux_app_panel_call(panel, json) · mmux_app_panel_file(app, path, &len)
+//!    mmux_app_panel_blob(app, id, start, end, …): `mmux-app://<app>/_blob/<id>` (+ Range) ─► the Mac's
+//!        daemon `blobs.read` as <app> (fetched from a holder, hash verified, cached there; §16)
 //! ```
 //!
 //! Fixture schema (`"apps"` in a fixture; fixtures/apps.json is the reference, base three-hosts.json):
@@ -33,6 +35,7 @@
 //! "apps": [{ name, version, tree8?, installed_ms?, needs_consent?, status_text?,
 //!            panels?: [{name, title, entry}],                       // entry inside `files`
 //!            files?: "apps/board",                                  // panel bundle dir, relative to the fixture
+//!            blobs?: "apps/board/blobs",                            // `_blob/<id>` URLs: the file hashing to id
 //!            ui?: {commands, status, badges, notifications},        // mmux_model::apps::AppUi
 //!            instances: [{role, node, state: "starting|running|unhealthy|backoff|stopped|failed",
 //!                         health_ms?, restarts?, since_ms?, reason?, last_exit?, old_daemon?}],
@@ -114,6 +117,9 @@ pub struct FxApp {
     pub status_text: Option<String>,
     pub panels: Vec<PanelDecl>,
     pub files: Option<String>,
+    /// A dir of blob files (relative to the fixture): `_blob/<sha256-…>` URLs serve the file whose
+    /// bytes hash to the id (docs/apps.md §16).
+    pub blobs: Option<String>,
     pub ui: AppUi,
     pub instances: Vec<FxInstance>,
     pub logs: BTreeMap<String, Vec<String>>,
@@ -1194,6 +1200,181 @@ pub fn panel_file(i: &Arc<Inner>, app: &str, path: &str) -> Result<Vec<u8>, Stri
     crate::webpanel::read_panel_file(&panel_root(i, app)?, path)
 }
 
+/// A panel blob URL answers at most this much without a `Range` header (an `<img>`), and at most
+/// [`PANEL_RANGE_MAX`] per ranged request (`<video>` asks in ranges).
+pub const PANEL_BLOB_MAX: u64 = 64 << 20;
+pub const PANEL_RANGE_MAX: u64 = 8 << 20;
+/// Bytes per `blobs.read` (the daemon's chunk).
+const BLOB_CHUNK: u64 = mmux_proto::fleet::CHUNK as u64;
+
+/// The bytes of a `mmux-app://<app>/_blob/<id>` request.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PanelBlob {
+    pub bytes: Vec<u8>,
+    /// Where `bytes` start in the blob.
+    pub offset: u64,
+    /// The blob's size.
+    pub total: u64,
+    pub type_: String,
+}
+
+/// `sha256-<64 lowercase hex>`.
+pub fn blob_id_ok(id: &str) -> bool { id.strip_prefix("sha256-").is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) }
+
+/// `bytes=a-b` / `bytes=a-` / `bytes=-n` → `(start, end inclusive?)`, `n` = a suffix (`None`: not a
+/// single range we serve).
+pub fn parse_range(h: &str, total: Option<u64>) -> Option<(u64, Option<u64>)> {
+    let spec = h.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() {
+        let n: u64 = b.parse().ok()?;
+        let t = total?;
+        return Some((t.saturating_sub(n), Some(t.saturating_sub(1))));
+    }
+    let start: u64 = a.parse().ok()?;
+    let end = if b.is_empty() { None } else { Some(b.parse::<u64>().ok()?) };
+    if end.is_some_and(|e| e < start) {
+        return None;
+    }
+    Some((start, end))
+}
+
+/// `[start, end]` of `app`'s blob `id` (`range: None` = all of it, ≤ [`PANEL_BLOB_MAX`]): live, the
+/// Mac's daemon (`blobs.read` as the app: it fetches from a holder and verifies first); fixture,
+/// the file in the app's `blobs` dir whose sha256 is `id`. Only this panel's own app (the scheme
+/// handler's host) is ever asked.
+pub async fn panel_blob(i: &Arc<Inner>, app: &str, id: &str, range: Option<(u64, Option<u64>)>) -> Result<PanelBlob, String> {
+    if !blob_id_ok(id) {
+        return Err(format!("bad blob id {id:?}"));
+    }
+    let r = rt(i);
+    if let Some(live) = r.live(i) {
+        let conn = live.mac_conn().ok_or("the Mac's daemon is not connected")?;
+        let read = |offset: u64, len: u64| {
+            let conn = conn.clone();
+            let p = json_to_value(&json!({"app": app, "id": id, "offset": offset, "len": len}));
+            async move {
+                let p = p.map_err(|e| e.to_string())?;
+                let v = tokio::time::timeout(Duration::from_secs(600), conn.call_raw("blobs.read", p)).await.map_err(|_| "blobs.read: no reply in 600 s".to_owned())?.map_err(|e| e.to_string())?;
+                let j = value_to_json(&v);
+                let bytes = match &v {
+                    mmux_proto::value::Value::Map(m) => m.iter().find(|(k, _)| k.as_str() == Some("bytes")).and_then(|(_, b)| if let mmux_proto::value::Value::Binary(b) = b { Some(b.clone()) } else { None }),
+                    _ => None,
+                }
+                .unwrap_or_default();
+                Ok::<_, String>((j["size"].as_u64().unwrap_or(0), j["type"].as_str().unwrap_or("application/octet-stream").to_owned(), bytes))
+            }
+        };
+        let start = range.map_or(0, |r| r.0);
+        let (total, type_, first) = read(start, BLOB_CHUNK).await?;
+        let end = span(range, total)?;
+        let mut bytes = first;
+        bytes.truncate((end + 1).saturating_sub(start) as usize);
+        while start + (bytes.len() as u64) <= end {
+            let off = start + bytes.len() as u64;
+            let (_, _, more) = read(off, BLOB_CHUNK.min(end + 1 - off)).await?;
+            if more.is_empty() {
+                break;
+            }
+            bytes.extend_from_slice(&more);
+        }
+        return Ok(PanelBlob { bytes, offset: start.min(total), total, type_ });
+    }
+    let fx = r.fixture().ok_or("no apps")?;
+    let a = fx.apps.iter().find(|a| a.name == app).ok_or_else(|| format!("no app {app}"))?;
+    let dir = fx.dir.join(a.blobs.as_deref().ok_or_else(|| format!("{app} has no blobs"))?);
+    for e in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten() {
+        let Ok(all) = std::fs::read(e.path()) else { continue };
+        use sha2::Digest;
+        let hex: String = sha2::Sha256::digest(&all).iter().map(|b| format!("{b:02x}")).collect();
+        if id != format!("sha256-{hex}") {
+            continue;
+        }
+        let total = all.len() as u64;
+        let start = range.map_or(0, |r| r.0).min(total);
+        let end = span(range, total)?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let type_ = mime_of(&name).to_owned();
+        return Ok(PanelBlob { bytes: all[start as usize..(end + 1).min(total) as usize].to_vec(), offset: start, total, type_ });
+    }
+    Err(format!("no blob {id} for {app}"))
+}
+
+/// The last byte a request gets (inclusive) within `total`, capped per [`PANEL_BLOB_MAX`] / [`PANEL_RANGE_MAX`].
+fn span(range: Option<(u64, Option<u64>)>, total: u64) -> Result<u64, String> {
+    if total == 0 {
+        return Ok(0);
+    }
+    match range {
+        None if total > PANEL_BLOB_MAX => Err(format!("blob is {total} bytes: a panel reads more than {PANEL_BLOB_MAX} in ranges (<video>, or fetch with a Range header)")),
+        None => Ok(total - 1),
+        Some((s, _)) if s >= total => Err(format!("range starts at {s}, past the blob's {total} bytes")),
+        Some((s, e)) => Ok(e.unwrap_or(u64::MAX).min(total - 1).min(s + PANEL_RANGE_MAX - 1)),
+    }
+}
+
+/// The fixture's guess from a file name (live blobs carry their own type).
+fn mime_of(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Swift's `WKURLSchemeHandler` for `mmux-app://<app>/_blob/<id>`: `[start, end]` (`start < 0`: no
+/// Range header; `end < 0`: to the end) as a `malloc`ed buffer (the caller `free`s it), its
+/// length in `*out_len`, where it starts in `*out_offset`, the blob's size in `*out_total` and its
+/// type (NUL-terminated, truncated to `type_cap`) in `type_buf`. NULL when refused or missing
+/// (an empty blob: a 1-byte buffer with `*out_len = 0`). Blocks: call it off the main thread.
+///
+/// # Safety
+/// `app`, `id` are NUL-terminated C strings (or NULL); the out pointers are NULL or writable;
+/// `type_buf` has room for `type_cap` bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mmux_app_panel_blob(app: *const c_char, id: *const c_char, start: i64, end: i64, out_len: *mut usize, out_offset: *mut u64, out_total: *mut u64, type_buf: *mut c_char, type_cap: usize) -> *mut u8 {
+    if app.is_null() || id.is_null() || out_len.is_null() || out_offset.is_null() || out_total.is_null() {
+        return std::ptr::null_mut();
+    }
+    let (Ok(app), Ok(id)) = (CStr::from_ptr(app).to_str(), CStr::from_ptr(id).to_str()) else { return std::ptr::null_mut() };
+    let Some((i, _)) = current() else { return std::ptr::null_mut() };
+    let range = (start >= 0).then(|| (start as u64, (end >= 0).then_some(end as u64)));
+    let r = i.rt.block_on(panel_blob(&i, app, id, range));
+    let b = match r {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::debug!(%app, blob = %id, err = %e, "apps: panel blob refused");
+            return std::ptr::null_mut();
+        }
+    };
+    let p = libc::malloc(b.bytes.len().max(1)) as *mut u8;
+    if p.is_null() {
+        return p;
+    }
+    std::ptr::copy_nonoverlapping(b.bytes.as_ptr(), p, b.bytes.len());
+    *out_len = b.bytes.len();
+    *out_offset = b.offset;
+    *out_total = b.total;
+    if !type_buf.is_null() && type_cap > 0 {
+        let t = b.type_.as_bytes();
+        let n = t.len().min(type_cap - 1);
+        std::ptr::copy_nonoverlapping(t.as_ptr() as *const c_char, type_buf, n);
+        *type_buf.add(n) = 0;
+    }
+    p
+}
+
 /// Swift's `WKScriptMessageHandler`: one bridge message from `panel` (`"<app>/<panel>"`);
 /// the reply arrives as `mmux-event:app_panel_reply` `{"panel", "id", "json": {id, ok, value}}`.
 /// `MMUX_ERR_INVALID_ARG` (-1) on bad arguments, `-2` with no core.
@@ -1287,6 +1468,7 @@ fn truthy(v: Option<&Value>) -> bool {
 /// - `apps restart|logs|rollback|rm <app> [<role>@<node> | <tree>]`
 /// - `apps panel <app>/<panel> call <json>` → the bridge reply `{id, ok, value}`
 /// - `apps file <app> <path>` → `{size, text}` (a panel file, path rules as the scheme handler)
+/// - `apps file <app> _blob/<id> [bytes=a-b]` → `{size, offset, total, type, sha256, status}` (a blob URL)
 pub async fn ctl_apps(i: &Arc<Inner>, a: &Value) -> Result<Value, String> {
     let r = rt(i);
     let w = words(a);
@@ -1384,6 +1566,17 @@ pub async fn ctl_apps(i: &Arc<Inner>, a: &Value) -> Result<Value, String> {
             let app = word(1);
             let log = fx.requests.lock().unwrap();
             Ok(Value::Array(log.iter().filter(|r| app.is_empty() || r["app"] == app.as_str()).cloned().collect()))
+        }
+        "file" if word(2).starts_with("_blob/") => {
+            // `apps file <app> _blob/<id> [bytes=a-b]`: what the scheme handler serves (§16)
+            let range = match word(3) {
+                r if r.is_empty() => None,
+                r => Some(parse_range(&r, None).ok_or_else(|| format!("bad range {r:?} (bytes=a-b)"))?),
+            };
+            let b = panel_blob(i, &word(1), &word(2)["_blob/".len()..], range).await?;
+            use sha2::Digest;
+            let sha: String = sha2::Sha256::digest(&b.bytes).iter().map(|x| format!("{x:02x}")).collect();
+            Ok(json!({"size": b.bytes.len(), "offset": b.offset, "total": b.total, "type": b.type_, "sha256": sha, "status": if range.is_some() { 206 } else { 200 }}))
         }
         "file" => {
             let bytes = panel_file(i, &word(1), &word(2))?;

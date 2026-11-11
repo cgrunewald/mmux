@@ -1075,10 +1075,23 @@ fn consent_sheet_shows_schedules_and_scheduled_counts_as_up() {
     assert_eq!((c.schedules[0].id.as_str(), c.schedules[0].text.as_str()), ("sheet.consent.schedule:nightly", "every day at 03:00 local on machines labelled devbox (3 now)"));
     assert!(c.schedules[0].detail.starts_with("runs ./backup.sh"));
     assert!(h.ids().contains(&"sheet.consent.schedule:nightly".to_owned()), "{:?}", h.ids());
+    assert!(c.blobs.is_none(), "no [blobs]: no storage line");
     // a job instance between runs keeps the app healthy
     h.instance("atlas", BF, "server", InstanceState::Running, 1_767_225_600_000, 0);
     h.instance("mbp", BF, "nightly", InstanceState::Scheduled, 1_767_225_600_000, 0);
     let i = h.inst("beads-fleet/nightly@mbp");
     assert_eq!(i.state, "scheduled");
     assert_eq!(h.row(BF).state, "running", "a scheduled job is up between runs");
+}
+
+/// Blobs (docs/apps.md §16): the plan's storage line becomes a sheet element.
+#[test]
+fn consent_sheet_shows_blob_storage() {
+    let mut h = H::fixture();
+    let plan = json!({"app": "shots", "version": "0.1.0", "machines": {"atlas": {"roles": ["cam"], "grants": [{"grant": "blobs", "powerful": false}]}},
+        "blobs": "blobs: up to 256 MB per machine · unpinned blobs kept 7d after last use", "added": [], "removed": [], "needs_prompt": true});
+    h.run(Intent::AppConsent { plan });
+    let c = h.s.view().consent.expect("sheet");
+    assert_eq!(c.blobs.as_ref().map(|b| b.text.as_str()), Some("blobs: up to 256 MB per machine · unpinned blobs kept 7d after last use"));
+    assert!(h.ids().contains(&"sheet.consent.blobs".to_owned()), "{:?}", h.ids());
 }

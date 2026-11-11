@@ -6,7 +6,7 @@
 //!   retries, [`App::signal`], [`App::serve`] / [`App::on`] handlers on a
 //!   pool of ≤ 8 threads (panics become error replies), [`App::keep_alive`],
 //!   [`App::kv`] / [`App::fleet_kv`] / [`App::queue`], panes, agents,
-//!   secrets, streams, exposes, [`App::run`] / [`App::run_loop`] with a
+//!   secrets, streams, exposes, [`App::blobs`] (content-addressed, fleet-wide), [`App::run`] / [`App::run_loop`] with a
 //!   graceful SIGTERM stop, and reconnect after a daemon restart.
 //! - [`AppError`]: `{code, reason, message}` (CONTRACTS §13); the JSON-RPC
 //!   mapping is in [`error`].
@@ -39,6 +39,7 @@
 
 pub mod agents; // f51
 pub mod app;
+pub mod blobs; // fleet blobs (docs/apps.md §16)
 pub mod client;
 pub mod commands; // f63: ui.commands.run (§19.3)
 pub mod error;
@@ -52,6 +53,7 @@ pub mod term;
 
 pub use agents::{AgentError, AgentEvent, AgentSession, Agents, AttachTarget, EventKind, EventStream, SessionChange, SessionDone, SessionFilter, SessionRecord, SessionWatch, StartOpts, Takeover, Tool, ToolCall, WatchHandle, YieldPolicy}; // f51
 pub use app::{new_key, parse_duration, App, InboundMsg, ReqOpts, Sent, SignalOpts, Target, BACKOFF_MAX, BACKOFF_MIN, DEFAULT_TIMEOUT, SDK_NAME, STOP_GRACE};
+pub use blobs::{BlobInfo, BlobList, BlobReader, Blobs, PutOpts as BlobPutOpts};
 pub use client::{Client, Notification};
 pub use commands::{CommandResult, Commands, RunResult}; // f63
 pub use error::{AppError, ErrorCode};

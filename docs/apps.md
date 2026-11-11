@@ -28,6 +28,7 @@ from a file a passing test installs or asserts; the test is named next to it.
 13. [Agent sessions: `app.agents`](#13-agent-sessions-appagents)
 14. [Wrapping a CLI tool (gh, kubectl, bd…)](#14-wrapping-a-cli-tool-gh-kubectl-bd) <!-- f61 -->
 15. [Scheduled jobs](#15-scheduled-jobs)
+16. [Blobs: files and media across the fleet](#16-blobs-files-and-media-across-the-fleet)
 
 ## 1. Write an app
 
@@ -386,6 +387,9 @@ mmux apps new backup --template job      → app.toml (schedule + run), job.sh, 
 mmux apps rollout echo --on atlas [--yes] · mmux apps rollback echo · mmux apps rm demo
 mmux apps secret set echo TOKEN < value
 mmux apps revoke echo pane.write --on atlas
+mmux blobs put --app shots shot.png [--pin keep]   → sha256-9f2c…   (§16)
+mmux blobs get --app shots sha256-9f2c… -o shot.png [--from atlas]
+mmux blobs ls|stat|where|pin|unpin --app shots … · mmux blobs gc
 mmux net status [--on a,b] [--json]
 mmux net wait devbox-7 [--fabric devboxes] [--timeout 30s]   # exit 0 once its fabrics are attached
 mmux net path omarchy beads-hub          → omarchy ─relay-mac→ mac ─gateway→ mac ─ws→ beads-hub   2 hops
@@ -478,12 +482,14 @@ mmux publish [<dir>] [--version X.Y.Z] [--dry-run]
 | a job run is still going at the next fire | `overlap`: `skip` (recorded), `queue` (one waits), `kill` (stopped, started again) | mmuxd `apps::jobs::tests::overlap_*` |
 | a job run hangs | stopped at `timeout` with its whole process group; result `timeout`, state `failed` | `timeout_kills_the_process_group` |
 | a job failed hours ago | `mmux apps jobs <app> --history`, then `--log <run-id>`: the stored output survives restarts (newest 50 runs) | `stored_output_is_redacted_capped_and_rotated`, `scheduled_job_run_jobs_history_and_log` |
+| a blob holder's copy is corrupt or truncated | the reader's hash check fails; the next holder is tried; the bad holder re-hashes and drops its copy; none good: `verify_failed` (exit 8) | `blobs.rs` `corrupt_holder_is_detected` |
+| a blob put would pass the app's quota / the size cap | `InvalidParams` `quota` / `too_large`; nothing is stored | `blobs.rs` `put_here_get_there_scoped_and_capped` |
 | a job's `tz` is unknown on that machine | the job is `failed` with `unknown time zone …`; nothing runs there | (manifest check catches it at install) |
 
 All reasons: `no_instance`, `stale_placement`, `placement_frozen`, `no_route`, `loop`,
 `unsigned`, `bad_signature`, `not_in_roster`, `fleet_mismatch`, `denied`, `app_scope`,
 `grant_missing`, `conflict`, `lease_lost`, `crash_loop`, `bundle_sha`, `bundle_missing`,
-`driver_sha`, `resume_lost`, `auth`, `old_daemon`, `consent_required`, `too_large`, `rate`.
+`driver_sha`, `resume_lost`, `auth`, `old_daemon`, `consent_required`, `too_large`, `rate`, `quota`, `verify_failed` (blobs, §16).
 
 Known gaps (f41):
 - A `{durable: true}` *request* is not queued by the daemon, only retried by the SDK until its
@@ -803,3 +809,87 @@ backup/nightly@devbox-3  every day at 03:00 UTC  Dec 11 03:00 (in 17h)  never   
   `crates/mmux-fakefleet/tests/schedules.rs`, `crates/mmuxd/src/apps/jobs.rs` (overlap, timeout, restart,
   stored output redacted / capped / rotated), `crates/mmuxd/src/apps/jobruns.rs` (rotation, caps),
   `crates/mmux-cli/tests/apps_cli.rs` (`apps run`, `jobs`, `--history`, `--log`, rm).
+
+## 16. Blobs: files and media across the fleet
+
+Content-addressed storage for an app: a role puts bytes on its machine and gets back an id
+(`sha256-<64 hex>`); any role of the same app, the CLI or a Mac panel reads it by that id from
+anywhere in the fleet. Screenshots, recordings, build artifacts, model outputs: things too big
+for a bus message (256 KiB) or a KV value.
+
+```toml
+# apps/shot-feed/app.toml (test: crates/mmux-fakefleet/tests/blobs.rs `shot_feed_example`)
+[roles.cam]
+place  = { every = true, where = ["label:cam"] }
+service = { exec = ["node", "cam.mjs"], restart = "always" }
+grants = ["blobs"]
+
+[blobs]            # optional: overrides the defaults
+quota_mb = 256     # per machine, this app's blobs (default 256; host ceiling [apps] blob_quota_ceiling_mb, 10 GB)
+ttl      = "1d"    # unpinned blobs are deleted this long after last use (default 7d; ceiling blob_ttl_ceiling_ms, 30d)
+```
+
+```ts
+const b = await app.blobs.put({ path: "/tmp/shot.png" });        // {id, size, type, …}; type from the name
+await app.blobs.pin(b.id, "feed");                                // kept until unpinned (fetched here first)
+await app.signal("mac", "shots.new", { id: b.id, node: app.node, ts: Date.now() });
+const bytes = await app.blobs.getBytes(id);                      // on any machine: fetched, verified, cached
+const { stream } = await app.blobs.get(id, { offset: 0, len: 1 << 20 }); // a range, streamed
+app.blobs.url(id);                                                // mmux-app://shot-feed/_blob/sha256-…
+```
+
+Rust: `app.blobs().put(&bytes, BlobPutOpts::default())`, `put_path`, `put_reader`, `get_range`
+(a `Read`), `get_bytes`, `stat`, `pin`, `unpin`, `list`, `where_`, `url`. In a panel:
+`<img src="${mmux.app.blobs.url(id)}">`; `<video>` works too (Range requests, 206).
+
+```text
+ put  role ─blob.put─► mmuxd: one-shot unix socket (0600, same uid) ◄── bytes ── role
+        stream → <data>/blobs/tmp/… (size cap, quota checked as it goes) → sha256 → rename to
+        <data>/blobs/sha256/ab/<hex> (0600; dirs 0700) → ref "<app>/<hex>" in refs.redb
+ get  role ─blob.get{id, offset, len, from?}─► mmuxd
+        here?  ─yes─► one-shot socket serves the range
+        no ─► holders: mmux.blob.stat (signed bus request, as the app) to the hint, the app's
+              placement nodes and the control node, in parallel
+           ─► mmux.blob.read chunks of 192 KiB, 4 in flight, from the first holder
+           ─► sha256 must equal the id, else try the next holder (and tell the bad one to re-verify)
+           ─► stored here as a cached ref (origin = holder), then served
+ panel  mmux-app://<app>/_blob/<id> (+ Range) ─► the Mac's mmuxd `blobs.read` as <app> ─► same path
+```
+
+- **Where the index lives: nowhere.** A machine's own disk is the truth for what it holds;
+  readers find holders by asking the app's machines (`blob.where` / `mmux blobs where` shows
+  them). No index to go stale, nothing on the Mac that must be up; fleets are small.
+- **Scope.** Per app: app B cannot read, stat or pin app A's blobs even with the same bytes
+  (the store dedupes the file, not the ref). The daemon enforces it: the app socket knows the
+  caller's app; holders accept `mmux.blob.*` only signed by a roster machine that runs a role
+  of that app with the `blobs` grant (or the control node), and apps cannot send `mmux.blob.*`
+  themselves.
+- **Integrity.** Ids are verified end to end: at put (the hash of what arrived), at fetch (the
+  hash of what was fetched, before it is kept or served), and a holder whose file has the
+  wrong size refuses and drops it. Blob bytes are never logged.
+- **Lifetime.** A ref is pinned (any label) or unpinned. Unpinned refs go `ttl` after their
+  last use (put, get, read, pin); the GC runs every 10 min (`[apps] blob_gc_ms`; `mmux blobs gc` now)
+  and deletes a file once no app refers to it. `apps rm` drops the app's refs.
+- **Durability: one copy plus copies on read.** A blob lives where it was put and on every
+  machine that read it (cached, unpinned, same ttl). Pin it where it must survive; if its
+  only holder is gone, it is gone.
+- **Limits.** One blob ≤ 2 GB (`[apps] blob_max_bytes`); a panel URL answers ≤ 64 MB without
+  a Range header and ≤ 8 MB per ranged request; reads over 192 KiB are streamed, never held
+  in memory. Over quota at put: `InvalidParams` `quota` (CLI exit 2); nothing is stored.
+
+| method (app socket, grant `blobs`) | params → result |
+|---|---|
+| `blob.put` | `{type?, name?}` → `{upload, path}`; write the bytes to `path`, half-close, read one JSON line `{ok: ref}` or `{error}` |
+| `blob.get` | `{id, offset?, len?, from?}` → `{path, id, size, type, name, offset, len}`; read `len` bytes from `path` |
+| `blob.stat` / `blob.where` | `{id}` → ref (+ `local`, `holder`) / `{id, holders: [{node, size, pinned, cached}], unreachable}` |
+| `blob.pin` / `blob.unpin` | `{id, label?}` (pin fetches first; unpin without a label drops every label) |
+| `blob.list` | `{label?, after?, limit?}` → `{blobs, used, quota, ttl_ms, max_bytes}` (this machine) |
+
+Control socket (CLI, Mac): `blobs.ls|stat|where|pin|unpin|gc|read|put.begin|put.chunk|put.end`
+with `app`. Errors: `NotFound` (no holder), `PermissionDenied` `grant_missing`, `InvalidParams`
+`quota` / `too_large`, `verify_failed` (every copy was bad).
+
+Not yet: replicas / `pin_on` (keep N copies on chosen machines), sharing a blob between apps,
+putting from a panel page (the bridge carries ≤ 256 KiB), and streaming a big panel media range
+without first fetching the whole blob to the Mac.
+

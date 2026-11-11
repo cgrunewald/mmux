@@ -246,6 +246,7 @@ pub fn method_meta(method: &str, params: &Json) -> Option<MethodMeta> { // f55
         "app.hello" | "bus.request" | "bus.signal" | "bus.serve" | "bus.on" | "bus.respond" | "health.ok" | "log" => row(None, true), // f55
         m if m.starts_with("kv.") || m.starts_with("queue.") => row(None, true), // f55
         "stream.open" | "stream.accept" | "remote.call" | "remote.nodes" => row(None, true), // f55
+        "blob.put" | "blob.get" | "blob.stat" | "blob.where" | "blob.pin" | "blob.unpin" | "blob.list" => row(Some(Grant::Blobs), true), // §16: location-free already (the daemon fetches)
         "secret.get" => row(Some(Grant::Secrets(params.get("name").and_then(Json::as_str).unwrap_or_default().to_owned())), true), // f55
         "pane.spawn" => row(Some(Grant::PaneSpawn), false), // f55
         "pane.write" => row(Some(Grant::PaneWrite), false), // f55
@@ -716,6 +717,7 @@ pub(crate) async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64
             let kind = if method == "bus.request" { BusKind::Request } else { BusKind::Signal };
             let params = publish_params(&p, kind)?;
             if params.topic == super::remotecall::TOPIC { return Err(rpc(ErrorCode::InvalidParams, "mmux.call is sent by the daemon: use remote.call")); } // f55
+            if params.topic.starts_with(mmux_fleet::talk::BLOB_TOPIC_PREFIX) { return Err(rpc(ErrorCode::InvalidParams, "mmux.blob.* is sent by the daemon: use blob.get / blob.stat")); } // §16
             let origin = AppOrigin { app: ident.app.clone(), role: ident.role.clone(), node: node_of(&d, ident), conn };
             let r = d.bus.publish_app(origin, params).await?;
             Ok(match kind {
@@ -781,6 +783,7 @@ pub(crate) async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64
             let s = d.apps.streams.accept(ident, &str_param(&p, "stream")?).await?;
             Ok(json!({"stream": s.stream, "path": s.path}))
         }
+        m if m.starts_with("blob.") => d.apps.blobs.app_call(&d, ident, m, p).await, // §16
         "pane.spawn" => pane_spawn(&d, sink, &p).await,
         "pane.write" => {
             let pane: PaneId = param(&p, "pane")?;

@@ -3,6 +3,7 @@
 //!
 //! One redb file per app per machine: `<state_dir>/apps/<app>/state.redb`,
 //! opened by [`AppStore::open`] (real, f01). [`kv`] is f11's, [`queue`] f12's.
+//! [`blobs`] is the machine's content-addressed blob store (docs/apps.md §16).
 //! Time comes in as `now_ms` arguments (no clock reads).
 
 use std::{
@@ -10,6 +11,7 @@ use std::{
     sync::Arc,
 };
 
+pub mod blobs;
 pub mod kv;
 pub mod queue;
 

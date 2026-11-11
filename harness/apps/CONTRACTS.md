@@ -424,6 +424,7 @@ Secrets are **never** in env.
 | `agents.list` / `agents.wait` | `{pane?}` / `{pane, states, timeout_ms}` | `agents.read` |
 | `stream.open` / `stream.accept` | §7.5 (f24) | `stream` need |
 | `log` | `{level, msg}` (into the instance log ring) | — |
+| `blob.put/get/stat/where/pin/unpin/list` | §21 (fleet blobs) | `blobs` |
 
 1. Every outgoing bus message gets `app`, `from = node`, signature, and the role identity; the hub/
    daemon policy decides. `bus.serve` patterns outside the role's `serve` → `InvalidParams`.
@@ -468,7 +469,7 @@ Same surface in both (TS shown, Rust snake_case):
 `app.serve(pattern, handler)`, `app.on(pattern, handler)`, `app.keepAlive(target, topic, data,
 every) -> {stop()}`, `app.newKey()`, `app.kv` / `app.fleetKv`, `app.queue(name)`, `app.panes.spawn`,
 `app.agents.waitDone(pane)`, `app.secrets.get(name)`, `app.streams.open/accept`, `app.loop(fn)`,
-`app.sleep(ms|"10s")`. Target: `{role}` | `{node}` | `"mac"`.
+`app.sleep(ms|"10s")`, `app.blobs.put/get/getBytes/stat/pin/unpin/list/where/url` (§21). Target: `{role}` | `{node}` | `"mac"`.
 Retries: `request` retries `RelayDown`/`Timeout`/`Busy` with the **same key** (default key minted
 when none given), backoff 200 ms → 5 s, until `timeout`. Durations accept ms or `"30s"/"5m"`.
 `@mmux/link-sdk` (`sdk/link-ts`): `driver({dial(target, conn), listen?})` with
@@ -799,7 +800,7 @@ Run: `scripts/vm-run.sh 'ONLY="apps-view apps-panel" scripts/ui-test.sh'`.
 `no_instance`, `stale_placement`, `placement_frozen`, `no_route`, `loop`, `unsigned`,
 `bad_signature`, `not_in_roster`, `fleet_mismatch`, `denied` (policy), `app_scope`,
 `grant_missing`, `conflict` (KV rev), `lease_lost`, `crash_loop`, `bundle_sha`, `bundle_missing`,
-`driver_sha`, `resume_lost`, `auth`, `old_daemon`, `consent_required`, `too_large`, `rate`.
+`driver_sha`, `resume_lost`, `auth`, `old_daemon`, `consent_required`, `too_large`, `rate`, `quota`, `verify_failed` (blobs, §21).
 Codes stay the existing `ErrorCode`s: denials `PermissionDenied`, missing things `NotFound`, bad input
 `InvalidParams`, overload `Busy`, link/hub down `RelayDown`, waits `Timeout`. CLI exit codes extend
 `mmux signal`'s: `0` ok, `2` usage, `3` denied, `4` relay/hub down, `5` timeout, `6` no handler /
@@ -1029,3 +1030,51 @@ Docs: docs/apps.md §15. User ask 2026-12-09.
      `schedule` unit + `tests/{manifest,schedule}.rs`; mmuxd `apps::jobs::tests`; fakefleet
      `tests/schedules.rs`; fleetctl `tests/jobs_table.rs`; model `tests/apps.rs`
      (`consent_sheet_shows_schedules…`); ui-test state `apps-consent-schedule`.
+
+## 21. Fleet blobs (`blob.*`, `mmux.blob.*`, `blobs.*`)
+
+User docs: docs/apps.md §16. Code: `crates/mmux-appstate/src/blobs.rs` (CAS),
+`crates/mmuxd/src/apps/blobs.rs` (daemon), SDKs `crates/mmux-app-sdk/src/blobs.rs`,
+`sdk/app-ts` `app.blobs`; CLI `crates/mmux-cli/src/blobs.rs`; panel URLs
+`crates/mmux-ffi/src/apps.rs` `mmux_app_panel_blob` + `WebPanel.swift` `AppSchemeHandler`.
+
+1. **Id**: `sha256-<64 lowercase hex>` of the bytes, everywhere (wire, URLs, CLI). Anything else
+   is `InvalidParams`.
+2. **Store** (per machine, `<data_dir>/blobs/`): files `sha256/<hex[0..2]>/<hex>` (0600, dirs
+   0700), written to `tmp/` then renamed after the hash matched; refs in `refs.redb` table
+   `blob_refs`, key `"<app>/<hex>"` → `BlobRef{id, size, type, name, labels, created_ms,
+   touched_ms, origin, cached}`. A file is deleted when no ref names it.
+3. **Manifest**: grant `blobs` (not powerful); optional `[blobs] quota_mb` (1..=2^20, default 256),
+   `ttl` (1m..=365d, default 7d); strict keys; `[blobs]` needs a role with the grant. Host
+   `[apps]` ceilings: `blob_max_bytes` (2 GiB), `blob_quota_ceiling_mb` (10240),
+   `blob_ttl_ceiling_ms` (30 d), `blob_gc_ms` (600000). `ConsentPlan.blobs` = the plain-words line.
+4. **App socket** (grant `blobs`, this app's refs only): `blob.put{type?, name?}` → `{upload,
+   path}` (one-shot socket: bytes to EOF, then one JSON line `{ok: ref}` | `{error}`);
+   `blob.get{id, offset?, len?, from?}` → `{path, id, size, type, name, offset, len}` (one-shot
+   socket serves the range; fetched first if not here); `blob.stat{id}`, `blob.where{id}` →
+   `{id, holders, unreachable}`, `blob.pin{id, label?="pinned"}`, `blob.unpin{id, label?}`,
+   `blob.list{label?, after?, limit?}` → `{blobs, used, quota, ttl_ms, max_bytes}`. Services may
+   not send `mmux.blob.*` topics (`InvalidParams`).
+5. **Between daemons** (signed app bus requests, `to` = the holder's node, built-in talk allow
+   between nodes with a role of the app or the control node): `mmux.blob.stat{id}` →
+   `{id, size, type, name, origin, pinned, cached}`; `mmux.blob.read{id, offset, len ≤ CHUNK}` →
+   `{bytes}`; `mmux.blob.verify{id}` (holder re-hashes, drops a bad copy). The holder accepts only
+   a message signed by a roster node that is the control node or holds the `blobs` grant for
+   `msg.app`. CHUNK = 192 KiB, 4 reads in flight.
+6. **Holder discovery**: no index. `stat` fan-out to the hint (`from`), the app's placement nodes
+   and the control node; holders tried in that order; the fetched bytes must hash to the id
+   before they are kept (as `cached`, `origin` = holder) or served. Per-id lock: one fetch per
+   blob per machine.
+7. **Control socket** (user / Mac only; the app must hold `blobs` somewhere): `blobs.ls`,
+   `blobs.stat`, `blobs.where`, `blobs.pin`, `blobs.unpin`, `blobs.gc`, `blobs.read{app, id,
+   offset, len ≤ CHUNK, from?}` → `{id, size, type, name, offset, bytes}`, `blobs.put.begin{app,
+   type?, name?}` → `{upload}`, `blobs.put.chunk{upload, bytes}`, `blobs.put.end{upload}` → ref.
+8. **Panel**: `mmux-app://<app>/_blob/<id>` → `mmux_app_panel_blob(app, id, start, end, …)` →
+   `blobs.read` on the Mac's daemon as the panel's own app; 200 (≤ 64 MB) or 206 with
+   `Content-Range` (≤ 8 MB per request), `Accept-Ranges: bytes`; fixture mode serves the file in
+   the app's `blobs` dir that hashes to the id. ctl: `apps file <app> _blob/<id> [bytes=a-b]`.
+9. **GC**: every `blob_gc_ms`, unpinned refs older than the app's ttl since `touched_ms` (put, get,
+   read, pin) are dropped, then unreferenced files and stale temp files. `apps rm` purges the app.
+10. **Errors**: `NotFound` (no holder), `PermissionDenied` `grant_missing` / `denied`,
+    `InvalidParams` `quota` / `too_large`, `verify_failed` (every copy bad; CLI exit 8).
+

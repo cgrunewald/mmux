@@ -6,7 +6,7 @@ Sources: `crates/mmux-fleet/src/{manifest,types,commands}.rs`, `harness/apps/CON
 ## Top level
 
 `name` (`[a-z][a-z0-9-]{0,31}`), `version`, `description`, `[roles.<r>]`, `[talk]`, `[network]`, `[ui]`,
-`[config]`, `[[secrets]]`, `[[driver]]`, `[[commands]]`.
+`[config]`, `[[secrets]]`, `[[driver]]`, `[[commands]]`, `[blobs]`.
 
 ## `[roles.<r>]`
 
@@ -70,6 +70,11 @@ title = "Beads"
 `<name> = { type = "int"|"float"|"bool"|"string", default, min?, max?, enum?, per_machine?, description }`.
 Service gets `app.config.<name>` and `MMUX_CONFIG_<NAME>`. Install-time override: `--set k=v` (validated).
 
+## `[blobs]` (docs/apps.md §16)
+
+`quota_mb` (per machine, 1..=1048576, default 256; host ceiling 10240), `ttl` (unpinned kept after last use, `1m`..`365d`,
+default `7d`; host ceiling 30d). Needs a role with grant `blobs`. Consent shows `blobs: up to N MB per machine · …`.
+
 ## `[[secrets]]`, `[[driver]]`
 
 `[[secrets]] name, roles = [..], persist?` + role grant `secrets:<NAME>`; value via `mmux apps secret set <app> <NAME>` (stdin).
@@ -87,6 +92,7 @@ Service gets `app.config.<name>` and `MMUX_CONFIG_<NAME>`. Install-time override
 | `agents.tag` | tag sessions (`<app>/<key>`) |
 | `agents.tools`* | inject MCP tools (+ `serve = ["agent.tool.*"]`) |
 | `fs.read`, `net`, `kv`, `queue`, `stream` | as named |
+| `blobs` | `app.blobs.*`: put/get this app's content-addressed blobs anywhere in the fleet |
 | `secrets:<NAME>`* | read that fleet secret |
 | `ui.commands`* / `ui.commands:<cmd>`* | run (allowlisted) commands in the Mac app |
 
@@ -108,6 +114,9 @@ await app.secrets.get("GH_TOKEN"); await app.panes.spawn(["htop"]);
 await app.machine("omarchy").agents.sessions.list({ tags: { bead: "*" } });
 await app.machines("*").status();                         // [{node, ok, value | error}]
 await app.commands.run("open-url https://…");             // needs ui.commands on the Mac
+const b = await app.blobs.put({ path: "shot.png" });     // {id: "sha256-…", size, type}; grant blobs
+await app.blobs.pin(b.id, "keep"); const bytes = await app.blobs.getBytes(id);   // fetched from its holder, verified
+await app.blobs.get(id, { offset, len });                // {info, stream}; .stat .unpin .list .where .url(id)
 await app.loop(async () => { …; await app.sleep("10s"); }); // or await app.run();
 ```
 
@@ -118,7 +127,7 @@ until `timeout` (default 30 s). Limits per instance: 200 req/s, 256 in-flight in
 
 `name`, `panel`, `theme` (CSS vars; `mmux:theme` event), `request(role, topic, data, {timeout, key})`,
 `subscribe(pattern, cb)`, `status()`, `focusPane({node, pane})`, `openExpose(name)`, `notify(title, body)`,
-`commands.run(cmd)`, `context()` → `{workspace: {id, index, name}, pane: {node, pane} | null,
+`commands.run(cmd)`, `blobs.url(id)` (`<img>`/`<video>` src; Range OK), `context()` → `{workspace: {id, index, name}, pane: {node, pane} | null,
 worktree: {node, path, branch?} | null, panel: {app, panel}}` (the window showing the panel),
 `onContext(cb)` → unsubscribe (cb now + on each workspace / focus / worktree change, ≥ 150 ms apart;
 key per-workspace data by `workspace.id`). Served from `mmux-app://<app>/`; CSP blocks every other origin (`connect-src 'none'`).

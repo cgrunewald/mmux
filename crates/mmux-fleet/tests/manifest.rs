@@ -61,6 +61,7 @@ fn beads_fleet_expected() -> AppManifest {
         secrets: vec![],
         driver: vec![],
         commands: Vec::new(), // f63
+        blobs: None,
     }
 }
 
@@ -397,4 +398,25 @@ fn scheduled_job_role() {
     rr.schedule = None;
     rr.run = None;
     assert!(none.validate().unwrap_err().iter().any(|d| d.msg.contains("service.exec must name a program")));
+}
+
+/// `[blobs]` (docs/apps.md §16): defaults, bounds, the grant it needs, its consent line; the
+/// shipped example apps/shot-feed parses.
+#[test]
+fn blobs_section() {
+    let base = "name = \"shots\"\nversion = \"0.1.0\"\n[roles.cam]\nplace = { every = true }\nservice = { exec = [\"sh\", \"x.sh\"] }\n";
+    let m = AppManifest::parse(&format!("{base}grants = [\"blobs\"]\n")).unwrap();
+    assert!(m.uses_blobs() && m.blobs.is_none());
+    assert_eq!(m.blob_limits(), (manifest::BLOB_DEFAULT_QUOTA_MB, 7 * 86_400_000));
+    let m = AppManifest::parse(&format!("{base}grants = [\"blobs\"]\n[blobs]\nquota_mb = 64\nttl = \"12h\"\n")).unwrap();
+    assert_eq!(m.blob_limits(), (64, 12 * 3_600_000));
+    assert_eq!(mmux_fleet::consent::blob_words(&m).as_deref(), Some("blobs: up to 64 MB per machine · unpinned blobs kept 12h after last use"));
+    let bad = |extra: &str| AppManifest::parse(&format!("{base}{extra}")).unwrap_err().iter().map(|d| d.msg.clone()).collect::<Vec<_>>().join("; ");
+    assert!(bad("grants = [\"blobs\"]\n[blobs]\nquota_mb = 0\n").contains("blobs.quota_mb = 0"));
+    assert!(bad("grants = [\"blobs\"]\n[blobs]\nttl = \"5s\"\n").contains("blobs.ttl"));
+    assert!(bad("grants = [\"blobs\"]\n[blobs]\nreplicas = 2\n").contains("replicas"), "strict keys");
+    assert!(bad("[blobs]\nquota_mb = 8\n").contains("blobs"), "[blobs] without the grant");
+    let shot = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/shot-feed/app.toml")).unwrap();
+    let m = AppManifest::parse(&shot).unwrap_or_else(|e| panic!("apps/shot-feed/app.toml: {e:?}"));
+    assert_eq!(m.blob_limits(), (256, 86_400_000));
 }

@@ -73,6 +73,8 @@ public struct ConsentSheetModel: Codable, Equatable, Sendable {
         public var detail: String?
     }
     public var schedules: [Schedule]? = nil
+    /// The app's blob store in plain words (`blobs: up to 256 MB per machine · …`, docs/apps.md §16).
+    public var blobs: Line? = nil
 
     public var approveId: String { approve_id ?? "sheet.consent.approve" }
     public var cancelId: String { cancel_id ?? "sheet.consent.cancel" }
@@ -370,6 +372,10 @@ public final class ConsentOverlay: ChromeView {
         let cmds = (m.commands ?? []).filter { !($0.text ?? "").isEmpty }   // f63
         if !cmds.isEmpty { out.append(.rule) }   // f63
         for l in cmds { out.append(line("command", l.text ?? "", false)) }   // f63: palette / keys / `mmux commands`
+        if let b = m.blobs?.text, !b.isEmpty {   // §16: `blobs: up to 256 MB per machine · …`
+            if cmds.isEmpty { out.append(.rule) }
+            out.append(line("storage", String(b.drop(while: { $0 != ":" }).dropFirst().drop(while: { $0 == " " })), false))
+        }
         let jobs = (m.schedules ?? []).filter { !($0.text ?? "").isEmpty }   // scheduled jobs, in plain words
         if !jobs.isEmpty { out.append(.rule) }
         for j in jobs {

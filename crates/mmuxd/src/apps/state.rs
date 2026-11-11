@@ -207,7 +207,7 @@ impl AppStates {
     fn daemon(&self) -> Result<Arc<Daemon>, RpcError> { self.daemon.get().and_then(Weak::upgrade).ok_or_else(|| rpc(ErrorCode::RelayDown, "the daemon is shutting down")) }
 
     /// The active bundle's manifest of `app` (cached per tree).
-    fn manifest(&self, d: &Daemon, app: &str) -> Option<Arc<AppManifest>> {
+    pub(crate) fn manifest(&self, d: &Daemon, app: &str) -> Option<Arc<AppManifest>> {
         let tree = d.apps.bundles.active(app)?;
         if let Some((t, m)) = self.manifests.lock().unwrap().get(app) {
             if *t == tree {
