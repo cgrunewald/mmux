@@ -8,6 +8,9 @@
 //!   permission check; the daemon executes them and answers on `reply`.
 //! * `events`: `plugin.view_updated` / `plugin.notify` [`EventData`] to broadcast.
 //!
+//! Every plugin→host request goes through [`limits`] first (in-flight cap + token bucket per plugin; a
+//! plugin over the limit for `abuse_after` is stopped and disabled).
+//!
 //! Bus (docs/relay.html "Plugin bus"): [`PluginHost::bus_plugins`],
 //! [`PluginHost::bus_signal`], [`PluginHost::bus_request`],
 //! [`PluginHost::changed`]; `mmuxd::busplugins` wraps them as bus sinks.
@@ -16,6 +19,7 @@
 
 pub mod convert;
 mod host;
+pub mod limits;
 pub mod manifest;
 pub mod policy;
 pub mod process;

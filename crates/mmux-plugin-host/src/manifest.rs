@@ -72,6 +72,12 @@ pub enum Runtime {
 pub struct Limits {
     pub memory_mb: Option<u64>,
     pub cpu_secs: Option<u64>,
+    /// Plugin→host requests per second (token bucket rate). The host caps it at `HostConfig::max_request_rate`.
+    pub requests_per_sec: Option<u32>,
+    /// Token bucket size. Capped at `HostConfig::max_request_burst`.
+    pub request_burst: Option<u32>,
+    /// Requests the host works on at once for this plugin. Capped at `HostConfig::max_in_flight_ceiling`.
+    pub max_in_flight: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

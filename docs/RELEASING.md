@@ -12,6 +12,24 @@ Versions with a `-` (`0.3.0-rc.1`) and every `0.x` are marked pre-release, as v0
 Both paths build with `scripts/package-dmg.sh`, so the order that matters is the same:
 signed daemons → `SHA256SUMS` → core (embeds those hashes) → app → DMG.
 
+## One-time setup on the release Mac
+
+1. **dmgbuild** (styles the DMG). Install it into the repo's own venv (git-ignored):
+   ```sh
+   python3 -m venv .venv-dmg && .venv-dmg/bin/pip install dmgbuild
+   ```
+   `package-dmg.sh` and `release.sh` use `$DMGBUILD` if set, else `dmgbuild` on `PATH`, else
+   `.venv-dmg/bin/dmgbuild`. `scripts/package-dmg.sh --which-dmgbuild` prints the one it will use.
+2. **Notary profile** (only for notarized releases). Store the credentials once in the keychain:
+   ```sh
+   xcrun notarytool store-credentials mmux-notary   # Apple ID, team ID, app-specific password
+   ```
+   Then pass `NOTARY_PROFILE=mmux-notary` (and `NOTARY_KEYCHAIN=<path>` if it is not in the default keychain).
+   `release.sh` checks the profile first (`xcrun notarytool history --keychain-profile mmux-notary`) and stops
+   before it commits or builds anything if the profile is missing or doesn't work. Without `NOTARY_PROFILE`
+   the DMG is signed but not notarized, and the release notes say so.
+3. A **Developer ID Application** identity in the keychain (`security find-identity -v -p codesigning`), and `gh auth login`.
+
 ## Path 1: tag → CI
 
 ```sh
@@ -33,14 +51,16 @@ signs and notarizes when the secrets below exist, and creates the release.
 NOTARY_PROFILE=mmux-notary scripts/release.sh 0.2.0     # --dry-run prints the plan and changes nothing
 ```
 
-`scripts/release.sh` checks for no tracked changes, `main == origin/main`, a tag that doesn't exist yet
-and a logged-in `gh`. It then bumps the version, commits, tags and runs `package-dmg.sh` with the local
+`scripts/release.sh` checks for dmgbuild, a working notary profile (when `NOTARY_PROFILE` is set), no
+tracked changes, `main == origin/main`, a tag that doesn't exist yet and a logged-in `gh`. It then bumps the version, commits, tags and runs `package-dmg.sh` with the local
 Developer ID and optional notarization. Next it runs `git push --atomic origin main vX.Y.Z` and uploads the
 DMG, tarballs and `SHA256SUMS`. If anything fails before the push, it rolls back the commit and tag.
 
-The version is set in `Cargo.toml` `[workspace.package]` (every crate inherits it), in `Cargo.lock` for the
-workspace crates, and in `app/Resources/Info.plist` (`CFBundleShortVersionString`, plus one on `CFBundleVersion`).
+The version is set in `Cargo.toml` `[workspace.package]` (every crate inherits it), in every tracked
+`Cargo.lock` that has workspace crates as path entries (the root one, `fuzz/`, `crates/mmux-proto/fuzz/`,
+`plugins/examples/*`; rewritten offline, nothing is re-resolved), and in `app/Resources/Info.plist` (`CFBundleShortVersionString`, plus one on `CFBundleVersion`).
 `sdk/ts/package.json` (the plugin SDK) and the README's "current:" note are versioned by hand.
+`scripts/release-test.sh` checks the bump, the dmgbuild lookup and the notary precheck on a temp copy.
 
 **When both run** (the tag push always starts CI): local assets win. `release.sh` uploads with
 `--clobber`. CI only adds assets the release doesn't have yet and never replaces one. Each side then
