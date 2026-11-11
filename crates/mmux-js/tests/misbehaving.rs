@@ -460,7 +460,7 @@ fn budget_kills_inside_callbacks() {
     for (name, src) in cases {
         let (o, took) = run(&e, &src);
         assert_eq!(o, Outcome::Killed { budget_ms: BUDGET_MS }, "{name}");
-        assert!(took < Duration::from_millis(BUDGET_MS + 1500), "{name}: took {took:?}");
+        assert!(took < mmux_testkit::scaled(Duration::from_millis(BUDGET_MS + 1500)), "{name}: took {took:?}");
         still_works(&e);
     }
 }
@@ -474,12 +474,12 @@ fn esc_stops_a_callback_loop() {
         let (id, rx) = e.run_notify(Script::Inline(src), Value::Null);
         std::thread::sleep(Duration::from_millis(300));
         assert!(e.is_running(), "{name}");
-        let t = Instant::now();
+        let t = mmux_testkit::Stopwatch::start();
         assert!(e.cancel_run(id));
         let o = rx.recv_timeout(HANG).unwrap_or_else(|_| panic!("{name}: cancel ignored"));
         let took = t.elapsed();
         assert_eq!(o, Outcome::Cancelled, "{name}");
-        assert!(took < Duration::from_millis(250), "{name}: stopped {took:?} after Esc");
+        assert!(took < mmux_testkit::scaled(Duration::from_millis(250)), "{name}: stopped {took:?} after Esc");
         still_works(&e);
     }
 }
@@ -494,17 +494,17 @@ fn slow_native_steps_stop_on_time() {
     let (e, _h) = engine();
     let (o, took) = run(&e, SLOW_STEPS);
     assert_eq!(o, Outcome::Killed { budget_ms: BUDGET_MS });
-    assert!(took < Duration::from_millis(BUDGET_MS + 1000), "budget: took {took:?}");
+    assert!(took < mmux_testkit::scaled(Duration::from_millis(BUDGET_MS + 1000)), "budget: took {took:?}");
     still_works(&e);
     let e = Engine::new(EngineConfig { budget_ms: 600_000, memory_mb: 4096, config_dir: None }, Arc::new(Echo::default()));
     let (id, rx) = e.run_notify(Script::Inline(SLOW_STEPS.into()), Value::Null);
     std::thread::sleep(Duration::from_millis(300));
     assert!(e.is_running());
-    let t = Instant::now();
+    let t = mmux_testkit::Stopwatch::start();
     assert!(e.cancel_run(id));
     let o = rx.recv_timeout(HANG).expect("cancel ignored");
     assert_eq!(o, Outcome::Cancelled);
-    assert!(t.elapsed() < Duration::from_millis(500), "stopped {:?} after Esc", t.elapsed());
+    assert!(t.elapsed() < mmux_testkit::scaled(Duration::from_millis(500)), "stopped {:?} after Esc", t.elapsed());
     still_works(&e);
 }
 
@@ -524,11 +524,11 @@ fn heap_cap_stops_runaway_allocation() {
         ("in a callback", "[...Array(1e3)].map(() => 'y'.repeat(2 ** 22) + Math.random())"),
         ("caught and retried", "const k = []; for (;;) { try { k.push(new Float64Array(2 ** 20)) } catch (e) {} }"),
     ] {
-        let t = Instant::now();
+        let t = mmux_testkit::Stopwatch::start();
         let (o, _) = run(&e, src);
         assert_eq!(o, Outcome::OutOfMemory { memory_mb: 64 }, "{name}");
         assert!(o.toast().unwrap().contains("64 MiB"), "{name}: {:?}", o.toast());
-        assert!(t.elapsed() < Duration::from_secs(15), "{name}: took {:?}", t.elapsed());
+        assert!(t.elapsed() < mmux_testkit::scaled(Duration::from_secs(15)), "{name}: took {:?}", t.elapsed());
         still_works(&e);
     }
     // garbage is not a leak: a forced collection runs before a run is called out of memory
