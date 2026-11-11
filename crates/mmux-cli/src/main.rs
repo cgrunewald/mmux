@@ -39,6 +39,7 @@ mod agents;
 mod app;
 mod apps;
 mod attach;
+mod blobs; // `mmux blobs …` (docs/apps.md §16)
 mod commands; // f62: `mmux commands [--json] [--source …]`
 mod clipshim;
 mod fleet;
@@ -253,6 +254,7 @@ fn multi_call(args: &[String]) -> Option<i32> {
         "logs" => Some(logs::run(&args[2..])), // docs/logging.md
         // apps, plugins and skins from GitHub / git / a folder (docs/apps.md §9); args start at the verb
         "install" | "sources" | "update" | "publish" | "search" => Some(sources::run(&args[1..])),
+        "blobs" => Some(blobs::run(&args[2..])), // fleet blobs (docs/apps.md §16)
         // R-SSHPASS: ssh's SSH_ASKPASS helper (prints the password from the app / CLI)
         "askpass" => Some(mmux_core::connector::askpass::client_main(&args[2..])),
         _ => None,

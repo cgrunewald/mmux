@@ -54,6 +54,7 @@ mmux-ffi = { path = "../mmux-ffi" }
 mmux-quic = { path = "../mmux-quic" }
 mmux-testkit = { path = "../mmux-testkit" }
 mmux-fakefleet = { path = "../mmux-fakefleet" }
+mmux-appstate = { path = "../mmux-appstate" }
 mmux-ffi = { path = "../mmux-ffi" }
 serde_json = { workspace = true }
 mmux-core = { path = "../mmux-core", features = ["fake"] }

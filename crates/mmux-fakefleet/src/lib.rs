@@ -600,6 +600,7 @@ impl FakeFleet {
         let c = mmuxd::apps::jobs::FakeClock::new(wall_ms);
         for d in self.daemons.values() {
             d.apps.jobs.set_clock(c.clone());
+            d.apps.blobs.set_clock(c.clone()); // blob ttls count with the same clock (docs/apps.md §16)
         }
         c
     }

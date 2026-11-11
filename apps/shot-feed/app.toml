@@ -1,0 +1,37 @@
+# shot-feed: every camera machine captures a screenshot now and then; the Mac shows a live feed.
+#
+#   cam (every machine labelled cam) ── capture PNG ── app.blobs.put ──► the blob, on that machine
+#        ── signal shots.new {id, node, ts} ──► mac (the panel)
+#   Mac panel ── <img src="mmux-app://shot-feed/_blob/<id>"> ──► the Mac's mmuxd fetches it from
+#        the machine that holds it (hash verified, cached on the Mac)
+#   cam keeps its newest `keep` shots pinned (label `feed`); older ones are unpinned and go after the ttl
+name = "shot-feed"
+version = "0.1.0"
+description = "Each machine captures screenshots into fleet blobs; a Mac panel shows a live feed"
+
+[roles.cam]
+place = { every = true, where = ["label:cam"] }
+service = { exec = ["node", "cam.mjs"], restart = "always" }
+serve = ["shots.list"]
+grants = ["blobs"]
+
+[blobs]
+quota_mb = 256
+ttl = "1d"
+
+[talk]
+"cam -> mac" = ["topic:shots.new"]
+"mac -> cam" = ["topic:shots.list"]
+
+[network]
+needs = ["request", "signal"]
+
+[[ui.panel]]
+id = "feed"
+kind = "web"
+entry = "web/index.html"
+title = "Shots"
+
+[config]
+every_s = { type = "int", default = 30, min = 1, max = 86400, description = "Seconds between captures" }
+keep = { type = "int", default = 20, min = 1, max = 1000, description = "Newest shots kept pinned on each machine (older ones go after the ttl)" }

@@ -128,6 +128,12 @@ pub fn builtin_rules(agents: bool) -> Vec<FleetRule> {
     v
 }
 
+/// The daemon-to-daemon blob topics (docs/apps.md §16).
+pub const BLOB_TOPIC_PREFIX: &str = "mmux.blob.";
+
+/// A machine that may take part in an app's blob traffic: it runs a role of the app, or it is the control node.
+fn blob_end(placement: &Placement, roster: &Roster, app: &str, node: &str) -> bool { !node.is_empty() && (roles_on(placement, app, node).next().is_some() || is_mac(node, roster)) }
+
 /// Is `node` the control node?
 fn is_mac(node: &str, roster: &Roster) -> bool {
     match roster.machines.get(node) {
@@ -183,6 +189,12 @@ impl FleetPolicy {
         if ctx.topic == "mmux.call" && !ctx.app.is_empty() && roles_on(placement, &ctx.app, &ctx.from).next().is_some() && (roles_on(placement, &ctx.app, &ctx.to).next().is_some() || self.consent.get(&ctx.app).is_some_and(|c| !crate::consent::grants_for(c, &ctx.to).is_empty())) { // f55
             return Decision { allow: true, rule: Some(format!("(built-in) role:{}/* -> node:{} topic:mmux.call (grant or role there)", ctx.app, ctx.to)), reason: String::new(), hint: None }; // f55
         } // f55
+        // docs/apps.md §16: daemons fetch an app's blobs from each other on its behalf (`mmux.blob.*`,
+        // sent only by daemons): between machines where the app runs a role, or the control node (which
+        // caches for panels and the CLI). The holder still checks the grant and its own refs.
+        if ctx.topic.starts_with(BLOB_TOPIC_PREFIX) && !ctx.app.is_empty() && blob_end(placement, roster, &ctx.app, &ctx.from) && blob_end(placement, roster, &ctx.app, &ctx.to) {
+            return Decision { allow: true, rule: Some(format!("(built-in) role:{}/* -> role:{}/* | control topic:mmux.blob.* (blobs)", ctx.app, ctx.app)), reason: String::new(), hint: None };
+        }
         // f54 (§17.7): the implicit `agent -> <role> topic:agent.tool.*`: an agent session's node (where the app holds `agents.tools`) calls the app's tool handlers on a node hosting a role of that app; the origin daemon picks the registering role
         if ctx.topic.starts_with("agent.tool.") && !ctx.app.is_empty() && roles_on(placement, &ctx.app, &ctx.to).next().is_some() && self.consent.get(&ctx.app).is_some_and(|c| crate::consent::grants_for(c, &ctx.from).contains(&crate::types::Grant::AgentsTools)) { // f54
             return Decision { allow: true, rule: Some(format!("(built-in) agent@{} -> role:{}/* topic:agent.tool.* (agents.tools)", ctx.from, ctx.app)), reason: String::new(), hint: None }; // f54

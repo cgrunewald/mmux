@@ -720,6 +720,7 @@ impl AppsModel {
             approve_id: "sheet.consent.approve".into(),
             cancel_id: "sheet.consent.cancel".into(),
             commands: strs(plan.get("commands")).into_iter().map(|t| ConsentLine { added: false, text: t }).collect(), // f63
+            blobs: plan.get("blobs").and_then(|b| b.as_str()).map(|t| ConsentLine { added: false, text: t.to_owned() }), // §16
             schedules: match plan.get("schedules") { // scheduled jobs: `<role>: every day at 03:00 local on machines labelled devbox (3 now)` + its detail
                 Some(Value::Array(a)) => a.iter().map(|x| ConsentScheduleView { id: format!("sheet.consent.schedule:{}", s(x, "role")), role: s(x, "role"), text: s(x, "text"), detail: s(x, "detail") }).collect(),
                 _ => Vec::new(),
@@ -1269,6 +1270,9 @@ pub struct ConsentView {
     /// Scheduled job roles in plain words (`sheet.consent.schedule:<role>`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<ConsentScheduleView>,
+    /// The app's blob store in plain words (`blobs: up to 256 MB per machine · …`, docs/apps.md §16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blobs: Option<ConsentLine>,
 }
 
 /// One scheduled job on the consent sheet.

@@ -800,6 +800,7 @@ pub static ALLOWED: &[Allowed] = &[
     Allowed { what: "sheet.pair.failed:", reason: "a machine that issued no token (text)", equivalent: None },
     Allowed { what: "sheet.pair.error", reason: "why no QR could be made (text)", equivalent: None },
     Allowed { what: "sheet.consent.schedule:", reason: "a scheduled job's plain-words line on the consent sheet, not a control", equivalent: None },
+    Allowed { what: "sheet.consent.blobs", reason: "the app's blob storage line (quota, ttl) on the consent sheet, not a control", equivalent: None },
     Allowed { what: "palette", reason: "the popover's frame (clicks inside it that hit no row do nothing)", equivalent: None },
     Allowed { what: "picker", reason: "the popover's frame", equivalent: None },
     Allowed { what: "picker.input", reason: "text field: typing is text editing", equivalent: None },

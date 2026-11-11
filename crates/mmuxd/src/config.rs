@@ -95,10 +95,18 @@ pub struct AppsSection {
     pub restart_backoff_ms: u64, // f41
     /// How long after a service starts its first health check runs (ms; `SupervisorOpts::health_grace_ms`). // f41
     pub health_grace_ms: u64, // f41
+    /// The largest blob this machine stores or fetches (bytes; docs/apps.md §16). Default 2 GiB.
+    pub blob_max_bytes: u64,
+    /// Ceiling on any app's `[blobs] quota_mb` on this machine. Default 10240 (10 GiB).
+    pub blob_quota_ceiling_mb: u64,
+    /// Ceiling on any app's `[blobs] ttl` on this machine (ms). Default 30 days.
+    pub blob_ttl_ceiling_ms: u64,
+    /// How often unpinned blobs past their ttl are collected (ms; 0 = only `mmux blobs gc`). Default 10 min.
+    pub blob_gc_ms: u64,
 }
 
 impl Default for AppsSection {
-    fn default() -> Self { Self { enabled: true, queue_expire_ms: mmux_appstate::queue::EXPIRE_EVERY_MS, stream_accept_ms: crate::apps::streams::ACCEPT_WAIT.as_millis() as u64, stream_eof_grace_ms: crate::streams::EOF_GRACE.as_millis() as u64, restart_backoff_ms: crate::apps::supervisor::SupervisorOpts::default().backoff_base_ms, health_grace_ms: crate::apps::supervisor::SupervisorOpts::default().health_grace_ms } } // f47, f41: restart_backoff_ms, health_grace_ms
+    fn default() -> Self { Self { enabled: true, queue_expire_ms: mmux_appstate::queue::EXPIRE_EVERY_MS, stream_accept_ms: crate::apps::streams::ACCEPT_WAIT.as_millis() as u64, stream_eof_grace_ms: crate::streams::EOF_GRACE.as_millis() as u64, restart_backoff_ms: crate::apps::supervisor::SupervisorOpts::default().backoff_base_ms, health_grace_ms: crate::apps::supervisor::SupervisorOpts::default().health_grace_ms, blob_max_bytes: 2 << 30, blob_quota_ceiling_mb: 10_240, blob_ttl_ceiling_ms: 30 * 86_400_000, blob_gc_ms: 600_000 } } // f47, f41: restart_backoff_ms, health_grace_ms; blobs (§16)
 }
 
 /// `[paste]` in daemon.toml.

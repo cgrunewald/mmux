@@ -86,6 +86,10 @@ pub mod reason {
     pub const CONSENT_REQUIRED: &str = "consent_required";
     pub const TOO_LARGE: &str = "too_large";
     pub const RATE: &str = "rate";
+    /// Blobs: the app's blob quota on that machine is full (docs/apps.md §16).
+    pub const QUOTA: &str = "quota";
+    /// Blobs: bytes that do not hash to their id (every holder's copy was bad).
+    pub const VERIFY_FAILED: &str = "verify_failed";
 
     /// Every reason above, in §13 order.
     pub const ALL: &[&str] = &[
@@ -113,6 +117,8 @@ pub mod reason {
         CONSENT_REQUIRED,
         TOO_LARGE,
         RATE,
+        QUOTA,
+        VERIFY_FAILED,
     ];
 }
 

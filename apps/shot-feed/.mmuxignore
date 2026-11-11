@@ -1,0 +1,2 @@
+# tests stay out of the bundle
+/test/

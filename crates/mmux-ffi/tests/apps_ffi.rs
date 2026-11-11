@@ -529,6 +529,21 @@ fn fixture_apps_feed_the_model_and_the_bridge() {
     assert!(ctl(&mut c, words(&["file", "beads-fleet", "board.js"])).unwrap()["text"].as_str().unwrap().contains("mmux.app.request"));
     assert!(ctl(&mut c, words(&["file", "beads-fleet", "../apps.json"])).is_err(), "../ served");
 
+    // blob URLs (docs/apps.md §16): `mmux-app://beads-fleet/_blob/<id>` serves the blob whose bytes
+    // hash to id (fixtures/apps/board-blobs/shot.png), whole or a Range; other apps / bad ids get nothing
+    const SHOT: &str = "sha256-76e8238997badc8a87761fcc7ae35d82c1995713b7981c3a20dbe1b2d31fe90d";
+    let b = ctl(&mut c, words(&["file", "beads-fleet", &format!("_blob/{SHOT}")])).unwrap();
+    assert_eq!((b["size"].as_u64(), b["total"].as_u64(), b["type"].as_str(), b["status"].as_u64()), (Some(3040), Some(3040), Some("image/png"), Some(200)), "{b}");
+    assert_eq!(format!("sha256-{}", b["sha256"].as_str().unwrap()), SHOT, "the bytes hash to the id");
+    let b = ctl(&mut c, words(&["file", "beads-fleet", &format!("_blob/{SHOT}"), "bytes=1000-1999"])).unwrap();
+    assert_eq!((b["size"].as_u64(), b["offset"].as_u64(), b["status"].as_u64()), (Some(1000), Some(1000), Some(206)), "{b}");
+    let b = ctl(&mut c, words(&["file", "beads-fleet", &format!("_blob/{SHOT}"), "bytes=3000-"])).unwrap();
+    assert_eq!((b["size"].as_u64(), b["offset"].as_u64()), (Some(40), Some(3000)), "an open range ends at the blob's end: {b}");
+    assert!(ctl(&mut c, words(&["file", "beads-fleet", &format!("_blob/{SHOT}"), "bytes=4000-"])).is_err(), "past the end");
+    assert!(ctl(&mut c, words(&["file", "fleet-health", &format!("_blob/{SHOT}")])).is_err(), "another app's blob");
+    assert!(ctl(&mut c, words(&["file", "beads-fleet", &format!("_blob/sha256-{}", "0".repeat(64))])).is_err(), "unknown blob");
+    assert!(ctl(&mut c, words(&["file", "beads-fleet", "_blob/../apps.json"])).is_err(), "bad id");
+
     // logs from the fixture
     let r = ctl(&mut c, words(&["logs", "beads-fleet", "worker@forge"])).unwrap();
     assert!(r["lines"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("claimed mr-4kq")), "{r}");
