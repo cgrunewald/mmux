@@ -201,6 +201,13 @@ impl Allocator {
     }
 }
 
+// mmux patch: a list at most a quarter full keeps room for twice its length (amortized: no realloc per collection).
+fn shrink_mostly_empty<T>(v: &mut Vec<T>) { // mmux patch
+    if v.capacity() / 4 >= v.len().max(1) { // mmux patch
+        v.shrink_to(v.len() * 2); // mmux patch
+    } // mmux patch
+} // mmux patch
+
 struct Unreachables {
     strong: Vec<GcErasedPointer>,
     weak: Vec<NonNull<dyn ErasedEphemeronBox>>,
@@ -272,9 +279,13 @@ impl Collector {
             }
         });
 
-        gc.strongs.shrink_to(gc.strongs.len() >> 2);
-        gc.weaks.shrink_to(gc.weaks.len() >> 2);
-        gc.weak_maps.shrink_to(gc.weak_maps.len() >> 2);
+        // mmux patch: `shrink_to(len >> 2)` shrank each list to exactly its length (`shrink_to` keeps at least
+        // mmux patch: `len`), so the first allocation after every collection reallocated it to twice the size:
+        // mmux patch: an O(n) copy per collection, and len × 8 bytes of growth right after it (third_party/boa/
+        // mmux patch: PATCHES.md §6). Give memory back only once a list is at most a quarter full.
+        shrink_mostly_empty(&mut gc.strongs); // mmux patch
+        shrink_mostly_empty(&mut gc.weaks); // mmux patch
+        shrink_mostly_empty(&mut gc.weak_maps); // mmux patch
     }
 
     fn trace_non_roots(gc: &BoaGc) {
