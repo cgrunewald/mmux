@@ -253,7 +253,7 @@ fn s3_a1_raw_c_callback_throughput() {
         let c = CString::new(s.as_str()).unwrap();
         on_bytes(
             &cnt as *const _ as *mut c_void,
-            c.as_ptr() as *const u8,
+            c.as_ptr().cast::<u8>(),
             s.len(),
         );
     }

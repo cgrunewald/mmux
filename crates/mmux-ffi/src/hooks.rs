@@ -364,12 +364,15 @@ fn publish(i: &Arc<Inner>, force: bool) {
     }
 }
 
-fn open_sheet(i: &Arc<Inner>, hook: &str, title: &str, message: &str, js_run: Option<RunId>) -> u64 {
+/// A new sheet, filled by `fill` before it is published: it never shows half made (empty output, no buttons).
+fn open_sheet(i: &Arc<Inner>, hook: &str, title: &str, message: &str, js_run: Option<RunId>, fill: impl FnOnce(&mut Sheet)) -> u64 {
     let id = {
         let mut st = i.hooks.st.lock().unwrap();
         st.next_sheet += 1;
         let id = st.next_sheet;
-        st.sheets.push(Sheet { id, hook: hook.into(), title: title.into(), message: message.into(), state: "running".into(), status: String::new(), tail: OutputTail::default(), buttons: vec![], press: None, pressed: None, js_run });
+        let mut s = Sheet { id, hook: hook.into(), title: title.into(), message: message.into(), state: "running".into(), status: String::new(), tail: OutputTail::default(), buttons: vec![], press: None, pressed: None, js_run };
+        fill(&mut s);
+        st.sheets.push(s);
         id
     };
     publish(i, true);
@@ -417,6 +420,22 @@ fn close_sheet(i: &Arc<Inner>, id: u64) {
     if gone.0 {
         publish(i, true);
     }
+}
+
+/// Show buttons on sheet `id` (`f`) and wait for one (None: the sheet closed). The waiter is registered under
+/// the same lock that puts the buttons up, so a press that comes the moment they show (Return on a failed
+/// sheet: Retry) reaches it instead of finding no one to tell.
+async fn ask(i: &Arc<Inner>, id: u64, f: impl FnOnce(&mut Sheet)) -> Option<String> {
+    let rx = {
+        let mut st = i.hooks.st.lock().unwrap();
+        let s = st.sheets.iter_mut().find(|s| s.id == id)?;
+        f(s);
+        let (tx, rx) = oneshot::channel();
+        s.press = Some(tx);
+        rx
+    };
+    publish(i, true);
+    rx.await.ok().flatten()
 }
 
 /// Wait for a button of sheet `id` (None: the sheet closed).
@@ -523,8 +542,7 @@ pub fn show(i: &Arc<Inner>, name: &str) {
     match running {
         Some((Some(_), _)) => {}
         Some((None, tail)) => {
-            let id = open_sheet(i, name, &h.display_title(), &h.message, None);
-            with_sheet(i, id, |s| {
+            let id = open_sheet(i, name, &h.display_title(), &h.message, None, |s| {
                 s.tail = tail;
                 s.status = running_status(&h);
                 s.buttons = vec![SheetButton::new("cancel", "Cancel", false)];
@@ -538,8 +556,7 @@ pub fn show(i: &Arc<Inner>, name: &str) {
                 let st = i.hooks.st.lock().unwrap();
                 (st.outputs.get(name).cloned().unwrap_or_default(), st.log.iter().rev().find(|r| r.hook == name).cloned())
             };
-            let id = open_sheet(i, name, &h.display_title(), &h.message, None);
-            with_sheet(i, id, |s| {
+            open_sheet(i, name, &h.display_title(), &h.message, None, |s| {
                 s.tail = tail;
                 s.state = match last.as_ref().map(|r| r.result) {
                     Some(HookResult::Ok) => "ok".into(),
@@ -598,9 +615,12 @@ async fn run_job(i: &Arc<Inner>, job: Job) {
     let title = h.display_title();
     tracing::info!(target: "mmux_hooks", hook = %h.name, event = job.event.as_str(), host = job.host.as_deref().unwrap_or(""), manual = job.manual, timeout_s = h.timeout, "hook started");
     i.emit_event(json!({"type": "hooks", "hook": h.name, "event": job.event.as_str(), "host": job.host, "start": true, "manual": job.manual}));
-    let sheet = (h.ui == HookUi::Sheet && h.action != HookAction::Commands).then(|| open_sheet(i, &h.name, &title, &h.message, None));
+    let sheet = (h.ui == HookUi::Sheet && h.action != HookAction::Commands).then(|| open_sheet(i, &h.name, &title, &h.message, None, |_| {}));
     let toast_key = format!("hook:{}", h.name);
     let mut attempts = 0u32;
+    // what announces the end (the sheet closing, the last toast) waits until the run is in the log: whoever
+    // sees the run end (a `then` command, the sheet gone, a toast) finds it in `hooks log` / `hooks list`
+    let mut end = Ending::default();
     let (result, code) = loop {
         attempts += 1;
         let cancel = CancellationToken::new();
@@ -622,32 +642,28 @@ async fn run_job(i: &Arc<Inner>, job: Job) {
         let t_attempt = Instant::now();
         let (result, code) = execute(i, &h, &job, cancel).await;
         tracing::debug!(target: "mmux_hooks", hook = %h.name, attempt = attempts, result = result.as_str(), code = ?code, dur_ms = t_attempt.elapsed().as_millis() as u64, "hook attempt done");
-        let (tail, sheet_now) = {
+        let sheet_now = {
             let mut st = i.hooks.st.lock().unwrap();
             let r = st.running.take();
             let sheet_now = r.as_ref().and_then(|r| r.sheet);
-            let tail = r.map(|r| r.tail).unwrap_or_default();
-            st.outputs.insert(h.name.clone(), tail.clone());
-            (tail, sheet_now)
+            st.outputs.insert(h.name.clone(), r.map(|r| r.tail).unwrap_or_default());
+            sheet_now
         };
-        let _ = tail;
         let status = result_status(result, code, &h);
         i.emit_event(json!({"type": "hooks", "hook": h.name, "attempt": attempts, "result": result.as_str(), "code": code}));
         match result {
             HookResult::Ok => {
                 if h.ui == HookUi::Toast {
-                    let t = format!("✓ {title}");
-                    let k2 = toast_key.clone();
-                    i.mutate(move |s| _ = s.push_toast(t, "info", Some(k2)));
+                    end.toast = Some((format!("✓ {title}"), "info", None));
                 }
                 if let Some(id) = sheet_now {
                     if h.dismiss == Dismiss::Manual {
-                        with_sheet(i, id, |s| {
+                        ask(i, id, |s| {
                             s.state = "ok".into();
                             s.status = status;
                             s.buttons = vec![SheetButton::new("done", "Done", true)];
-                        });
-                        wait_press(i, id).await;
+                        })
+                        .await;
                     } else {
                         with_sheet(i, id, |s| {
                             s.state = "ok".into();
@@ -656,45 +672,37 @@ async fn run_job(i: &Arc<Inner>, job: Job) {
                         });
                         tokio::time::sleep(OK_LINGER).await;
                     }
-                    close_sheet(i, id);
+                    end.close = Some(id);
                 }
                 break (result, code);
             }
             HookResult::Cancelled | HookResult::Skipped => {
-                if let Some(id) = sheet_now {
-                    close_sheet(i, id);
-                }
-                i.mutate(|s| s.toasts.retain(|t| t.key.as_deref() != Some(toast_key.as_str())));
+                end.close = sheet_now;
+                end.clear_toast = true;
                 break (result, code);
             }
             HookResult::Failed | HookResult::Timeout => {
                 if let Some(id) = sheet_now.filter(|_| h.dismiss != Dismiss::OnExit) {
-                    with_sheet(i, id, |s| {
+                    i.mutate(|s| s.toasts.retain(|t| t.key.as_deref() != Some(toast_key.as_str())));
+                    let pressed = ask(i, id, |s| {
                         s.state = "failed".into();
                         s.status = status;
                         s.buttons = vec![SheetButton::new("skip", "Skip", false), SheetButton::new("retry", "Retry", true)];
-                    });
-                    i.mutate(|s| s.toasts.retain(|t| t.key.as_deref() != Some(toast_key.as_str())));
-                    if wait_press(i, id).await.as_deref() == Some("retry") {
+                    })
+                    .await;
+                    if pressed.as_deref() == Some("retry") {
                         continue;
                     }
-                    close_sheet(i, id);
+                    end.close = Some(id);
                 } else {
-                    if let Some(id) = sheet_now {
-                        close_sheet(i, id);
-                    }
-                    let t = format!("{title}: {}", status.to_lowercase());
+                    end.close = sheet_now;
                     let a = ToastAction { label: "Show".into(), id: format!("toast.hook.show:{}", h.name) };
-                    let k2 = toast_key.clone();
-                    i.mutate(move |s| _ = s.push_toast_action(t, "error", Some(k2), Some(a)));
+                    end.toast = Some((format!("{title}: {}", status.to_lowercase()), "error", Some(a)));
                 }
                 break (result, code);
             }
         }
     };
-    // after the sheet: its commands (an error in one toasts, like the old [hooks] lists)
-    let cmds = if result == HookResult::Ok { &h.then } else if matches!(result, HookResult::Failed | HookResult::Timeout) { &h.on_fail } else { &vec![] };
-    run_commands(i, &h.name, cmds);
     let rec = RunRecord { hook: h.name.clone(), event: job.event.as_str().into(), host: job.host.clone(), at_ms, duration_ms: started.elapsed().as_millis() as u64, result, code, attempts };
     match rec.result {
         HookResult::Failed | HookResult::Timeout => tracing::warn!(
@@ -706,7 +714,39 @@ async fn run_job(i: &Arc<Inner>, job: Job) {
             code = ?rec.code, ms = rec.duration_ms, dur_ms = rec.duration_ms, attempts = rec.attempts, "hook ran"
         ),
     }
+    record(i, &rec);
+    // the run is in the log: now its end shows (sheet closed, toast), then its commands run
+    if let Some(id) = end.close {
+        close_sheet(i, id);
+    }
+    if end.clear_toast {
+        i.mutate(|s| s.toasts.retain(|t| t.key.as_deref() != Some(toast_key.as_str())));
+    }
+    if let Some((t, level, a)) = end.toast {
+        let k2 = toast_key.clone();
+        i.mutate(move |s| _ = s.push_toast_action(t, level, Some(k2), a));
+    }
+    // after the sheet: its commands (an error in one toasts, like the old [hooks] lists)
+    let cmds = if result == HookResult::Ok { &h.then } else if matches!(result, HookResult::Failed | HookResult::Timeout) { &h.on_fail } else { &vec![] };
+    run_commands(i, &h.name, cmds);
     finish(i, &job, &k, Some(&h), Some(rec));
+}
+
+/// How a run's end shows once it is recorded ([`run_job`]).
+#[derive(Default)]
+struct Ending {
+    close: Option<u64>,
+    clear_toast: bool,
+    toast: Option<(String, &'static str, Option<ToastAction>)>,
+}
+
+/// Append a finished run to the log (`hooks log`, `hooks list`'s `last`).
+fn record(i: &Inner, rec: &RunRecord) {
+    let mut st = i.hooks.st.lock().unwrap();
+    st.log.push_back(rec.clone());
+    while st.log.len() > LOG_MAX {
+        st.log.pop_front();
+    }
 }
 
 fn run_commands(i: &Arc<Inner>, name: &str, cmds: &[mmux_model::config::Spanned]) {
@@ -721,18 +761,12 @@ fn run_commands(i: &Arc<Inner>, name: &str, cmds: &[mmux_model::config::Spanned]
     }
 }
 
-/// Record the run, release the gate, answer waiters.
+/// A run is over (recorded by [`record`] already): release the gate, answer waiters.
 fn finish(i: &Arc<Inner>, job: &Job, k: &str, h: Option<&HookSpec>, rec: Option<RunRecord>) {
     let (gated, waiters) = {
         let mut st = i.hooks.st.lock().unwrap();
         st.pending.remove(k);
         let gated = st.gates.remove(k).is_some();
-        if let Some(r) = &rec {
-            st.log.push_back(r.clone());
-            while st.log.len() > LOG_MAX {
-                st.log.pop_front();
-            }
-        }
         (gated, st.waiters.remove(k).unwrap_or_default())
     };
     if let Some(r) = &rec {
@@ -987,12 +1021,10 @@ pub fn ui_sheet(i: &Arc<Inner>, run: RunId, opts: &Value) -> u64 {
         with_sheet(i, id, |s| apply_opts(s, opts));
         return id;
     }
-    let id = open_sheet(i, "js", "", "", Some(run));
-    with_sheet(i, id, |s| {
+    open_sheet(i, "js", "", "", Some(run), |s| {
         s.buttons = vec![SheetButton::new("close", "Close", false)];
         apply_opts(s, opts);
-    });
-    id
+    })
 }
 
 /// `handle.update / output / close`.
