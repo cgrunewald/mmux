@@ -9,6 +9,8 @@
 //!           echo-b's panel claiming app echo-a ─► still sent as echo-b ─► fleet policy: denied
 //!           undeclared topic ─► denied, nothing on the bus · 150 calls ─► 50 busy · ../ file ─► refused
 //!  fixture: apps.json ─► 2 apps, fixture replies through the bridge, panel files, scripted changes
+//!           panel `context` (workspace / focused pane / worktree) ─► watch ─► focus + workspace
+//!           changes pushed as `{panel, event: {context}}`, a burst coalesced, nothing when unchanged
 //! ```
 //!
 //! Daemons are real `mmuxd serve` processes (as tests/relay.rs) with the fake fleet's
@@ -542,6 +544,94 @@ fn fixture_apps_feed_the_model_and_the_bridge() {
     let r = ctl(&mut c, words(&["consent", "approve"])).unwrap();
     assert_eq!(r["approved"], true, "{r}");
     assert!(h.core.with_state(|s| s.apps.consent.is_none()));
+}
+
+/// The `{panel, event: {context}}` pushes Swift got for `panel`.
+fn context_pushes(h: &H, panel: &str) -> Vec<Value> {
+    h.core.flush();
+    h.obs.rec.lock().unwrap().panel_replies.iter().filter(|r| r["panel"] == panel).filter_map(|r| r["event"].get("context").cloned()).collect()
+}
+
+/// The panel bridge's `context` op and its pushes (§12.2): computed in the core from the model,
+/// for the window showing the panel; only changes, coalesced, only while the page watches.
+#[test]
+fn panel_context_follows_workspace_and_focus() {
+    let _env = env_lock();
+    let dir = tempfile::Builder::new().prefix("mmac").tempdir_in("/tmp").unwrap();
+    let s = dir.path().join("c.sock").display().to_string();
+    std::env::set_var("MMUX_CONFIG", dir.path().join("none.toml"));
+    let fx = manifest().join("fixtures/apps.json");
+    let h = start(CoreMode::fixture(fx.display().to_string()).with_ctl(Some(s), true), dir);
+    let mut c = Client::connect(&h.sock()).unwrap();
+    c.set_timeout(Some(Duration::from_secs(20)));
+    until("fixture apps in the model", CAP, || h.core.with_state(|s| s.apps.apps.len() == 2));
+    let panel = "beads-fleet/board";
+    use mmux_testkit::CAP;
+    let call = |c: &mut Client, msg: Value| ctl(c, words(&["panel", panel, "call", &msg.to_string()])).unwrap();
+    let cmd = |text: &str| h.core.dispatch(mmux_model::store::Intent::Command { text: text.into() });
+    // the model's own answer: workspace 1 (mmux), its focused pane `test` on atlas in feat-fanout
+    let focused = || h.core.with_state(|s| s.focused_pane().map(|p| (s.host_name(p.host_id), p.pane_id.to_string())));
+    let (node, pane) = focused().expect("fixture focus");
+
+    // one-shot read: what the window shows, nothing private
+    let r = call(&mut c, json!({"id": 1, "op": "context", "app": "fleet-health"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let v = &r["value"];
+    assert_eq!(v["workspace"], json!({"id": "1", "index": "1", "name": "mmux"}), "{v}");
+    assert_eq!(v["pane"], json!({"node": node, "pane": pane}), "{v}");
+    assert_eq!(v["worktree"], json!({"node": "atlas", "path": "~/src/mmux.worktrees/feat-fanout", "branch": "feat/fanout"}), "{v}");
+    assert_eq!(v["panel"], json!({"app": "beads-fleet", "panel": "board"}), "the panel's app, never the page's claim: {v}");
+    let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["pane", "panel", "workspace", "worktree"], "{v}");
+    assert!(v["pane"].as_object().unwrap().len() == 2 && v["worktree"].get("cwd").is_none(), "{v}");
+    // not watching: a workspace switch pushes nothing
+    cmd("workspace 2");
+    until("workspace 2", CAP, || h.core.with_state(|s| s.ws_index() == "2"));
+    cmd("workspace 1");
+    until("workspace 1", CAP, || h.core.with_state(|s| s.ws_index() == "1"));
+    let r = call(&mut c, json!({"id": 2, "op": "status"}));
+    assert_eq!(r["ok"], true);
+    assert!(context_pushes(&h, panel).is_empty(), "pushed without a watch");
+
+    // watch, then a focus move: one push with the new pane
+    let r = call(&mut c, json!({"id": 3, "op": "context", "args": [{"watch": true}]}));
+    assert_eq!(r["value"]["pane"]["pane"], json!(pane), "{r}");
+    cmd("focus right");
+    until("focus moved", CAP, || focused().is_some_and(|f| f.1 != pane));
+    let (node2, pane2) = focused().unwrap();
+    until("a context push for the new pane", CAP, || context_pushes(&h, panel).last().is_some_and(|c| c["pane"] == json!({"node": node2, "pane": pane2})));
+    let n = context_pushes(&h, panel).len();
+    assert_eq!(n, 1, "{:?}", context_pushes(&h, panel));
+    assert_ne!(context_pushes(&h, panel)[0]["worktree"]["node"], "atlas", "the new pane's worktree");
+
+    // a burst of workspace switches ends on workspace 2 (no tabs): coalesced, ends on the final state
+    for _ in 0..10 {
+        cmd("workspace 2");
+        cmd("workspace 1");
+    }
+    cmd("workspace 2");
+    until("workspace 2 pushed", CAP, || context_pushes(&h, panel).last().is_some_and(|c| c["workspace"]["id"] == "2"));
+    let last = context_pushes(&h, panel).last().cloned().unwrap();
+    assert_eq!((&last["workspace"]["name"], &last["pane"], &last["worktree"]), (&json!("ledger-api"), &Value::Null, &Value::Null), "{last}");
+    let burst = context_pushes(&h, panel).len() - n;
+    assert!(burst < 21, "21 changes coalesced into {burst} pushes");
+    // an unrelated state change, then a real one: exactly one more push (pushes are in order, so
+    // a push for the unrelated change would come first)
+    let before = context_pushes(&h, panel).len();
+    cmd("panel toggle sidebar");
+    cmd("workspace 3");
+    until("workspace 3 pushed", CAP, || context_pushes(&h, panel).last().is_some_and(|c| c["workspace"]["id"] == "3"));
+    assert_eq!(context_pushes(&h, panel).len(), before + 1, "{:?}", context_pushes(&h, panel));
+
+    // watch off: no more pushes (another watching panel is the witness: both are pushed together)
+    let before = context_pushes(&h, panel).len();
+    call(&mut c, json!({"id": 5, "op": "context", "args": [{"watch": false}]}));
+    let witness = "fleet-health/x";
+    let r = ctl(&mut c, words(&["panel", witness, "call", &json!({"id": 6, "op": "context", "args": [{"watch": true}]}).to_string()])).unwrap();
+    assert_eq!(r["value"]["panel"], json!({"app": "fleet-health", "panel": "x"}), "{r}");
+    cmd("workspace 1");
+    until("the witness saw workspace 1", CAP, || context_pushes(&h, witness).last().is_some_and(|c| c["workspace"]["id"] == "1"));
+    assert_eq!(context_pushes(&h, panel).len(), before, "pushed after watch: false");
 }
 
 // ---------------------------------------------------------------- f63: app commands (§19.3, §19.4)

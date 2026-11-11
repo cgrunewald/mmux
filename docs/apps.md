@@ -315,6 +315,31 @@ commands to the palette. Those requests come `from` `mac`, so `[talk]` needs `"m
 lines for them. fleet-health's status item reads `5 up` on the design topology (test
 `fleet_health_runs`).
 
+### Workspace context in a panel
+
+A panel can see what the user is looking at in the window that shows it, e.g. to keep a todo
+list per workspace or per worktree:
+
+```js
+const off = mmux.app.onContext((ctx) => render(ctx.workspace.id, ctx.worktree));  // now + every change
+const ctx = await mmux.app.context();                                               // one read
+off();                                                                              // stop listening
+```
+
+```text
+{ workspace: { id, index, name },          // id: the workspace's key (today its slot, "1".."9" | "a".."z")
+  pane:      { node, pane } | null,         // focused pane of its active tab; focusPane() takes it back
+  worktree:  { node, path, branch? } | null, // that pane's git worktree on `node`
+  panel:     { app, panel } }               // this panel (always its own app)
+```
+
+1. Source of truth: the Mac core (`mmux_model::apps::panel_context`); Swift only forwards it.
+2. Changes (workspace switch, focus move, the pane's worktree or branch) are pushed only after the
+   first `onContext`, only when the value changed, coalesced to at most one push per 150 ms.
+3. Nothing else is in it: no cwd, command lines, env, titles or other apps' data.
+4. The window: the focused one if it shows the panel, else the first that does, else the focused one.
+5. Headless: `mmux ctl apps panel <app>/<panel> call '{"id":1,"op":"context"}'`.
+
 ## 9. CLI
 
 ```text
