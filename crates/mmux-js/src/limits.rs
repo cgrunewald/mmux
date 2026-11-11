@@ -4,11 +4,13 @@
 //! ```text
 //!  host ── Limiter::install(ctx, cancel) ─► ctx.set_interrupt(flag, CHECK_EVERY, poll)
 //!                                          ctx.set_native_stack_floor(thread stack low + headroom)
-//!  run / entry:  begin(memory) ─ segment(deadline) … JS … ─ end() → Option<Stop>
+//!  run / entry:  begin(memory) ─ set_cpu_deadline(thread CPU) … JS … ─ end() → Option<Stop>
 //!  Boa, at every loop back edge / JS call / builtin loop:   flag set? or every CHECK_EVERY points:
-//!        poll ─► cancel()? → Cancelled · past the deadline? → Budget · heap over the cap after a GC? → Memory
+//!        poll ─► cancel()? → Cancelled · thread CPU past the deadline? → Budget · heap over the cap after a GC? → Memory
 //!              └─ a stop is sticky (uncatchable `RuntimeLimitError::Interrupted` until `end`)
-//!  the flag is also set from outside: by the watchdog thread when a deadline passes, by the heap meter, by the
+//!  the budget is CPU time of the JS thread ([`thread_cpu`]), not wall time: a busy machine (time spent waiting
+//!  for a core) does not count against a script. The flag is also set from outside: by the watchdog thread when
+//!  the wall time the deadline needs at the earliest has passed (it re-arms if the CPU deadline is not reached), by the heap meter, by the
 //!  host (`Limiter::flag`, e.g. Esc), so a native step that is slow between check points (a huge string
 //!  copy in `JSON.stringify`) is stopped at the next point, not 1024 points later
 //! ```
@@ -18,7 +20,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use boa_engine::Context;
 
@@ -37,7 +39,10 @@ pub enum Stop {
 }
 
 struct State {
-    deadline: Cell<Option<Instant>>,
+    /// Thread CPU time ([`thread_cpu`]) at which the budget runs out.
+    deadline: Cell<Option<Duration>>,
+    flag: Arc<AtomicBool>,
+    id: u64,
     cancel: Box<dyn Fn() -> bool>,
     stop: Cell<Option<Stop>>,
     meter: RefCell<Option<Meter>>,
@@ -61,9 +66,16 @@ impl State {
             self.stop.set(Some(Stop::Cancelled));
             return true;
         }
-        if self.deadline.get().is_some_and(|d| Instant::now() >= d) {
-            self.stop.set(Some(Stop::Budget));
-            return true;
+        if let Some(d) = self.deadline.get() {
+            let now = thread_cpu();
+            if now >= d {
+                self.stop.set(Some(Stop::Budget));
+                return true;
+            }
+            if flagged {
+                // the watchdog fired on wall time while this thread waited for a core: not over yet, re-arm
+                watchdog().arm(self.id, Some(Instant::now() + (d - now)), &self.flag);
+            }
         }
         false
     }
@@ -134,12 +146,21 @@ impl Limiter {
     /// `cancel` is polled (cheap: an atomic load).
     pub fn install(ctx: &mut Context, cancel: impl Fn() -> bool + 'static) -> Limiter {
         let flag = Arc::new(AtomicBool::new(false));
-        let st = Rc::new(State { deadline: Cell::new(None), cancel: Box::new(cancel), stop: Cell::new(None), meter: RefCell::new(None), depth: Cell::new(0) });
+        static IDS: AtomicU64 = AtomicU64::new(1);
+        let id = IDS.fetch_add(1, Ordering::Relaxed);
+        let st = Rc::new(State {
+            deadline: Cell::new(None),
+            flag: flag.clone(),
+            id,
+            cancel: Box::new(cancel),
+            stop: Cell::new(None),
+            meter: RefCell::new(None),
+            depth: Cell::new(0),
+        });
         let s2 = st.clone();
         ctx.set_interrupt(flag.clone(), CHECK_EVERY, move |flagged| s2.poll(flagged));
         ctx.set_native_stack_floor(stack_floor());
-        static IDS: AtomicU64 = AtomicU64::new(1);
-        Limiter { flag, st, id: IDS.fetch_add(1, Ordering::Relaxed) }
+        Limiter { flag, st, id }
     }
 
     /// The interrupt flag: setting it (from any thread) makes the running JS poll at its next check point,
@@ -162,10 +183,13 @@ impl Limiter {
         true
     }
 
-    /// The CPU deadline of the JS about to run (`None`: no CPU limit, e.g. while waiting).
-    pub fn set_deadline(&self, d: Option<Instant>) {
+    /// The CPU deadline of the JS about to run, in this thread's CPU time ([`thread_cpu`]; `None`: no CPU
+    /// limit, e.g. while waiting). Call on the thread that runs the context.
+    pub fn set_cpu_deadline(&self, d: Option<Duration>) {
         self.st.deadline.set(d);
-        watchdog().arm(self.id, d, &self.flag);
+        // CPU time cannot run faster than the wall clock: the deadline is reached at the earliest then
+        let wall = d.map(|d| Instant::now() + d.saturating_sub(thread_cpu()));
+        watchdog().arm(self.id, wall, &self.flag);
     }
 
     /// The stop decided so far (the run is unwinding / unwound).
@@ -181,7 +205,7 @@ impl Limiter {
             return None;
         }
         self.st.meter.borrow_mut().take();
-        self.set_deadline(None);
+        self.set_cpu_deadline(None);
         self.flag.store(false, Ordering::Relaxed);
         self.st.stop.take()
     }
@@ -199,6 +223,16 @@ impl Drop for Limiter {
             watchdog().arm(self.id, None, &self.flag);
         }
     }
+}
+
+/// CPU time the calling thread has used (the JS budget's clock: time waiting for a core is not counted).
+pub fn thread_cpu() -> Duration {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a valid out-pointer; CLOCK_THREAD_CPUTIME_ID is supported on macOS 10.12+ and Linux.
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } != 0 {
+        return Duration::ZERO;
+    }
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
 }
 
 /// The lowest native stack address JS may use on this thread: the thread's stack bottom plus a quarter of the
@@ -237,4 +271,26 @@ fn thread_stack() -> Option<(usize, usize)> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn thread_stack() -> Option<(usize, usize)> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boa_engine::Source;
+
+    /// The budget is CPU time: a thread that was off-CPU (here: asleep, on a loaded machine: waiting for a core)
+    /// past the wall-clock deadline still runs; spinning JS is stopped once it has used the CPU.
+    #[test]
+    fn budget_counts_cpu_time_not_wall_time() {
+        let mut ctx = Context::default();
+        let lim = Limiter::install(&mut ctx, || false);
+        lim.begin(usize::MAX);
+        lim.set_cpu_deadline(Some(thread_cpu() + Duration::from_millis(100)));
+        std::thread::sleep(Duration::from_millis(400)); // the watchdog fires: wall time is past, CPU is not
+        let r = ctx.eval(Source::from_bytes("let n = 0; for (let i = 0; i < 1000; i++) n += i; n"));
+        assert!(r.is_ok() && lim.stopped().is_none(), "{r:?} {:?}", lim.stopped());
+        let spin = ctx.eval(Source::from_bytes("for (;;) {}"));
+        assert!(spin.is_err());
+        assert_eq!(lim.end(), Some(Stop::Budget));
+    }
 }
