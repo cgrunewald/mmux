@@ -62,7 +62,7 @@ either is **disabled** until the next reload (an error toast says why); the othe
 { "mod_budget_ms": 1000, "mod_memory_mb": 256 }
 ```
 
-`mod_budget_ms`: 50..=60000 (default 1000). `mod_memory_mb`: 16..=16384 (default 256).
+`mod_budget_ms`: 50..=60000 (default 1000; debug builds 10000), CPU time of the JS thread: a busy machine does not count. `mod_memory_mb`: 16..=16384 (default 256).
 
 ## 2. How it fits together
 
