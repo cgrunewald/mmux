@@ -16,7 +16,7 @@
 //!    [[hub]] ─► mmux_relay Hub on ws(s)://127.0.0.1:0/bus (self-signed, pinned) on its node's daemon
 //!    network.toml with the live URLs + pins ─► set_network (signed, pushed)
 //!    every daemon's Net dials its fabric hubs through FwdDriver ─► TCP forwarder per (node, fabric)
-//!    wait: every fabric of every node `up` in net.status (≤ 10 s)
+//!    wait: every fabric of every node `up` + attached in net.status, and attached at its hub
 //!  install(dir)        stage + plan + approve all + apply (the real f28 path)
 //!  cut_link / block_link / heal_link (node, fabric)       mac_down / mac_up
 //!  request_as · net_status · queue_stats · feed (Mac relay + hub events)
@@ -691,15 +691,21 @@ impl FakeFleet {
     /// The forwarder of `node`'s link into `fabric` (counts, state).
     pub fn link(&self, node: &str, fabric: &str) -> Arc<cut::Forwarder> { self.gate(node, fabric) }
 
-    /// Until every fabric in every node's `net.status` is `up` (else an error
-    /// listing each node's `net.status`).
+    /// Until every fabric in every node's `net.status` is `up` and attached, and every hub
+    /// holds each of its fabric's nodes attached (else an error listing each node's `net.status`).
+    ///
+    /// `up` alone is the link session; the relay attaches over it afterwards (`up (attaching)`,
+    /// `attached: false`), and the hub marks the node attached only once the node answered
+    /// `relay.attach`. A fleet is up when both ends say so.
     pub async fn wait_links_up(&self, timeout: Duration) -> Result<()> {
         let end = tokio::time::Instant::now() + timeout;
         loop {
             let mut bad = Vec::new();
+            let hub_nodes: Vec<(String, Vec<mmux_relay::NodeState>)> = self.hubs.iter().map(|h| (h.fabric.clone(), h.hub.relay.state().nodes)).collect();
             for n in self.nodes.keys() {
                 let st = self.net_status(n);
-                let down: Vec<String> = st.fabrics.iter().filter(|f| f.state != "up").map(|f| format!("{}={}", f.fabric, f.state)).collect();
+                let hub_attached = |fabric: &str| hub_nodes.iter().find(|(f, _)| f == fabric).is_none_or(|(_, ns)| ns.iter().any(|s| s.name == *n && s.attached));
+                let down: Vec<String> = st.fabrics.iter().filter(|f| f.state != "up" || !mmuxd::net::fabric_routable(f) || !hub_attached(&f.fabric)).map(|f| format!("{}={}", f.fabric, f.state)).collect();
                 let unattached = self.network.is_none() && self.mac_nodes.contains(n) && self.daemon(n).bus.relay_conn().is_none();
                 if !down.is_empty() || unattached || (self.network.is_some() && self.daemon(n).bus.node() != *n) {
                     bad.push(n.clone());
@@ -710,7 +716,7 @@ impl FakeFleet {
             }
             if tokio::time::Instant::now() >= end {
                 let all: Vec<String> = self.nodes.keys().map(|n| format!("  {n} (bus node {:?}): {:?}", self.daemon(n).bus.node(), self.net_status(n))).collect();
-                bail!("links not up after {timeout:?} on {bad:?}; net.status:\n{}", all.join("\n"));
+                bail!("links not up after {timeout:?} on {bad:?}; net.status:\n{}\nhubs: {hub_nodes:?}", all.join("\n"));
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
