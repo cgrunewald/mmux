@@ -425,13 +425,13 @@ fn arb_js_value() -> impl Strategy<Value = String> {
     })
 }
 
-// ---------------------------------------------------------------- interrupt, heap cap, native stack (F11–F14)
+// ---------------------------------------------------------------- interrupt, heap cap, native stack (F12–F15)
 
 /// A loop of 9M iterations: under the per-frame loop backstop, so only the interrupt can stop a run of many.
 const SPIN: &str = "for (let i = 0; i < 9e6; i++);";
 
 /// JS that a builtin calls (not the budgeted top level): before the interrupt these ran ~1 s per call, with the
-/// budget and Esc ignored, for hours (docs/fuzzing.md F11).
+/// budget and Esc ignored, for hours (docs/fuzzing.md F12).
 fn callback_spins() -> Vec<(&'static str, String)> {
     vec![
         ("map", format!("[...Array(1e4)].map(() => {{ {SPIN} }})")),
@@ -508,7 +508,7 @@ fn slow_native_steps_stop_on_time() {
     still_works(&e);
 }
 
-/// The heap cap stops runaway allocation with a clear outcome (F12); the next run works.
+/// The heap cap stops runaway allocation with a clear outcome (F13); the next run works.
 #[test]
 fn heap_cap_stops_runaway_allocation() {
     assert!(mmux_js::heap::installed(), "the metered allocator is the global allocator of every mmux-js binary");
@@ -536,7 +536,7 @@ fn heap_cap_stops_runaway_allocation() {
     assert_eq!(o, Outcome::Ok(json!(40_000_000)));
 }
 
-/// Native recursion that pushes no VM frame ends as a RangeError instead of overflowing the stack (F13).
+/// Native recursion that pushes no VM frame ends as a RangeError instead of overflowing the stack (F14).
 #[test]
 fn native_recursion_is_a_range_error() {
     // building a 10^6-deep value takes a while in a debug build: the budget must not be what stops these

@@ -330,7 +330,7 @@ fn scanner_keeps_ordinary_computed_keys_quiet() {
     }
 }
 
-// ---------------------------------------------------------------- run limits (docs/fuzzing.md F11–F14)
+// ---------------------------------------------------------------- run limits (docs/fuzzing.md F12–F15)
 
 use mmux_herdr::js::limits::ModLimits;
 
@@ -351,7 +351,7 @@ fn render_once(rt: &mut Runtime, m: &str) -> (Result<(), mmux_herdr::Diag>, Dura
 }
 
 /// A mod spinning inside a builtin's callback (render, a promise job) or blowing the heap is stopped by the run
-/// limits, disabled with a Diag that says why, and the other mods keep rendering (F11, F12).
+/// limits, disabled with a Diag that says why, and the other mods keep rendering (F12, F13).
 #[test]
 fn over_the_limits_a_mod_is_disabled_and_others_keep_working() {
     let home = TempDir::new().unwrap();
@@ -405,7 +405,7 @@ fn spinning_module_top_level_is_disabled() {
     render_good(&mut rt);
 }
 
-/// Native recursion (no VM frames) is a RangeError, not a stack overflow, on whatever thread runs the engine (F13).
+/// Native recursion (no VM frames) is a RangeError, not a stack overflow, on whatever thread runs the engine (F14).
 #[test]
 fn native_recursion_in_a_mod_is_an_error() {
     let home = TempDir::new().unwrap();

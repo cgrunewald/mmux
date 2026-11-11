@@ -54,7 +54,7 @@ The home is `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`. `mmux herdr list` s
 ### Mod run limits
 
 Every entry into a mod's JS (module load, `render`, a handler, a timer, a fetch callback, a promise job) gets a
-CPU budget and a heap cap, enforced inside callbacks of builtins too (docs/fuzzing.md F11–F14). A mod over
+CPU budget and a heap cap, enforced inside callbacks of builtins too (docs/fuzzing.md F12–F15). A mod over
 either is **disabled** until the next reload (an error toast says why); the other mods keep rendering.
 
 ```json

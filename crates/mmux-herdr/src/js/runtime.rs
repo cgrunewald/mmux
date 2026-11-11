@@ -213,7 +213,7 @@ impl Runtime {
         // many iterations of one frame, instead of wedging the engine thread for good (docs/fuzzing.md, F5)
         ctx.runtime_limits_mut()
             .set_loop_iteration_limit(LOOP_BACKSTOP);
-        // CPU budget + heap cap per entry, native stack guard (docs/fuzzing.md F11-F14)
+        // CPU budget + heap cap per entry, native stack guard (docs/fuzzing.md F12-F15)
         let guard = Rc::new(Guard::install(&mut ctx));
         executor.set_guard(guard.clone());
         let host: HostRef = Rc::new(RefCell::new(HostState::new(&root)));

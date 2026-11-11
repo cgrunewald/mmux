@@ -286,7 +286,7 @@ fn first_frame_has_pane_slots_and_no_errors() {
     assert!(fx.errors().is_empty(), "error diags: {:#?}", fx.errors());
 }
 
-/// A mod whose render spins inside a builtin callback (docs/fuzzing.md F11) is stopped by `mod_budget_ms`
+/// A mod whose render spins inside a builtin callback (docs/fuzzing.md F12) is stopped by `mod_budget_ms`
 /// (settings.json), disabled with an error Diag (the app's toast), and the frame and the next ones come back.
 #[test]
 fn spinning_mod_is_disabled_and_frames_keep_coming() {
