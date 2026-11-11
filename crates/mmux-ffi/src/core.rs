@@ -1506,6 +1506,9 @@ impl Inner {
             let Some(p) = self.focused_pane() else {
                 return KeyOutcome::Ignored;
             };
+            if p.is_web() && self.web_pane_has_keys() {
+                return KeyOutcome::Passthrough; // web panes: the page gets its key-ups (Swift)
+            }
             let Some(h) = self.pane(&p) else {
                 return KeyOutcome::Ignored;
             };
@@ -1578,6 +1581,10 @@ impl Inner {
                 let Some(p) = self.focused_pane() else {
                     return KeyOutcome::Ignored;
                 };
+                if p.is_web() {
+                    // web panes (docs/apps.md §8): a key no binding took is the page's; Swift hands it to the web view
+                    return if self.web_pane_has_keys() { KeyOutcome::Passthrough } else { KeyOutcome::Ignored };
+                }
                 let Some(h) = self.pane(&p) else {
                     return KeyOutcome::Ignored;
                 };
@@ -1589,6 +1596,12 @@ impl Inner {
                 KeyOutcome::Passthrough
             }
         }
+    }
+
+    /// The focused pane is a web pane and the pane area has the keyboard (no popover, sheet or inspector).
+    fn web_pane_has_keys(&self) -> bool {
+        let s = self.st.lock().unwrap();
+        s.app.focus == mmux_model::store::FocusArea::Pane && s.app.focused_pane().is_some_and(|p| p.is_web())
     }
 
     /// Palette / connect sheet: navigation keys handled here (the text itself is a

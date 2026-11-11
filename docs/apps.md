@@ -340,6 +340,33 @@ off();                                                                          
 4. The window: the focused one if it shows the panel, else the first that does, else the focused one.
 5. Headless: `mmux ctl apps panel <app>/<panel> call '{"id":1,"op":"context"}'`.
 
+### Panels as panes
+
+A panel can also live in the pane layout, next to terminals, instead of the inspector:
+
+```text
+open app:beads-fleet/board --split right    # = web-pane open …; --split right|down|left|up (default right)
+web-pane tile [right|down|left|up]          # the inspector's active panel tab → a pane
+web-pane dock                               # the focused web pane → an inspector tab
+```
+
+The palette has an `Open <title> as a pane` row for every installed panel.
+
+1. **One home per workspace.** A panel is an inspector tab or a pane, not both: opening it as a pane
+   closes its tab, and opening a panel that already has a home in the workspace focuses it. Other
+   workspaces and windows get their own web view; bridge replies go to the view that made the call.
+2. **A pane like any other.** Split, move, swap, zoom, resize, `focus left|right|…`, `pane close` and
+   `tab close` work on it; it has the pane header (`● <app>  <panel title>`) and the focus line. It is
+   saved and restored with the workspace (`web_panes` in the saved state; the layout keeps its shape).
+3. **Same sandbox.** The pane shows the same `WebPanelView` as the inspector: the `mmux-app://` scheme
+   handler, the content rules, a non-persistent store and the injected bridge. Bridge calls carry the
+   panel id from the pane (`<app>/<panel>`), never from the page.
+4. **Keys.** While the page has the keyboard, every key goes to mmux first: the prefix (`⌃S`) and global
+   bindings work as in a terminal; any key no binding takes reaches the page. A click on an unfocused web
+   pane focuses it; once focused, clicks and scrolling go to the page.
+5. **Mac only.** Web panes are never sent to a machine: a session's saved layout has the tab's
+   terminals only, herdr layouts skip them, and the phone client never sees them.
+
 ## 9. CLI
 
 ```text

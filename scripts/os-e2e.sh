@@ -6,11 +6,12 @@
 # 3. --os without `[ctl] os_input` is refused; with it, clicks/keys by element id and checks state_after
 # 4. paste (p10, CONTRACTS §11): real ⌘V into the focused pane: text-only → the text (never through
 #    PasteBridge); an image → PasteBridge → upload to the pane's (fake) machine → its path typed, same sha.
-#    OS_E2E_ONLY=paste|agents|fields runs only that part.
+#    OS_E2E_ONLY=paste|agents|fields|notify|webpane runs only that part.
 # 5. agents: the Agents tab with a real keyboard and wheel. 6. fields: ⌘V into palette / picker / code, drops.
 # 7. notify: the notification permission prompt answered with real clicks (Don't Allow, then Allow), a needs-you
 #    notification delivered and clicked (focuses its pane), the Dock badge read back (NSApp.dockTile via ctl
 #    state .native, the Dock's own AX badge, a Dock screenshot); denied: the in-app toast and the drawn badge.
+# 8. webpane: an app panel as a pane; real ⌃S keys and clicks move focus in and out of it (docs/apps.md §8).
 set -uo pipefail
 [[ "${MMUX_IN_VM:-0}" == 1 ]] || { echo "refusing: --os posts real input; run it in the VM: scripts/vm-run.sh '$0'" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -351,6 +352,43 @@ stop_app
 pkill -x mmux 2>/dev/null
 for p in ${OTHERS[@]+"${OTHERS[@]}"}; do "$LSREG" -f "$p"; done
 FIX="$FIX_SAVE"; ALERT_ENV=(--env MMUX_ALERTS=log --env "MMUX_ALERT_LOG=$W/alerts.log"); START_ENV=()
+fi
+# 8. web panes (docs/apps.md §8): beads-fleet's board as a pane next to a terminal (fixtures/apps-real.json), on
+#    screen with real keys: the page has the keyboard, a real ⌃S k / ⌃S j still moves focus out of and back into
+#    the web pane (the prefix goes to mmux first), and a real click on the unfocused web pane focuses it.
+if [[ -z "${OS_E2E_ONLY:-}" || "${OS_E2E_ONLY:-}" == webpane ]]; then
+FIX_SAVE="$FIX"; FIX="$ROOT/crates/mmux-ffi/fixtures/apps-real.json"
+start_app $'[ctl]\nos_input = true'
+[[ -S "$SOCK" ]] || { echo "app did not start"; exit 1; }
+ctl click --el sheet.connect.cancel >/dev/null; sleep 0.5
+fp() { ctl state --path focused_pane | tr -d '"'; }
+term="$(fp)"
+r="$(ctl run 'open app:beads-fleet/board --split down')"; echo "  $r"   # down: the 900-wide window has no room right
+for _ in $(seq 1 50); do [[ "$(fp)" == web/* ]] && break; sleep 0.1; done
+web="$(fp)"
+[[ "$web" == web/* ]] && ok "open app:beads-fleet/board --split down focused a web pane ($web)" || bad "focused $web after open, want web/*"
+r="$(ctl find 'id:webpane:*')"
+[[ "$r" == *'"id":"webpane:beads-fleet/board"'* ]] && ok "the web pane's page is in the element tree" || bad "no webpane:beads-fleet/board: $r"
+sleep 2.5   # the board's first bridge replies
+mkdir -p "$ROOT/docs/img/os-e2e"; screencapture -x "$ROOT/docs/img/os-e2e/web-pane.png" 2>/dev/null
+ctl --os keys '<C-s>k' >/dev/null; sleep 0.6
+[[ "$(fp)" == "$term" ]] && ok "real ⌃S k with the page focused moved focus to the terminal ($term)" || bad "⌃S h from the web pane: focused $(fp), want $term"
+screencapture -x "$ROOT/docs/img/os-e2e/web-pane-left.png" 2>/dev/null
+ctl --os keys '<C-s>j' >/dev/null; sleep 0.6
+[[ "$(fp)" == "$web" ]] && ok "real ⌃S j moved focus back into the web pane" || bad "⌃S j: focused $(fp), want $web"
+ctl --os keys '<C-s>k' >/dev/null; sleep 0.6
+ctl --os click --el "pane:$web" >/dev/null; sleep 0.6
+[[ "$(fp)" == "$web" ]] && ok "a real click on the unfocused web pane focused it" || bad "click on pane:$web: focused $(fp)"
+ctl --os keys '<C-s>k' >/dev/null; sleep 0.6
+[[ "$(fp)" == "$term" ]] && ok "…and ⌃S k after the click (the page had the keyboard) left it again" || bad "⌃S k after the click: focused $(fp), want $term"
+ctl run 'web-pane dock' >/dev/null 2>&1   # (focused is the terminal: a toast, nothing moves)
+ctl --os keys '<C-s>j' >/dev/null; sleep 0.4
+ctl run 'web-pane dock' >/dev/null; sleep 0.6
+r="$(ctl find 'id:apppanel:*')"
+[[ "$r" == *'"id":"apppanel:beads-fleet/board"'* && "$(fp)" == "$term" ]] && ok "web-pane dock moved the board back into the inspector" || bad "dock: $(fp) / $r"
+screencapture -x "$ROOT/docs/img/os-e2e/web-pane-docked.png" 2>/dev/null
+stop_app
+FIX="$FIX_SAVE"
 fi
 echo "os-e2e: $pass passed, $fail failed"
 exit $(( fail > 0 ))

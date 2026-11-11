@@ -123,6 +123,9 @@ worktree: {node, path, branch?} | null, panel: {app, panel}}` (the window showin
 `onContext(cb)` → unsubscribe (cb now + on each workspace / focus / worktree change, ≥ 150 ms apart;
 key per-workspace data by `workspace.id`). Served from `mmux-app://<app>/`; CSP blocks every other origin (`connect-src 'none'`).
 100 calls/s, 64 subscriptions, ≤ 256 KiB per message.
+The same panel runs in an inspector tab or as a web pane in the layout (`open app:<app>/<panel> --split right`,
+`web-pane tile|dock`): same sandbox and bridge, and the page can't tell which. Size the layout for narrow and
+short frames (a pane can be ~12 columns wide); `mmux:theme` fires in both.
 
 ## plugin.toml
 

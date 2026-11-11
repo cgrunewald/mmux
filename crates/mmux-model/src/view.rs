@@ -123,6 +123,24 @@ pub struct PaneView {
     /// `id` (`pane.restart:<host>/<pane>`, `pane.close:<host>/<pane>`) is clickable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<PaneAction>,
+    /// A web pane (an app panel as a tile, docs/apps.md §8): Swift shows the panel's sandboxed web view in
+    /// `term_rect` instead of a terminal. None for terminals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebPaneView>,
+}
+
+/// The panel a web pane shows: the same shape as `InspectorContentView::AppPanel` (Swift `AppPanelModel`).
+/// `app` / `panel` come from the pane's own record (`app:<app>/<panel>`), never from the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebPaneView {
+    pub app: String,
+    pub panel: String,
+    /// The panel's `[[ui.panel]] entry` (empty until the app is known: Swift shows "Loading…").
+    #[serde(default)]
+    pub entry: String,
+    /// `[[ui.panel]] title` (else the panel name), for the header.
+    #[serde(default)]
+    pub title: String,
 }
 
 /// An exited / dead pane's next step.

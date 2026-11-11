@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{self, AgentsCmd, AppsCmd, Command, FocusTarget, GitCmd, GitUnit, InspectorCmd, PaneCmd, PasteCmd, RelayCmd, ResizeTarget, SessionCmd, TabCmd};
 use crate::command::{ConnectCmd, ConsentCmd, PaletteCmd, PickerCmd, PluginViewCmd}; // f62
+use crate::command::WebPaneCmd;
 use crate::config::{self, Config, Diagnostic, ToastDelivery};
 use crate::expr::{self, Context, Value};
 use crate::keymap::{self, Engine, KeyResult, Keymap, TickResult};
@@ -472,6 +473,8 @@ pub const NARROW_W: f64 = 1100.0;
 
 /// V7: how far an off host's machine color is mixed toward the terminal background.
 pub const HOST_OFF_DIM: f64 = 0.55;
+/// The machine name of web panes (`layout::WEB_HOST`): element ids `pane:web/<id>`, refs `web/<id>`.
+pub const WEB_HOST_NAME: &str = "web";
 
 /// M14: how long a toast stays up (ms) before the I/O layer dismisses it.
 pub fn toast_ttl_ms(level: &str) -> u64 {
@@ -627,6 +630,41 @@ pub enum Effect {
     /// The pair sheet wants a QR: one-time tokens from `hosts` for `label` (mmux-ffi pair.rs);
     /// the answer comes back as [`AppState::pair_done`] with the same `generation`.
     PairPhone { hosts: Vec<String>, label: String, generation: u64 },
+}
+
+impl Effect {
+    /// The effect is addressed to a web pane (`layout::WEB_HOST`): no daemon has it, so the model drops it.
+    pub fn targets_web(&self) -> bool {
+        let web = |p: &PaneRef| p.is_web();
+        let host = |h: &HostId| *h == layout::WEB_HOST;
+        match self {
+            Effect::SendInput { pane, .. }
+            | Effect::Resize { pane, .. }
+            | Effect::PaneFocused { pane }
+            | Effect::ClosePane { pane }
+            | Effect::KillPane { pane }
+            | Effect::RespawnPane { pane }
+            | Effect::DetachPane { pane }
+            | Effect::PaneOpen { pane, .. }
+            | Effect::SendKeys { pane, .. }
+            | Effect::AgentAlert { pane, .. } => web(pane),
+            Effect::Talk { pane } | Effect::PasteImage { pane } | Effect::Message { pane, .. } => pane.as_ref().is_some_and(web),
+            Effect::Git { host_id, pane, .. } | Effect::NvimOpen { host_id, pane, .. } => host(host_id) || pane.as_ref().is_some_and(web),
+            Effect::SpawnPane { host_id, .. }
+            | Effect::SessionNew { host_id, .. }
+            | Effect::SessionAttach { host_id, .. }
+            | Effect::SessionRename { host_id, .. }
+            | Effect::OpenResource { host_id, .. }
+            | Effect::CloseResource { host_id, .. }
+            | Effect::WorktreeNew { host_id, .. }
+            | Effect::GitApply { host_id, .. }
+            | Effect::NvimOpenPath { host_id, .. }
+            | Effect::AgentConfigure { host_id }
+            | Effect::AgentSessionCall { host_id, .. } => host(host_id),
+            Effect::PluginCall { host_id, .. } => host_id.as_ref().is_some_and(host),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -809,6 +847,9 @@ pub struct Persisted {
     pub workspaces: BTreeMap<String, Workspace>,
     pub windows: Vec<Window>,
     pub next_id: u64,
+    /// Web panes (`layout::WEB_HOST` leaves) → the panel they show (`app:<app>/<panel>`); absent before web panes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub web_panes: BTreeMap<PaneId, String>,
 }
 
 /// Active (last good) configuration and everything derived from it.
@@ -874,6 +915,10 @@ pub struct AppState {
     #[serde(default)]
     pub picker_recent: Vec<PickerEntry>,
     pub panes: BTreeMap<PaneRef, PaneInfo>,
+    /// Web panes: layout leaves on `layout::WEB_HOST` → the app panel each shows (`app:<app>/<panel>`).
+    /// Mac-local (never a daemon's pane, never in a session layout); saved with the workspaces.
+    #[serde(default)]
+    pub web_panes: BTreeMap<PaneId, String>,
     pub sessions: Vec<SessionInfo>,
     pub focus: FocusArea,
     pub palette: PaletteState,
@@ -1002,6 +1047,7 @@ impl AppState {
             picker_catalog: Vec::new(),
             picker_recent: Vec::new(),
             panes: BTreeMap::new(),
+            web_panes: BTreeMap::new(),
             sessions: vec![],
             focus: FocusArea::Pane,
             palette: PaletteState::default(),
@@ -1104,10 +1150,18 @@ impl AppState {
         self.focused_pane().and_then(|p| self.panes.get(&p))
     }
     pub fn host_name(&self, h: HostId) -> String {
+        if h == layout::WEB_HOST {
+            return WEB_HOST_NAME.into();
+        }
         self.hosts.get(&h).map(|x| x.name.clone()).unwrap_or_else(|| short(&h.to_string()))
     }
     pub fn host_by_name(&self, n: &str) -> Option<HostId> {
-        self.hosts.values().find(|h| h.name == n).map(|h| h.id).or_else(|| n.parse().ok().filter(|id| self.hosts.contains_key(id)))
+        self.hosts
+            .values()
+            .find(|h| h.name == n)
+            .map(|h| h.id)
+            .or_else(|| n.parse().ok().filter(|id| self.hosts.contains_key(id)))
+            .or_else(|| (n == WEB_HOST_NAME).then_some(layout::WEB_HOST)) // `focus pane web/<id>`
     }
     pub fn keymap(&self) -> &Keymap {
         &self.active.keymap
@@ -2027,12 +2081,15 @@ impl AppState {
         let mut out = vec![];
         for ws in self.workspaces.values() {
             for t in &ws.tabs {
-                let leaves = t.layout.leaves();
+                // web panes are Mac-local: the session's layout is the tab's terminals only
+                let Some(layout) = t.layout.without_web() else { continue };
+                let leaves = layout.leaves();
                 let Some(first) = leaves.first() else { continue };
                 let sid = self.panes.get(first).and_then(|i| i.session_id);
                 let Some(sid) = sid else { continue };
                 if leaves.iter().all(|p| p.host_id == first.host_id && self.panes.get(p).and_then(|i| i.session_id) == Some(sid)) {
-                    out.push((first.host_id, sid, t.id, t.name.clone(), t.layout.clone(), t.focused));
+                    let focused = if t.focused.is_web() { layout.first_leaf() } else { t.focused };
+                    out.push((first.host_id, sid, t.id, t.name.clone(), layout, focused));
                 }
             }
         }
@@ -2054,7 +2111,14 @@ impl AppState {
         if let Some(tid) = existing {
             for w in self.workspaces.values_mut() {
                 if let Some(t) = w.tabs.iter_mut().find(|t| t.id == tid) {
+                    // the session's layout has the terminals; this tab's web panes stay (to the right)
+                    let webs: Vec<PaneRef> = t.layout.leaves().into_iter().filter(|p| p.is_web()).collect();
                     t.layout = node.clone();
+                    for p in webs {
+                        let last = *t.layout.leaves().last().expect("a layout has a leaf");
+                        t.layout.split_pane(last, p, SplitDir::Right);
+                    }
+                    t.layout.normalize();
                     if !l.name.is_empty() {
                         t.name = l.name.clone();
                     }
@@ -2292,7 +2356,7 @@ impl AppState {
         if let Some(n) = name {
             return self.host_by_name(n).ok_or_else(|| format!("unknown host `{n}`"));
         }
-        if let Some(p) = self.focused_pane() {
+        if let Some(p) = self.focused_pane().filter(|p| !p.is_web()) {
             return Ok(p.host_id);
         }
         self.hosts
@@ -2728,6 +2792,7 @@ impl AppState {
             | Command::SendKeysTo { .. } | Command::NvimOpenKeepFocus(_) | Command::SayTtl { .. } | Command::NotifySystem(_) | Command::TalkText(_) | Command::About | Command::Quit | Command::Run { .. } => {}
             Command::Js(_) => {} // f64: run_f62
             Command::Hooks(_) | Command::PairPhone(_) => {} // run_f62
+            Command::WebPane(w) => self.web_pane_cmd(w, &mut fx),
         }
         fx
     }
@@ -2782,7 +2847,11 @@ impl AppState {
                 let t = ws.tabs.remove(ws.active_tab);
                 ws.active_tab = ws.active_tab.min(ws.tabs.len().saturating_sub(1));
                 for p in t.layout.leaves() {
-                    fx.push(Effect::ClosePane { pane: p });
+                    if p.is_web() {
+                        self.web_panes.remove(&p.pane_id);
+                    } else {
+                        fx.push(Effect::ClosePane { pane: p });
+                    }
                 }
             }
             // `tab rename` renames the session the tab shows
@@ -2819,6 +2888,12 @@ impl AppState {
                 }
                 Err(e) => self.toast(e, "error"),
             },
+            PaneCmd::Close | PaneCmd::Kill | PaneCmd::Detach if self.focused_pane().is_some_and(|p| p.is_web()) => {
+                // a web pane has no process: close, kill and detach all just take it out of the layout
+                if let Some(p) = self.focused_pane() {
+                    self.remove_pane_from_layout(p);
+                }
+            }
             PaneCmd::Close => {
                 if let Some(p) = self.focused_pane() {
                     self.remove_pane_from_layout(p);
@@ -2933,6 +3008,13 @@ impl AppState {
     }
 
     fn inspector_open(&mut self, host: HostId, kind: String, uri: String, title: Option<String>, fx: &mut Vec<Effect>) {
+        // web panes: one home per workspace: a panel that is already a pane here is focused, not opened twice
+        if kind == crate::apps::APP_PANEL_KIND {
+            if let Some(p) = self.web_pane_in_workspace(&uri) {
+                self.set_focus_pane(p, fx);
+                return;
+            }
+        }
         self.inspector_visible = true;
         let title = title.unwrap_or_else(|| match kind.as_str() {
             "diff" => "Changes".into(),
@@ -2975,6 +3057,135 @@ impl AppState {
         self.picker_recent.truncate(10);
     }
 
+    // ---------------------------------------------------------------- web panes
+
+    /// The web pane of the current workspace that shows `uri` (`app:<app>/<panel>`), if any.
+    fn web_pane_in_workspace(&self, uri: &str) -> Option<PaneRef> {
+        let ws = self.workspace()?;
+        ws.tabs.iter().flat_map(|t| t.layout.leaves()).find(|p| p.is_web() && self.web_panes.get(&p.pane_id).is_some_and(|u| u == uri))
+    }
+
+    /// `web-pane open|tile|dock` (docs/apps.md §8). A panel has one home per workspace: a pane or an inspector
+    /// tab. Opening it as a pane moves it out of the inspector; opening a panel that is already a pane here
+    /// focuses that pane.
+    fn web_pane_cmd(&mut self, c: WebPaneCmd, fx: &mut Vec<Effect>) {
+        match c {
+            WebPaneCmd::Open { uri, dir } => {
+                if crate::apps::parse_panel_uri(&uri).is_none() {
+                    self.toast(format!("not an app panel `{uri}` (app:<app>/<panel>)"), "error");
+                    return;
+                }
+                if let Some(p) = self.web_pane_in_workspace(&uri) {
+                    self.set_focus_pane(p, fx);
+                    return;
+                }
+                if self.tab().is_some() && !self.split_fits(dir) {
+                    self.toast("no room to split this pane — close or zoom one first", "warn");
+                    return;
+                }
+                // its inspector tab (if any) closes: the panel moves, it isn't copied
+                if let Some(i) = self.workspace().and_then(|w| w.inspector.tabs.iter().position(|t| t.resource.kind == crate::apps::APP_PANEL_KIND && t.resource.uri == uri)) {
+                    self.inspector_close(i, fx);
+                }
+                let p = PaneRef::new_web();
+                self.web_panes.insert(p.pane_id, uri);
+                let ws = self.ws_index();
+                self.ensure_ws(&ws);
+                let id = self.alloc();
+                let w = self.workspaces.get_mut(&ws).expect("ws");
+                match w.tabs.get_mut(w.active_tab) {
+                    Some(t) => {
+                        let f = t.focused;
+                        t.layout.split_pane(f, p, dir);
+                        t.layout.normalize();
+                        t.zoomed = None;
+                    }
+                    None => {
+                        w.tabs.push(Tab { id: TabId(id), name: format!("{}", w.tabs.len() + 1), layout: LayoutNode::leaf(p), focused: p, zoomed: None, mru: vec![] });
+                        w.active_tab = w.tabs.len() - 1;
+                    }
+                }
+                self.set_focus_pane(p, fx);
+            }
+            WebPaneCmd::Tile(dir) => {
+                let t = self.workspace().and_then(|w| w.inspector.tabs.get(w.inspector.active)).filter(|t| t.resource.kind == crate::apps::APP_PANEL_KIND).map(|t| t.resource.uri.clone());
+                match t {
+                    Some(uri) => self.web_pane_cmd(WebPaneCmd::Open { uri, dir }, fx),
+                    None => self.toast("web-pane tile: the inspector's active tab is not an app panel", "info"),
+                }
+            }
+            WebPaneCmd::Dock => {
+                let Some(p) = self.focused_pane().filter(|p| p.is_web()) else {
+                    self.toast("web-pane dock: the focused pane is not a web pane", "info");
+                    return;
+                };
+                let Some(uri) = self.web_panes.get(&p.pane_id).cloned() else { return };
+                let Some(host) = self.hosts.values().find(|h| h.local).or_else(|| self.hosts.values().next()).map(|h| h.id) else {
+                    self.toast("web-pane dock: no machine yet", "error");
+                    return;
+                };
+                self.remove_pane_from_layout(p);
+                let title = self.web_pane_title(&uri);
+                self.inspector_open(host, crate::apps::APP_PANEL_KIND.into(), uri, Some(title), fx);
+                self.focus = FocusArea::Pane;
+                if let Some(f) = self.focused_pane() {
+                    fx.push(Effect::PaneFocused { pane: f });
+                }
+            }
+        }
+    }
+
+    /// A web pane's view: header `● <app>  <panel title>`, focus line in the theme's accent, no terminal.
+    fn web_pane_view(&self, p: PaneRef, t: &Tab, (rect, header_rect, term_rect, cols, rows): (RectF, RectF, RectF, u16, u16)) -> PaneView {
+        let uri = self.web_panes.get(&p.pane_id).cloned().unwrap_or_default();
+        let (app, panel) = crate::apps::parse_panel_uri(&uri).unwrap_or_default();
+        let entry = self.apps.app(&app).and_then(|a| a.panels.iter().find(|d| d.name == panel)).map(|d| d.entry.clone()).unwrap_or_default();
+        let title = self.web_pane_title(&uri);
+        let is_focused_leaf = p == t.focused;
+        let accent = self.active.theme.token("fn").unwrap_or(self.active.theme.foreground);
+        // the app list is known and this app isn't in it (removed): say so instead of "Loading…" forever
+        let gone = !app.is_empty() && self.apps.app(&app).is_none() && !self.apps.apps.is_empty();
+        PaneView {
+            id: format!("pane:{WEB_HOST_NAME}/{}", p.pane_id),
+            pane: p,
+            rect,
+            header_rect,
+            term_rect,
+            cols,
+            rows,
+            focused: is_focused_leaf && self.focus == FocusArea::Pane,
+            dimmed: !is_focused_leaf,
+            zoomed: t.zoomed == Some(p),
+            focus_line: is_focused_leaf.then_some(accent),
+            header: PaneHeader {
+                machine: app.clone(),
+                machine_color: accent,
+                cwd: title.clone(),
+                branch: None,
+                title: title.clone(),
+                path: title.clone(),
+                right: None,
+                diagnostics: None,
+                agent: None,
+                app_badges: vec![],
+                agent_human: None,
+            },
+            exited: false,
+            conn: "live".into(),
+            overlay: gone.then(|| format!("{app} is not installed")),
+            overlay_color: gone.then(|| "muted".into()),
+            content_alpha: 1.0,
+            actions: vec![],
+            web: Some(WebPaneView { app, panel, entry, title }),
+        }
+    }
+
+    /// The panel's `[[ui.panel]] title` (else its name).
+    pub fn web_pane_title(&self, uri: &str) -> String {
+        let (app, panel) = crate::apps::parse_panel_uri(uri).unwrap_or_default();
+        self.apps.app(&app).and_then(|a| a.panels.iter().find(|p| p.name == panel)).map(|p| p.title.clone()).filter(|t| !t.is_empty()).unwrap_or(panel)
+    }
+
     /// Remove a pane from whatever tab holds it; empty tabs close.
     fn remove_pane_from_layout(&mut self, p: PaneRef) {
         for ws in self.workspaces.values_mut() {
@@ -3005,6 +3216,9 @@ impl AppState {
             }
         }
         self.sizes.remove(&p);
+        if p.is_web() {
+            self.web_panes.remove(&p.pane_id);
+        }
     }
 
     // ---------------------------------------------------------------- palette
@@ -3179,6 +3393,29 @@ impl AppState {
             }
         }
         out.extend(choose);
+        // web panes: every installed app panel can open as a pane next to the focused one
+        for a in &self.apps.apps {
+            for d in &a.panels {
+                let uri = crate::apps::panel_uri(&a.name, &d.name);
+                let run = Command::WebPane(WebPaneCmd::Open { uri: uri.clone(), dir: SplitDir::Right }).to_string();
+                let label = if d.title.is_empty() { d.name.clone() } else { d.title.clone() };
+                let title = format!("Open {label} as a pane");
+                if !seen.insert(run.clone()) || !titles.insert(title.clone()) {
+                    continue;
+                }
+                out.push(Candidate {
+                    kind: ItemKind::Command,
+                    title,
+                    subtitle: format!("{} · web pane, right of the focused pane", a.name),
+                    binding: None,
+                    host: None,
+                    action: PaletteAction::Run { commands: vec![run.clone()] },
+                    history_key: Some(run.clone()),
+                    icon: palette_icon(&run).into(),
+                    search: format!("{run} {uri}"),
+                });
+            }
+        }
         // skins: an enabled one offers its layout and `herdr disable`; one that is off only `herdr enable` (its
         // layout is hidden until then)
         for k in self.herdr_skins.iter().flatten() {
@@ -3523,7 +3760,7 @@ impl AppState {
                 }
             }
             for (p, r) in self.tab_rects(wi) {
-                if seen.contains(&p) {
+                if seen.contains(&p) || p.is_web() {
                     continue;
                 }
                 let g = self.chrome(wi).0;
@@ -3544,7 +3781,7 @@ impl AppState {
     }
 
     pub fn persisted(&self) -> Persisted {
-        Persisted { version: 1, workspaces: self.workspaces.clone(), windows: self.windows.clone(), next_id: self.next_id }
+        Persisted { version: 1, workspaces: self.workspaces.clone(), windows: self.windows.clone(), next_id: self.next_id, web_panes: self.web_panes.clone() }
     }
 
     pub fn persist_json(&self) -> String {
@@ -3553,6 +3790,12 @@ impl AppState {
 
     fn finish(&mut self, fx: &mut Vec<Effect>) {
         self.sync_sizes(fx);
+        // web panes have no daemon: nothing addressed to one leaves the model (keys, resizes, focus, close…)
+        fx.retain(|e| !e.targets_web());
+        if !self.web_panes.is_empty() {
+            let live: BTreeSet<PaneId> = self.workspaces.values().flat_map(|w| w.tabs.iter().flat_map(|t| t.layout.leaves())).filter(|p| p.is_web()).map(|p| p.pane_id).collect();
+            self.web_panes.retain(|id, _| live.contains(id));
+        }
         // m9: a workspace with no panes has nothing to follow — its Changes tab goes
         // (it kept showing a closed pane's diff); an emptied inspector gives focus back
         for ws in self.workspaces.values_mut() {
@@ -3670,6 +3913,10 @@ impl AppState {
             if let Some(t) = tab {
                 for (p, r) in self.tab_rects(wi) {
                     let (rect, header_rect, term_rect, cols, rows) = self.pane_geom_t(&g, r);
+                    if p.is_web() {
+                        panes.push(self.web_pane_view(p, t, (rect, header_rect, term_rect, cols, rows)));
+                        continue;
+                    }
                     let info = self.panes.get(&p).cloned().unwrap_or_default();
                     let focused = p == t.focused && self.focus == FocusArea::Pane;
                     let is_focused_leaf = p == t.focused;
@@ -3709,6 +3956,7 @@ impl AppState {
                             .into_iter()
                             .map(|a| PaneAction { id: format!("{}:{}/{}", a.id, self.host_name(p.host_id), p.pane_id), ..a })
                             .collect(),
+                        web: None,
                     });
                 }
                 if t.zoomed.is_none() {
@@ -4167,6 +4415,7 @@ fn palette_icon(cmd: &str) -> &'static str {
         ("inspector", _) => "◧",
         ("workspace", _) => "▦",
         ("pane", _) => "▢",
+        ("web-pane", _) => "◫",
         ("theme", _) => "◐",
         _ => "›",
     }
@@ -4642,6 +4891,12 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
         Intent::Restore { json } => match serde_json::from_str::<Persisted>(&json) {
             Ok(p) => {
                 s.workspaces = p.workspaces;
+                s.web_panes = p.web_panes;
+                // a web leaf whose panel is unknown (hand-edited state) leaves the layout instead of showing nothing
+                let orphans: Vec<PaneRef> = s.all_panes().into_iter().filter(|p| p.is_web() && !s.web_panes.contains_key(&p.pane_id)).collect();
+                for p in orphans {
+                    s.remove_pane_from_layout(p);
+                }
                 if !p.windows.is_empty() {
                     s.windows = p.windows;
                 }

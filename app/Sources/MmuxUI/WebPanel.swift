@@ -200,7 +200,8 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         cfg.mediaTypesRequiringUserActionForPlayback = .all
         cfg.suppressesIncrementalRendering = false
         if Self.offscreen(self) { Self.noHiddenThrottling(cfg.preferences) }
-        let w = WKWebView(frame: bounds, configuration: cfg)
+        let w = KeyedWebView(frame: bounds, configuration: cfg)   // web panes: keys through core first (WebPane.swift)
+        w.owner = self
         w.navigationDelegate = self
         w.uiDelegate = self
         w.allowsBackForwardNavigationGestures = false

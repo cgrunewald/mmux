@@ -99,6 +99,9 @@ Panel/status requests arrive `from = mac`, so each needs a `"mac -> <role>"` tal
 4. Secrets: `mmux apps secret set gh-prs GH_TOKEN < token.txt` (stdin only) + `grants = ["secrets:GH_TOKEN"]` + `[[secrets]] name = "GH_TOKEN", roles = ["prs"]`.
 5. Withdraw one grant: `mmux apps revoke gh-prs pane.write --on atlas` (effective immediately). Remove: `mmux apps rm gh-prs`.
 6. In the app: `apps open` (Apps tab: r restart, l logs, o panel, u rollback, x remove), `apps panel gh-prs/prs`.
+7. A panel as a pane next to terminals: `open app:gh-prs/prs --split right` (palette: `Open <title> as a pane`);
+   `web-pane tile` (inspector tab → pane) · `web-pane dock` (pane → tab). One home per workspace; ⌃S works while the
+   page has the keyboard (docs/apps.md §8 "Panels as panes").
 
 Exit codes: 0 ok · 1 error · 2 usage · 3 denied · 4 unreachable · 5 timeout · 6 no instance · 7 consent declined · 8 verification failed.
 
