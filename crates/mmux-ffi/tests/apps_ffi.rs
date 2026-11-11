@@ -546,6 +546,38 @@ fn fixture_apps_feed_the_model_and_the_bridge() {
     assert!(h.core.with_state(|s| s.apps.consent.is_none()));
 }
 
+/// The fixture fleet records the panel requests it answers (`ctl apps requests [<app>]`, oldest first, the
+/// last 64): how scripts/os-e2e.sh reads back what a real keyboard typed into the typer panel's fields.
+#[test]
+fn fixture_records_panel_requests() {
+    let _env = env_lock();
+    let dir = tempfile::Builder::new().prefix("mmar").tempdir_in("/tmp").unwrap();
+    let s = dir.path().join("c.sock").display().to_string();
+    std::env::set_var("MMUX_CONFIG", dir.path().join("none.toml"));
+    let fx = manifest().join("fixtures/apps-typer.json");
+    let h = start(CoreMode::fixture(fx.display().to_string()).with_ctl(Some(s), true), dir);
+    let mut c = Client::connect(&h.sock()).unwrap();
+    c.set_timeout(Some(Duration::from_secs(20)));
+    until("typer in the model", Duration::from_secs(10), || h.core.with_state(|s| s.apps.app("typer").is_some()));
+    let call = |c: &mut Client, msg: Value| ctl(c, words(&["panel", "typer/form", "call", &msg.to_string()])).unwrap();
+    for (n, v) in ["B", "Bu", "Buy milk 42!"].iter().enumerate() {
+        let r = call(&mut c, json!({"id": n, "op": "request", "args": ["echo", "typed", {"field": "title", "value": v}]}));
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    // a topic the app does not serve is refused by the bridge before the fleet: not recorded
+    let r = call(&mut c, json!({"id": 9, "op": "request", "args": ["echo", "other", {}]}));
+    assert_eq!(r["value"]["code"], "denied", "{r}");
+    let log = ctl(&mut c, words(&["requests", "typer"])).unwrap();
+    let vals: Vec<&str> = log.as_array().unwrap().iter().map(|r| r["data"]["value"].as_str().unwrap()).collect();
+    assert_eq!(vals, ["B", "Bu", "Buy milk 42!"], "{log}");
+    assert_eq!(log[0]["role"], "echo");
+    assert_eq!(log[0]["topic"], "typed");
+    assert!(ctl(&mut c, words(&["requests", "nope"])).unwrap().as_array().unwrap().is_empty());
+    // the panel's page and script are served from fixtures/apps/typer/
+    let f = ctl(&mut c, words(&["file", "typer", "web/typer.js"])).unwrap();
+    assert!(f["text"].as_str().unwrap().contains("\"typed\""), "{f}");
+}
+
 /// The `{panel, event: {context}}` pushes Swift got for `panel`.
 fn context_pushes(h: &H, panel: &str) -> Vec<Value> {
     h.core.flush();

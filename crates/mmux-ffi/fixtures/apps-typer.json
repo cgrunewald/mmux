@@ -1,0 +1,35 @@
+{
+  "base": "three-hosts.json",
+  "apps": [
+    {
+      "name": "typer",
+      "version": "0.1.0",
+      "tree8": "7e9a0b11",
+      "installed_ms": 1767225600000,
+      "status_text": "typer",
+      "panels": [
+        {
+          "name": "form",
+          "title": "Typer",
+          "entry": "web/index.html"
+        }
+      ],
+      "files": "apps/typer",
+      "instances": [
+        {
+          "role": "echo",
+          "node": "atlas",
+          "state": "running",
+          "health_ms": 2,
+          "restarts": 0,
+          "since_ms": 1767225600000
+        }
+      ],
+      "replies": {
+        "echo typed": {
+          "ok": true
+        }
+      }
+    }
+  ]
+}

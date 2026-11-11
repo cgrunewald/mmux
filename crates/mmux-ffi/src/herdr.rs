@@ -1637,10 +1637,15 @@ pub fn build_snapshot(
             )
             .max_by_key(|w| urgency(w));
         let tree = if active {
-            tab.map(|t| PaneTree {
-                root: Some(tree_of(&t.layout)),
-                focused: Some(pane_key(&t.focused)),
-                zoomed: t.zoomed.as_ref().map(pane_key),
+            // web panes (app panels as tiles) are Mac-only: herdr layouts show the tab's terminals
+            tab.and_then(|t| {
+                let l = t.layout.without_web()?;
+                let focused = if t.focused.is_web() { l.first_leaf() } else { t.focused };
+                Some(PaneTree {
+                    root: Some(tree_of(&l)),
+                    focused: Some(pane_key(&focused)),
+                    zoomed: t.zoomed.filter(|z| !z.is_web()).as_ref().map(pane_key),
+                })
             })
         } else {
             synced

@@ -308,6 +308,45 @@ pub enum PairCmd {
     Close,
 }
 
+/// Web panes (a fleet-app web panel as a tile in the pane layout; docs/apps.md §8):
+/// `web-pane open app:<app>/<panel> [--split right|down|left|up]` (= `open app:<app>/<panel> [--split …]`),
+/// `web-pane tile [right|down|left|up]` (the active inspector panel tab → a tile), `web-pane dock` (the focused
+/// web pane → an inspector tab).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebPaneCmd {
+    Open { uri: String, dir: SplitDir },
+    Tile(SplitDir),
+    Dock,
+}
+
+/// `right` | `down` | `left` | `up`.
+pub fn split_dir_name(d: SplitDir) -> &'static str {
+    match d {
+        SplitDir::Right => "right",
+        SplitDir::Down => "down",
+        SplitDir::Left => "left",
+        SplitDir::Up => "up",
+    }
+}
+
+fn parse_split_dir(s: Option<&str>, usage: &str) -> Result<SplitDir, CommandError> {
+    Ok(match s {
+        Some("right") | None => SplitDir::Right,
+        Some("down") => SplitDir::Down,
+        Some("left") => SplitDir::Left,
+        Some("up") => SplitDir::Up,
+        Some(_) => return cerr(format!("usage: {usage}")),
+    })
+}
+
+fn web_pane_open(uri: &str, dir: Option<&str>, usage: &str) -> Result<Command, CommandError> {
+    if crate::apps::parse_panel_uri(uri).is_none() {
+        return cerr(format!("usage: {usage} (a panel is app:<app>/<panel>)"));
+    }
+    Ok(Command::WebPane(WebPaneCmd::Open { uri: uri.to_owned(), dir: parse_split_dir(dir, usage)? }))
+}
+
 /// `plugin action <n> [--values <json>]` · `plugin reload`: the active plugin view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -413,6 +452,8 @@ pub enum Command {
     Hooks(HooksCmd),
     /// `pair-phone …`: the "Pair a phone…" sheet (docs/mobile.md).
     PairPhone(PairCmd),
+    /// `web-pane open|tile|dock`: app web panels as panes ([`WebPaneCmd`]).
+    WebPane(WebPaneCmd),
 }
 
 /// f64: the JS commands. The snippet / path is run by the UI process's Boa context (mmux-js).
@@ -927,11 +968,35 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             Command::Copy(rest.join(" "))
         }
         "open" => {
-            let a = split_args(rest, &["pane"], &[])?;
-            let u = "open <path|url> [--pane <ref>]";
+            let a = split_args(rest, &["pane", "split"], &[])?;
+            let u = "open <path|url> [--pane <ref>] · open app:<app>/<panel> [--split right|down|left|up]";
             no_more(&a, 1, u)?;
             let target = a.pos.first().cloned().ok_or_else(|| CommandError { message: format!("usage: {u}") })?;
+            if target.starts_with("app:") {
+                // an app web panel opens as a pane next to the focused one (web panes)
+                if a.flag("pane").is_some() {
+                    return cerr("open app:<app>/<panel>: --pane is for paths and URLs; use --split right|down|left|up");
+                }
+                return web_pane_open(&target, a.flag("split").as_deref(), "open app:<app>/<panel> [--split right|down|left|up]");
+            }
+            if a.flag("split").is_some() {
+                return cerr("open: --split is for app panels (open app:<app>/<panel> --split right)");
+            }
             Command::Open { target, pane: a.flag("pane") }
+        }
+        "web-pane" => {
+            let u = "web-pane open app:<app>/<panel> [--split right|down|left|up] | web-pane tile [right|down|left|up] | web-pane dock";
+            match rest.first().map(String::as_str) {
+                Some("open") => {
+                    let a = split_args(&rest[1..], &["split"], &[])?;
+                    no_more(&a, 1, u)?;
+                    let uri = a.pos.first().cloned().ok_or_else(|| CommandError { message: format!("usage: {u}") })?;
+                    return web_pane_open(&uri, a.flag("split").as_deref(), u);
+                }
+                Some("tile") if rest.len() <= 2 => Command::WebPane(WebPaneCmd::Tile(parse_split_dir(rest.get(1).map(String::as_str), u)?)),
+                Some("dock") if rest.len() == 1 => Command::WebPane(WebPaneCmd::Dock),
+                _ => return cerr(format!("usage: {u}")),
+            }
         }
         "open-url" => match rest { // f63
             [u] => Command::OpenUrl(valid_https_url(u).map_err(|m| CommandError { message: m })?.to_owned()), // f63
@@ -1353,6 +1418,9 @@ impl fmt::Display for Command {
             PairPhone(PairCmd::Label(Some(l))) => write!(f, "pair-phone label {}", quote_any(l)),
             PairPhone(PairCmd::Regenerate) => f.write_str("pair-phone regenerate"),
             PairPhone(PairCmd::Close) => f.write_str("pair-phone close"),
+            WebPane(WebPaneCmd::Open { uri, dir }) => write!(f, "web-pane open {} --split {}", quote_any(uri), split_dir_name(*dir)),
+            WebPane(WebPaneCmd::Tile(d)) => write!(f, "web-pane tile {}", split_dir_name(*d)),
+            WebPane(WebPaneCmd::Dock) => f.write_str("web-pane dock"),
             Js(JsCmd::Answer { op, text }) => write!(f, "js-answer {op} {}", quote_any(text)), // f64
             About => f.write_str("about"),
             Quit => f.write_str("quit"),
@@ -1497,6 +1565,7 @@ impl Command {
             Js(JsCmd::Cancel) => "js-cancel", // f64
             Hooks(_) => "hooks",
             PairPhone(_) => "pair-phone",
+            WebPane(_) => "web-pane",
             Js(JsCmd::Answer { .. }) => "js-answer", // f64
             PanelToggle(_) => "panel toggle",
             Mode(_) => "mode",
@@ -1642,6 +1711,9 @@ impl Command {
             PairPhone(PairCmd::Label(_)) => "Pair a phone: rename the phone".into(),
             PairPhone(PairCmd::Regenerate) => "Pair a phone: new code".into(),
             PairPhone(PairCmd::Close) => "Close Pair a phone".into(),
+            WebPane(WebPaneCmd::Open { uri, dir }) => format!("Open {} as a pane ({})", uri.strip_prefix("app:").unwrap_or(uri), split_dir_name(*dir)),
+            WebPane(WebPaneCmd::Tile(_)) => "Move app panel to a pane".into(),
+            WebPane(WebPaneCmd::Dock) => "Move web pane to the inspector".into(),
             Js(JsCmd::Answer { .. }) => "Answer the JS prompt".into(), // f64
             About => "About mmux".into(),
             Quit => "Quit mmux".into(),
@@ -1871,7 +1943,8 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("paste", "paste image · paste clipboard-bridge on|off", Panes, "Paste the clipboard's image or files into the pane, on its machine; the xclip/wl-paste bridge", ["paste image", "paste clipboard-bridge on", "paste clipboard-bridge off"], [arg!("op", ["image", "clipboard-bridge"]), arg!("on", ["on", "off"], opt)]),
     spec!("press", "press <keys>", Other, "Press keys in mmux as if typed (`<C-s>h`): runs their binding", ["press '<C-s>h'"], [arg!("keys", String, rest)], hidden),
     spec!("copy", "copy <text>", Other, "Put text on the Mac clipboard", ["copy hello"], [arg!("text", String, rest)], hidden),
-    spec!("open", "open <path|url> [--pane <ref>]", Other, "Open a path or URL from a pane on its machine (= ⌘-click)", ["open README.md", "open https://example.com --pane atlas/01JD7"], [arg!("target", String), arg!("--pane", Ref, opt)], hidden),
+    spec!("open", "open <path|url> [--pane <ref>] · open app:<app>/<panel> [--split right|down|left|up]", Other, "Open a path or URL from a pane on its machine (= ⌘-click); an app panel opens as a web pane", ["open README.md", "open https://example.com --pane atlas/01JD7"], [arg!("target", String), arg!("--pane", Ref, opt), arg!("--split", ["right", "down", "left", "up"], opt)], hidden),
+    spec!("web-pane", "web-pane open app:<app>/<panel> [--split right|down|left|up] · web-pane tile [right|down|left|up] · web-pane dock", Layout, "App web panels as panes: open one next to the focused pane, move the inspector's panel tab into the layout (tile) or the focused web pane back to the inspector (dock)", ["web-pane tile", "web-pane dock", "web-pane open app:beads-fleet/board --split right"], [arg!("op", ["open", "tile", "dock"]), arg!("target", String, opt), arg!("--split", ["right", "down", "left", "up"], opt)]),
     spec!("open-url", "open-url <https-url>", Other, "Open an https link in the Mac's browser (apps: with the ui.commands grant)", ["open-url https://github.com/owner/repo/pull/1"], [arg!("url", String)], hidden), // f63: in the registry; no palette row (it would open the example)
     spec!("js", "js '<snippet>'", Other, "Run a JS snippet with the mmux SDK (docs/js.md; [js] budget_ms)", ["js 'await mmux.commands.run(\"split right\")'"], [arg!("snippet", String)], hidden), // f64
     spec!("js-file", "js-file <path>", Other, "Run a JS file under the config dir with the mmux SDK (docs/js.md)", ["js-file js/layout.js"], [arg!("path", String)], hidden), // f64

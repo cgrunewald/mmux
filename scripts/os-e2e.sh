@@ -6,11 +6,14 @@
 # 3. --os without `[ctl] os_input` is refused; with it, clicks/keys by element id and checks state_after
 # 4. paste (p10, CONTRACTS §11): real ⌘V into the focused pane: text-only → the text (never through
 #    PasteBridge); an image → PasteBridge → upload to the pane's (fake) machine → its path typed, same sha.
-#    OS_E2E_ONLY=paste|agents|fields runs only that part.
+#    OS_E2E_ONLY=paste|agents|fields|notify|webpane|webtype runs only that part.
 # 5. agents: the Agents tab with a real keyboard and wheel. 6. fields: ⌘V into palette / picker / code, drops.
 # 7. notify: the notification permission prompt answered with real clicks (Don't Allow, then Allow), a needs-you
 #    notification delivered and clicked (focuses its pane), the Dock badge read back (NSApp.dockTile via ctl
 #    state .native, the Dock's own AX badge, a Dock screenshot); denied: the in-app toast and the drawn badge.
+# 8. webpane: an app panel as a pane; real ⌃S keys and clicks move focus in and out of it (docs/apps.md §8).
+# 9. webtype: real typing into a web pane's <input>/<textarea> (shift, symbols, ⌫, arrows, j/k, ⌘V, Enter) reaches
+#    the page (read back through the fixture fleet's request log) and never the terminal; ⌘A/⌘C/⌘Z work; ⌃S still leaves.
 set -uo pipefail
 [[ "${MMUX_IN_VM:-0}" == 1 ]] || { echo "refusing: --os posts real input; run it in the VM: scripts/vm-run.sh '$0'" >&2; exit 2; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -351,6 +354,94 @@ stop_app
 pkill -x mmux 2>/dev/null
 for p in ${OTHERS[@]+"${OTHERS[@]}"}; do "$LSREG" -f "$p"; done
 FIX="$FIX_SAVE"; ALERT_ENV=(--env MMUX_ALERTS=log --env "MMUX_ALERT_LOG=$W/alerts.log"); START_ENV=()
+fi
+# 8. web panes (docs/apps.md §8): beads-fleet's board as a pane next to a terminal (fixtures/apps-real.json), on
+#    screen with real keys: the page has the keyboard, a real ⌃S k / ⌃S j still moves focus out of and back into
+#    the web pane (the prefix goes to mmux first), and a real click on the unfocused web pane focuses it.
+if [[ -z "${OS_E2E_ONLY:-}" || "${OS_E2E_ONLY:-}" == webpane ]]; then
+FIX_SAVE="$FIX"; FIX="$ROOT/crates/mmux-ffi/fixtures/apps-real.json"
+start_app $'[ctl]\nos_input = true'
+[[ -S "$SOCK" ]] || { echo "app did not start"; exit 1; }
+ctl click --el sheet.connect.cancel >/dev/null; sleep 0.5
+fp() { ctl state --path focused_pane | tr -d '"'; }
+term="$(fp)"
+r="$(ctl run 'open app:beads-fleet/board --split down')"; echo "  $r"   # down: the 900-wide window has no room right
+for _ in $(seq 1 50); do [[ "$(fp)" == web/* ]] && break; sleep 0.1; done
+web="$(fp)"
+[[ "$web" == web/* ]] && ok "open app:beads-fleet/board --split down focused a web pane ($web)" || bad "focused $web after open, want web/*"
+r="$(ctl find 'id:webpane:*')"
+[[ "$r" == *'"id":"webpane:beads-fleet/board"'* ]] && ok "the web pane's page is in the element tree" || bad "no webpane:beads-fleet/board: $r"
+sleep 2.5   # the board's first bridge replies
+mkdir -p "$ROOT/docs/img/os-e2e"; screencapture -x "$ROOT/docs/img/os-e2e/web-pane.png" 2>/dev/null
+ctl --os keys '<C-s>k' >/dev/null; sleep 0.6
+[[ "$(fp)" == "$term" ]] && ok "real ⌃S k with the page focused moved focus to the terminal ($term)" || bad "⌃S h from the web pane: focused $(fp), want $term"
+screencapture -x "$ROOT/docs/img/os-e2e/web-pane-left.png" 2>/dev/null
+ctl --os keys '<C-s>j' >/dev/null; sleep 0.6
+[[ "$(fp)" == "$web" ]] && ok "real ⌃S j moved focus back into the web pane" || bad "⌃S j: focused $(fp), want $web"
+ctl --os keys '<C-s>k' >/dev/null; sleep 0.6
+ctl --os click --el "pane:$web" >/dev/null; sleep 0.6
+[[ "$(fp)" == "$web" ]] && ok "a real click on the unfocused web pane focused it" || bad "click on pane:$web: focused $(fp)"
+ctl --os keys '<C-s>k' >/dev/null; sleep 0.6
+[[ "$(fp)" == "$term" ]] && ok "…and ⌃S k after the click (the page had the keyboard) left it again" || bad "⌃S k after the click: focused $(fp), want $term"
+ctl run 'web-pane dock' >/dev/null 2>&1   # (focused is the terminal: a toast, nothing moves)
+ctl --os keys '<C-s>j' >/dev/null; sleep 0.4
+ctl run 'web-pane dock' >/dev/null; sleep 0.6
+r="$(ctl find 'id:apppanel:*')"
+[[ "$r" == *'"id":"apppanel:beads-fleet/board"'* && "$(fp)" == "$term" ]] && ok "web-pane dock moved the board back into the inspector" || bad "dock: $(fp) / $r"
+screencapture -x "$ROOT/docs/img/os-e2e/web-pane-docked.png" 2>/dev/null
+stop_app
+FIX="$FIX_SAVE"
+fi
+# 9. webtype: real keystrokes into a web pane's fields (fixtures/apps-typer.json, fixtures/apps/typer/). The page
+#    sends every edit over the bridge (`echo typed {field, value}`); the fixture fleet records it and
+#    `ctl apps requests typer` reads it back, so this checks what the page's field really holds.
+if [[ -z "${OS_E2E_ONLY:-}" || "${OS_E2E_ONLY:-}" == webtype ]]; then
+FIX_SAVE="$FIX"; FIX="$ROOT/crates/mmux-ffi/fixtures/apps-typer.json"
+START_ENV=()
+start_app $'[ctl]\nos_input = true'
+[[ -S "$SOCK" ]] || { echo "app did not start"; exit 1; }
+ctl click --el sheet.connect.cancel >/dev/null; sleep 0.5
+fp() { ctl state --path focused_pane | tr -d '"'; }
+# the last value the page reported for field $1 ("" if none yet)
+typed() { ctl apps requests typer | osascript -l JavaScript -e 'function run(a){var d;try{d=JSON.parse(a[1])}catch(e){return ""};var r=(d&&d.result!==undefined)?d.result:d;var v="";(r||[]).forEach(function(x){if(x.data&&x.data.field===a[0])v=x.data.value});return v}' "$1" "$(cat)" 2>/dev/null; }
+want() { # <field> <value> <what>: wait for the page to report it
+  local v=""; for _ in $(seq 1 60); do v="$(typed "$1")"; [[ "$v" == "$2" ]] && break; sleep 0.1; done
+  [[ "$v" == "$2" ]] && ok "$3: $1 = $(printf %q "$2")" || { bad "$3: $1 = $(printf %q "$v"), want $(printf %q "$2")"; echo "  requests: $(ctl apps requests typer | head -c 600)"; }
+}
+term="$(fp)"
+term_before="$(ctl read-pane focused | tr -d '\n')"
+ctl run 'open app:typer/form --split down' >/dev/null
+for _ in $(seq 1 50); do [[ "$(fp)" == web/* ]] && break; sleep 0.1; done
+web="$(fp)"
+[[ "$web" == web/* ]] && ok "typer opened as a web pane ($web)" || bad "focused $web, want web/*"
+sleep 1.5   # page loaded, #title focused (autofocus + load handler)
+ctl --os keys 'Buy milk 42!' >/dev/null
+want title 'Buy milk 42!' "plain text with shift and symbols"
+ctl --os keys '<BS><BS>' >/dev/null
+want title 'Buy milk 4' "backspace edits the field"
+ctl --os keys '<Left><Left>Xjk' >/dev/null
+want title 'Buy milkXjk 4' "arrows move the caret; j and k (mmux keys after the prefix) are plain text here"
+printf 'pasted!' | pbcopy
+ctl --os keys '<D-v>' >/dev/null
+want title 'Buy milkXjkpasted! 4' "⌘V pastes into the page's field"
+ctl --os keys '<D-a><D-c>' >/dev/null; sleep 0.3
+[[ "$(pbpaste)" == 'Buy milkXjkpasted! 4' ]] && ok "⌘A ⌘C copies the page's field" || bad "⌘A ⌘C: pasteboard = $(printf %q "$(pbpaste)")"
+ctl --os keys 'done' >/dev/null
+want title 'done' "typing over a ⌘A selection replaces it"
+ctl --os keys '<D-z>' >/dev/null
+v=""; for _ in $(seq 1 30); do v="$(typed title)"; [[ "$v" != done ]] && break; sleep 0.1; done
+[[ "$v" != done ]] && ok "⌘Z undoes in the page ($(printf %q "$v"))" || bad "⌘Z: title still done"
+ctl --os keys '<CR>line1<CR>line2' >/dev/null
+want notes $'line1\nline2' "Enter reaches the page (moves to the textarea) and types newlines there"
+screencapture -x "$ROOT/docs/img/os-e2e/web-pane-typing.png" 2>/dev/null
+[[ "$(fp)" == "$web" ]] && ok "focus stayed in the web pane while typing" || bad "typing moved focus to $(fp)"
+ctl --os keys '<C-s>k' >/dev/null; sleep 0.6
+[[ "$(fp)" == "$term" ]] && ok "⌃S k after typing left the web pane" || bad "⌃S k after typing: focused $(fp), want $term"
+term_after="$(ctl read-pane focused | tr -d '\n')"
+[[ "$term_after" != *milk* && "$term_after" != *line1* && "$term_after" != *pasted* ]] && ok "nothing typed into the page reached the terminal" || bad "terminal got page keys: ${term_after: -200}"
+[[ "$term_after" == "$term_before" ]] || echo "  (terminal text changed for another reason: ${term_after: -120})"
+stop_app
+FIX="$FIX_SAVE"
 fi
 echo "os-e2e: $pass passed, $fail failed"
 exit $(( fail > 0 ))

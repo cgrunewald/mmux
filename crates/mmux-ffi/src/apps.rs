@@ -343,7 +343,14 @@ pub struct FxRt {
     pub apps: Vec<FxApp>,
     /// The fixture file's dir (`files` are relative to it).
     pub dir: PathBuf,
+    /// The last [`FX_REQUESTS`] panel bridge requests the fake fleet answered, oldest first (fixture mode
+    /// only; read with `ctl apps requests`): how an on-screen test sees what a page sent, e.g. the text a
+    /// real keyboard typed into a web pane's input.
+    pub requests: Mutex<std::collections::VecDeque<Value>>,
 }
+
+/// Fixture panel requests kept for `ctl apps requests`.
+pub const FX_REQUESTS: usize = 64;
 
 type Waiter = oneshot::Sender<Result<Value, String>>;
 
@@ -781,7 +788,7 @@ pub fn load_fixture(i: &Arc<Inner>, apps: Option<&Value>) {
             });
         }
     }
-    *rt(i).fx.lock().unwrap() = Some(Arc::new(FxRt { apps: list, dir }));
+    *rt(i).fx.lock().unwrap() = Some(Arc::new(FxRt { apps: list, dir, requests: Mutex::default() }));
 }
 
 // ---------------------------------------------------------------- effects
@@ -1020,6 +1027,13 @@ impl PanelHost for HostImpl {
             return live.ui_request(app, role, topic, &data, timeout_ms, key).await.map_err(|e| crate::webpanel::rpc_err(&e));
         }
         let fx = self.rt.fixture().ok_or_else(|| PanelErr::new(panel_err::RELAY_DOWN, "no fleet"))?;
+        {
+            let mut log = fx.requests.lock().unwrap();
+            if log.len() == FX_REQUESTS {
+                log.pop_front();
+            }
+            log.push_back(json!({"app": app, "role": role, "topic": topic, "data": data}));
+        }
         fx.apps.iter().find(|a| a.name == app).and_then(|a| a.replies.get(&format!("{role} {topic}"))).cloned().ok_or_else(|| PanelErr::new(panel_err::NOT_FOUND, format!("no instance of role:{app}/{role} serves {topic}")))
     }
 
@@ -1364,11 +1378,18 @@ pub async fn ctl_apps(i: &Arc<Inner>, a: &Value) -> Result<Value, String> {
             }
             panel_call(i, &word(1), &word(3)).await
         }
+        // fixture mode: the panel requests the fake fleet answered (`apps requests [<app>]`), oldest first
+        "requests" => {
+            let fx = rt(i).fixture().ok_or("apps requests: fixture mode only")?;
+            let app = word(1);
+            let log = fx.requests.lock().unwrap();
+            Ok(Value::Array(log.iter().filter(|r| app.is_empty() || r["app"] == app.as_str()).cloned().collect()))
+        }
         "file" => {
             let bytes = panel_file(i, &word(1), &word(2))?;
             Ok(json!({"size": bytes.len(), "text": String::from_utf8_lossy(&bytes)}))
         }
-        other => Err(format!("apps: unknown `{other}` (list | install | consent | restart | logs | rollback | rm | panel | file)")),
+        other => Err(format!("apps: unknown `{other}` (list | install | consent | restart | logs | rollback | rm | panel | requests | file)")),
     }
 }
 
