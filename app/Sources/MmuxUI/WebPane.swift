@@ -41,7 +41,35 @@ final class KeyedWebView: WKWebView {
         guard e.type == .keyDown, window?.firstResponder === self, root != nil else { return super.performKeyEquivalent(with: e) }
         routed = (e.timestamp, e.keyCode)
         if route(e, release: false) { return true }
+        if edit(e) { routed = nil; return true }
         return super.performKeyEquivalent(with: e)
+    }
+
+    /// The standard edit chords core passed through (no binding): mmux has no Edit menu, so nothing would turn
+    /// ⌘V into `paste:` and the page's field never got the pasteboard (os-e2e part 9). Same for ⌘C/⌘X/⌘A/⌘Z/⇧⌘Z.
+    static func editAction(_ e: NSEvent) -> Selector? {
+        let m = e.modifierFlags.intersection([.command, .shift, .option, .control])
+        switch (m, (e.charactersIgnoringModifiers ?? "").lowercased()) {
+        case (.command, "v"): return #selector(NSText.paste(_:))
+        case (.command, "c"): return #selector(NSText.copy(_:))
+        case (.command, "x"): return #selector(NSText.cut(_:))
+        case (.command, "a"): return #selector(NSText.selectAll(_:))
+        case (.command, "z"): return Selector(("undo:"))
+        case ([.command, .shift], "z"): return Selector(("redo:"))
+        default: return nil
+        }
+    }
+
+    /// Performs an edit chord on the page (true) through the responder chain from this web view.
+    private func edit(_ e: NSEvent) -> Bool {
+        guard let sel = Self.editAction(e) else { return false }
+        // WebKit ignores a `paste:` that did not come from its own Edit menu item (paste access): the pasteboard's
+        // text goes in as typed text instead (an `input` event like typing); anything else tries `paste:`.
+        if sel == #selector(NSText.paste(_:)), let t = NSPasteboard.general.string(forType: .string), !t.isEmpty {
+            insertText(t)
+            return true
+        }
+        return NSApp.sendAction(sel, to: nil, from: self) || tryToPerform(sel, with: self)
     }
 
     override func keyDown(with e: NSEvent) {
@@ -51,6 +79,8 @@ final class KeyedWebView: WKWebView {
             return
         }
         if route(e, release: false) { return }
+        // the window hands ⌘-keys straight to keyDown (no key-equivalent pass): edit chords are done here too
+        if edit(e) { return }
         super.keyDown(with: e)
     }
 
@@ -61,6 +91,7 @@ final class KeyedWebView: WKWebView {
 
     /// A key core passed through while the root view had the keyboard (ctl-synthesized keys): the page gets it.
     func deliver(_ e: NSEvent) {
+        if e.type == .keyDown, edit(e) { return }
         if e.type == .keyUp { super.keyUp(with: e) } else { super.keyDown(with: e) }
     }
 }
