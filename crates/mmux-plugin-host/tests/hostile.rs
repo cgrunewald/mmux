@@ -1,5 +1,5 @@
 //! Misbehaving plugin processes (docs/fuzzing.md): garbage frames, a notification flood, and the request limits
-//! (F12: rate, in-flight cap, a sustained flood stops the plugin). Existing tests
+//! (F17: rate, in-flight cap, a sustained flood stops the plugin). Existing tests
 //! cover a hang (`rpc_timeout`), crashes and crash loops, memory and CPU hogs and a wedged plugin during event
 //! fan-out. Invariants: the host never panics, the bad plugin fails alone and is reported, other plugins keep
 //! answering.
@@ -37,7 +37,7 @@ async fn a_notification_flood_does_not_wedge_the_host() {
     assert!(t.elapsed() < Duration::from_secs(30), "flood took {:?}", t.elapsed());
 }
 
-// ------------------------------------------------------------------------------------- request limits (F12)
+// ------------------------------------------------------------------------------------- request limits (F17)
 
 const BUSY: i64 = mmux_plugin_sdk::jsonrpc::BUSY;
 
