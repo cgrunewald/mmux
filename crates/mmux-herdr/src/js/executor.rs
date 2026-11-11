@@ -3,7 +3,9 @@
 //!   the job runs, so an `await` continuation still knows its copy (for `localStorage` scope, `props()`, …);
 //! - reports a failing job as a `Diag` and keeps going (Boa's `SimpleJobExecutor` drops the whole queue on the
 //!   first error, which would let one bad mod stall every other mod's promises);
-//! - caps one drain at [`MAX_JOBS_PER_PUMP`] so a `for(;;) await 0` cannot hang the engine thread.
+//! - caps one drain at [`MAX_JOBS_PER_PUMP`] so a `for(;;) await 0` cannot hang the engine thread;
+//! - runs each job as one entry under the run limits ([`super::limits`]): a job over them disables its mod, and
+//!   jobs of a disabled mod are dropped.
 //!
 //! Boa's timeout/interval jobs are not used (timers are host-driven, see `timers.rs`) and are dropped.
 //! Async (future) jobs come only from module loading; our loader never suspends, so they are polled to
@@ -20,6 +22,7 @@ use boa_engine::job::{GenericJob, Job, JobExecutor, NativeAsyncJob, PromiseJob};
 use boa_engine::{Context, JsResult};
 
 use super::host::{self, Origin};
+use super::limits::{self, Guard};
 
 /// Upper bound on jobs run by one `run_jobs` call.
 pub const MAX_JOBS_PER_PUMP: usize = 200_000;
@@ -33,11 +36,17 @@ enum Queued {
 #[derive(Default)]
 pub struct HostExecutor {
     queue: RefCell<VecDeque<(Origin, Queued)>>,
+    guard: RefCell<Option<Rc<Guard>>>,
 }
 
 impl HostExecutor {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The run limits jobs run under (the runtime's).
+    pub fn set_guard(&self, g: Rc<Guard>) {
+        *self.guard.borrow_mut() = Some(g);
     }
 
     pub fn pending(&self) -> usize {
@@ -88,7 +97,15 @@ impl JobExecutor for HostExecutor {
                 self.queue.borrow_mut().push_front((origin, job));
                 break;
             }
+            let module = origin.module.clone();
+            if limits::disabled(context, module.as_deref()).is_some() {
+                continue; // a disabled mod's job: dropped
+            }
             host::set_origin(context, origin);
+            let guard = self.guard.borrow().clone();
+            if let Some(g) = &guard {
+                g.enter();
+            }
             let r = match job {
                 Queued::Promise(j) => j.call(context),
                 Queued::Generic(j) => j.call(context),
@@ -97,6 +114,11 @@ impl JobExecutor for HostExecutor {
                     block_on(j.call(&cell))
                 }
             };
+            if let Some(stop) = guard.as_ref().and_then(|g| g.leave()) {
+                let why = guard.as_ref().map(|g| g.reason(stop)).unwrap_or_default();
+                limits::disable(context, module.as_deref(), why);
+                continue;
+            }
             if let Err(e) = r {
                 host::report_error(context, &e);
             }

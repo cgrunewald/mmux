@@ -37,7 +37,7 @@ fn budget_kill_and_error_warn_without_text() {
     let buf = Buf::default();
     let w = buf.clone();
     tracing_subscriber::fmt().with_max_level(tracing::Level::DEBUG).with_ansi(false).with_writer(move || w.clone()).init();
-    let e = Engine::new(EngineConfig { budget_ms: 50, config_dir: None }, Arc::new(H));
+    let e = Engine::new(EngineConfig { budget_ms: 50, memory_mb: mmux_js::DEFAULT_MEMORY_MB, config_dir: None }, Arc::new(H));
     let o = e.run_wait(Script::Inline("let SECRET_k = 1; for (;;) {}".into()), json!({}), Duration::from_secs(20)).expect("hung");
     assert!(matches!(o, Outcome::Killed { .. }), "{o:?}");
     let o = e.run_wait(Script::Inline("throw new Error('SECRET_e')".into()), json!({}), Duration::from_secs(20)).expect("hung");

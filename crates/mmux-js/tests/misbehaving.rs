@@ -48,7 +48,7 @@ impl Host for Echo {
 
 fn engine() -> (Engine, Arc<Echo>) {
     let h = Arc::new(Echo::default());
-    (Engine::new(EngineConfig { budget_ms: BUDGET_MS, config_dir: None }, h.clone()), h)
+    (Engine::new(EngineConfig { budget_ms: BUDGET_MS, memory_mb: mmux_js::DEFAULT_MEMORY_MB, config_dir: None }, h.clone()), h)
 }
 
 /// Run `src`; the outcome and the work it took ([`mmux_testkit::Stopwatch`]: wall clock stretched by a loaded
@@ -110,6 +110,9 @@ const CORPUS: &[(&str, &str, &str)] = &[
     // over 2^32 holes ran until the loop limit; now refused up front
     ("huge sparse array stringified after await", "await mmux.notify([]); const a=[]; a.length=2**32-1; return JSON.stringify(a, new Map(), '.appl', 0)", "fail"),
     ("deeply nested object stringified", "let o={}; for(let i=0;i<100000;i++) o={a:o}; return JSON.stringify(o).length", "fail"),
+    // Boa's CreateListFromArrayLike reserved 64 GiB up front for a 2^32 length (vendored patch: grows as it goes)
+    ("apply with a huge array-like", "return Math.max.apply(null, {length: 2**32 - 1})", "fail"),
+    ("padStart with a huge length", "return String.prototype.padStart.call('x', 2**32 - 1, 'ab').length", "fail"),
     ("cyclic args into a native", "const o={}; o.o=o; return mmux.machine().call('m', o)", "fail"),
     ("bigint into a native", "return mmux.machine().call('m', {n: 10n})", "fail"),
     ("symbol into a native", "return mmux.machine().call('m', {n: Symbol('x')})", "fail"),
@@ -188,7 +191,7 @@ fn hostile_corpus() {
         if *expect == "poisons" {
             // globals survive runs by design (one warm context): a snippet that patches built-ins changes
             // later runs until the context is rebuilt (config reload, a killed or cancelled run)
-            e.reconfigure(EngineConfig { budget_ms: BUDGET_MS, config_dir: None });
+            e.reconfigure(EngineConfig { budget_ms: BUDGET_MS, memory_mb: mmux_js::DEFAULT_MEMORY_MB, config_dir: None });
         } else if *expect != "any" {
             assert!(failed(&o), "{name}: expected a failure, got {o:?}");
             assert!(o.toast().is_some_and(|t| !t.is_empty()), "{name}: no toast text");
@@ -277,7 +280,7 @@ fn cancel_storm_and_drop_mid_run() {
 fn js_file_hostile_paths() {
     let dir = tempfile::tempdir().unwrap();
     let h = Arc::new(Echo::default());
-    let e = Engine::new(EngineConfig { budget_ms: BUDGET_MS, config_dir: Some(dir.path().to_path_buf()) }, h);
+    let e = Engine::new(EngineConfig { budget_ms: BUDGET_MS, memory_mb: mmux_js::DEFAULT_MEMORY_MB, config_dir: Some(dir.path().to_path_buf()) }, h);
     std::fs::write(dir.path().join("big.js"), "x".repeat(mmux_js::MAX_SOURCE_BYTES + 1)).unwrap();
     std::fs::write(dir.path().join("bad.js"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
     std::fs::write(dir.path().join("deep.js"), deep("(", 10_000)).unwrap();
@@ -365,8 +368,18 @@ proptest! {
     #[test]
     fn natives_take_any_arguments(kind in prop::sample::select(NATIVES), arg in arb_js_value()) {
         let (e, _h) = engine();
-        let (_o, took) = run(&e, &format!("return {kind}({arg})"));
-        prop_assert!(took < mmux_testkit::scaled(Duration::from_secs(10)));
+        let src = format!("return {kind}({arg})");
+        if kind == "mmux.sleep" {
+            // waiting is free by design (up to MAX_SLEEP_MS, e.g. `mmux.sleep(2**53+1)`): Esc must end it
+            let (id, rx) = e.run_notify(Script::Inline(src), Value::Null);
+            if rx.recv_timeout(mmux_testkit::scaled(Duration::from_secs(2))).is_err() {
+                e.cancel_run(id);
+                prop_assert!(rx.recv_timeout(mmux_testkit::scaled(Duration::from_secs(2))).is_ok(), "sleep not cancelled");
+            }
+        } else {
+            let (_o, took) = run(&e, &src);
+            prop_assert!(took < mmux_testkit::scaled(Duration::from_secs(10)));
+        }
         still_works(&e);
     }
 }
@@ -410,4 +423,141 @@ fn arb_js_value() -> impl Strategy<Value = String> {
                 .prop_map(|v| format!("({{{}}})", v.into_iter().map(|(k, x)| format!("{k}: {x}")).collect::<Vec<_>>().join(","))),
         ]
     })
+}
+
+// ---------------------------------------------------------------- interrupt, heap cap, native stack (F12–F15)
+
+/// A loop of 9M iterations: under the per-frame loop backstop, so only the interrupt can stop a run of many.
+const SPIN: &str = "for (let i = 0; i < 9e6; i++);";
+
+/// JS that a builtin calls (not the budgeted top level): before the interrupt these ran ~1 s per call, with the
+/// budget and Esc ignored, for hours (docs/fuzzing.md F12).
+fn callback_spins() -> Vec<(&'static str, String)> {
+    vec![
+        ("map", format!("[...Array(1e4)].map(() => {{ {SPIN} }})")),
+        ("forEach", format!("Array(1e4).fill(0).forEach(() => {{ {SPIN} }})")),
+        ("sort comparator", format!("[...Array(1e4).keys()].sort((a, b) => {{ {SPIN} return a - b }})")),
+        ("Function.prototype.call", format!("const f = function () {{ {SPIN} }}; Array.from({{length: 1e4}}, () => f.call(null))")),
+        ("Function.prototype.apply", format!("const f = function () {{ {SPIN} }}; [...Array(1e4)].forEach(() => Reflect.apply(f, null, []))")),
+        ("getter", format!("const o = {{ get x() {{ {SPIN} return 1 }} }}; for (;;) o.x")),
+        ("setter", format!("const o = {{ set x(v) {{ {SPIN} }} }}; for (;;) o.x = 1")),
+        ("promise jobs", format!("let p = Promise.resolve(); for (let k = 0; k < 1e4; k++) p = p.then(() => {{ {SPIN} }}); await p")),
+        ("JSON reviver", format!("JSON.parse('[' + Array(1e4).fill(0) + ']', (k, v) => {{ {SPIN} return v }})")),
+        ("replace callback", format!("'a'.repeat(1e4).replace(/a/g, () => {{ {SPIN} return 'b' }})")),
+        ("toString in a native", format!("const o = {{ toString() {{ {SPIN} return 'x' }} }}; for (;;) String(o)")),
+    ]
+}
+
+/// The CPU budget stops JS anywhere, and a script cannot catch the stop.
+#[test]
+fn budget_kills_inside_callbacks() {
+    let (e, _h) = engine();
+    let mut cases = callback_spins();
+    // try / catch / finally do not see the stop (an uncatchable engine error), around the builtin or inside it
+    cases.push(("try/catch around", format!("try {{ [...Array(1e4)].map(() => {{ {SPIN} }}) }} catch (e) {{}} finally {{ return 'swallowed' }}")));
+    cases.push(("try/catch inside", format!("return [...Array(1e4)].map(() => {{ try {{ {SPIN} }} catch (e) {{ return 'swallowed' }} }}).length")));
+    cases.push(("catch then spin again", format!("for (;;) {{ try {{ [1].map(() => {{ {SPIN} }}) }} catch (e) {{}} }}")));
+    for (name, src) in cases {
+        let (o, took) = run(&e, &src);
+        assert_eq!(o, Outcome::Killed { budget_ms: BUDGET_MS }, "{name}");
+        assert!(took < mmux_testkit::scaled(Duration::from_millis(BUDGET_MS + 1500)), "{name}: took {took:?}");
+        still_works(&e);
+    }
+}
+
+/// Esc stops JS running inside a builtin's callback promptly (a generous budget: only the cancel can end it).
+#[test]
+fn esc_stops_a_callback_loop() {
+    let h = Arc::new(Echo::default());
+    let e = Engine::new(EngineConfig::with_budget(600_000), h);
+    for (name, src) in callback_spins().into_iter().take(3) {
+        let (id, rx) = e.run_notify(Script::Inline(src), Value::Null);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(e.is_running(), "{name}");
+        let t = mmux_testkit::Stopwatch::start();
+        assert!(e.cancel_run(id));
+        let o = rx.recv_timeout(HANG).unwrap_or_else(|_| panic!("{name}: cancel ignored"));
+        let took = t.elapsed();
+        assert_eq!(o, Outcome::Cancelled, "{name}");
+        assert!(took < mmux_testkit::scaled(Duration::from_millis(250)), "{name}: stopped {took:?} after Esc");
+        still_works(&e);
+    }
+}
+
+/// A builtin whose single steps are slow (each level of an indented `JSON.stringify` copies the whole text
+/// below it: few check points, seconds between them) still stops on time: the watchdog / Esc set the interrupt
+/// flag, which is read at the very next check point (fuzz: js_eval/stringify-deep-indent).
+const SLOW_STEPS: &str = "let o = {}; for (let i = 0; i < 5000; i++) o = {a: o}; return JSON.stringify(o, null, 10).length";
+
+#[test]
+fn slow_native_steps_stop_on_time() {
+    let (e, _h) = engine();
+    let (o, took) = run(&e, SLOW_STEPS);
+    assert_eq!(o, Outcome::Killed { budget_ms: BUDGET_MS });
+    assert!(took < mmux_testkit::scaled(Duration::from_millis(BUDGET_MS + 1000)), "budget: took {took:?}");
+    still_works(&e);
+    let e = Engine::new(EngineConfig { budget_ms: 600_000, memory_mb: 4096, config_dir: None }, Arc::new(Echo::default()));
+    let (id, rx) = e.run_notify(Script::Inline(SLOW_STEPS.into()), Value::Null);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(e.is_running());
+    let t = mmux_testkit::Stopwatch::start();
+    assert!(e.cancel_run(id));
+    let o = rx.recv_timeout(HANG).expect("cancel ignored");
+    assert_eq!(o, Outcome::Cancelled);
+    assert!(t.elapsed() < mmux_testkit::scaled(Duration::from_millis(500)), "stopped {:?} after Esc", t.elapsed());
+    still_works(&e);
+}
+
+/// The heap cap stops runaway allocation with a clear outcome (F13); the next run works.
+#[test]
+fn heap_cap_stops_runaway_allocation() {
+    assert!(mmux_js::heap::installed(), "the metered allocator is the global allocator of every mmux-js binary");
+    let h = Arc::new(Echo::default());
+    // a long budget: the cap, not the clock, must be what stops these
+    let e = Engine::new(EngineConfig { budget_ms: 60_000, memory_mb: 64, config_dir: None }, h);
+    for (name, src) in [
+        ("string doubling", "let s = 'x'; for (;;) s += s"),
+        ("Array(1e8).fill", "return Array(1e8).fill(0).length"),
+        ("typed array held", "const a = new Uint8Array(2 ** 28); for (let i = 0; i < 1e6; i++); return a.length"),
+        ("array of strings", "const a = []; for (;;) a.push('x'.repeat(2 ** 20) + a.length)"),
+        ("Map growth", "const m = new Map(); for (let i = 0; ; i++) m.set(i, {i})"),
+        ("in a callback", "[...Array(1e3)].map(() => 'y'.repeat(2 ** 22) + Math.random())"),
+        ("caught and retried", "const k = []; for (;;) { try { k.push(new Float64Array(2 ** 20)) } catch (e) {} }"),
+    ] {
+        let t = mmux_testkit::Stopwatch::start();
+        let (o, _) = run(&e, src);
+        assert_eq!(o, Outcome::OutOfMemory { memory_mb: 64 }, "{name}");
+        assert!(o.toast().unwrap().contains("64 MiB"), "{name}: {:?}", o.toast());
+        assert!(t.elapsed() < mmux_testkit::scaled(Duration::from_secs(15)), "{name}: took {:?}", t.elapsed());
+        still_works(&e);
+    }
+    // garbage is not a leak: a forced collection runs before a run is called out of memory
+    let (o, _) = run(&e, "let n = 0; for (let i = 0; i < 400; i++) n += new Array(1e5).fill(i).length; return n");
+    assert_eq!(o, Outcome::Ok(json!(40_000_000)));
+}
+
+/// Native recursion that pushes no VM frame ends as a RangeError instead of overflowing the stack (F14).
+#[test]
+fn native_recursion_is_a_range_error() {
+    // building a 10^6-deep value takes a while in a debug build: the budget must not be what stops these
+    let e = Engine::new(EngineConfig::with_budget(30_000), Arc::new(Echo::default()));
+    for (name, src) in [
+        ("flat(Infinity)", "let a = []; for (let i = 0; i < 1e6; i++) a = [a]; return a.flat(Infinity).length"),
+        ("Proxy chain get", "let p = {}; for (let i = 0; i < 1e6; i++) p = new Proxy(p, {}); return p.x"),
+        ("Proxy chain has", "let p = {}; for (let i = 0; i < 1e6; i++) p = new Proxy(p, {}); return 'x' in p"),
+        ("Proxy chain keys", "let p = {}; for (let i = 0; i < 1e6; i++) p = new Proxy(p, {}); return Object.keys(p)"),
+        ("Proxy get-trap chain", "let p = {}; for (let i = 0; i < 1e4; i++) { const t = p; p = new Proxy({}, {get: (o, k) => t[k]}) } return p.x"),
+        ("prototype chain", "let o = {}; for (let i = 0; i < 1e6; i++) o = Object.create(o); return o.x"),
+        ("toString chain", "let o = {}; for (let i = 0; i < 1e4; i++) { const p = o; o = {toString() { return String(p) }} } return String(o)"),
+        ("valueOf chain", "let o = 1; for (let i = 0; i < 1e4; i++) { const p = o; o = {valueOf() { return +p }} } return +o"),
+        ("JSON.stringify deep", "let o = {}; for (let i = 0; i < 1e6; i++) o = {a: o}; return JSON.stringify(o).length"),
+    ] {
+        let (o, took) = run(&e, src);
+        assert!(failed(&o), "{name}: {o:?}");
+        assert!(took < HANG, "{name}: took {took:?}");
+        still_works(&e);
+    }
+    // a script can catch the RangeError and go on
+    let (o, _) = run(&e, "let a = []; for (let i = 0; i < 1e6; i++) a = [a]; try { a.flat(Infinity) } catch (e) { return e instanceof RangeError }");
+    assert_eq!(o, Outcome::Ok(json!(true)));
 }

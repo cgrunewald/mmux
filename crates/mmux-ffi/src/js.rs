@@ -40,7 +40,7 @@ pub struct JsRt {
 }
 
 fn config_of(i: &Inner, s: &AppState) -> EngineConfig {
-    EngineConfig { budget_ms: s.active.config.js.budget_ms, config_dir: i.config_path.parent().map(|p| p.to_path_buf()) }
+    EngineConfig { budget_ms: s.active.config.js.budget_ms, memory_mb: s.active.config.js.memory_mb, config_dir: i.config_path.parent().map(|p| p.to_path_buf()) }
 }
 
 /// The engine (created on first use; reconfigured when the config generation changed).

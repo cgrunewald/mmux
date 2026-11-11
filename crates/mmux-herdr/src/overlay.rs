@@ -651,8 +651,11 @@ impl Overlays {
                 continue;
             }
             let root = rt.render(o.copy).and_then(|v| {
-                take_root(&v, o.copy, rt.context())
-                    .map_err(|e| Diag::error(format!("mods/{}/main.js", o.mod_name), e.to_string()))
+                // reading the tree can run the mod's getters: under the run limits too
+                let (copy, name) = (o.copy, o.mod_name.clone());
+                rt.guarded(copy, |ctx| {
+                    take_root(&v, copy, ctx).map_err(|e| Diag::error(format!("mods/{name}/main.js"), e.to_string()))
+                })
             });
             match root {
                 Ok(el) => match &mut o.scene {

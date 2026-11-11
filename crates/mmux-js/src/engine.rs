@@ -2,7 +2,9 @@
 //! in a queue), settles host replies, enforces the CPU budget and cancel.
 //!
 //! CPU accounting = time spent executing JS (the budgeted top-level evaluation + every job pump);
-//! time waiting on the host (a machine call, a palette prompt, `mmux.sleep`) is free.
+//! time waiting on the host (a machine call, a palette prompt, `mmux.sleep`) is free. Each JS segment gets
+//! the rest of the budget as its deadline in the [`Limiter`]; the vendored Boa interrupt enforces it (and
+//! Esc, and the heap cap) at every loop back edge / JS call / builtin loop, inside callbacks too.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -19,6 +21,7 @@ use boa_engine::builtins::promise::PromiseState;
 use boa_engine::{Context, JsError, JsValue, NativeFunction, Script as BoaScript, Source};
 use serde_json::Value;
 
+use crate::limits::{Limiter, Stop};
 use crate::natives::{self, Exec, JsState, StateRef};
 use crate::{EngineConfig, Host, HostError, Outcome, RunId, Script, LOOP_BACKSTOP, MAX_QUEUED, MAX_SOURCE_BYTES};
 
@@ -51,6 +54,16 @@ struct Shared {
     builds: AtomicU64,
     /// Runs submitted and not yet started (refused past [`MAX_QUEUED`] at submit, even while a run spins).
     waiting: AtomicU64,
+    /// The context's interrupt flag ([`Limiter::flag`]): a cancel sets it so the JS stops at its next check point.
+    interrupt: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl Shared {
+    fn interrupt(&self) {
+        if let Some(f) = self.interrupt.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            f.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// Handle to the engine thread. Cheap to share (`Arc<Engine>`); every method returns at once.
@@ -65,7 +78,7 @@ impl Engine {
     /// Spawn the engine thread. The context is built lazily, on the first run.
     pub fn new(cfg: EngineConfig, host: Arc<dyn Host>) -> Engine {
         let (tx, rx) = mpsc::channel();
-        let shared = Arc::new(Shared { current: AtomicU64::new(0), cancel: AtomicU64::new(0), shutdown: AtomicBool::new(false), builds: AtomicU64::new(0), waiting: AtomicU64::new(0) });
+        let shared = Arc::new(Shared { current: AtomicU64::new(0), cancel: AtomicU64::new(0), shutdown: AtomicBool::new(false), builds: AtomicU64::new(0), waiting: AtomicU64::new(0), interrupt: Default::default() });
         let (sh, tx2, host2) = (shared.clone(), tx.clone(), host.clone());
         let spawned = std::thread::Builder::new().name("mmux-js".into()).stack_size(crate::STACK_BYTES).spawn(move || {
             let mut w = Worker { cfg, host: host2, shared: sh, tx: tx2, js: None, queue: VecDeque::new(), next_cfg: None };
@@ -101,6 +114,7 @@ impl Engine {
             return false;
         }
         self.shared.cancel.store(id, Ordering::SeqCst);
+        self.shared.interrupt();
         let _ = self.tx.send(Msg::Poke);
         true
     }
@@ -135,6 +149,7 @@ impl Engine {
             return false;
         }
         self.shared.cancel.store(cur, Ordering::SeqCst);
+        self.shared.interrupt();
         let _ = self.tx.send(Msg::Poke);
         true
     }
@@ -160,6 +175,7 @@ impl Drop for Engine {
         self.shared.shutdown.store(true, Ordering::SeqCst);
         let cur = self.shared.current.load(Ordering::SeqCst);
         self.shared.cancel.store(cur, Ordering::SeqCst);
+        self.shared.interrupt();
         let _ = self.tx.send(Msg::Shutdown);
     }
 }
@@ -167,6 +183,7 @@ impl Drop for Engine {
 struct Js {
     st: StateRef,
     exec: Rc<Exec>,
+    lim: Limiter,
     // last: dropped after every rooted value above
     ctx: Context,
 }
@@ -229,6 +246,11 @@ impl Worker {
         let exec = Rc::new(Exec::default());
         let mut ctx = Context::builder().job_executor(exec.clone()).build().map_err(|e| format!("JS context: {e}"))?;
         ctx.runtime_limits_mut().set_loop_iteration_limit(LOOP_BACKSTOP);
+        let sh = self.shared.clone();
+        let lim = Limiter::install(&mut ctx, move || {
+            let cur = sh.current.load(Ordering::Relaxed);
+            (cur != 0 && sh.cancel.load(Ordering::Relaxed) == cur) || sh.shutdown.load(Ordering::Relaxed)
+        });
         let st: StateRef = Rc::new(RefCell::new(JsState {
             host: self.host.clone(),
             tx: self.tx.clone(),
@@ -241,7 +263,6 @@ impl Worker {
         }));
         ctx.insert_data(st.clone());
         ctx.eval(Source::from_bytes(crate::BUILTINS_JS.as_bytes()).with_path(Path::new("mmux:builtins.js"))).map_err(|e| format!("mmux builtins: {e}"))?;
-        ctx.eval(Source::from_bytes(crate::JSON_JS.as_bytes()).with_path(Path::new("mmux:json.js"))).map_err(|e| format!("mmux json: {e}"))?;
         let f = ctx
             .eval(Source::from_bytes(PRELUDE.as_bytes()).with_path(Path::new("mmux:prelude.js")))
             .map_err(|e| format!("mmux prelude: {e}"))?;
@@ -249,7 +270,8 @@ impl Worker {
         let h = NativeFunction::from_fn_ptr(natives::host_fn).to_js_function(ctx.realm());
         let l = NativeFunction::from_fn_ptr(natives::log_fn).to_js_function(ctx.realm());
         f.call(&JsValue::undefined(), &[h.into(), l.into()], &mut ctx).map_err(|e| format!("mmux prelude: {e}"))?;
-        self.js = Some(Js { st, exec, ctx });
+        *self.shared.interrupt.lock().unwrap_or_else(|e| e.into_inner()) = Some(lim.flag());
+        self.js = Some(Js { st, exec, lim, ctx });
         let n = self.shared.builds.fetch_add(1, Ordering::SeqCst) + 1;
         tracing::debug!(target: "mmux_js", builds = n, "JS context built");
         Ok(())
@@ -286,7 +308,7 @@ impl Worker {
         if let Some(js) = &self.js {
             js.st.borrow_mut().drop_run(id);
         }
-        if matches!(outcome, Outcome::Killed { .. } | Outcome::Cancelled) {
+        if matches!(outcome, Outcome::Killed { .. } | Outcome::Cancelled | Outcome::OutOfMemory { .. }) {
             // interrupted mid-instruction or with jobs in flight: never reuse that realm
             self.js = None;
         }
@@ -300,6 +322,7 @@ impl Worker {
         match &outcome {
             // budget kill: the script ran past [js] budget_ms (no script text: it may hold secrets)
             Outcome::Killed { budget_ms } => tracing::warn!(target: "mmux_js", run = id, kind = script.kind(), dur_ms, budget_ms = *budget_ms, cpu_ms = cpu.as_millis() as u64, "js run killed: over the CPU budget"),
+            Outcome::OutOfMemory { memory_mb } => tracing::warn!(target: "mmux_js", run = id, kind = script.kind(), dur_ms, memory_mb = *memory_mb, "js run killed: over the heap cap"),
             // the error text quotes the snippet, so it stays at trace (tests/logs.rs)
             Outcome::Error(_) => tracing::warn!(target: "mmux_js", run = id, kind = script.kind(), dur_ms, "js run failed (error text at trace)"),
             _ => {}
@@ -315,18 +338,52 @@ impl Worker {
         !self.shared.shutdown.load(Ordering::SeqCst)
     }
 
+    /// [`Self::exec_inner`] under the run limits: a stop the interrupt decided wins over what the run reported
+    /// (an uncatchable stop can surface as an error, or be swallowed by an `await` continuation).
     fn exec(&mut self, id: RunId, script: &Script, context: Value, rx: &mpsc::Receiver<Msg>) -> (Outcome, Duration) {
+        if self.js.is_none() {
+            if let Err(e) = self.build() {
+                tracing::error!(target: "mmux_js", run = id, err = %e, "JS context build failed");
+                return (Outcome::Error(e), Duration::ZERO);
+            }
+        }
+        let mem = (self.cfg.memory_mb as usize).saturating_mul(1024 * 1024);
+        let began = self.js.as_ref().is_some_and(|js| js.lim.begin(mem));
+        let (outcome, cpu) = self.exec_inner(id, script, context, rx);
+        // the context may have been rebuilt (or dropped) mid-run: end whichever limiter is there now
+        let stop = match (&self.js, began) {
+            (Some(js), true) => js.lim.end(),
+            _ => None,
+        };
+        let outcome = match stop {
+            Some(Stop::Cancelled) => Outcome::Cancelled,
+            Some(Stop::Budget) => Outcome::Killed { budget_ms: self.cfg.budget_ms },
+            Some(Stop::Memory) => Outcome::OutOfMemory { memory_mb: self.cfg.memory_mb },
+            None => outcome,
+        };
+        (outcome, cpu)
+    }
+
+    /// Opens a JS segment: the interrupt's deadline is the rest of the budget.
+    fn segment(&self, cpu: Duration) {
+        if let Some(js) = &self.js {
+            let rest = Duration::from_millis(self.cfg.budget_ms).saturating_sub(cpu);
+            js.lim.set_deadline(Some(Instant::now() + rest));
+        }
+    }
+
+    fn segment_end(&self) {
+        if let Some(js) = &self.js {
+            js.lim.set_deadline(None);
+        }
+    }
+
+    fn exec_inner(&mut self, id: RunId, script: &Script, context: Value, rx: &mpsc::Receiver<Msg>) -> (Outcome, Duration) {
         let mut cpu = Duration::ZERO;
         let (src, name) = match self.source(script) {
             Ok(s) => s,
             Err(e) => return (Outcome::Error(e), cpu),
         };
-        if self.js.is_none() {
-            if let Err(e) = self.build() {
-                tracing::error!(target: "mmux_js", run = id, err = %e, "JS context build failed");
-                return (Outcome::Error(e), cpu);
-            }
-        }
         let budget_ms = self.cfg.budget_ms;
         let budget = Duration::from_millis(budget_ms);
         let killed = Outcome::Killed { budget_ms };
@@ -341,6 +398,7 @@ impl Worker {
         //    at each yield and the evaluation is abandoned (dropped) when either trips.
         let wrapped = format!("(async () => {{{src}\n}})()");
         let t0 = Instant::now();
+        self.segment(cpu);
         let top = {
             let js = self.js.as_mut().expect("built");
             let parsed = BoaScript::parse(Source::from_bytes(wrapped.as_bytes()).with_path(Path::new(&name)), None, &mut js.ctx);
@@ -363,6 +421,7 @@ impl Worker {
                 }
             }
         };
+        self.segment_end();
         cpu += t0.elapsed();
         let promise = match top {
             Top::Abandoned(o) => return (o, cpu),
@@ -379,12 +438,17 @@ impl Worker {
         // 2. promise jobs + host replies until the snippet's promise settles
         loop {
             let t = Instant::now();
+            self.segment(cpu);
             let fatal = {
                 let js = self.js.as_mut().expect("built");
                 let _ = js.ctx.run_jobs();
                 js.exec.take_fatal()
             };
+            self.segment_end();
             cpu += t.elapsed();
+            if self.js.as_ref().is_some_and(|js| js.lim.stopped().is_some()) {
+                return (Outcome::Cancelled, cpu); // the interrupt stopped a job: `exec` reports why
+            }
             if let Some(e) = fatal {
                 let js = self.js.as_mut().expect("built");
                 js.exec.clear();
@@ -427,11 +491,20 @@ impl Worker {
             }
             let wait = next_sleep.map(|t| t.saturating_duration_since(Instant::now()).min(WAIT_SLICE)).unwrap_or(WAIT_SLICE);
             match rx.recv_timeout(wait) {
-                Ok(Msg::Reply { op, result }) => self.settle(op, result),
+                Ok(Msg::Reply { op, result }) => {
+                    // resolving can run JS (a thenable's `then` getter): its time is CPU
+                    let t = Instant::now();
+                    self.segment(cpu);
+                    self.settle(op, result);
+                    self.segment_end();
+                    cpu += t.elapsed();
+                }
                 Ok(Msg::Event { op, value }) => {
                     // the listener runs JS: its time is CPU
                     let t = Instant::now();
+                    self.segment(cpu);
                     self.event(op, value);
+                    self.segment_end();
                     cpu += t.elapsed();
                 }
                 Ok(m @ Msg::Run { .. }) => self.enqueue(m),

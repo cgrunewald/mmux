@@ -1,12 +1,18 @@
 # Boa patches
 
-Only `boa_ast` is vendored. Everything else (`boa_engine`, `boa_gc`, `boa_parser`, `boa_interner`, `boa_macros`,
-`boa_string`) still comes from crates.io 0.22.0. Wired in the root `Cargo.toml`:
+`boa_ast` and `boa_engine` are vendored. Everything else (`boa_gc`, `boa_parser`, `boa_interner`, `boa_macros`,
+`boa_string`) still comes from crates.io 0.22.0. Wired in the root `Cargo.toml` (and `fuzz/Cargo.toml`):
 
 ```toml
 [patch.crates-io]
 boa_ast = { path = "third_party/boa/boa_ast" }
+boa_engine = { path = "third_party/boa/boa_engine" }
 ```
+
+`third_party/boa/boa_engine/` = the crates.io `boa_engine-0.22.0` package unchanged (minus `.cargo_vcs_info.json`,
+`.cargo-ok`, `Cargo.lock`) + the same `LICENSE-*` files, plus patches §2–§4 (commit `vendor boa_engine 0.22.0
+unchanged` holds the pristine copy: `git diff <that commit> -- third_party/boa/boa_engine` is the whole patch,
+~220 added lines in 10 files, every changed line marked `// mmux patch`; `vm/interrupt.rs` is new).
 
 `third_party/boa/boa_ast/` = the crates.io `boa_ast-0.22.0` package unchanged (minus `.cargo_vcs_info.json`,
 `.cargo-ok` and its own `Cargo.lock`), plus `LICENSE-MIT` / `LICENSE-UNLICENSE` from boa-dev/boa tag `v0.22`,
@@ -117,6 +123,70 @@ opened 2026-11-24) is open and unmerged. Drop this vendored crate once a release
  
          let function_scopes = function_declaration_instantiation(
 ```
+
+## 2. boa_engine: host interrupt (CPU budget, cancel, heap cap reach builtin callbacks)
+
+**Symptom.** `[...Array(1e4)].map(() => { for (let i = 0; i < 9e6; i++); })` runs ~15 min in mmux-js; Esc does
+nothing; every later key binding gets `busy`. Same for `sort` comparators, `.call` / `.apply`, getters / setters,
+promise jobs, a JSON reviver, `replace(re, fn)`; a herdr mod doing it in `render` hangs the UI thread.
+
+**Root cause.** Boa 0.22 offers only `Script::evaluate_async_with_budget` (yields from the *top-level* run loop)
+and a per-frame loop-iteration limit. JS a native builtin calls runs in a nested `Context::run()` that never
+yields, so the host gets control back only when the whole builtin returns. No hook exists to stop it.
+
+**Patch.** `vm/interrupt.rs` (new): `Context::set_interrupt(flag: Arc<AtomicBool>, every, poll)`,
+`clear_interrupt`, `check_interrupt`. The VM reads the flag (one relaxed load + a countdown) at every loop back
+edge (`IncrementLoopIteration`), every JS function call / construct (`function_call`, `function_construct`) and
+every step of builtin loops over a JS-controlled length (`Array.prototype.*`, JSON parse/stringify walks,
+`CreateListFromArrayLike`, `padStart`; in `JSON.stringify` also after each property, on the way back up: 43
+check lines); every `every` points it calls the host's
+poll. Flag set / poll true → `RuntimeLimitError::Interrupted` (new variant), an engine error: **not catchable**
+(`try` / `catch` / `finally` do not run), it unwinds to the host. The poll also gets one call with
+`flagged = true` before stopping, so a heap-cap flag can be re-checked after a forced GC. The flag may be set from any thread (mmux: a watchdog thread when the CPU deadline passes, Esc,
+the heap meter), so a stop is noticed at the very next check point even when single steps are slow. Native-only paths that
+Boa treats as infallible (`.expect` on internal methods of ordinary objects) are *not* interrupt points, so the
+patch adds no panic path.
+
+**Upstream status (checked 2026-12-10).** Requested in boa-dev/boa#3442 ("Cancel/Interrupt active evaluation",
+open). Two open PRs: boa-dev/boa#5650 ("stop running code through an interrupt flag") and #5642
+(`HostHooks::check_interrupt` + cumulative loop limit). #5475 (`Arc<AtomicBool>` flag) and #5380
+(`HostHooks::on_tick`) were closed unmerged. Drop this section when a release ships one of them (map
+`set_interrupt` onto it; mmux only needs: flag + periodic host poll + uncatchable).
+
+## 3. boa_engine: native stack guard
+
+**Symptom.** `flat(Infinity)` of a 10⁶-deep array, a 10⁶-long Proxy chain (`p.x`, `'x' in p`,
+`Object.keys(p)`), a 10⁶-long prototype chain, the native `JSON.stringify` of a 10⁶-deep object: **stack
+overflow, process abort** (the mmux-js thread has 64 MiB, herdr 16 MiB).
+
+**Root cause.** These recurse through Rust (`[[Get]]` → target `[[Get]]`, `FlattenIntoArray`, `SerializeJSON*`)
+without pushing VM frames, so the 512-frame recursion limit never sees them.
+
+**Patch.** `Context::set_native_stack_floor(Option<usize>)`: the lowest stack address the engine may use. Checked
+(an address compare) in the object internal-method dispatchers (`__get__`, `__set__`, `__has_property__`,
+`__get_own_property__`, `__define_own_property__`, `__delete__`, `__own_property_keys__`, `__get/set_prototype_of__`,
+`__try_get__`) and in `check_runtime_limits` (every call): below the floor → catchable
+`RangeError: Maximum call stack size exceeded` (V8's wording). It only fails where the stack would otherwise
+overflow. mmux sets the floor to the thread's stack bottom + ¼ of its size (`mmux_js::limits::stack_floor`,
+pthread stack bounds), whatever thread runs the context.
+
+**Upstream status.** No issue or PR found for native-recursion overflow in proxies / `flat` (searched
+2026-12-10). Draft below if needed.
+
+## 4. boa_engine: no up-front reservation for JS-controlled lengths
+
+**Symptom.** `a.length = 2**32-1; JSON.stringify(a)` reserves 96 GiB, `join` 64 GiB, `sort` 32 GiB,
+`f.apply(null, {length: 2**32-1})` 64 GiB, `'x'.repeat(2**28)` 6 GiB, `padStart(2**32-1)` 8 GiB, before any limit
+check: allocation failure **aborts** (Linux), or a multi-hour walk (macOS overcommit).
+
+**Patch.** Those `Vec::with_capacity(len)` start at `min(len, 1024)` (padStart: 64 Ki) and grow; the walks are
+interrupt check points (§2), so the budget / heap cap stop them. 7 lines.
+
+**Upstream status.** boa-dev/boa#5621 ("Unbounded allocation from JS-controlled lengths aborts the process",
+open, 2026-10-31) lists the same sites; no PR yet.
+
+**Proof (§2–§4).** Each mmux regression test fails without the patch (the interrupt not installed, the
+reservations restored): see the PR "failing before" table; `cargo test -p mmux-js -p mmux-herdr` pass with it.
 
 ## Draft upstream issue (not submitted)
 
