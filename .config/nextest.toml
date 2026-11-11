@@ -57,7 +57,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 failure-output = "immediate-final"
 fail-fast = false
 # BEGIN slow tests (scripts/gate-slow-tests.py)
-# 341 tests >= 1 s under load
+# 346 tests >= 1 s under load
 default-filter = '''not (
     none()
     | (binary_id(mmux-app-sdk) & (test(=remote::tests::machines_fans_out_and_reports_every_node) | test(=remote::tests::remote_errors_are_typed)))
@@ -88,6 +88,7 @@ default-filter = '''not (
     | (binary_id(mmux-cli::quic_auto) & (test(=migration_keeps_the_session_without_reconnect) | test(=no_tailnet_uses_ssh_until_tailscale_comes_up) | test(=udp_blocked_falls_back_to_ssh_within_the_timeout)))
     | (binary_id(mmux-cli::relay_cli) & (test(=editing_relay_toml_while_running_flips_a_denial_to_delivery)))
     | (binary_id(mmux-cli::relay_fleet) & (test(=forged_docs_are_refused) | test(=one_relay_per_user) | test(=signed_docs_are_loaded_enforced_and_followed)))
+    | (binary_id(mmux-cli::sources_cli) & (test(=index_lists_packages_and_installs_them) | test(=install_resolves_refs_and_keeps_the_checkout) | test(=publish_validates_and_tags) | test(=skins_install_and_update_through_the_audit) | test(=update_reruns_consent)))
     | (binary_id(mmux-cli::single) & (test(=daemon_through_the_link_cli_open_and_handoff) | test(=every_face_of_the_single_binary)))
     | (binary_id(mmux-client::e2e) & (test(=phone_pairs_attaches_and_survives_the_network)))
     | (binary_id(mmux-core) & (test(=bootstrap::tests::install_progress_steps_and_single_binary_layout) | test(=bootstrap::tests::install_requires_embedded_hash_and_checked_upgrade) | test(=connector::command::tests::spec_ssm_templates_with_fake_aws) | test(=connector::process::tests::concurrent_spawns_never_hand_a_pipe_to_a_long_lived_child) | test(=connector::ssh::tests::exec_through_fake_ssh)))

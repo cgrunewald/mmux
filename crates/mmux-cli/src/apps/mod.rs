@@ -45,6 +45,7 @@ pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed 
   new <name> --template job [--role R]            one scheduled job role (job.sh nightly on machines labelled <name>, README)
   dev <dir> [--on a,b]                           install on those machines (auto-approved), re-push on change, stream logs
   install <dir|git+…#sha> [--yes] [--json]       print the consent plan, ask y/N (a tty), --yes approves it; else exit 7
+          owner/repo[/path][@ref] | GitHub link      = `mmux install` (kept checkout, sources.json, mmux update)
           [--set k=v]…                           override [config] defaults at install (checked against app.toml; part of the bundle)
   status [<app>] [--node N] [--json]             every instance on every machine (--node: only N's)
   jobs [<app>] [--node N] [--json]               scheduled jobs per machine: schedule, next run, last run, result, time taken
@@ -68,6 +69,10 @@ const NOUN: &str = "apps";
 
 /// `mmux apps <verb> …` (`args` start after `apps`).
 pub fn run(args: &[String]) -> i32 {
+    // `apps install owner/repo[@ref]` / a GitHub link: the `mmux install` front door (its flags: --all, --path, …)
+    if args.first().map(String::as_str) == Some("install") && args[1..].iter().find(|s| !s.starts_with('-')).is_some_and(|s| crate::sources::spec::is_remote_shorthand(s)) {
+        return crate::sources::apps_install(args);
+    }
     let a = match parse_args(args) {
         Ok(a) => a,
         Err(m) => return usage(NOUN, USAGE, &m),
@@ -218,7 +223,7 @@ async fn headless(verb: &str, a: &Args, h: &Headless) -> i32 {
 
 /// `apps install`: stage, plan, consent, apply.
 async fn install(h: &Headless, source: &str, a: &Args) -> i32 {
-    let staged = match h.ctl.stage_with(source, &a.sets).await { // f43: --set k=v
+    let mut staged = match h.ctl.stage_with(source, &a.sets).await { // f43: --set k=v
         Ok(s) => s,
         Err(e) => return fail(NOUN, &e),
     };
@@ -226,6 +231,9 @@ async fn install(h: &Headless, source: &str, a: &Args) -> i32 {
         let cfg = &staged.manifest.config; // f43
         println!("config set at install: {}", a.sets.iter().map(|(k, _)| format!("{k} = {}", cfg.get(k).and_then(|f| f.default.as_ref()).map(ToString::to_string).unwrap_or_default())).collect::<Vec<_>>().join(", ")); // f43
     } // f43
+    if let Some(l) = &a.label {
+        staged.source = l.clone(); // `mmux install`: the plan names the repo and commit, not the checkout
+    }
     let plan = match h.ctl.plan(&staged).await {
         Ok(p) => p,
         Err(e) => return fail(NOUN, &e),
@@ -875,7 +883,7 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
             // headless path does): the plan shown and approved below is that bundle, and the install
             // must be the same tree (the app refuses another)
             let set: Vec<String> = a.sets.iter().map(|(k, v)| format!("{k}={v}")).collect(); // fu-agents
-            let plan = match ctx::ctl(sock, "apps.plan", json!({"source": src, "set": set})) { // fu-agents: set
+            let mut plan = match ctx::ctl(sock, "apps.plan", json!({"source": src, "set": set})) { // fu-agents: set
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("mmux apps: {e}");
@@ -886,6 +894,9 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
                 eprintln!("mmux apps: this app does not apply --set yet (its plan has no `config`): update the app, or close it and pass --headless. Nothing was changed."); // fu-agents
                 return exit::USAGE; // fu-agents
             } // fu-agents
+            if let (Some(l), Some(o)) = (&a.label, plan.as_object_mut()) {
+                o.insert("source".into(), json!(l)); // `mmux install`: the repo and commit, not the checkout
+            }
             if !a.json {
                 ctx::print_value(&plan, false);
             }

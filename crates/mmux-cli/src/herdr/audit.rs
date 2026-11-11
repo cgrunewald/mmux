@@ -157,7 +157,7 @@ fn audit_mod_folder(dir: &Path) -> Result<Report> {
     })
 }
 
-fn print_report(r: &Report, links: bool) {
+pub(crate) fn print_report(r: &Report, links: bool) {
     let origin = r
         .origin
         .as_ref()

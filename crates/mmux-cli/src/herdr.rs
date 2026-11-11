@@ -829,7 +829,43 @@ fn add(
         }
         Fetch::Gallery { .. } => unreachable!("resolved above"),
     };
-    let (root, shown) = match &src.sub {
+    let verb = format!(
+        "mmux herdr add {source}{}{}",
+        path.map(|p| format!(" --path {p}")).unwrap_or_default(),
+        rename.map(|n| format!(" --as {n}")).unwrap_or_default()
+    );
+    let fetch = src.fetch.clone();
+    let pick = |k: &str| match &fetch {
+        Fetch::Local(p) => format!("mmux herdr add {}", p.join(k).display()),
+        _ => format!("mmux herdr add {source} --path {k}"),
+    };
+    let req = AddReq { all, force, rename, approve, verb: &verb, pick: &pick };
+    Ok(add_root(home, &src.fetch, clone_root.as_deref(), root, shown, src.sub.as_deref(), &req)?.code)
+}
+
+/// What [`add_root`] does besides the folder: flags, the command to repeat with `--approve`, and how to name
+/// one of several layout folders (`pick(<sub>)` = the command that installs it).
+pub(crate) struct AddReq<'a> {
+    pub all: bool,
+    pub force: bool,
+    pub rename: Option<&'a str>,
+    pub approve: bool,
+    pub verb: &'a str,
+    pub pick: &'a dyn Fn(&str) -> String,
+}
+
+/// [`add_root`]'s result: the exit code and the bundles it reviewed (name, the folder it came from).
+pub(crate) struct Added {
+    pub code: i32,
+    pub names: Vec<(String, PathBuf)>,
+}
+
+/// `add` once the source is on disk: `root` (a local folder or a clone at `clone_root`), `sub` inside it. The
+/// folder is laid out like a herdr home: installed; else its installable subfolders (one: installed; several:
+/// `--all`, or the choices print and the code is 2). Each bundle is audited and approved before it is copied.
+pub(crate) fn add_root(home: &Home, fetch: &Fetch, clone_root: Option<&Path>, root: PathBuf, shown: String, sub: Option<&str>, req: &AddReq<'_>) -> Result<Added> {
+    let (all, force, rename, approve) = (req.all, req.force, req.rename, req.approve);
+    let (root, shown) = match sub {
         Some(sub) => {
             let d = root.join(sub);
             if !d.is_dir() {
@@ -865,13 +901,9 @@ fn add(
                 kids.len()
             );
             for k in &kids {
-                let pick = match &src.fetch {
-                    Fetch::Local(p) => p.join(k).display().to_string(),
-                    _ => format!("{source} --path {k}"),
-                };
-                eprintln!("  {k:<16} mmux herdr add {pick}");
+                eprintln!("  {k:<16} {}", (req.pick)(k));
             }
-            return Ok(2);
+            return Ok(Added { code: 2, names: Vec::new() });
         } else {
             kids.into_iter()
                 .map(|k| (root.join(&k), format!("{shown} {k}")))
@@ -881,9 +913,10 @@ fn add(
     // mod-audit: where each target came from (before a rename moves it to a temp folder)
     let origins = targets
         .iter()
-        .map(|(d, _)| audit::origin_for(&src.fetch, clone_root.as_deref(), d))
+        .map(|(d, _)| audit::origin_for(fetch, clone_root, d))
         .collect();
     let mut code = 0;
+    let dirs: Vec<PathBuf> = targets.iter().map(|(d, _)| d.clone()).collect();
     let _renamed;
     let targets = match rename {
         Some(n) => {
@@ -898,14 +931,9 @@ fn add(
     };
     // mod-audit: list each bundle's capabilities (under its final name) and get them approved before anything
     // is copied
-    let verb = format!(
-        "mmux herdr add {source}{}{}",
-        path.map(|p| format!(" --path {p}")).unwrap_or_default(),
-        rename.map(|n| format!(" --as {n}")).unwrap_or_default()
-    );
-    let plans = match audit::review_before_add(&targets, origins, approve, &verb)? {
+    let plans = match audit::review_before_add(&targets, origins, approve, req.verb)? {
         Ok(p) => p,
-        Err(code) => return Ok(code),
+        Err(code) => return Ok(Added { code, names: Vec::new() }),
     };
     for ((dir, label), plan) in targets.into_iter().zip(&plans) {
         let c = copy_result(&format!("add {label}"), home.add(&dir, force))?;
@@ -917,7 +945,55 @@ fn add(
     if code == 0 {
         println!("layouts now: {}", home.layouts().join(", "));
     }
-    Ok(code)
+    Ok(Added { code, names: plans.iter().map(|p| p.name.clone()).zip(dirs).collect() })
+}
+
+/// The herdr home, seeded and prepared for review, as every `mmux herdr` command but `check` has it
+/// (`mmux install` of a skin uses this).
+pub(crate) fn ready_home() -> Result<Home> {
+    let home = home()?;
+    seed(&home)?;
+    audit::prepare(&home);
+    Ok(home)
+}
+
+/// Whether `dir` holds a skin: laid out like a herdr home, or its immediate subfolders are (`mmux install`).
+pub(crate) fn is_skin(dir: &Path) -> bool {
+    installable(dir) || !installable_children(dir).is_empty()
+}
+
+/// `mmux herdr check` on a bundle folder laid out like a home (`mmux publish`): exit 0 when it loads.
+pub(crate) fn check_bundle(dir: &Path) -> i32 {
+    check(&Home::new(dir), &[], false)
+}
+
+/// The skin bundles under `dir` (itself, or its installable subfolders) and the capability findings of each:
+/// (folder, name, findings). For `mmux update` (same capabilities as approved: no prompt) and `mmux publish`.
+pub(crate) fn skin_findings(dir: &Path) -> Vec<(PathBuf, String, Vec<mmux_herdr::audit::Finding>)> {
+    let dirs: Vec<PathBuf> = if installable(dir) { vec![dir.to_path_buf()] } else { installable_children(dir).into_iter().map(|k| dir.join(k)).collect() };
+    dirs.into_iter()
+        .map(|d| {
+            let fallback = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let contents = mmux_herdr::audit::bundle::contents(&d);
+            let name = mmux_herdr::audit::bundle::bundle_name(&contents, &fallback);
+            let r = audit::audit_folder(&d, &name, None, "not installed yet");
+            (d, name, r.findings)
+        })
+        .collect()
+}
+
+/// Whether the installed bundle `name` is approved (by the person; not grandfathered, pending or revoked).
+pub(crate) fn skin_approved(home: &Home, name: &str) -> bool {
+    mmux_herdr::audit::state::load(home.root()).ok().flatten().and_then(|st| st.bundles.get(name).map(|r| r.status == mmux_herdr::audit::state::Status::Approved)).unwrap_or(false)
+}
+
+/// Print a bundle's audit (the review `add` shows).
+pub(crate) fn print_skin_audit(dir: &Path, name: &str) -> usize {
+    let r = audit::audit_folder(dir, name, None, "not installed yet");
+    if !r.findings.is_empty() {
+        audit::print_report(&r, true);
+    }
+    r.findings.len()
 }
 
 /// Copies the installable parts of `src` to `dst` with its one layout renamed to `new`: `layouts/<old>.*`
