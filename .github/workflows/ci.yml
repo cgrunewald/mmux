@@ -115,6 +115,8 @@ jobs:
         run: cargo test --workspace --doc
       - name: Mobile client (iOS Simulator build + UniFFI bindings, docs/mobile.md)
         run: scripts/build-mobile.sh --debug --check-only --targets aarch64-apple-ios-sim
+      - name: release tooling (bump every lockfile, dmgbuild lookup, notary precheck)
+        run: scripts/release-test.sh
       - name: Build mmux.app (unsigned, ad-hoc)
         env:
           REBUILD_CORE: "1"

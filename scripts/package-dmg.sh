@@ -7,15 +7,25 @@
 #   NOTARY_KEYCHAIN=<path>                      # keychain holding that profile (default: the default keychain)
 #   MMUX_VERBOSE_BUILD=1                        # full build output (default on CI): no grep filters
 #   MMUX_SKIP_ICON=1                            # use the committed icns/background (CI: no rsvg-convert/magick)
+#   DMGBUILD=<path>                             # default: dmgbuild on PATH, else .venv-dmg/bin/dmgbuild
 # Builds only; never launches the app (GUI checks run in the VM: scripts/vm-run.sh).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+# dmgbuild: $DMGBUILD, else on PATH, else the repo's .venv-dmg (docs/RELEASING.md)
+dmgbuild_path() {
+  local d=${DMGBUILD:-}
+  [[ -n "$d" ]] || d=$(command -v dmgbuild || true)
+  [[ -n "$d" || ! -x "$ROOT/.venv-dmg/bin/dmgbuild" ]] || d="$ROOT/.venv-dmg/bin/dmgbuild"
+  [[ -n "$d" ]] || return 1
+  echo "$d"
+}
+#   scripts/package-dmg.sh --which-dmgbuild     # print the dmgbuild this would use (exit 1: none)
+if [[ "${1:-}" == --which-dmgbuild ]]; then dmgbuild_path; exit; fi
+DMGPY=$(dmgbuild_path) || { echo "dmgbuild missing: python3 -m venv .venv-dmg && .venv-dmg/bin/pip install dmgbuild (found there automatically; or set DMGBUILD)" >&2; exit 1; }
 # by SHA-1: the same identity often sits in both the login and System keychains, and a name is then ambiguous
 ID="${MMUX_SIGN_ID:-$(security find-identity -v -p codesigning | awk '/"Developer ID Application:/{print $2; exit}')}"
 [[ -n "$ID" ]] || { echo "no Developer ID Application identity; set MMUX_SIGN_ID" >&2; exit 1; }
 VER="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' app/Resources/Info.plist)"
-DMGPY="${DMGBUILD:-$(command -v dmgbuild || true)}"
-[[ -n "$DMGPY" ]] || { echo "dmgbuild missing: python3 -m venv .venv-dmg && .venv-dmg/bin/pip install dmgbuild; DMGBUILD=.venv-dmg/bin/dmgbuild" >&2; exit 1; }
 
 # sign <path>: Developer ID + hardened runtime + timestamp, or ad-hoc when ID is "-"
 sign() { if [[ "$ID" == - ]]; then codesign --force --sign - "$1"; else codesign --force --options runtime --timestamp --sign "$ID" "$1"; fi; }
