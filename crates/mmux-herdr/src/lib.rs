@@ -387,6 +387,8 @@ impl Engine {
             }
             Err(ds) => self.note_all(ds),
         }
+        self.rt
+            .set_limits(js::limits::ModLimits::from_settings(&self.settings));
         self.load_keys();
         self.overlays.set_toast_mod(l.toast.clone());
         let le = LayoutEngine::new(name, l, Some(self.home.clone()));
@@ -792,12 +794,13 @@ impl Engine {
             if self.views[i].scene.is_some() && !dirty.contains(&copy) {
                 continue;
             }
+            let name = self.views[i].mod_name.clone();
             let root = self.rt.render(copy).and_then(|v| {
-                take_root(&v, copy, self.rt.context()).map_err(|e| {
-                    Diag::error(
-                        format!("mods/{}/main.js", self.views[i].mod_name),
-                        e.to_string(),
-                    )
+                // reading the tree can run the mod's getters: under the run limits too
+                self.rt.guarded(copy, |ctx| {
+                    take_root(&v, copy, ctx).map_err(|e| {
+                        Diag::error(format!("mods/{name}/main.js"), e.to_string())
+                    })
                 })
             });
             match root {

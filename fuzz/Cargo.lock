@@ -242,8 +242,6 @@ dependencies = [
 [[package]]
 name = "boa_engine"
 version = "0.22.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d6aaf7fdc4299df68adb67e1a5440a51d34630a1f5271b9698fd74bc97b60d9"
 dependencies = [
  "aligned-vec",
  "arrayvec",
@@ -2513,6 +2511,8 @@ name = "mmux-js"
 version = "0.2.0"
 dependencies = [
  "boa_engine",
+ "boa_gc",
+ "libc",
  "serde_json",
  "tracing",
 ]
@@ -2538,6 +2538,19 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
+]
+
+[[package]]
+name = "mmux-log"
+version = "0.2.0"
+dependencies = [
+ "jiff",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2603,6 +2616,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "rustls",
+ "serde",
  "sha2",
  "thiserror",
  "tokio",
@@ -2634,6 +2648,7 @@ dependencies = [
  "mmux-fleet",
  "mmux-git",
  "mmux-link",
+ "mmux-log",
  "mmux-plugin-host",
  "mmux-proto",
  "mmux-quic",
@@ -2645,6 +2660,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "toml_edit 0.22.27",
  "tracing",
  "tracing-subscriber",
  "ulid",

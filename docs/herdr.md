@@ -51,6 +51,19 @@ The most recent explicit choice wins, whoever made it:
 
 The home is `$MMUX_HERDR_HOME`, else `~/.config/mmux/herdr`. `mmux herdr list` shows what's in it.
 
+### Mod run limits
+
+Every entry into a mod's JS (module load, `render`, a handler, a timer, a fetch callback, a promise job) gets a
+CPU budget and a heap cap, enforced inside callbacks of builtins too (docs/fuzzing.md F12–F15). A mod over
+either is **disabled** until the next reload (an error toast says why); the other mods keep rendering.
+
+```json
+// <home>/settings.json (mmux keys; herdr-app ignores them)
+{ "mod_budget_ms": 1000, "mod_memory_mb": 256 }
+```
+
+`mod_budget_ms`: 50..=60000 (default 1000). `mod_memory_mb`: 16..=16384 (default 256).
+
 ## 2. How it fits together
 
 ```text

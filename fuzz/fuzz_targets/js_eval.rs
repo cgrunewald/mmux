@@ -44,7 +44,7 @@ impl Host for Echo {
 
 fn engine() -> &'static Engine {
     static E: OnceLock<Engine> = OnceLock::new();
-    E.get_or_init(|| Engine::new(EngineConfig { budget_ms: 50, config_dir: None }, Arc::new(Echo)))
+    E.get_or_init(|| Engine::new(EngineConfig { budget_ms: 50, memory_mb: mmux_js::DEFAULT_MEMORY_MB, config_dir: None }, Arc::new(Echo)))
 }
 
 const NATIVES: &[&str] = &[

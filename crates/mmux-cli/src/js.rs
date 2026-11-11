@@ -63,14 +63,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
     Ok(Args { script: script.ok_or("no snippet")?, budget_ms, json })
 }
 
-/// `[js] budget_ms` from config.toml (default when absent / unreadable).
-fn config_budget() -> u64 {
+/// `[js]` from config.toml (defaults when absent / unreadable).
+fn config_js() -> mmux_model::config::JsConfig {
     let p = mmux_core::connector::config::default_path();
     std::fs::read_to_string(&p)
         .ok()
         .and_then(|t| mmux_model::config::parse_config(&p.display().to_string(), &t).0)
-        .map(|c| c.js.budget_ms)
-        .unwrap_or(mmux_js::DEFAULT_BUDGET_MS)
+        .map(|c| c.js)
+        .unwrap_or_default()
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -99,7 +99,8 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     let host = Arc::new(CliHost { reg, ui: Arc::new(TerminalUi::new(std::env::var_os("MMUX_VERBOSE").is_some())), rt: rt.handle().clone(), conns: Mutex::default() });
-    let cfg = EngineConfig { budget_ms: a.budget_ms.unwrap_or_else(config_budget), config_dir: None };
+    let js = config_js();
+    let cfg = EngineConfig { budget_ms: a.budget_ms.unwrap_or(js.budget_ms), memory_mb: js.memory_mb, config_dir: None };
     let engine = Engine::new(cfg, host.clone());
     let outcome = engine.run_wait(a.script, json!({}), WALL);
     drop(engine);

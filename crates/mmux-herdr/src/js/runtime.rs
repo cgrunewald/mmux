@@ -23,6 +23,7 @@ use boa_engine::{
 
 use super::executor::HostExecutor;
 use super::host::{self, CopyMeta, HostRef, HostState, LogLine, Origin};
+use super::limits::{self as run_limits, Guard, ModLimits};
 use super::loader::{MemLoader, ModLoader, NativeModuleBuilder};
 use super::storage;
 pub use super::timers::CopyId;
@@ -171,6 +172,8 @@ pub struct Runtime {
     host: HostRef,
     loader: Rc<ModLoader>,
     executor: Rc<HostExecutor>,
+    /// Run limits of every entry into a mod's JS ([`super::limits`]).
+    guard: Rc<Guard>,
     rt: JsObject,
     mods: BTreeMap<String, ModRec>,
     copies: BTreeMap<CopyId, CopyRec>,
@@ -210,6 +213,9 @@ impl Runtime {
         // many iterations of one frame, instead of wedging the engine thread for good (docs/fuzzing.md, F5)
         ctx.runtime_limits_mut()
             .set_loop_iteration_limit(LOOP_BACKSTOP);
+        // CPU budget + heap cap per entry, native stack guard (docs/fuzzing.md F12-F15)
+        let guard = Rc::new(Guard::install(&mut ctx));
+        executor.set_guard(guard.clone());
         let host: HostRef = Rc::new(RefCell::new(HostState::new(&root)));
         ctx.insert_data(host.clone());
         ctx.eval(Source::from_bytes(mmux_js::BUILTINS_JS.as_bytes()).with_path(Path::new("mmux:builtins.js")))
@@ -279,6 +285,7 @@ impl Runtime {
             host,
             loader,
             executor,
+            guard,
             rt,
             mods: BTreeMap::new(),
             copies: BTreeMap::new(),
@@ -361,6 +368,35 @@ impl Runtime {
         self.host.borrow_mut().viewport = (w, h);
     }
 
+    /// CPU budget and heap cap of one entry into a mod's JS (settings.json `mod_budget_ms` / `mod_memory_mb`).
+    pub fn set_limits(&mut self, l: ModLimits) {
+        self.guard.set_limits(l);
+    }
+
+    pub fn limits(&self) -> ModLimits {
+        self.guard.limits()
+    }
+
+    /// Mods disabled by the run limits → why (until the next reload).
+    pub fn disabled_mods(&self) -> BTreeMap<String, String> {
+        self.host.borrow().disabled.clone()
+    }
+
+    /// Runs `f` (Rust code that may call into `copy`'s JS, e.g. reading the element tree it returned) as one entry
+    /// under the run limits. A stop disables the mod and becomes the error.
+    pub fn guarded<R>(&mut self, copy: CopyId, f: impl FnOnce(&mut Context) -> Result<R, Diag>) -> Result<R, Diag> {
+        let module = self.host.borrow().copies.get(&copy).map(|c| c.mod_name.clone());
+        if let Some(why) = run_limits::disabled(&self.ctx, module.as_deref()) {
+            return Err(Diag::error(format!("mods/{}", module.as_deref().unwrap_or("?")), why));
+        }
+        self.guard.enter();
+        let r = f(&mut self.ctx);
+        match self.guard.leave() {
+            Some(stop) => Err(run_limits::disable(&self.ctx, module.as_deref(), self.guard.reason(stop))),
+            None => r,
+        }
+    }
+
     /// `fetch` fails at once instead of reaching the network (tests; the app reads `MMUX_HERDR_OFFLINE`).
     pub fn set_offline(&mut self, offline: bool) {
         self.host.borrow_mut().net.offline = offline;
@@ -377,6 +413,11 @@ impl Runtime {
         render: bool,
         f: impl FnOnce(&mut Context, &JsObject) -> JsResult<R>,
     ) -> Result<R, Diag> {
+        let module = self.host.borrow().copies.get(&copy).map(|c| c.mod_name.clone());
+        if let Some(why) = run_limits::disabled(&self.ctx, module.as_deref()) {
+            // a disabled mod's JS does not run (the Diag was filed when it was disabled)
+            return Err(Diag::error(format!("mods/{}", module.as_deref().unwrap_or("?")), why));
+        }
         let (saved, module) = {
             let mut h = self.host.borrow_mut();
             let module = h.copies.get(&copy).map(|c| c.mod_name.clone());
@@ -390,12 +431,17 @@ impl Runtime {
             h.in_render = render;
             (saved, module)
         };
+        self.guard.enter();
         let r = f(&mut self.ctx, &self.rt);
+        let stop = self.guard.leave();
         {
             let mut h = self.host.borrow_mut();
             (h.call_id, h.origin, h.in_render) = saved;
         }
-        let r = r.map_err(|e| self.file_error_in(&e, module.as_deref()));
+        let r = match stop {
+            Some(stop) => Err(run_limits::disable(&self.ctx, module.as_deref(), self.guard.reason(stop))),
+            None => r.map_err(|e| self.file_error_in(&e, module.as_deref())),
+        };
         self.pump();
         r
     }
@@ -408,6 +454,10 @@ impl Runtime {
     /// An error thrown on behalf of mod `module`: a throw with no location in it (e.g. `view has no render()`,
     /// a parse error Boa reports without a position) is filed under the mod's folder, not under "herdr".
     fn file_error_in(&mut self, e: &JsError, module: Option<&str>) -> Diag {
+        if self.guard.stopping() {
+            // the run limits stopped this entry: the "disabled" Diag says why when it unwinds
+            return Diag::error(format!("mods/{}", module.unwrap_or("?")), "stopped by the run limits");
+        }
         let mut d = host::diag_from_error(&mut self.ctx, e)
             .unwrap_or_else(|| Diag::warn("herdr", "stale context"));
         attribute(&mut d, module);
@@ -439,7 +489,20 @@ impl Runtime {
     /// Like [`Self::load_mod`] with an explicit entry file (must be inside the home), e.g. shipped `frame/` mods.
     pub fn load_entry(&mut self, name: &str, entry: &Path) -> Result<(), Diag> {
         let entry = super::fs::normalize(entry);
+        if let Some(why) = run_limits::disabled(&self.ctx, Some(name)) {
+            return Err(Diag::error(format!("mods/{name}"), why));
+        }
+        // the module's top level (and the jobs it queues) is one entry under the run limits
+        self.guard.enter();
         let r = self.eval_entry(name, &entry);
+        let r = match self.guard.leave() {
+            Some(stop) => Err(run_limits::disable(&self.ctx, Some(name), self.guard.reason(stop))),
+            // a job of the module's evaluation was stopped (and disabled the mod)
+            None => match run_limits::disabled(&self.ctx, Some(name)) {
+                Some(why) => Err(Diag::error(format!("mods/{name}"), why)),
+                None => r,
+            },
+        };
         let default = r.as_ref().ok().cloned();
         self.mods
             .insert(name.to_string(), ModRec { entry, default });
@@ -469,6 +532,9 @@ impl Runtime {
             self.pump();
             match p.state() {
                 boa_engine::builtins::promise::PromiseState::Fulfilled(_) => {}
+                boa_engine::builtins::promise::PromiseState::Rejected(_) if self.guard.stopping() => {
+                    return Err(Diag::error(format!("mods/{name}"), "stopped by the run limits"));
+                }
                 boa_engine::builtins::promise::PromiseState::Rejected(e) => {
                     let home = self.home();
                     let mut d = host::diag_from_value(&mut self.ctx, &e, Some(&home), "")
@@ -476,6 +542,11 @@ impl Runtime {
                     attribute(&mut d, Some(name));
                     self.host.borrow_mut().diags.push(d.clone());
                     return Err(d);
+                }
+                boa_engine::builtins::promise::PromiseState::Pending
+                    if run_limits::disabled(&self.ctx, Some(name)).is_some() =>
+                {
+                    return Err(Diag::error(format!("mods/{name}"), "stopped by the run limits"));
                 }
                 boa_engine::builtins::promise::PromiseState::Pending => {
                     let d = Diag::error(
@@ -844,6 +915,8 @@ impl Runtime {
     /// re-`init`ed and marked dirty. Returns the reload's diags.
     pub fn reload(&mut self) -> Vec<Diag> {
         let before = self.host.borrow().diags.len();
+        // a reload gives mods disabled by the run limits another chance
+        self.host.borrow_mut().disabled.clear();
         let ids = {
             let mut h = self.host.borrow_mut();
             h.build += 1;
