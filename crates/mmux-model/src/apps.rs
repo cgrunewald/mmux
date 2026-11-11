@@ -73,6 +73,46 @@ pub fn parse_panel_uri(uri: &str) -> Option<(String, String)> {
     (!app.is_empty() && !panel.is_empty()).then(|| (app.to_owned(), panel.to_owned()))
 }
 
+/// The web panel bridge's `context` (harness/apps/CONTRACTS.md §12.2): what the user is looking
+/// at in the window that shows panel `app/panel` (the focused window if it shows it, else the
+/// first window that does, else the focused window):
+///
+/// ```text
+/// {workspace: {id, index, name}, pane: {node, pane} | null,
+///  worktree: {node, path, branch?} | null, panel: {app, panel}}
+/// ```
+///
+/// `pane` = the workspace's active tab's focused pane (`focusPane` takes it back), `worktree` =
+/// that pane's git worktree. Nothing else (no cwd, command line, env, other apps' data).
+pub fn panel_context(s: &crate::store::AppState, app: &str, panel: &str) -> Value {
+    let uri = panel_uri(app, panel);
+    let shows = |ws: &str| s.workspaces.get(ws).is_some_and(|w| w.inspector.tabs.iter().any(|t| t.resource.kind == APP_PANEL_KIND && t.resource.uri == uri));
+    let focused = s.window().workspace.clone();
+    let ws_id = if shows(&focused) { focused.clone() } else { s.windows.iter().map(|w| w.workspace.clone()).find(|w| shows(w)).unwrap_or(focused) };
+    let ws = s.workspaces.get(&ws_id);
+    let workspace = json!({
+        "id": ws_id,
+        "index": ws.map(|w| w.index.clone()).unwrap_or_else(|| ws_id.clone()),
+        "name": ws.map(|w| w.name.clone()).unwrap_or_else(|| ws_id.clone()),
+    });
+    let focus = ws.and_then(|w| w.tabs.get(w.active_tab)).map(|t| t.focused).and_then(|p| s.panes.get(&p).map(|i| (p, i)));
+    let (pane, worktree) = match focus {
+        Some((p, info)) => {
+            let node = s.host_name(p.host_id);
+            let wt = info.worktree.as_ref().filter(|w| !w.is_empty()).map(|path| {
+                let mut o = json!({"node": node, "path": path});
+                if let Some(b) = info.branch.as_ref().filter(|b| !b.is_empty()) {
+                    o["branch"] = json!(b);
+                }
+                o
+            });
+            (json!({"node": node, "pane": p.pane_id.to_string()}), wt.unwrap_or(Value::Null))
+        }
+        None => (Value::Null, Value::Null),
+    };
+    json!({"workspace": workspace, "pane": pane, "worktree": worktree, "panel": {"app": app, "panel": panel}})
+}
+
 /// `<app>/<role>@<node>`.
 pub fn instance_key(app: &str, role: &str, node: &str) -> String {
     format!("{app}/{role}@{node}")

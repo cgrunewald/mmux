@@ -16,6 +16,8 @@ pub struct Rec {
     pub ctl: Vec<(u64, Value)>,
     pub toasts: Vec<Value>,
     pub urls: Vec<String>,
+    /// `on_app_panel_reply` (bridge replies and panel events, §12.2).
+    pub panel_replies: Vec<Value>,
 }
 
 pub struct FakeObs {
@@ -86,6 +88,9 @@ impl Observer for FakeObs {
     }
     fn on_open_url(&self, u: &str) {
         self.rec.lock().unwrap().urls.push(u.into());
+    }
+    fn on_app_panel_reply(&self, j: &str) {
+        self.rec.lock().unwrap().panel_replies.push(serde_json::from_str(j).unwrap());
     }
 }
 
