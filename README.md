@@ -64,6 +64,7 @@ Add machines to `~/.config/mmux/config.toml`:
 connect = "ssh"
 target  = "atlas"
 
+# Workspace keys are 1 through 9, then a through z.
 [workspaces.1]                # default host for new sessions, override with --host
 name = "hero"
 host = "atlas"
