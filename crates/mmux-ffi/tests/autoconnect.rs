@@ -61,6 +61,8 @@ fn live_hosts_retry_on_their_own_except_manual_and_interactive() {
     std::env::set_var("MMUX_SOCKET", dir.path().join("no-daemon.sock"));
     std::env::set_var("MMUX_MMUXD", "/usr/bin/false"); // local bridge fails too
     std::env::set_var("MMUX_LOGIN_ENV", "0"); // tests don't capture the login env
+    std::env::set_var("MMUX_BOOTSTRAP", "auto");
+    std::env::set_var("MMUX_DIST", dir.path().join("empty-dist"));
     let cfg = dir.path().join("cfg");
     std::fs::create_dir_all(&cfg).unwrap();
     // R-SSHPASS-like: the launch attempt is denied; later attempts ask for a password (fd 4/5)
@@ -88,6 +90,14 @@ auto_connect_max = 2
 
 [hosts.dead]                   # auth fails (Fatal): retried slowly
 connect = "denied"
+
+[hosts.unbuilt]
+connect = "linux"
+
+[connectors.linux]
+kind = "command"
+exec = "echo 'uname=Linux aarch64'"
+stream = "exit 1"
 
 [hosts.manual]                 # never connected on its own
 connect = "denied"
@@ -190,16 +200,23 @@ exec = "exit 255"
         host_events(&h, "manual")
     );
 
+    until("missing daemon build", LOAD, || {
+        label(&h, "unbuilt").as_deref() == Some("no daemon build for Linux aarch64")
+    });
+
     // interactive connector: failed at launch (user-initiated), never retried automatically
     until("vpnbox failed", LOAD, || {
         host_events(&h, "vpnbox")
             .iter()
             .any(|e| e["state"] == "failed")
     });
+    assert!(host_events(&h, "vpnbox").iter().any(|e| e["error"].as_str().is_some_and(|v| v.contains("[connectors.corp] interactive = true"))));
     // not a fixed sleep: the retry driver runs another round (dead's next attempt, ≤ 2 s away)
     // after vpnbox failed, and it does not pick vpnbox (or manual)
     let d = attempts(&h, "dead");
     until("another retry round", LOAD, || attempts(&h, "dead") > d);
+    assert_eq!(attempts(&h, "unbuilt"), 0, "a missing local build cannot recover on retry");
+    assert_eq!(label(&h, "unbuilt").as_deref(), Some("no daemon build for Linux aarch64"));
     assert_eq!(attempts(&h, "vpnbox"), 0);
     assert_eq!(attempts(&h, "manual"), 0, "auto_connect = false is never retried");
     assert!(

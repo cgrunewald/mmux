@@ -118,6 +118,12 @@ fn set_note(i: &Arc<Inner>, name: &str, label: Option<String>) {
     }
 }
 
+/// A local setup error cannot be fixed by retrying the connection.
+pub fn setup_error(i: &Arc<Inner>, name: &str, label: &str) {
+    i.auto.sched.lock().unwrap().forget(name);
+    set_note(i, name, Some(label.into()));
+}
+
 /// Every live host state change goes through here.
 pub fn on_state(i: &Arc<Inner>, name: &str, local: bool, state: ConnState) {
     if i.down.load(Ordering::SeqCst) {
