@@ -242,6 +242,24 @@ fn tabs() {
 }
 
 #[test]
+fn configured_prefix_deadline_runs_after_hints_appear() {
+    let mut h = H::new();
+    reduce(&mut h.s, Intent::ConfigLoaded {
+        file: "config.toml".into(),
+        text: "[keys]\nprefix_timeout_ms = 1500\n".into(),
+    });
+    h.cmd("tab new");
+    h.key("ctrl+s");
+    let t0 = h.s.now_ms;
+    let fx = reduce(&mut h.s, Intent::Tick { now_ms: t0 + 400 });
+    assert!(fx.contains(&Effect::ScheduleTick { at_ms: t0 + 1500 }));
+    assert!(h.s.view().which_key.is_some());
+    reduce(&mut h.s, Intent::Tick { now_ms: t0 + 1500 });
+    assert!(h.s.view().which_key.is_none());
+    assert!(h.s.view().status.pending.is_none());
+}
+
+#[test]
 fn keys_drive_the_store() {
     let mut h = H::new();
     h.cmd("tab new");
@@ -257,9 +275,11 @@ fn keys_drive_the_store() {
     assert!(v.which_key.is_none());
     let t0 = h.s.now_ms;
     let fx = reduce(&mut h.s, Intent::Tick { now_ms: t0 + 400 });
-    assert!(fx.iter().any(|e| matches!(e, Effect::ScheduleTick { .. })));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::ScheduleTick { .. })));
     let wk = h.s.view().which_key.expect("which-key after 400ms");
     assert!(wk.groups.iter().any(|g| g.title == "Focus"));
+    reduce(&mut h.s, Intent::Tick { now_ms: t0 + 60_000 });
+    assert!(h.s.view().which_key.is_some());
     let (r, fx) = h.key("backslash");
     assert!(matches!(r, KeyResult::Consumed { .. }));
     h.complete_spawns(&fx);
