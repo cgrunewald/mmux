@@ -127,6 +127,20 @@ pub fn fleet_error(code: ErrorCode, reason: &str, message: impl Into<String>) ->
     RpcError { code, message: message.into(), data: Some(Value::Map(vec![(Value::from("reason"), Value::from(reason))])) }
 }
 
+/// Mark only explicit service replies. A service can return the same code and
+/// reason as the bus, so neither field alone identifies the origin.
+pub fn service_error(code: ErrorCode, reason: Option<&str>, message: String) -> RpcError {
+    let mut data = vec![(Value::from("origin"), Value::from("service"))];
+    if let Some(reason) = reason {
+        data.push((Value::from("reason"), Value::from(reason)));
+    }
+    RpcError { code, message, data: Some(Value::Map(data)) }
+}
+
+pub fn is_service_error(e: &RpcError) -> bool {
+    matches!(&e.data, Some(Value::Map(kv)) if kv.iter().any(|(k, v)| k.as_str() == Some("origin") && v.as_str() == Some("service")))
+}
+
 /// `data.reason` of an error, if it carries one.
 pub fn reason_of(e: &RpcError) -> Option<&str> {
     match e.data.as_ref()? {

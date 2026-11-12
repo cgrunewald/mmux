@@ -160,10 +160,7 @@ pub fn to_jsonrpc_error(e: &RpcError) -> Json {
 fn from_service_error(err: &Json) -> RpcError {
     let code = err.get("code").and_then(|c| serde_json::from_value::<ErrorCode>(c.clone()).ok()).filter(|c| *c != ErrorCode::Unknown).unwrap_or(ErrorCode::Internal);
     let message = err.get("message").and_then(Json::as_str).map(str::to_owned).unwrap_or_else(|| err.to_string());
-    match err.get("reason").and_then(Json::as_str) {
-        Some(r) => fleet_error(code, r, message),
-        None => rpc(code, message),
-    }
+    mmux_proto::fleet::service_error(code, err.get("reason").and_then(Json::as_str), message)
 }
 
 /// A bus message as the service sees it (data as JSON).
@@ -932,6 +929,8 @@ mod tests {
         assert_eq!(to_jsonrpc_error(&rpc(ErrorCode::UnknownMethod, "x"))["code"], -32601);
         assert_eq!(to_jsonrpc_error(&rpc(ErrorCode::Unknown, "x"))["data"], json!({"code": "internal"}));
         let back = from_service_error(&json!({"code": "not_found", "message": "gone", "reason": "no_instance"}));
+        assert!(mmux_proto::fleet::is_service_error(&back));
+        assert!(mmux_proto::fleet::is_service_error(&from_service_error(&json!({"code": "busy"}))));
         assert_eq!((back.code, reason_of(&back)), (ErrorCode::NotFound, Some("no_instance")));
     }
 

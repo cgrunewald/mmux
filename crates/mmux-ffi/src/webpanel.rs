@@ -16,7 +16,7 @@
 //!     context     [{watch?}] ─► PanelHost::context = {workspace, pane, worktree, panel} of the window
 //!                 showing the panel; watch: true ─► changes pushed (apps.rs, ≥ 150 ms apart, deduped)
 //!                 ─► `{"panel", "event": {"context": {..}}}` · watch: false stops them
-//!  ─► {id, ok, value}; errors value = {code: denied|timeout|not_found|relay_down|invalid|busy|internal, message}
+//!  ─► {id, ok, value}; errors value = {code: denied|timeout|not_found|relay_down|invalid|busy|internal, message, origin, reason?}
 //! ```
 //!
 //! The page never names the app: whatever `app` the message carries is ignored and the
@@ -69,15 +69,21 @@ impl Panel {
 pub struct PanelErr {
     pub code: &'static str,
     pub message: String,
+    pub origin: &'static str,
+    pub reason: Option<String>,
 }
 
 impl PanelErr {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self { code, message: message.into(), origin: "bridge", reason: None }
     }
 
     pub fn json(&self) -> Value {
-        json!({"code": self.code, "message": self.message})
+        let mut value = json!({"code": self.code, "message": self.message, "origin": self.origin});
+        if let Some(reason) = &self.reason {
+            value["reason"] = json!(reason);
+        }
+        value
     }
 }
 
@@ -96,7 +102,12 @@ pub fn rpc_err(e: &RpcError) -> PanelErr {
         Some(r) => format!("{} ({r})", e.message),
         None => e.message.clone(),
     };
-    PanelErr::new(code, msg)
+    PanelErr {
+        code,
+        message: msg,
+        origin: if mmux_proto::fleet::is_service_error(e) { "service" } else { "bus" },
+        reason: mmux_proto::fleet::reason_of(e).map(str::to_owned),
+    }
 }
 
 /// What an app declares a panel may ask: per role, the `serve` patterns; plus the `[ui]`
@@ -384,6 +395,15 @@ pub fn read_panel_file(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn panel_error_origin_survives_identical_code_and_reason() {
+        let bus = mmux_proto::fleet::fleet_error(ErrorCode::NotFound, "no_instance", "gone");
+        let service = mmux_proto::fleet::service_error(ErrorCode::NotFound, Some("no_instance"), "gone".into());
+        for (e, origin) in [(bus, "bus"), (service, "service")] {
+            assert_eq!(rpc_err(&e).json(), json!({"code":"not_found","message":"gone (no_instance)","origin":origin,"reason":"no_instance"}));
+        }
+    }
 
     #[derive(Default)]
     struct Host {
