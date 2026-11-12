@@ -70,7 +70,9 @@ struct Opts {
 fn log_line(line: &str) {
     if let Some(p) = std::env::var_os("FAKE_LOG").filter(|v| !v.is_empty()) {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-            let _ = writeln!(f, "{line}");
+            // Append the newline with the record. Separate formatting writes can
+            // splice an MCP notification into a concurrent settings reload.
+            let _ = f.write_all(format!("{line}\n").as_bytes());
         }
     }
 }
