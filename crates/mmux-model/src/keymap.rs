@@ -452,7 +452,7 @@ pub fn compile(defaults: &Config, user: Option<&Config>) -> (Keymap, Vec<Diagnos
 
     let km = Keymap {
         prefix,
-        prefix_timeout_ms: pick(&|c: &Config| c.keys.prefix_timeout_ms, 1500),
+        prefix_timeout_ms: pick(&|c: &Config| c.keys.prefix_timeout_ms, 0),
         which_key_delay_ms: pick(&|c: &Config| c.keys.which_key_delay_ms, 400),
         layout,
         bindings,

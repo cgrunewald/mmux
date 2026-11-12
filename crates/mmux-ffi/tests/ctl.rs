@@ -76,6 +76,22 @@ fn report_frames(h: &H) {
 }
 
 #[test]
+fn shot_accepts_web_ref_from_run() {
+    let h = fixture();
+    let mut c = Client::connect(&h.sock()).unwrap();
+    let out = h.dir.path().join("web.png");
+    let r = call(&mut c, "run", json!({"command":"open app:factory/board --split down"}));
+    let pane = r["state_after"]["pane"].as_str().unwrap();
+    assert!(pane.starts_with("web/"), "{r}");
+    call(&mut c, "shot", json!({"out": out, "el": format!("pane:{pane}")}));
+    let crop = h.obs.rec.lock().unwrap().ctl.last().unwrap().1["crop"].clone();
+    assert!(crop.is_object());
+    call(&mut c, "shot", json!({"out": out, "pane": pane}));
+    assert_eq!(h.obs.rec.lock().unwrap().ctl.last().unwrap().1["crop"], crop);
+    assert!(call_err(&mut c, "shot", json!({"out": out, "pane":"web/missing"})).contains("no pane"));
+}
+
+#[test]
 fn socket_is_private_and_every_command_round_trips() {
     let h = fixture();
     report_frames(&h);
