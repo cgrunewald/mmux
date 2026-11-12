@@ -176,6 +176,7 @@ pub fn fixture_snapshot(apps: &[FxApp]) -> AppsSnapshot {
         .map(|a| AppRow {
             name: a.name.clone(),
             version: a.version.clone(),
+            tree: a.tree8.clone(),
             tree8: a.tree8.clone(),
             installed_ms: a.installed_ms,
             instances: a
@@ -580,7 +581,7 @@ pub fn live_snapshot(s: &FleetStatus, manifests: &BTreeMap<String, AppManifest>,
                 instances.push(InstanceRow { node: node.clone(), role: role.clone(), state: "unknown".into(), reason: Some("placed, not reported".into()), ..Default::default() });
             }
             let (panels, ui) = manifests.get(&a.name).map(model_ui).unwrap_or_default();
-            AppRow { name: a.name.clone(), version: a.version.clone(), tree8: a.tree.chars().take(8).collect(), installed_ms: 0, instances, panels, status_text: None, needs_consent: pending.contains(&a.name), ui }
+            AppRow { name: a.name.clone(), version: a.version.clone(), tree: a.tree.clone(), tree8: a.tree.chars().take(8).collect(), installed_ms: 0, instances, panels, status_text: None, needs_consent: pending.contains(&a.name), ui }
         })
         .collect();
     let old = s.nodes.iter().filter(|n| n.old_daemon).map(|n| n.name.clone()).collect();

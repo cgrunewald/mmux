@@ -13,10 +13,19 @@ pub struct ListenPort {
 
 /// Parse one `/proc/net/tcp` or `/proc/net/tcp6` file: LISTEN (`0A`) sockets.
 pub fn parse_proc_net_tcp(text: &str, v6: bool) -> Vec<ListenPort> {
+    parse_proc_for_user(text, v6, None)
+}
+
+fn parse_proc_for_user(text: &str, v6: bool, uid: Option<u32>) -> Vec<ListenPort> {
     let mut out = Vec::new();
     for line in text.lines().skip(1) {
         let f: Vec<&str> = line.split_whitespace().collect();
         if f.len() < 4 || f[3] != "0A" {
+            continue;
+        }
+        // /proc/net/tcp field 8 is the socket owner, even when /proc/pid
+        // isn't readable. Unknown ownership is only shown in URL-only mode.
+        if uid.is_some() && f.get(7).and_then(|v| v.parse().ok()) != uid {
             continue;
         }
         let Some((addr_hex, port_hex)) = f[1].split_once(':') else {
@@ -87,16 +96,24 @@ pub fn parse_lsof(text: &str) -> Vec<ListenPort> {
 
 /// All listening TCP ports on this host, one entry per port (blocking).
 pub fn listening_ports() -> Vec<ListenPort> {
+    listeners_for_user(None)
+}
+
+pub(crate) fn listeners_for_user(uid: Option<u32>) -> Vec<ListenPort> {
     let mut all = Vec::new();
     let mut have_proc = false;
     for (f, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
         if let Ok(t) = std::fs::read_to_string(f) {
             have_proc = true;
-            all.extend(parse_proc_net_tcp(&t, v6));
+            all.extend(parse_proc_for_user(&t, v6, uid));
         }
     }
     if !have_proc {
-        if let Ok(o) = std::process::Command::new("lsof")
+        let mut cmd = std::process::Command::new("lsof");
+        if let Some(uid) = uid {
+            cmd.args(["-a", "-u"]).arg(uid.to_string());
+        }
+        if let Ok(o) = cmd
             .args(["-iTCP", "-sTCP:LISTEN", "-nP", "-F", "pcn"])
             .output()
         {
@@ -122,6 +139,8 @@ mod tests {
                  2: 0100007F:A1B2 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 3 1 0000\n";
         let v = parse_proc_net_tcp(t, false);
         assert_eq!(v.len(), 2);
+        assert_eq!(parse_proc_for_user(t, false, Some(1000)), v[..1]);
+        assert!(parse_proc_for_user(t, false, Some(999)).is_empty());
         assert_eq!((v[0].port, v[0].addr.as_str()), (8080, "127.0.0.1"));
         assert_eq!((v[1].port, v[1].addr.as_str()), (22, "0.0.0.0"));
         let t6 = "header\n 0: 00000000000000000000000001000000:0BB8 00000000000000000000000000000000:0000 0A x\n";
@@ -150,5 +169,6 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         assert!(listening_ports().iter().any(|p| p.port == port));
+        assert!(listeners_for_user(Some(unsafe { libc::geteuid() })).iter().any(|p| p.port == port));
     }
 }

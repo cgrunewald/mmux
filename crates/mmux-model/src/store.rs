@@ -91,6 +91,12 @@ pub struct Workspace {
     pub inspector: InspectorState,
 }
 
+impl Workspace {
+    fn empty(idx: &str) -> Self {
+        Self { index: idx.into(), name: idx.into(), tabs: vec![], active_tab: 0, last_focused: 0, inspector: InspectorState::default() }
+    }
+}
+
 /// h16: cols/rows of a hosted terminal area at the window's cell size (at least 1×1).
 pub fn hosted_grid(h: &HostedPane, vp: &Viewport) -> (u16, u16) {
     let (cw, ch) = (vp.cell_w.max(1e-6), vp.cell_h.max(1e-6));
@@ -418,6 +424,17 @@ pub struct PickerState {
     pub selected: usize,
 }
 
+impl PickerState {
+    /// `url:` explicitly requests all listening ports, including system services.
+    pub fn search(&self) -> (bool, &str) {
+        let q = self.query.trim();
+        match q.strip_prefix("url:") {
+            Some(rest) => (true, rest.trim()),
+            None => (false, q),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PaletteState {
     pub open: bool,
@@ -675,6 +692,7 @@ pub enum Intent {
     Commands { commands: Vec<Command> },
     Tick { now_ms: u64 },
     Viewport { window: u64, w: f64, h: f64, cell_w: f64, cell_h: f64 },
+    SidebarScroll { window: u64, offset: f64, hosts: f64 },
     Focus { pane: PaneRef },
     FocusArea { area: FocusArea },
     /// Drag a split handle to point (x, y) in window coordinates.
@@ -919,6 +937,8 @@ pub struct AppState {
     /// Mac-local (never a daemon's pane, never in a session layout); saved with the workspaces.
     #[serde(default)]
     pub web_panes: BTreeMap<PaneId, String>,
+    #[serde(skip)]
+    web_reloads: BTreeMap<PaneId, u64>,
     pub sessions: Vec<SessionInfo>,
     pub focus: FocusArea,
     pub palette: PaletteState,
@@ -927,6 +947,8 @@ pub struct AppState {
     pub connect: Option<ConnectSheet>,
     pub say: Option<String>,
     pub appearance: Appearance,
+    #[serde(skip)]
+    sidebar_scroll: BTreeMap<u64, (Option<f64>, f64)>,
     pub sidebar_visible: bool,
     pub inspector_visible: bool,
     pub git_panel_visible: bool,
@@ -1048,6 +1070,7 @@ impl AppState {
             picker_recent: Vec::new(),
             panes: BTreeMap::new(),
             web_panes: BTreeMap::new(),
+            web_reloads: BTreeMap::new(),
             sessions: vec![],
             focus: FocusArea::Pane,
             palette: PaletteState::default(),
@@ -1056,6 +1079,7 @@ impl AppState {
             connect: None,
             say: None,
             appearance: Appearance::Dark,
+            sidebar_scroll: BTreeMap::new(),
             sidebar_visible: true,
             inspector_visible: true,
             git_panel_visible: false,
@@ -1107,13 +1131,31 @@ impl AppState {
         i
     }
 
+    fn ensure_configured_workspaces(&mut self) {
+        for (idx, cfg) in &self.active.config.workspaces {
+            let name = cfg.name.as_deref().unwrap_or(idx);
+            let w = self.workspaces.entry(idx.clone()).or_insert_with(|| Workspace::empty(idx));
+            if w.name == *idx {
+                w.name = name.to_owned();
+            }
+        }
+    }
+
+    // Config supplies defaults. Strip them before reload or persistence so only
+    // deliberate renames override the next config, including across restarts.
+    fn clear_configured_names(config: &Config, workspaces: &mut BTreeMap<String, Workspace>) {
+        for (idx, cfg) in &config.workspaces {
+            if let Some(w) = workspaces.get_mut(idx) {
+                if cfg.name.as_ref() == Some(&w.name) {
+                    w.name.clone_from(idx);
+                }
+            }
+        }
+    }
+
     fn ensure_ws(&mut self, idx: &str) {
         if !self.workspaces.contains_key(idx) {
-            let name = self.active.config.workspaces.get(idx).and_then(|w| w.name.clone()).unwrap_or_else(|| idx.to_string());
-            self.workspaces.insert(
-                idx.to_string(),
-                Workspace { index: idx.into(), name, tabs: vec![], active_tab: 0, last_focused: 0, inspector: InspectorState::default() },
-            );
+            self.workspaces.insert(idx.to_owned(), Workspace::empty(idx));
         }
     }
 
@@ -1181,6 +1223,7 @@ impl AppState {
     /// Picker rows for the current query / host chip, best first (max 8).
     pub fn picker_items(&self) -> Vec<&PickerEntry> {
         let Some(p) = &self.picker else { return vec![] };
+        let (urls, query) = p.search();
         let n_catalog = self.picker_catalog.len();
         let mut seen = std::collections::BTreeSet::new();
         let mut v: Vec<(i64, usize, &PickerEntry)> = self
@@ -1192,17 +1235,20 @@ impl AppState {
             .filter(|(_, e)| p.host.is_none_or(|h| h == e.host_id))
             .filter(|(_, e)| self.hosts.get(&e.host_id).is_some_and(|h| h.state == ConnState::Connected))
             .filter_map(|(i, e)| {
-                if p.query.trim().is_empty() {
+                if urls && e.kind != "url" {
+                    return None;
+                }
+                if query.is_empty() {
                     return Some((0, i, e));
                 }
                 [(&e.title, 0), (&e.path, 5), (&e.uri, 8)]
                     .into_iter()
-                    .filter(|(t, _)| palette::strong_match(&p.query, t))
+                    .filter(|(t, _)| matches!(e.kind.as_str(), "file" | "page" | "log") || palette::strong_match(query, t))
                     // earlier hits rank higher (`design.md` before `Changes in design-review`)
                     .filter_map(|(t, pen)| {
                         let tl = t.to_lowercase();
-                        let at = tl.find(&p.query.trim().to_lowercase()).map(|b| tl[..b].chars().count() as i64).unwrap_or(0);
-                        palette::fuzzy_score(&p.query, t).map(|s| s - pen - at / 4)
+                        let at = tl.find(&query.to_lowercase()).map(|b| tl[..b].chars().count() as i64).unwrap_or(0);
+                        palette::fuzzy_score(query, t).map(|s| s - pen - at / 4)
                     })
                     .max()
                     .map(|s| (s, i, e))
@@ -1226,7 +1272,9 @@ impl AppState {
             };
             (Some(e.host_id) != here, k)
         };
-        v.sort_by(|a, b| b.0.cmp(&a.0).then(rank(a.1, a.2).cmp(&rank(b.1, b.2))).then(a.1.cmp(&b.1)));
+        v.sort_by_key(|(score, i, e)| {
+            (!query.is_empty() && e.kind == "url", std::cmp::Reverse(*score), rank(*i, e), *i)
+        });
         v.into_iter().take(8).map(|x| x.2).collect()
     }
 
@@ -1337,6 +1385,7 @@ impl AppState {
             ConnState::Reconnecting => ("reconnecting…".into(), true),
             ConnState::Disconnected | ConnState::Failed if self.host_retry.contains_key(&h.id) => {
                 let note = &self.host_retry[&h.id];
+                if note.starts_with("no daemon build for ") { return (note.clone(), true); }
                 (connector.map(|c| format!("{c} · {note}")).unwrap_or_else(|| note.clone()), true)
             }
             ConnState::Disconnected | ConnState::Failed => match connector {
@@ -1502,7 +1551,10 @@ impl AppState {
         }
         if t.resource.kind == crate::apps::APP_PANEL_KIND {
             let (app, panel) = crate::apps::parse_panel_uri(&t.resource.uri).unwrap_or_default();
-            return InspectorContentView::AppPanel { entry: self.apps.app(&app).and_then(|a| a.panels.iter().find(|p| p.name == panel)).map(|p| p.entry.clone()).unwrap_or_default(), app, panel }; // f36
+            let installed = self.apps.app(&app);
+            let revision = installed.map(|a| a.tree.clone()).unwrap_or_default();
+            let entry = installed.and_then(|a| a.panels.iter().find(|p| p.name == panel)).map(|p| p.entry.clone()).unwrap_or_default();
+            return InspectorContentView::AppPanel { app, panel, entry, revision };
         }
         if t.resource.kind == crate::agents::AGENTS_KIND {
             return InspectorContentView::Agents(self.agents.view(self, self.agents.filter));
@@ -1818,6 +1870,8 @@ impl AppState {
         let w = self.window_mut();
         w.previous_workspace = Some(cur.clone());
         w.workspace = idx.to_string();
+        let window = w.id.0;
+        self.sidebar_scroll.entry(window).or_default().0 = None;
         if let Some(ws) = self.workspaces.get_mut(idx) {
             ws.last_focused = now;
         }
@@ -2249,7 +2303,9 @@ impl AppState {
         }
         self.engine.cancel();
         let first = self.active.generation == 0;
+        Self::clear_configured_names(&self.active.config, &mut self.workspaces);
         self.active = ActiveConfig { config: merged, keymap: km, theme: theme.expect("checked"), generation: self.active.generation + 1 };
+        self.ensure_configured_workspaces();
         if first {
             self.sidebar_visible = self.active.config.ui.sidebar_visible;
             self.inspector_visible = self.active.config.ui.inspector_visible;
@@ -2352,12 +2408,18 @@ impl AppState {
         fx
     }
 
+    fn workspace_host(&self) -> Option<&str> {
+        self.active.config.workspaces.get(&self.window().workspace)?.host.as_deref()
+    }
+
     fn host_for(&self, name: &Option<String>) -> Result<HostId, String> {
-        if let Some(n) = name {
-            return self.host_by_name(n).ok_or_else(|| format!("unknown host `{n}`"));
+        if name.is_none() {
+            if let Some(p) = self.focused_pane().filter(|p| !p.is_web()) {
+                return Ok(p.host_id);
+            }
         }
-        if let Some(p) = self.focused_pane().filter(|p| !p.is_web()) {
-            return Ok(p.host_id);
+        if let Some(n) = name.as_deref().or_else(|| self.workspace_host()) {
+            return self.host_by_name(n).filter(|id| *id != layout::WEB_HOST).ok_or_else(|| format!("unknown host `{n}`"));
         }
         self.hosts
             .values()
@@ -3065,7 +3127,7 @@ impl AppState {
         ws.tabs.iter().flat_map(|t| t.layout.leaves()).find(|p| p.is_web() && self.web_panes.get(&p.pane_id).is_some_and(|u| u == uri))
     }
 
-    /// `web-pane open|tile|dock` (docs/apps.md §8). A panel has one home per workspace: a pane or an inspector
+    /// `web-pane open|tile|dock|reload` (docs/apps.md §8). A panel has one home per workspace: a pane or an inspector
     /// tab. Opening it as a pane moves it out of the inspector; opening a panel that is already a pane here
     /// focuses that pane.
     fn web_pane_cmd(&mut self, c: WebPaneCmd, fx: &mut Vec<Effect>) {
@@ -3114,6 +3176,13 @@ impl AppState {
                     None => self.toast("web-pane tile: the inspector's active tab is not an app panel", "info"),
                 }
             }
+            WebPaneCmd::Reload => {
+                let Some(p) = self.focused_pane().filter(|p| p.is_web()) else {
+                    self.toast("web-pane reload: the focused pane is not a web pane", "info");
+                    return;
+                };
+                *self.web_reloads.entry(p.pane_id).or_default() += 1;
+            }
             WebPaneCmd::Dock => {
                 let Some(p) = self.focused_pane().filter(|p| p.is_web()) else {
                     self.toast("web-pane dock: the focused pane is not a web pane", "info");
@@ -3139,12 +3208,15 @@ impl AppState {
     fn web_pane_view(&self, p: PaneRef, t: &Tab, (rect, header_rect, term_rect, cols, rows): (RectF, RectF, RectF, u16, u16)) -> PaneView {
         let uri = self.web_panes.get(&p.pane_id).cloned().unwrap_or_default();
         let (app, panel) = crate::apps::parse_panel_uri(&uri).unwrap_or_default();
-        let entry = self.apps.app(&app).and_then(|a| a.panels.iter().find(|d| d.name == panel)).map(|d| d.entry.clone()).unwrap_or_default();
+        let installed = self.apps.app(&app);
+        let entry = installed.and_then(|a| a.panels.iter().find(|d| d.name == panel)).map(|d| d.entry.clone()).unwrap_or_default();
         let title = self.web_pane_title(&uri);
+        let tree = installed.map(|a| a.tree.as_str()).unwrap_or_default();
+        let revision = format!("{tree}:{}", self.web_reloads.get(&p.pane_id).copied().unwrap_or_default());
         let is_focused_leaf = p == t.focused;
         let accent = self.active.theme.token("fn").unwrap_or(self.active.theme.foreground);
         // the app list is known and this app isn't in it (removed): say so instead of "Loading…" forever
-        let gone = !app.is_empty() && self.apps.app(&app).is_none() && !self.apps.apps.is_empty();
+        let gone = !app.is_empty() && installed.is_none() && !self.apps.apps.is_empty();
         PaneView {
             id: format!("pane:{WEB_HOST_NAME}/{}", p.pane_id),
             pane: p,
@@ -3176,7 +3248,7 @@ impl AppState {
             overlay_color: gone.then(|| "muted".into()),
             content_alpha: 1.0,
             actions: vec![],
-            web: Some(WebPaneView { app, panel, entry, title }),
+            web: Some(WebPaneView { app, panel, entry, title, revision }),
         }
     }
 
@@ -3569,6 +3641,8 @@ impl AppState {
     /// `session new`: a session on `host` (else the focused pane's machine), named `name`
     /// or the first free `shell`, `shell 2`, … (sidebar rows go by name).
     fn new_session(&mut self, name: Option<String>, host: Option<String>, fx: &mut Vec<Effect>) {
+        // A new session belongs to the workspace, even after a cross-host split.
+        let host = host.or_else(|| self.workspace_host().map(str::to_owned));
         match self.host_for(&host) {
             Ok(h) => {
                 let name = name.unwrap_or_else(|| {
@@ -3781,7 +3855,9 @@ impl AppState {
     }
 
     pub fn persisted(&self) -> Persisted {
-        Persisted { version: 1, workspaces: self.workspaces.clone(), windows: self.windows.clone(), next_id: self.next_id, web_panes: self.web_panes.clone() }
+        let mut workspaces = self.workspaces.clone();
+        Self::clear_configured_names(&self.active.config, &mut workspaces);
+        Persisted { version: 1, workspaces, windows: self.windows.clone(), next_id: self.next_id, web_panes: self.web_panes.clone() }
     }
 
     pub fn persist_json(&self) -> String {
@@ -3796,6 +3872,7 @@ impl AppState {
             let live: BTreeSet<PaneId> = self.workspaces.values().flat_map(|w| w.tabs.iter().flat_map(|t| t.layout.leaves())).filter(|p| p.is_web()).map(|p| p.pane_id).collect();
             self.web_panes.retain(|id, _| live.contains(id));
         }
+        self.web_reloads.retain(|id, _| self.web_panes.contains_key(id));
         // m9: a workspace with no panes has nothing to follow — its Changes tab goes
         // (it kept showing a closed pane's diff); an emptied inspector gives focus back
         for ws in self.workspaces.values_mut() {
@@ -3996,6 +4073,7 @@ impl AppState {
                 panes,
                 handles,
                 sidebar_rect: sidebar,
+                sidebar_scroll: SidebarScroll::default(),
                 inspector_rect: insp,
                 status_rect: status,
                 tabs_rect: tabs_r,
@@ -4006,7 +4084,7 @@ impl AppState {
 
         // sidebar
         let cur_ws = self.ws_index();
-        let mut wss: Vec<&Workspace> = self.workspaces.values().filter(|w| !w.tabs.is_empty() || w.index == cur_ws || w.index.len() == 1 && w.index.as_bytes()[0].is_ascii_digit()).collect();
+        let mut wss: Vec<&Workspace> = self.workspaces.values().filter(|w| !w.tabs.is_empty() || w.index == cur_ws || self.active.config.workspaces.contains_key(&w.index) || w.index.len() == 1 && w.index.as_bytes()[0].is_ascii_digit()).collect();
         wss.sort_by_key(|w| ws_order(&w.index));
         let workspaces: Vec<WorkspaceRow> = wss
             .iter()
@@ -4123,6 +4201,13 @@ impl AppState {
             hosts,
             groups: sidebar_groups,
         };
+
+        for window in &mut windows {
+            if let Some(rect) = window.sidebar_rect {
+                let (offset, hosts) = self.sidebar_scroll.get(&window.id).copied().unwrap_or_default();
+                window.sidebar_scroll = sidebar.scroll_layout(rect.h, &window.workspace, offset, hosts);
+            }
+        }
 
         // status bar
         let ctx = StateCtx { s: self, ext: None };
@@ -4573,6 +4658,9 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 }
             }
         }
+        Intent::SidebarScroll { window, offset, hosts } => {
+            s.sidebar_scroll.insert(window, (Some(offset), hosts));
+        }
         Intent::Focus { pane } => s.set_focus_pane(pane, &mut fx),
         Intent::FocusArea { area } => s.focus = area,
         Intent::DragSplit { window, path, boundary, x, y } => {
@@ -4903,6 +4991,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
                 s.next_id = s.next_id.max(p.next_id);
                 let cur = s.ws_index();
                 s.ensure_ws(&cur);
+                s.ensure_configured_workspaces();
                 // M9: restored inspector tabs load their bodies (they were "Loading" forever)
                 let mut seen = std::collections::BTreeSet::new();
                 for w in s.workspaces.values() {
@@ -5141,10 +5230,15 @@ impl AppState {
                     }
                 }
             }
+            Command::HostReconnect(name) if name == "--all" => {
+                for h in self.hosts.values().filter(|h| matches!(h.state, ConnState::Disconnected | ConnState::Failed | ConnState::Reconnecting)) {
+                    fx.push(Effect::HostReconnect { name: h.name.clone() });
+                }
+            }
             Command::HostReconnect(name) => match self.host_by_name(&name) {
                 // only an offline machine retries (a click on a connected one does nothing)
                 Some(h) => {
-                    if self.hosts.get(&h).is_some_and(|h| matches!(h.state, ConnState::Disconnected | ConnState::Failed)) {
+                    if self.hosts.get(&h).is_some_and(|h| matches!(h.state, ConnState::Disconnected | ConnState::Failed | ConnState::Reconnecting)) {
                         fx.push(Effect::HostReconnect { name });
                     }
                 }

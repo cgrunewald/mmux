@@ -376,7 +376,7 @@ fn every_method_roundtrips() {
     let res = Resource { host_id: host, kind: ResourceKind::Plugin("pr-status.panel".into()), uri: "pr/1".into() };
     rt::<m::ResourceList>(
         s,
-        methods::ResourceListParams { kind: Some(ResourceKind::Page), query: "design".into() },
+        methods::ResourceListParams { root: None, kind: Some(ResourceKind::Page), query: "design".into() },
         methods::ResourceListResult {
             resources: vec![methods::ResourceEntry { resource: res, title: "PR 1".into(), detail: None }],
         },

@@ -227,6 +227,20 @@ pub fn triples_for(uname: &str) -> Vec<&'static str> {
     }
 }
 
+/// Local packaging failures require a new build, regardless of the connector's retry rules.
+pub const MISSING_BUILD: &str = "missing daemon build";
+
+/// The reconnect watcher gets the rendered failure via ConnState::Failed.
+pub fn build_note(failure: &str) -> Option<&str> {
+    let (stage, message) = failure.split_once(": ")?;
+    (stage == MISSING_BUILD).then(|| message.split(';').next().unwrap_or(message))
+}
+
+fn build_failure(uname: &str, detail: String) -> Failure {
+    let platform = uname.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    Failure::new(MISSING_BUILD, format!("no daemon build for {platform}; {detail}"))
+}
+
 /// Find the dist binary for `uname`.
 pub fn pick_binary(dist: &Path, uname: &str) -> Result<(String, PathBuf), Failure> {
     let ts = triples_for(uname);
@@ -239,10 +253,7 @@ pub fn pick_binary(dist: &Path, uname: &str) -> Result<(String, PathBuf), Failur
             return Ok(((*t).to_owned(), p));
         }
     }
-    Err(Failure::new(
-        "bootstrap",
-        format!("no mmux for {uname:?} in {} (looked for {}/{DIST_BIN}; run scripts/dist.sh)", dist.display(), ts.join(", ")),
-    ))
+    Err(build_failure(uname, format!("looked in {} for {}/{DIST_BIN}; run scripts/dist.sh, then rebuild", dist.display(), ts.join(", "))))
 }
 
 pub fn sha256_hex(b: &[u8]) -> String {
@@ -367,7 +378,9 @@ async fn ensure_inner(c: &dyn Connector, ui: &dyn PromptUi, opts: &BootstrapOpts
         }
     }
     let (triple, path) = picked.inspect_err(|f| tracing::error!(host = %opts.host, err = %f, "bootstrap: no binary for host"))?;
-    let (bin, sha) = verified_binary(&path, &triple, opts).inspect_err(|f| tracing::error!(host = %opts.host, triple = %triple, err = %f, "bootstrap: binary refused"))?;
+    let (bin, sha) = verified_binary(&path, &triple, opts)
+        .map_err(|f| if opts.trusted_sha(&triple).is_none() { build_failure(&p.uname, f.message) } else { f })
+        .inspect_err(|f| tracing::error!(host = %opts.host, triple = %triple, err = %f, "bootstrap: binary refused"))?;
     ui.log(&format!("install mmuxd {} ({}, {} KiB, sha256 {sha})", opts.version, report.triple.as_deref().unwrap_or("?"), bin.len() / 1024));
     let label = opts.installing_label(bin.len());
     ui.step(&label, StepState::Running);
@@ -566,7 +579,10 @@ mod tests {
         assert_eq!(triples_for("Darwin arm64"), ["universal-apple-darwin", "aarch64-apple-darwin"]);
         assert!(triples_for("FreeBSD amd64").is_empty());
         let d = tempfile::tempdir().unwrap();
-        assert!(pick_binary(d.path(), "Linux aarch64").is_err());
+        let missing = pick_binary(d.path(), "Linux aarch64").unwrap_err();
+        assert_eq!(missing.stage, MISSING_BUILD);
+        assert_eq!(build_note(&missing.to_string()), Some("no daemon build for Linux aarch64"));
+        assert_eq!(build_note("stream: no daemon build for Linux aarch64"), None);
         std::fs::create_dir_all(d.path().join("aarch64-apple-darwin")).unwrap();
         std::fs::write(d.path().join("aarch64-apple-darwin/mmux"), b"x").unwrap();
         assert_eq!(pick_binary(d.path(), "Darwin arm64").unwrap().0, "aarch64-apple-darwin");
@@ -655,6 +671,7 @@ mod tests {
         // no embedded hash for this triple → refused
         opts.trusted.clear();
         let e = ensure(&c, &ui, &opts).await.unwrap_err();
+        assert_eq!(e.stage, MISSING_BUILD);
         assert!(e.message.contains("no sha256"), "{e}");
 
         // upgrade fails → bootstrap fails (stage upgrade = Fatal everywhere)

@@ -508,6 +508,10 @@ pub struct PluginViewParams {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ResourceListParams {
+    /// Search files under just this remote directory (absolute or ~).
+    /// Absent for the normal worktree/log/port catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
     #[serde(default)]
     pub kind: Option<ResourceKind>,
     #[serde(default)]

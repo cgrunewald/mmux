@@ -103,7 +103,7 @@ fn double_prefix_sends_literal() {
 
 #[test]
 fn prefix_timeout_and_which_key() {
-    let mut t = T::new("");
+    let mut t = T::new("[keys]\nprefix_timeout_ms = 1500\n");
     t.press("ctrl+s");
     let start = t.now;
     assert_eq!(t.e.next_deadline(&t.k), Some(start + 400));
@@ -127,8 +127,9 @@ fn prefix_timeout_and_which_key() {
 }
 
 #[test]
-fn timeout_zero_waits_forever() {
-    let mut t = T::new("[keys]\nprefix_timeout_ms = 0\n");
+fn default_timeout_waits_forever() {
+    let mut t = T::new("");
+    assert_eq!(t.k.prefix_timeout_ms, 0);
     t.press("ctrl+s");
     assert_eq!(t.e.tick(&t.k, t.now + 10_000_000), TickResult::ShowWhichKey);
     assert_eq!(t.e.tick(&t.k, t.now + 20_000_000), TickResult::Nothing);
@@ -179,7 +180,7 @@ fn mode_fallthrough_and_one_shot() {
 
 #[test]
 fn aerospace_chain_and_g_g_sequences() {
-    let mut t = T::new("[mode.nav.binding]\n\"g g\" = \"focus prev\"\ng = \"focus next\"\nesc = \"mode main\"\n[mode.main.binding]\nalt-n = \"mode nav\"\n");
+    let mut t = T::new("[keys]\nprefix_timeout_ms = 1500\n[mode.nav.binding]\n\"g g\" = \"focus prev\"\ng = \"focus next\"\nesc = \"mode main\"\n[mode.main.binding]\nalt-n = \"mode nav\"\n");
     assert_eq!(t.press("alt+n"), cmds(&["mode nav"]));
     // `g` is both a binding and a prefix of `g g`: waits
     assert_eq!(t.press("g"), KeyResult::Pending);

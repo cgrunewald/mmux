@@ -47,7 +47,7 @@ pub const FETCH_CHUNK: usize = 256 * 1024;
 pub const LOG_TAIL: u64 = 64 * 1024;
 /// Max entries returned by `resource.list`.
 pub const LIST_MAX: usize = 200;
-/// Max files walked per worktree by `resource.list`.
+/// Max entries walked per root by `resource.list`.
 const WALK_MAX: usize = 50_000;
 
 pub(crate) struct ResEntry {
@@ -398,11 +398,12 @@ fn read_tail(path: &Path, max: u64) -> std::io::Result<(Vec<u8>, u64)> {
 }
 
 impl GitService {
-    /// `resource.list{kind?, query}`.
+    /// `resource.list{kind?, query, root?}`.
     pub async fn resource_list(&self, p: ResourceListParams) -> Result<ResourceListResult> {
         let host = self.config().host_id;
         let want = |k: &ResourceKind| p.kind.as_ref().is_none_or(|w| w == k);
         let mut scored: Vec<(usize, ResourceEntry)> = Vec::new();
+        let scoped = p.root.is_some();
         let worktrees: Vec<_> = self
             .lock()
             .worktrees
@@ -410,7 +411,7 @@ impl GitService {
             .map(|w| w.wt.clone())
             .collect();
 
-        if want(&ResourceKind::Diff) {
+        if !scoped && want(&ResourceKind::Diff) {
             for w in &worktrees {
                 let title = w
                     .branch
@@ -435,15 +436,27 @@ impl GitService {
         let want_files =
             want(&ResourceKind::File) || want(&ResourceKind::Page) || want(&ResourceKind::Log);
         if want_files {
-            let roots: Vec<(PathBuf, String)> = worktrees
-                .iter()
-                .map(|w| (PathBuf::from(&w.path), w.branch.clone().unwrap_or_default()))
-                .collect();
-            let log_dirs = self.config().log_dirs.clone();
+            let (roots, log_dirs) = if let Some(root) = &p.root {
+                let path = if root == "~" || root.starts_with("~/") {
+                    let home = std::env::var_os("HOME").ok_or_else(|| not_found("HOME is unset"))?;
+                    PathBuf::from(home).join(root.trim_start_matches('~').trim_start_matches('/'))
+                } else {
+                    PathBuf::from(root)
+                };
+                if !path.is_absolute() {
+                    return Err(invalid("resource root must be absolute or under ~"));
+                }
+                (vec![(path, String::new())], Vec::new())
+            } else {
+                let roots = worktrees.iter()
+                    .map(|w| (PathBuf::from(&w.path), w.branch.clone().unwrap_or_default()))
+                    .collect();
+                (roots, self.config().log_dirs.clone())
+            };
             let query = p.query.clone();
             let kind = p.kind.clone();
             let found =
-                blocking(move || Ok(walk_files(&roots, &log_dirs, &query, kind.as_ref()))).await?;
+                blocking(move || Ok(walk_files(&roots, &log_dirs, &query, kind.as_ref(), scoped))).await?;
             for (s, path, kind, detail) in found {
                 scored.push((
                     s,
@@ -462,8 +475,9 @@ impl GitService {
                 ));
             }
         }
-        if want(&ResourceKind::Url) {
-            let ports = blocking(|| Ok(ports::listening_ports())).await?;
+        if !scoped && want(&ResourceKind::Url) {
+            let uid = p.kind.is_none().then(|| unsafe { libc::geteuid() });
+            let ports = blocking(move || Ok(ports::listeners_for_user(uid))).await?;
             for lp in ports {
                 let uri = format!("http://127.0.0.1:{}/", lp.port);
                 let title = format!(":{}", lp.port);
@@ -487,7 +501,10 @@ impl GitService {
                 }
             }
         }
-        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.title.cmp(&b.1.title)));
+        scored.sort_by(|a, b| {
+            (a.1.resource.kind == ResourceKind::Url, a.0, &a.1.title)
+                .cmp(&(b.1.resource.kind == ResourceKind::Url, b.0, &b.1.title))
+        });
         Ok(ResourceListResult {
             resources: scored.into_iter().take(LIST_MAX).map(|(_, e)| e).collect(),
         })
@@ -816,26 +833,31 @@ fn walk_files(
     log_dirs: &[PathBuf],
     query: &str,
     kind: Option<&ResourceKind>,
+    scoped: bool,
 ) -> Vec<(usize, PathBuf, ResourceKind, String)> {
-    let mut out = Vec::new();
+    // Bound memory even for the empty query. Keep the best hits as the
+    // iterator yields paths, including better matches late in a large tree.
+    let mut out = std::collections::BTreeMap::new();
+    let mut push = |s: usize, path: PathBuf, k: ResourceKind, detail: String| {
+        let name = path.file_name().unwrap_or_default().to_owned();
+        out.insert((s, name, path), (k, detail));
+        if out.len() > LIST_MAX {
+            out.pop_last();
+        }
+    };
     let keep = |k: &ResourceKind| kind.is_none_or(|w| w == k);
     for (root, branch) in roots {
         let walk = ignore::WalkBuilder::new(root)
-            .hidden(false)
+            .hidden(scoped)
             .git_ignore(true)
             .git_exclude(true)
-            .parents(false)
+            .parents(scoped)
             .require_git(false)
             .filter_entry(|e| e.file_name() != ".git")
             .build();
-        let mut n = 0;
-        for e in walk.flatten() {
+        for e in walk.take(WALK_MAX).flatten() {
             if !e.file_type().is_some_and(|t| t.is_file()) {
                 continue;
-            }
-            n += 1;
-            if n > WALK_MAX {
-                break;
             }
             let rel = e
                 .path()
@@ -854,12 +876,15 @@ fn walk_files(
                 continue;
             }
             if let Some(s) = fuzzy(query, &rel) {
-                let detail = if branch.is_empty() {
-                    rel.clone()
+                let detail = if scoped {
+                    e.path().to_string_lossy().into_owned()
+                } else if branch.is_empty() {
+                    rel
                 } else {
                     format!("{branch}: {rel}")
                 };
-                out.push((s, e.path().to_owned(), k, detail));
+                let score = if scoped && query.is_empty() { e.depth() } else { s };
+                push(score, e.path().to_owned(), k, detail);
             }
         }
     }
@@ -868,17 +893,17 @@ fn walk_files(
             let Ok(rd) = std::fs::read_dir(d) else {
                 continue;
             };
-            for e in rd.flatten() {
+            for e in rd.take(WALK_MAX).flatten() {
                 let p = e.path();
                 if !p.is_file() {
                     continue;
                 }
                 let name = p.to_string_lossy().into_owned();
                 if let Some(s) = fuzzy(query, &name) {
-                    out.push((s, p, ResourceKind::Log, d.to_string_lossy().into_owned()));
+                    push(s, p, ResourceKind::Log, d.to_string_lossy().into_owned());
                 }
             }
         }
     }
-    out
+    out.into_iter().map(|((score, _, path), (k, detail))| (score, path, k, detail)).collect()
 }

@@ -40,7 +40,7 @@ color  = "#ff8fb1"            # optional machine color
 ## B. Password ssh, OTP, VPN, bastions
 
 1. **Password / keyboard-interactive ssh**: nothing to configure. mmux runs ssh with its own askpass; the connect sheet asks once per connect (one ControlMaster, `ControlPersist 10m`, under `/tmp/mmux-<uid>/`) and can remember it in the Keychain (`connect remember on`). `MMUX_SSH_ASKPASS=0` = plain ssh.
-2. **VPN + Kerberos + bastion** (`command` connector; `{target}`, `{remote_mmuxd}`, `{cmd}`, `{host.<key>}` templates):
+2. **VPN + Kerberos + bastion, CLI only** (`command` connector; `{target}`, `{remote_mmuxd}`, `{cmd}`, `{host.<key>}` templates):
 
 ```toml
 [hosts.prod-box]
@@ -59,6 +59,8 @@ upload = "corp-scp {src} {target}:{dst}"
 reauth_on   = ["exit:255", "stderr~=(?i)token expired|kerberos"]
 session_ttl = "10h"
 ```
+
+The Mac app rejects `interactive = true`. Sign in separately and use noninteractive checks, or configure the prompt protocol below.
 
 3. **OTP / MFA / SSO URL** (`script` connector): `[connectors.vault-mfa] kind = "script"`, `path = "~/.config/mmux/connectors/vault-mfa"`. The script is called `<path> stream|exec|prepare`, gets the host table as JSON on fd 3, asks the user via JSON lines on fd 4 (`{"prompt":"Okta verification code","secret":true,"id":"otp"}`) and reads answers on fd 5. Exit 75 = retry, 77 = reauth. Full protocol: references/connectors.md.
 4. **QUIC is the default** for ssh hosts (`transport = "auto"`), **over Tailscale**: the first connect pairs over

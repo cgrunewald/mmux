@@ -35,6 +35,26 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ ${#targets[@]} -gt 0 ] || targets=(aarch64-unknown-linux-musl x86_64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin)
+# Validate the requested toolchains before building even the first target.
+require_tool() {
+  command -v "$1" >/dev/null || { echo "dist: missing $1 ($2)" >&2; exit 1; }
+}
+for t in "${targets[@]}"; do
+  case "$t" in
+    *-linux-musl) require_tool cargo-zigbuild "cargo install cargo-zigbuild" ;;
+    *-apple-darwin) ;;
+    *) echo "dist: unsupported target $t" >&2; exit 2 ;;
+  esac
+done
+require_tool cargo "install Rust"
+require_tool rustup "install rustup"
+require_tool python3 "install Python 3"
+if [[ -z "${MMUX_GHOSTTY_VT_PREBUILT:-}" ]] &&
+   ! "${ZIG:-zig}" version >/dev/null 2>&1 &&
+   ! mise exec zig@0.16.0 -- zig version >/dev/null 2>&1; then
+  echo "dist: missing Zig (mise install zig@0.16.0)" >&2
+  exit 1
+fi
 cargo metadata --no-deps --format-version 1 | grep -q '"name":"mmux-cli"' || { echo "dist: no mmux-cli crate in the workspace" >&2; exit 1; }
 PKG=mmux-cli BIN=mmux
 mkdir -p "$DIST"; EMPTY="$DIST/.empty-manifest"; : > "$EMPTY"

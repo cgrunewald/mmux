@@ -1834,6 +1834,16 @@ impl Inner {
             self.pane_mouse(hp.pane, hp.rect(), m);
             return;
         }
+        if m.kind == MouseKind::Scroll && win.sidebar_rect.is_some_and(|r| r.contains(m.x, m.y))
+            && m.element.as_deref().is_none_or(|el| el == "sidebar" || el.starts_with("sidebar."))
+        {
+            let mut scroll = win.sidebar_scroll;
+            scroll.wheel(m.y, m.dy, m.precise);
+            if scroll != win.sidebar_scroll {
+                self.apply(Intent::SidebarScroll { window: m.window, offset: scroll.offset, hosts: scroll.host_offset });
+            }
+            return;
+        }
         // handles first (they sit between panes)
         if m.kind == MouseKind::Down && m.button == Button::Left {
             for h in &win.handles {

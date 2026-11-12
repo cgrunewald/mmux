@@ -45,6 +45,25 @@ fn blocks_connect_holds_the_launch_connect_until_the_hook_ends() {
 [ui]
 auto_connect_retry = 3600
 
+[hosts.shared-a]
+connect = "shared"
+
+[hosts.shared-b]
+connect = "shared"
+
+[connectors.shared]
+kind = "command"
+before = ["if [ ! -f $T/fresh ]; then sleep 120 & echo $! > $T/child; echo check >> $T/checks; wait; else echo check >> $T/checks; fi"]
+stream = "echo attempt >> $T/shared; exit 255"
+exec = "echo attempt >> $T/shared; exit 255"
+
+[[hook]]
+name = "refresh"
+on = "resume"
+ui = "none"
+run = "touch $T/fresh"
+blocks = "connect"
+
 [hosts.devbox]
 connect = "probe"
 
@@ -102,9 +121,29 @@ blocks = "connect"
     until("stripe-box attempted", LOAD, || stripe() >= 1);
     let r = runs(&h, "stripe-key");
     assert_eq!((r.len(), r[0]["host"].as_str(), r[0]["event"].as_str()), (1, Some("stripe-box"), Some("host-connect")));
-    // devbox doesn't match `when`: never ran it; a click on stripe-box doesn't run it again (same away period)
+    // devbox doesn't match `when`: never ran it; a click on stripe-box must run the gate again
     assert!(!std::fs::read_to_string(Path::new(&t).join("pre")).unwrap().contains("devbox"));
+    std::fs::remove_file(Path::new(&t).join("pre-ok")).unwrap();
+    until("first stripe-box attempt failed", LOAD, || h.core.recent_events().iter().any(|e| e["type"] == "host" && e["host"] == "stripe-box" && e["state"] == "failed"));
+    let previous = stripe();
     h.core.command("host reconnect stripe-box");
-    until("stripe-box attempted again", LOAD, || stripe() >= 2);
-    assert_eq!(runs(&h, "stripe-key").len(), 1);
+    until("retry gated", LOAD, || std::fs::read_to_string(Path::new(&t).join("pre")).is_ok_and(|s| s == "stripe-box\nstripe-box\n"));
+    assert_eq!(stripe(), previous);
+    std::fs::write(Path::new(&t).join("pre-ok"), "").unwrap();
+    until("stripe-box attempted again", LOAD, || stripe() > previous);
+    assert_eq!(runs(&h, "stripe-key").len(), 2);
+
+    // Both hosts share the same hung prepare. Refresh through the same
+    // queue as a resume hook, without waiting out the two-minute timeout.
+    let checks = || std::fs::read_to_string(Path::new(&t).join("checks")).unwrap_or_default();
+    until("shared prepare started", LOAD, || checks() == "check\n");
+    h.core.command("hooks run refresh");
+    until("shared prepare released both hosts", LOAD, || ["shared-a", "shared-b"].iter().all(|name| {
+        h.core.recent_events().iter().any(|e| e["type"] == "host" && e["host"] == *name && e["state"] == "failed")
+    }));
+    assert_eq!(checks(), "check\ncheck\n");
+    assert!(Path::new(&t).join("shared").exists());
+    let pid: i32 = std::fs::read_to_string(Path::new(&t).join("child")).unwrap().trim().parse().unwrap();
+    // SAFETY: signal zero only probes whether the process still exists.
+    until("cancelled prepare child reaped", LOAD, || unsafe { libc::kill(pid, 0) == -1 });
 }

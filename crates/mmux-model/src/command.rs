@@ -311,13 +311,14 @@ pub enum PairCmd {
 /// Web panes (a fleet-app web panel as a tile in the pane layout; docs/apps.md §8):
 /// `web-pane open app:<app>/<panel> [--split right|down|left|up]` (= `open app:<app>/<panel> [--split …]`),
 /// `web-pane tile [right|down|left|up]` (the active inspector panel tab → a tile), `web-pane dock` (the focused
-/// web pane → an inspector tab).
+/// web pane → an inspector tab), or `web-pane reload` (refresh the focused panel).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WebPaneCmd {
     Open { uri: String, dir: SplitDir },
     Tile(SplitDir),
     Dock,
+    Reload,
 }
 
 /// `right` | `down` | `left` | `up`.
@@ -452,7 +453,7 @@ pub enum Command {
     Hooks(HooksCmd),
     /// `pair-phone …`: the "Pair a phone…" sheet (docs/mobile.md).
     PairPhone(PairCmd),
-    /// `web-pane open|tile|dock`: app web panels as panes ([`WebPaneCmd`]).
+    /// `web-pane open|tile|dock|reload`: app web panels as panes ([`WebPaneCmd`]).
     WebPane(WebPaneCmd),
 }
 
@@ -951,7 +952,7 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
         },
         "host" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["reconnect", h] => Command::HostReconnect(h.to_owned()),
-            _ => return cerr("usage: host reconnect <name>"),
+            _ => return cerr("usage: host reconnect <name>|--all"),
         },
         "press" => {
             if rest.is_empty() {
@@ -985,7 +986,7 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             Command::Open { target, pane: a.flag("pane") }
         }
         "web-pane" => {
-            let u = "web-pane open app:<app>/<panel> [--split right|down|left|up] | web-pane tile [right|down|left|up] | web-pane dock";
+            let u = "web-pane open app:<app>/<panel> [--split right|down|left|up] | web-pane tile [right|down|left|up] | web-pane dock | web-pane reload";
             match rest.first().map(String::as_str) {
                 Some("open") => {
                     let a = split_args(&rest[1..], &["split"], &[])?;
@@ -994,6 +995,7 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
                     return web_pane_open(&uri, a.flag("split").as_deref(), u);
                 }
                 Some("tile") if rest.len() <= 2 => Command::WebPane(WebPaneCmd::Tile(parse_split_dir(rest.get(1).map(String::as_str), u)?)),
+                Some("reload") if rest.len() == 1 => Command::WebPane(WebPaneCmd::Reload),
                 Some("dock") if rest.len() == 1 => Command::WebPane(WebPaneCmd::Dock),
                 _ => return cerr(format!("usage: {u}")),
             }
@@ -1420,6 +1422,7 @@ impl fmt::Display for Command {
             PairPhone(PairCmd::Close) => f.write_str("pair-phone close"),
             WebPane(WebPaneCmd::Open { uri, dir }) => write!(f, "web-pane open {} --split {}", quote_any(uri), split_dir_name(*dir)),
             WebPane(WebPaneCmd::Tile(d)) => write!(f, "web-pane tile {}", split_dir_name(*d)),
+            WebPane(WebPaneCmd::Reload) => f.write_str("web-pane reload"),
             WebPane(WebPaneCmd::Dock) => f.write_str("web-pane dock"),
             Js(JsCmd::Answer { op, text }) => write!(f, "js-answer {op} {}", quote_any(text)), // f64
             About => f.write_str("about"),
@@ -1713,6 +1716,7 @@ impl Command {
             PairPhone(PairCmd::Close) => "Close Pair a phone".into(),
             WebPane(WebPaneCmd::Open { uri, dir }) => format!("Open {} as a pane ({})", uri.strip_prefix("app:").unwrap_or(uri), split_dir_name(*dir)),
             WebPane(WebPaneCmd::Tile(_)) => "Move app panel to a pane".into(),
+            WebPane(WebPaneCmd::Reload) => "Reload focused web pane".into(),
             WebPane(WebPaneCmd::Dock) => "Move web pane to the inspector".into(),
             Js(JsCmd::Answer { .. }) => "Answer the JS prompt".into(), // f64
             About => "About mmux".into(),
@@ -1927,7 +1931,7 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("picker", "picker close|accept [<n>]|move <±n>|host <name>|all", Other, "The open resource picker (mode picker)", ["picker close", "picker accept", "picker move +1", "picker host forge", "picker all"], [arg!("op", ["close", "accept", "move", "host", "all"]), arg!("arg", String, opt)], hidden),
     spec!("connect", "connect submit <text>|cancel|remember on|off", Other, "The connect sheet: answer its prompt, cancel, remember the password (mode sheet)", ["connect cancel", "connect remember on"], [arg!("op", ["submit", "cancel", "remember"]), arg!("arg", String, opt)], hidden),
     spec!("toast", "toast dismiss <id>", Other, "Dismiss a notification toast", ["toast dismiss 1"], [arg!("op", ["dismiss"]), arg!("id", Int)], hidden),
-    spec!("host", "host reconnect <name>", Other, "Retry an offline machine now", ["host reconnect forge"], [arg!("op", ["reconnect"]), arg!("name", String)], hidden),
+    spec!("host", "host reconnect <name>|--all", Other, "Retry offline machines now", ["host reconnect forge", "host reconnect --all"], [arg!("op", ["reconnect"]), arg!("name", String)], hidden),
     spec!("panel toggle", "panel toggle <name>", Other, "Show or hide a panel", ["panel toggle sidebar", "panel toggle git"], [arg!("name", ["sidebar", "inspector", "git"])]),
     spec!("mode", "mode <name>", Modes, "Switch key mode", ["mode resize", "mode main"], [arg!("name", String)]),
     spec!("reload-config", "reload-config", Other, "Reload config.toml", ["reload-config"], []),
@@ -1944,7 +1948,7 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("press", "press <keys>", Other, "Press keys in mmux as if typed (`<C-s>h`): runs their binding", ["press '<C-s>h'"], [arg!("keys", String, rest)], hidden),
     spec!("copy", "copy <text>", Other, "Put text on the Mac clipboard", ["copy hello"], [arg!("text", String, rest)], hidden),
     spec!("open", "open <path|url> [--pane <ref>] · open app:<app>/<panel> [--split right|down|left|up]", Other, "Open a path or URL from a pane on its machine (= ⌘-click); an app panel opens as a web pane", ["open README.md", "open https://example.com --pane atlas/01JD7"], [arg!("target", String), arg!("--pane", Ref, opt), arg!("--split", ["right", "down", "left", "up"], opt)], hidden),
-    spec!("web-pane", "web-pane open app:<app>/<panel> [--split right|down|left|up] · web-pane tile [right|down|left|up] · web-pane dock", Layout, "App web panels as panes: open one next to the focused pane, move the inspector's panel tab into the layout (tile) or the focused web pane back to the inspector (dock)", ["web-pane tile", "web-pane dock", "web-pane open app:beads-fleet/board --split right"], [arg!("op", ["open", "tile", "dock"]), arg!("target", String, opt), arg!("--split", ["right", "down", "left", "up"], opt)]),
+    spec!("web-pane", "web-pane open app:<app>/<panel> [--split right|down|left|up] · web-pane tile [right|down|left|up] · web-pane dock · web-pane reload", Layout, "Open a panel beside the focused pane, reload it, or move it between the layout and inspector (tile/dock)", ["web-pane tile", "web-pane dock", "web-pane reload", "web-pane open app:beads-fleet/board --split right"], [arg!("op", ["open", "tile", "dock", "reload"]), arg!("target", String, opt), arg!("--split", ["right", "down", "left", "up"], opt)]),
     spec!("open-url", "open-url <https-url>", Other, "Open an https link in the Mac's browser (apps: with the ui.commands grant)", ["open-url https://github.com/owner/repo/pull/1"], [arg!("url", String)], hidden), // f63: in the registry; no palette row (it would open the example)
     spec!("js", "js '<snippet>'", Other, "Run a JS snippet with the mmux SDK (docs/js.md; [js] budget_ms)", ["js 'await mmux.commands.run(\"split right\")'"], [arg!("snippet", String)], hidden), // f64
     spec!("js-file", "js-file <path>", Other, "Run a JS file under the config dir with the mmux SDK (docs/js.md)", ["js-file js/layout.js"], [arg!("path", String)], hidden), // f64

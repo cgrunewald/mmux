@@ -782,3 +782,35 @@ fn clicking_the_active_session_row_again_steps_to_its_other_view() {
     h.core.click(&row, 1);
     until("on to the second view", T, || h.core.with_state(|s| s.focused_pane() == Some(second)));
 }
+
+#[test]
+fn sidebar_wheel_routes_rows_and_background_without_stealing_overlays() {
+    let h = fixture();
+    h.core.viewport(1, 1000.0, 180.0, 8.0, 16.0, 1.0);
+    let scroll = || view(&h)["windows"][0]["sidebar_scroll"].clone();
+    let before = scroll();
+    let mut wheel = MouseInput {
+        window: 1,
+        x: 50.0,
+        y: 80.0,
+        kind: MouseKind::Scroll,
+        button: Button::Left,
+        mods: 0,
+        click_count: 1,
+        dx: 0.0,
+        dy: -1000.0,
+        precise: true,
+        synthetic: true,
+        element: Some("palette.item:0".into()),
+    };
+    h.core.mouse_event(&wheel);
+    assert_eq!(scroll(), before);
+    wheel.element = Some("sidebar.ws:1".into());
+    h.core.mouse_event(&wheel);
+    assert!(scroll()["offset"].as_f64().unwrap() > 0.0);
+    assert_eq!(scroll()["offset"], before["max_offset"]);
+    wheel.element = Some("sidebar".into());
+    wheel.dy = 1000.0;
+    h.core.mouse_event(&wheel);
+    assert_eq!(scroll()["offset"], 0.0);
+}

@@ -78,6 +78,7 @@ public final class RootView: NSView {
             panes.values.forEach { applyTerminal(to: $0) }
             if op < 1, let w = window { w.isOpaque = false; w.backgroundColor = .clear }
         }
+        sidebar.scroll = win?.sidebar_scroll
         sidebar.model = vm.sidebar.visible ? vm.sidebar : nil
         status.model = vm.status
         status.modeName = vm.mode

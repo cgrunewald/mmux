@@ -24,9 +24,18 @@ public enum CoreAdapter {
     static func window(_ w: J) -> J {
         var w = w
         if var ps = w["panes"] as? [J] {
+            // Disambiguate only the panel titles that collide in this window.
+            let titles = ps.compactMap { ($0["web"] as? J)?["title"] as? String }
+            let counts = Dictionary(grouping: titles, by: { $0.lowercased() })
             for i in ps.indices {
                 guard var h = ps[i]["header"] as? J else { continue }
                 if let p = h["path"] as? String, !p.isEmpty { h["cwd"] = p }
+                if let web = ps[i]["web"] as? J, let title = web["title"] as? String {
+                    let app = web["app"] as? String ?? ""
+                    let panel = web["panel"] as? String ?? ""
+                    let duplicate = (counts[title.lowercased()]?.count ?? 0) > 1
+                    h["cwd"] = duplicate ? "\(title) · \(app)/\(panel)" : title
+                }
                 // `right` present (even null) → it replaces the branch label (editors have none)
                 if h.keys.contains("right") { h["branch"] = h["right"] is NSNull ? nil : h["right"] }
                 ps[i]["header"] = h
@@ -181,7 +190,7 @@ public enum CoreAdapter {
             // `{app, panel}`: WebPanel.swift loads mmux-app://<app>/<entry>
             out["kind"] = "app_panel"
             out["sub"] = sub("\(c["app"] as? String ?? "") · \(c["panel"] as? String ?? "")")
-            out["app_panel"] = ["app": c["app"] ?? "", "panel": c["panel"] ?? "", "entry": c["entry"] ?? ""] as J // f36
+            out["app_panel"] = c
         case "error":
             // quiet state: a small red glyph, the message in muted text (no raw red developer error)
             out["kind"] = "error"

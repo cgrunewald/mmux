@@ -50,6 +50,7 @@ pub struct PageChan {
 
 #[derive(Default)]
 pub struct Svc {
+    picker_generation: AtomicU32,
     /// resource key → (host, kind, uri, daemon resource id)
     pub open: Mutex<HashMap<String, OpenRes>>,
     pub pages: Mutex<Vec<Arc<PageChan>>>,
@@ -1310,48 +1311,64 @@ pub fn reload_host(i: &Arc<Inner>, h: &Arc<HostHandle>) {
     }
 }
 
-/// Resource picker (`+`, ⌃S o): ask every connected machine's daemon for what it can open
-/// (`resource.list`: worktree diffs, files / pages / logs under its worktrees, listening ports)
-/// for the current query, and replace that machine's rows in the picker catalog. Answers for
-/// an older query are dropped. Fixture hosts have no connection and keep their canned catalog.
+/// Stream independent batches into the picker as each root returns. Only the
+/// focused machine receives its pane's cwd, never another machine's path.
+/// The ordinary catalog request also works against older daemons.
 pub fn picker_search(i: &Arc<Inner>) {
-    let (query, hosts) = {
+    let (generation, urls, query, focused, cwd, hosts) = {
         let s = i.st.lock().unwrap();
         let Some(p) = s.app.picker.as_ref() else { return };
-        let hosts: Vec<HostId> = s
-            .app
-            .hosts
-            .values()
+        let hosts: Vec<HostId> = s.app.hosts.values()
             .filter(|h| h.state == mmux_model::store::ConnState::Connected)
             .map(|h| h.id)
             .collect();
-        (p.query.trim().to_string(), hosts)
+        let (urls, query) = p.search();
+        let generation = i.svc.picker_generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let cwd = s.app.focused_info().map(|p| p.cwd.clone()).unwrap_or_default();
+        (generation, urls, query.to_owned(), s.app.focused_pane().map(|p| p.host_id), cwd, hosts)
     };
     for hid in hosts {
         let Some(h) = i.host(&hid) else { continue };
-        let (i2, q) = (i.clone(), query.clone());
-        i.spawn(async move {
-            let Ok(list) = h
-                .conn
-                .call::<m::ResourceList>(&ResourceListParams { kind: None, query: q.clone() })
-                .await
-            else {
-                return;
+        let mut roots = vec![None];
+        if !urls && Some(hid) == focused {
+            roots.push(Some("~".to_owned()));
+            if cwd.starts_with('/') || cwd.starts_with("~/") {
+                roots.push(Some(cwd.clone()));
+            }
+        }
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        for root in roots {
+            let (i2, h, first) = (i.clone(), h.clone(), first.clone());
+            let params = ResourceListParams {
+                kind: urls.then_some(ResourceKind::Url),
+                query: query.clone(),
+                root,
             };
-            i2.mutate(|app| {
-                if app.picker.as_ref().map(|p| p.query.trim()) != Some(q.as_str()) {
+            i.spawn(async move {
+                // Coalesce fast typing before starting remote directory walks.
+                if !params.query.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+                if i2.svc.picker_generation.load(Ordering::Relaxed) != generation {
                     return;
                 }
-                app.picker_catalog.retain(|e| e.host_id != hid);
-                app.picker_catalog.extend(list.resources.into_iter().map(|e| mmux_model::store::PickerEntry {
-                    host_id: hid,
-                    // a worktree's diff is what the inspector calls "Changes"
-                    title: if e.resource.kind == ResourceKind::Diff { format!("Changes · {}", e.title) } else { e.title },
-                    kind: e.resource.kind.to_string(),
-                    uri: e.resource.uri,
-                    path: e.detail.map(|d| mmux_model::store::tilde(&d)).unwrap_or_default(),
-                }));
+                let Ok(list) = h.conn.call::<m::ResourceList>(&params).await else { return };
+                i2.mutate(|app| {
+                    if app.picker.is_none() || i2.svc.picker_generation.load(Ordering::Relaxed) != generation {
+                        return;
+                    }
+                    if first.swap(false, Ordering::Relaxed) {
+                        app.picker_catalog.retain(|e| e.host_id != hid);
+                    }
+                    app.picker_catalog.extend(list.resources.into_iter().map(|e| mmux_model::store::PickerEntry {
+                        host_id: hid,
+                        title: if e.resource.kind == ResourceKind::Diff { format!("Changes · {}", e.title) } else { e.title },
+                        kind: e.resource.kind.to_string(),
+                        uri: e.resource.uri,
+                        path: e.detail.map(|d| mmux_model::store::tilde(&d)).unwrap_or_default(),
+                    }));
+                });
             });
-        });
+        }
     }
 }
