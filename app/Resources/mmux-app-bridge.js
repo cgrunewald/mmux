@@ -5,7 +5,7 @@
 // the page claims and uses the panel's (Swift passes the panel id from the tab, never from here).
 //
 //   mmux.app.name / .panel / .theme            theme = CSS variable map ("mmux:theme" event on change)
-//   mmux.app.request(role, topic, data, {timeout, key}) -> Promise   (timeout default 30 s)
+//   mmux.app.request(role, topic, data, {timeout, key}) -> Promise   (core default 10 s, max 60 s)
 //   mmux.app.subscribe(pattern, cb) -> unsubscribe                   (unsubscribe.ready: Promise)
 //   mmux.app.status() -> Promise<{instances}>
 //   mmux.app.focusPane({node, pane}) · mmux.app.openExpose(name) · mmux.app.notify(title, body)
@@ -95,7 +95,11 @@
     var o = {};
     var timeout = DEFAULT_TIMEOUT;
     if (opts && typeof opts === "object") {
-      if (typeof opts.timeout === "number" && opts.timeout > 0) { o.timeout = Math.floor(opts.timeout); timeout = o.timeout; }
+      // Match webpanel.rs before arming the backstop. Oversized JS timers can fire immediately.
+      if (typeof opts.timeout === "number" && opts.timeout > 0) {
+        o.timeout = Math.max(1, Math.min(60000, Math.floor(opts.timeout)));
+        timeout = o.timeout;
+      }
       if (typeof opts.key === "string") o.key = opts.key;
     }
     // core answers `timeout` itself; the page-side timer is the backstop

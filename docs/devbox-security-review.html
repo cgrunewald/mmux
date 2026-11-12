@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>mmux · Bug hunt and security review</title>
+<style>
+:root{--bg:#f7f7f2;--fg:#172829;--sub:#506363;--line:#ccd6d1;--accent:#00644e;--pale:#e0f1e8;--note:#854318;--card:white}
+@media(prefers-color-scheme:dark){:root{--bg:#101b1d;--fg:#f2f4ed;--sub:#b5c8c9;--line:#36494b;--accent:#84dec2;--pale:#1b3933;--note:#f8bc84;--card:#172628}}
+*{box-sizing:border-box}body{font:16px/1.55 system-ui,sans-serif;color:var(--fg);background:var(--bg);margin:0}
+main{max-width:1120px;margin:auto;padding:36px clamp(16px,5vw,60px) 80px}
+a{color:var(--accent);text-underline-offset:3px}header,nav,.tools,.score{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header,nav{justify-content:space-between}
+header{border-bottom:1px solid var(--line);padding-bottom:15px}header strong{font-size:22px}
+small,.meta,.paths{color:var(--sub);font-size:14px}.label,header small,summary small{font:600 12px/1.4 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase}
+h1{font-size:clamp(34px,5vw,56px);letter-spacing:-.045em;line-height:1.08;margin:38px 0 12px}
+h2{font-size:26px;line-height:1.25;letter-spacing:-.025em;margin:38px 0 12px}h3{font-size:17px;margin:18px 0 3px}p{margin:6px 0 14px;max-width:78ch}
+.score{margin:24px 0;display:grid;grid-template-columns:repeat(4,1fr);border-block:1px solid var(--line);padding:17px 0}
+.score strong{display:block;font-size:26px;letter-spacing:-.04em;color:var(--accent);font-variant-numeric:tabular-nums}
+nav{justify-content:start;gap:18px;font-size:14px;font-weight:600}
+button,select{background:var(--card);font:inherit;color:inherit;border:1px solid var(--line);border-radius:7px;padding:7px 12px;cursor:pointer}
+button[aria-pressed=true]{background:var(--pale);border-color:var(--accent);color:var(--accent)}
+:focus-visible{outline:3px solid var(--note);outline-offset:3px}
+.tools{gap:7px;margin:12px 0;font-size:14px}details{border-top:1px solid var(--line);padding:0 4px}
+summary{cursor:pointer;padding:16px 0;font-weight:650}summary small{color:var(--accent);margin:0 12px 0 5px}
+details[open]{padding-bottom:14px}details[open] summary{padding-bottom:6px}
+code,pre,.paths{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.89em;overflow-wrap:anywhere}
+pre{background:#102d2d;color:#d7fbe9;padding:16px;border-radius:8px;white-space:pre-wrap;margin:12px 0}
+aside{background:var(--pale);padding:18px;border-radius:10px}aside p:last-child{margin-bottom:0}
+table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;vertical-align:top;padding:11px 8px;border-bottom:1px solid var(--line)}th{font-weight:600}td:first-child{width:25%}td:nth-child(2){width:22%;font-weight:600}
+.bar{display:grid;grid-template-columns:85px 1fr 92px;gap:10px;align-items:center;max-width:550px;font-size:14px;margin:6px 0}
+.bar i{display:block;background:var(--accent);height:10px;border-radius:4px}.bar:first-of-type i{background:var(--sub)}
+#limits{color:var(--note)}li{margin:7px 0}section{scroll-margin-top:18px}
+@media(max-width:620px){.score{grid-template-columns:1fr 1fr}summary small{display:block;margin-left:18px}table{font-size:13px}th,td{padding:9px 4px;overflow-wrap:anywhere}header{gap:6px}}
+@media print{.tools,nav,select,label{display:none}body{font-size:11pt}details{break-inside:avoid}details:not([open])>*{display:block}a{color:inherit}}
+</style>
+<main>
+<header><strong>mmux</strong><small>Engineering review · 12 December 2026</small></header>
+<h1>Bug hunt &amp; security review</h1>
+<p>Local changes against <a href="https://github.com/cgrunewald/mmux/tree/v0.5.0">v0.5.0</a> (<code>28249dd</code>). The highest priority was keeping a failed screenshot crop from returning unrelated window content. The second was keeping panel messages inside the page that requested them.</p>
+<p class="meta">This review compares the changes prepared for v0.5.1 with the published v0.5.0 release. Personal configuration was left untouched.</p>
+<div class="score">
+<div><strong>7</strong>review items</div><div><strong>2,341</strong>Rust tests passed</div>
+<div><strong>118</strong>Swift tests passed</div><div><strong>12/12 matched</strong>visual checks</div>
+</div>
+<nav><a href="#findings">01 Findings</a><a href="#control">02 Search control</a><a href="#checks">03 Verification</a><a href="#limits">04 Limits</a></nav>
+<section id="findings">
+<h2>01 · What changed and why</h2>
+<p class="meta">Each entry distinguishes a reproduced failure from preventive changes identified during source review.</p>
+<div class="tools" id="filters"><button aria-pressed="true" data-kind="all">All 7</button><button aria-pressed="false" data-kind="safety">Security &amp; privacy</button><button aria-pressed="false" data-kind="quality">Reliability &amp; UX</button><button id="expand">Expand all</button></div>
+<details open data-tags="safety quality"><summary><small>01 · Reproduced</small>Keep cropped screenshots inside the requested area</summary>
+<p>During a layout change a pane may have an empty frame or lie outside the window. Two tests requested these crops from an 80 × 60 point view. Both previously returned a full-window image. That could include terminal text from other panes.</p>
+<p>Only an omitted crop requests the full window. Empty, disjoint and unrenderable crops now return a render failure. Partly visible selections still capture their visible portion. Invalid scales and overflowing bitmap sizes are refused before allocation. A failed render does not write a new PNG. A previous file at the same path may still exist.</p>
+<p><b>Proof.</b> The two negative tests passed after the fix. At 2× scale the full view stayed 160 pixels wide and the clipped selection measured 30 × 10 pixels. The VM verified a valid web-pane crop and rejection of an unknown pane ID.</p>
+<p class="paths"><a href="../app/Sources/MmuxUI/Snapshot.swift">Snapshot.swift</a> · <a href="../app/Tests/MmuxUITests/DevboxReviewTests.swift">DevboxReviewTests.swift</a></p>
+</details>
+<details data-tags="safety"><summary><small>02 · Defensive review</small>Keep subscription events with their owning page</summary>
+<p>Two windows can show the same app and panel. The core shares a bridge for that pair. Swift previously forwarded each subscription event to all matching views and relied on JavaScript to ignore unrelated events.</p>
+<p>Swift checks ownership before sending events or forwarding an unsubscribe. A duplicate or foreign removal reports <code>removed = false</code>. Context updates go only to watching pages. Turning off one watch leaves a peer’s active watch running. Closing the view discards its routing state. Both positional and named bridge arguments remain supported.</p>
+<p><b>Proof.</b> A two-owner unit test covers registration, removal, repeat removal, independent watches and both argument forms. The sandbox test validates the normal role request and cross-app policy. The two-owner check uses an in-memory model.</p>
+<p class="paths"><a href="../app/Sources/MmuxUI/WebPanel.swift">WebPanel.swift</a> · <a href="../app/Tests/MmuxUITests/DevboxReviewTests.swift">DevboxReviewTests.swift</a></p>
+</details>
+<details data-tags="safety quality"><summary><small>03 · Defensive review</small>Ignore obsolete panel loads and snapshots</summary>
+<p>Snapshot callbacks are asynchronous. A reply from the old page could arrive after the view had been reassigned. The view now checks its load generation before caching the image. Completion still runs so a pending screenshot can finish.</p>
+<p>Navigation and process callbacks must refer to the active web view. A changed panel or revision gets a fresh crash history. The existing repeated-crash limit remains in place for the same page.</p>
+<p><b>Proof.</b> The VM opened the fixture board, reloaded it, checked the same pane ID and identical PNGs, then docked it. The test exercised normal reloading. It did not force every possible callback order.</p>
+<p class="paths"><a href="../app/Sources/MmuxUI/WebPanel.swift">WebPanel.swift</a> · <a href="https://developer.apple.com/documentation/webkit/wkwebview/takesnapshot(with:completionhandler:)">Apple snapshot API</a></p>
+</details>
+<details data-tags="safety quality"><summary><small>04 · Reproduced + hardened</small>Align panel deadlines and enforce the message limit earlier</summary>
+<p>The JavaScript bridge rounded a positive fraction of a millisecond down to zero. Large timers could also exceed the browser’s timer range. Explicit positive values now use the core’s 1–60,000 ms range, with a one-second grace period for the response. Omitting the option keeps the core’s 10-second default and the existing 30-second page backstop.</p>
+<p>The existing 256 KiB serialized-message budget now applies before Swift dispatches to the core as well. Oversized calls return <code>invalid</code> with <code>reason = too_large</code> and <code>origin = bridge</code>. This avoids queueing an oversized request. WebKit has already received the page message by this stage.</p>
+<p><b>Proof.</b> The timer test first observed 0 instead of 1 ms. Both Node tests now pass. The VM confirmed the structured size error and a successful normal request in the same page.</p>
+<p class="paths"><a href="../app/Resources/mmux-app-bridge.js">mmux-app-bridge.js</a> · <a href="../app/Sources/MmuxUI/WebPanel.swift">WebPanel.swift</a> · <a href="../app/Tests/bridge-errors.cjs">bridge-errors.cjs</a> · <a href="../scripts/webpanel-sandbox-test.sh">VM checks</a> · <a href="https://developer.mozilla.org/en-US/docs/Web/API/Window/setTimeout#maximum_delay_value">Browser timer limits</a></p>
+</details>
+<details open data-tags="quality"><summary><small>05 · Reproduced</small>Make scrolled workspace rows clickable sooner</summary>
+<p>The 35th workspace was visible while the control interface still reported the first row’s frame. One test reproduced the old rectangle even after an immediate frame report. The sidebar calculates hit regions during drawing. Offscreen AppKit could defer that draw.</p>
+<p>After an offset change the root reports fresh frames. Offscreen runs explicitly render the sidebar first. Normal windows avoid the extra bitmap. The scroll model, row heights and shortcuts are unchanged.</p>
+<div class="bar"><span>v0.5.0</span><i style="width:100%"></i><b>12, 12, 11</b></div>
+<div class="bar"><span>Patched</span><i style="width:17%"></i><b>2, 2, 2</b></div>
+<p class="meta">Poll on which workspace z first had a hit rectangle, three runs each. The test waits 100 ms between attempts. Polls include command overhead and do not measure display frame rate.</p>
+<p class="paths"><a href="../app/Sources/MmuxUI/RootView.swift">RootView.swift</a> · <a href="../scripts/devbox-ux-test.sh">devbox-ux-test.sh</a> · <a href="../app/Tests/MmuxUITests/DevboxReviewTests.swift">DevboxReviewTests.swift</a></p>
+</details>
+<details data-tags="quality"><summary><small>06 · Reproduced</small>Reject unrepresentable retry durations safely</summary>
+<p>A very large hour component panicked during multiplication in the debug build. The shared duration parser now checks multiplication and addition. Automatic retry settings also check whether the monotonic clock can represent the resulting deadline.</p>
+<p>Invalid input produces a configuration diagnostic. The store keeps its last valid settings. Compound durations such as <code>1h30m5s</code> still work. The existing scheduling policy and retry defaults are unchanged.</p>
+<p><b>Proof.</b> Regression tests cover both overflow operations, an unrepresentable deadline and a valid compound duration.</p>
+<p class="paths"><a href="../crates/mmux-model/src/config.rs">config.rs</a> · <a href="../crates/mmux-model/tests/config.rs">parser tests</a></p>
+</details>
+<details data-tags="safety quality"><summary><small>07 · Optional control</small>Choose where the picker looks for extra files</summary>
+<p>Searching the home directory makes non-repository files discoverable, but can add work and display names from unrelated projects. The new setting below lets you choose. It is global to this configuration and only controls extra picker walks on the focused machine.</p>
+<p>Changing scope clears the cached catalog, resets selection and requests a fresh list if the picker is open. Responses for a previous scope are ignored. A request already on the machine can finish. The equivalent <code>~</code> and <code>~/</code> roots are requested once.</p>
+<p><b>Proof.</b> Tests cover all three settings, the default, invalid inputs, retaining the last good config, reloading an open picker, and avoiding a new search when the setting stays the same.</p>
+<p class="paths"><a href="../crates/mmux-ffi/src/services.rs">services.rs</a> · <a href="../crates/mmux-model/src/config.rs">config.rs</a> · <a href="../crates/mmux-model/src/store.rs">store.rs</a> · <a href="../crates/mmux-model/tests/store.rs">reload test</a> · <a href="../README.md">README</a></p>
+</details>
+</section>
+<section id="control">
+<h2>02 · Search control</h2>
+<aside>
+<label for="scope"><b>Preview a setting</b></label>
+<select id="scope"><option value="home">Home + current directory (default)</option><option value="cwd">Current directory</option><option value="catalog">Catalog only</option></select>
+<pre id="sample">[ui]
+picker_scope = "home"</pre>
+<p id="effect" aria-live="polite">Adds home and the current directory on the focused machine. No config change is required.</p>
+<p>This preview never writes files. To opt in, add the key to the existing <code>[ui]</code> table in <code>~/.config/mmux/config.toml</code>. Remove the key to restore the default.</p>
+</aside>
+<p>All modes keep the standard catalog, including known worktrees, configured logs and port results. Recent items remain available. This control does not revoke file permissions, erase history or prevent a user from opening a known path.</p>
+</section>
+<section id="checks">
+<h2>03 · Verification</h2>
+<table>
+<thead><tr><th>Check</th><th>Outcome</th><th>What it covers</th></tr></thead>
+<tbody>
+<tr><td>Rust monitor</td><td>2,341 passed</td><td>Rust workspace with slow and end-to-end cases included. 36 skipped by the monitor profile. No automatic retries.</td></tr>
+<tr><td>Rust quality</td><td>Passed</td><td>Workspace Clippy with warnings treated as errors, 4 doctests and whitespace checks.</td></tr>
+<tr><td>App tests</td><td>118 passed</td><td>Swift suite including four new tests for crops, scale validation, scroll frames and page routing.</td></tr>
+<tr><td>JavaScript</td><td>2 passed</td><td>Timeout bounds and structured errors from the service or bus.</td></tr>
+<tr><td>VM workflows</td><td>Passed</td><td>35 workspaces, scroll, host binding, hints, panel open, reload, crop, missing pane and docking. Three timing runs, then a separate run with the rebuilt core and final Swift changes.</td></tr>
+<tr><td>Panel sandbox</td><td>Passed</td><td>Normal role answered, oversized input rejected, cross-app requests denied, local test server saw zero hits. VM used fixture apps and a test copy of the bundle.</td></tr>
+<tr><td>Release comparison</td><td>12/12 matched</td><td>The patched app and v0.5.0 rendered identical RGB pixels across twelve selected states. Verified with the app comparator and a separate pixel comparison.</td></tr>
+<tr><td>Review page</td><td>Passed</td><td>Local relative links checked. Chrome automation verified the category filter, expand button and settings preview in isolated desktop and narrow-window sessions.</td></tr>
+</tbody></table>
+<details><summary>Reproduction commands and environment</summary>
+<p>macOS, Apple Silicon. The standard build scripts below reproduce a fresh checkout. The review used a separate Cargo target, a debug static library with the existing headers and a temporary app bundle signed ad hoc. The release app supplied the original CLI and remote binaries. The test bundle ran only in a macOS VM. The debug linker warned about some objects built for a newer macOS than the declared 14.0 target.</p>
+<pre>cargo nextest run --workspace --profile monitor --no-fail-fast
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --doc
+node --test app/Tests/bridge-errors.cjs
+env REBUILD_CORE=1 PROFILE=debug CONFIG=debug scripts/build-app.sh
+swift test --package-path app
+cargo build -p mmux-cli --bin mmux
+cp target/debug/mmux app/build/mmux
+scripts/vm-run.sh 'scripts/devbox-ux-test.sh'
+scripts/vm-run.sh 'scripts/webpanel-sandbox-test.sh'
+git diff --check</pre>
+<p>For the comparison, the test copy held both the release and review builds. Each ran the same <a href="../scripts/ui-test.sh">UI fixtures</a> at 2× scale in separate output directories. Each release-versus-patch check also compared decoded RGB data with Pillow. The app’s <code>--compare</code> command compared matching images. The threshold was 0.5% of pixels differing by more than 24 in any RGB channel.</p>
+<p class="paths">default · picker · whichkey · palette · agents-narrow · apps-web-pane · apps-web-pane-keys · apps-health · apps-board · hook-running · reconnecting · theme-paper</p>
+</details>
+</section>
+<section>
+<h2 id="limits">04 · Limits and follow-up</h2>
+<ul>
+<li>The checked-in screenshot baselines predate the 0.5.0 sidebar changes. All twelve selected states exceeded the old threshold in both the release and patched builds. No new differences appeared in the direct comparison. The approved files were left unchanged.</li>
+<li>Tests used local fixtures and the macOS VM. Live corporate sign-in, production remote machines, physical iOS devices, the oldest supported macOS version and a fresh Linux CI run were outside this review.</li>
+<li>The security review covered screenshot handling, WebKit message ownership and lifecycle, directory discovery and configuration validation. It did not audit every dependency, network transport or permission path.</li>
+<li>No configuration migration is required. The review left existing video files untouched.</li>
+</ul>
+</section>
+</main>
+<script>
+const scope=document.getElementById('scope');
+scope.onchange=()=>{
+ document.getElementById('sample').textContent='[ui]\npicker_scope = "' + scope.value + '"';
+ document.getElementById('effect').textContent={
+ home:'Adds home and the current directory on the focused machine. No config change is required.',
+ cwd:'Adds just the current directory. If that directory is home, home will still be searched.',
+ catalog:'Skips both extra walks. Files outside the standard catalog may no longer appear in this search.'
+ }[scope.value];
+};
+const entries=[...document.querySelectorAll('#findings details')];
+const filters=[...document.querySelectorAll('[data-kind]')];
+for (const b of filters) b.onclick=()=>{
+ for(const x of filters)x.setAttribute('aria-pressed',String(x===b));
+ for (const e of entries)e.hidden=b.dataset.kind!=='all'&&!e.dataset.tags.split(' ').includes(b.dataset.kind);
+};
+const expand=document.getElementById('expand');
+expand.onclick=()=>{
+ const open=entries.some(e=>!e.open);
+ for(const e of entries)e.open=open;
+ expand.textContent=open?'Collapse all':'Expand all';
+};
+</script>
+</html>

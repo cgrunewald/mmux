@@ -24,3 +24,20 @@ test("identical panel codes retain the reply origin and optional reason", async 
     });
   }
 });
+
+test("page deadline stays behind the core timeout, including oversized timeouts", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "../Resources/mmux-app-bridge.js"), "utf8");
+  let sent, delay;
+  const handler = { postMessage(msg) { sent = msg; } };
+  const window = { webkit: { messageHandlers: { mmuxApp: handler } },
+    setTimeout(_, ms) { delay = ms; }, clearTimeout() {} };
+  const document = { documentElement: { style: { setProperty() {} } } };
+  vm.runInNewContext(source.replace("/*@MMUX_INIT@*/null", "{}"), { window, document });
+  for (const [timeout, expected] of [[undefined, undefined], [125, 125], [0.5, 1], [2 ** 32, 60000]]) {
+    const p = window.mmux.app.request("hub", "factory.list", {}, { timeout });
+    assert.equal(sent.args[3].timeout, expected);
+    assert.equal(delay, expected === undefined ? 30000 : expected + 1000);
+    window.__mmuxAppReply(sent.id, true, 42);
+    assert.equal(await p, 42);
+  }
+});

@@ -16,9 +16,12 @@ public enum Snapshot {
         view.layoutSubtreeIfNeeded()
         let full = view.bounds
         let size = full.size
-        guard size.width > 0, size.height > 0,
-              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale),
-                                         pixelsHigh: Int(size.height * scale), bitsPerSample: 8, samplesPerPixel: 4,
+        guard size.width > 0, size.height > 0, scale.isFinite, scale > 0,
+              let width = Int(exactly: (size.width * scale).rounded(.down)), width > 0,
+              let height = Int(exactly: (size.height * scale).rounded(.down)), height > 0,
+              width <= Int.max / 4 / height,
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width,
+                                         pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
                                          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                          bytesPerRow: 0, bitsPerPixel: 0)
         else { return nil }
@@ -35,10 +38,15 @@ public enum Snapshot {
             drawMarks(marks, theme: theme)
             NSGraphicsContext.restoreGraphicsState()
         }
-        guard let crop, crop.width > 0, crop.height > 0 else { return rep }
-        let px = CGRect(x: crop.minX * scale, y: crop.minY * scale, width: crop.width * scale, height: crop.height * scale)
+        // Only an explicit full-window request may return the uncropped bitmap.
+        guard let crop else { return rep }
+        guard !crop.isEmpty, !crop.isInfinite, crop.intersects(full),
+              crop.origin.x.isFinite, crop.origin.y.isFinite,
+              crop.size.width.isFinite, crop.size.height.isFinite else { return nil }
+        let region = crop.intersection(full)
+        let px = CGRect(x: region.minX * scale, y: region.minY * scale, width: region.width * scale, height: region.height * scale)
             .integral.intersection(CGRect(x: 0, y: 0, width: CGFloat(rep.pixelsWide), height: CGFloat(rep.pixelsHigh)))
-        guard let cg = rep.cgImage?.cropping(to: px) else { return rep }
+        guard !px.isEmpty, let cg = rep.cgImage?.cropping(to: px) else { return nil }
         let out = NSBitmapImageRep(cgImage: cg)
         out.size = CGSize(width: px.width / scale, height: px.height / scale)
         return out

@@ -1315,7 +1315,7 @@ pub fn reload_host(i: &Arc<Inner>, h: &Arc<HostHandle>) {
 /// focused machine receives its pane's cwd, never another machine's path.
 /// The ordinary catalog request also works against older daemons.
 pub fn picker_search(i: &Arc<Inner>) {
-    let (generation, urls, query, focused, cwd, hosts) = {
+    let (generation, urls, query, focused, scope, cwd, hosts) = {
         let s = i.st.lock().unwrap();
         let Some(p) = s.app.picker.as_ref() else { return };
         let hosts: Vec<HostId> = s.app.hosts.values()
@@ -1325,16 +1325,13 @@ pub fn picker_search(i: &Arc<Inner>) {
         let (urls, query) = p.search();
         let generation = i.svc.picker_generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let cwd = s.app.focused_info().map(|p| p.cwd.clone()).unwrap_or_default();
-        (generation, urls, query.to_owned(), s.app.focused_pane().map(|p| p.host_id), cwd, hosts)
+        (generation, urls, query.to_owned(), s.app.focused_pane().map(|p| p.host_id), s.app.active.config.ui.picker_scope, cwd, hosts)
     };
     for hid in hosts {
         let Some(h) = i.host(&hid) else { continue };
         let mut roots = vec![None];
         if !urls && Some(hid) == focused {
-            roots.push(Some("~".to_owned()));
-            if cwd.starts_with('/') || cwd.starts_with("~/") {
-                roots.push(Some(cwd.clone()));
-            }
+            roots.extend(scope.extra_roots(&cwd).into_iter().map(Some));
         }
         let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
         for root in roots {
@@ -1354,7 +1351,7 @@ pub fn picker_search(i: &Arc<Inner>) {
                 }
                 let Ok(list) = h.conn.call::<m::ResourceList>(&params).await else { return };
                 i2.mutate(|app| {
-                    if app.picker.is_none() || i2.svc.picker_generation.load(Ordering::Relaxed) != generation {
+                    if app.picker.is_none() || app.active.config.ui.picker_scope != scope || i2.svc.picker_generation.load(Ordering::Relaxed) != generation {
                         return;
                     }
                     if first.swap(false, Ordering::Relaxed) {

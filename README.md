@@ -113,6 +113,13 @@ Hints stay until you finish or press Esc. Set `[keys]` → `prefix_timeout_ms` f
 The picker searches the focused pane’s directory, home and known worktrees. Type
 `url:` to show all listening ports, including those owned by other users.
 
+To limit extra file searches, set `picker_scope` in the existing `[ui]` table of
+`~/.config/mmux/config.toml`. The default `"home"` adds the focused machine’s home
+and current directory. Use `"cwd"` for just the current directory (which can itself
+be home), or `"catalog"` for no extra directory walks. All modes keep the standard
+catalog, including worktrees and configured logs, plus recently opened items.
+This setting controls discovery. It leaves file access permissions unchanged.
+
 ## How it works
 
 ```

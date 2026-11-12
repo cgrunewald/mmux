@@ -2303,6 +2303,13 @@ impl AppState {
         }
         self.engine.cancel();
         let first = self.active.generation == 0;
+        if merged.ui.picker_scope != self.active.config.ui.picker_scope {
+            self.picker_catalog.clear();
+            if let Some(picker) = self.picker.as_mut() {
+                picker.selected = 0;
+                fx.push(Effect::ResourcePicker);
+            }
+        }
         Self::clear_configured_names(&self.active.config, &mut self.workspaces);
         self.active = ActiveConfig { config: merged, keymap: km, theme: theme.expect("checked"), generation: self.active.generation + 1 };
         self.ensure_configured_workspaces();

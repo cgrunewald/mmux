@@ -857,3 +857,22 @@ fn workspace_names_follow_config_until_renamed() {
     reduce(&mut restored, Intent::Restore { json: h.s.persist_json() });
     assert_eq!(restored.workspaces["1"].name, "custom");
 }
+
+#[test]
+fn changing_picker_scope_requeries_an_open_picker_and_rejects_invalid_reload() {
+    let mut h = H::new();
+    h.s.picker = Some(PickerState { selected: 3, ..Default::default() });
+    h.s.picker_catalog.push(PickerEntry {
+        host_id: ATLAS, kind: "file".into(), uri: "/home/old".into(),
+        title: "old".into(), path: "/home".into(),
+    });
+    let load = |s: &mut AppState, scope: &str| reduce(s, Intent::ConfigLoaded {
+        file: "config.toml".into(), text: format!("[ui]\npicker_scope = \"{scope}\""),
+    });
+    assert!(!load(&mut h.s, "bad").contains(&Effect::ResourcePicker));
+    assert_eq!(h.s.picker_catalog.len(), 1);
+    assert!(load(&mut h.s, "catalog").contains(&Effect::ResourcePicker));
+    assert!(h.s.picker_catalog.is_empty());
+    assert_eq!(h.s.picker.as_ref().unwrap().selected, 0);
+    assert!(!load(&mut h.s, "catalog").contains(&Effect::ResourcePicker));
+}
