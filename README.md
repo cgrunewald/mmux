@@ -44,19 +44,18 @@ drops, sleeps, daemon upgrades and reboots.
 
 ## Install
 
-**The app.** Download `mmux-<version>.dmg` from [Releases](https://github.com/cgrunewald/mmux/releases/latest) (current: 0.1.0 preview, not yet notarized: right-click → Open on first launch), open it and drag mmux to Applications.
-Requires macOS 14 or later on Apple Silicon.
-
-<p align="center"><img src="docs/screenshots/dmg.png" width="600" alt="mmux installer window"></p>
+**The app** requires macOS 14 or later on Apple Silicon. If a signed DMG is available, drag mmux to Applications. Otherwise follow [Building from source](#building-from-source) if licensed.
 
 **The command-line tool.** mmux is one binary: the CLI, the daemon (`mmux daemon`, also runnable as `mmuxd`),
 `mmux ctl` and `mmux open`. In the app, choose **mmux → Install Command-Line Tool…**. It puts two files in
 `~/.local/bin`: `mmux`, and `mmuxd` as a link to it.
 
-**Remote machines** need nothing. The app installs the same binary on them the first time you connect, for
+**Remote machines** need no manual mmux installation when the app bundles their platform. The app installs the same binary on them the first time you connect, for
 Linux (x86_64, aarch64; static) and macOS (Apple Silicon, Intel).
 
 ## Quick start
+
+For source builds, [build the remote binaries first](#building-from-source). The app embeds their SHA256SUMS at compile time. Rebuild the core after changing them, before adding hosts.
 
 Add machines to `~/.config/mmux/config.toml`:
 
@@ -65,19 +64,24 @@ Add machines to `~/.config/mmux/config.toml`:
 connect = "ssh"
 target  = "atlas"
 
+[workspaces.1]                # default host for new sessions, override with --host
+name = "hero"
+host = "atlas"
+
 [hosts.prod-box]              # VPN + Kerberos + bastion
 connect = "corp"
 target  = "prod-box-17.internal"
 
 [connectors.corp]
 kind   = "command"
-before = [
-  { run = "corp-vpn status || corp-vpn up", interactive = true },
-  { run = "klist -s || kinit",              interactive = true },
-]
+before = [{ run = "corp-vpn status && klist -s" }]
 stream = "corp-ssh --bastion bastion.corp {target} -- {remote_mmuxd} bridge"
 exec   = "corp-ssh --bastion bastion.corp {target} -- {cmd}"
 ```
+
+Sign in to the VPN and obtain a ticket before connecting. Interactive connector steps
+(`interactive = true`) require the CLI. For a refresh that needs no terminal input,
+use a [blocking host-connect hook](docs/hooks.md) to run it before each connection.
 
 ssh hosts use **QUIC over Tailscale by default**: the first connect installs mmuxd and pairs QUIC over ssh
 (pinned certificates, UDP 7787 on the host's Tailscale address only), then the stream goes over QUIC, which
@@ -104,6 +108,9 @@ mmux open http://localhost:5173   # the remote dev server, tunneled
 
 **Keys:** `⌃S` is the prefix (press it and wait for hints). `⌘K` opens the palette, `⌃S o` opens a resource
 (pages, files, diffs, dev servers), `⌃S i` shows or hides the inspector, and `⌃S [` / `⌃S ]` switch tabs.
+Hints stay until you finish or press Esc. Set `[keys]` → `prefix_timeout_ms` for a deadline.
+The picker searches the focused pane’s directory, home and known worktrees. Type
+`url:` to show all listening ports, including those owned by other users.
 
 ## How it works
 
@@ -130,8 +137,20 @@ The full design, decisions and the feature-by-feature proof board are in
 For those with a written agreement (see [License](#license)).
 
 ```sh
-scripts/dist.sh            # mmux binaries for all platforms (needs zig + cargo-zigbuild for Linux)
-scripts/build-app.sh       # mmux.app (release) → app/build/mmux.app
+# Rust via rustup, Xcode and Python 3 are required.
+mise install zig@0.16.0    # libghostty-vt needs Zig even on macOS
+cargo install cargo-zigbuild
+rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+scripts/dist.sh            # stages remote binaries, hashes and the host CLI
+REBUILD_CORE=1 scripts/build-app.sh  # embeds hashes and bundles binaries
+```
+
+Open `app/build/mmux.app`. For local terminal development only, you can run
+`scripts/build-app.sh` after installing Zig and skip the cross builds and bundled CLI.
+
+Maintainer packaging commands
+
+```sh
 scripts/package-dmg.sh     # signed app + styled DMG → dist/ (NOTARY_PROFILE=… to notarize)
 scripts/release.sh 0.2.0   # cut a release: bump, tag, DMG, push, upload (docs/RELEASING.md)
 cargo test --workspace     # Rust tests
