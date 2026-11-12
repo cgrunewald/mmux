@@ -40,6 +40,8 @@ pub struct UiPrompt {
 /// UI hooks used by connectors during prepare / stream / exec.
 #[async_trait]
 pub trait PromptUi: Send + Sync {
+    /// Let the app run its host-specific gate before each redial after a drop.
+    async fn before_reconnect(&self) {}
     /// Progress line (`{"step":..,"state":..}`, before steps, connect phases).
     fn step(&self, step: &str, state: StepState);
     /// Ask the user; `None` = cancelled.
@@ -53,8 +55,8 @@ pub trait PromptUi: Send + Sync {
     /// Verbose diagnostics (`mmux host test`). Default: dropped.
     fn log(&self, _line: &str) {}
 
-    /// Run an interactive `before` step in a real terminal. The app runs it in
-    /// a temporary local pane (§7); the CLI runs it on the controlling TTY.
+    /// Run an interactive `before` step in a real terminal. The app rejects such
+    /// configurations. The CLI runs the step on the controlling TTY.
     /// Returns the exit status.
     async fn run_interactive(&self, cmd: &str, env: &BTreeMap<String, String>) -> std::io::Result<i32> {
         run_on_tty(cmd, env).await
@@ -65,7 +67,7 @@ pub trait PromptUi: Send + Sync {
 pub async fn run_on_tty(cmd: &str, env: &BTreeMap<String, String>) -> std::io::Result<i32> {
     let mut c = tokio::process::Command::new("/bin/sh");
     super::process::apply_login_env(&mut c);
-    c.arg("-c").arg(cmd).envs(env).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    c.kill_on_drop(true).arg("-c").arg(cmd).envs(env).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
     let st = c.status().await?;
     Ok(super::process::exit_code(&st))
 }
@@ -84,6 +86,7 @@ impl PromptUi for NullUi {
         let mut c = tokio::process::Command::new("/bin/sh");
         super::process::apply_login_env(&mut c);
         let st = c
+            .kill_on_drop(true)
             .arg("-c")
             .arg(cmd)
             .envs(env)
@@ -263,6 +266,7 @@ impl ScriptedUi {
 
 #[async_trait]
 impl PromptUi for ScriptedUi {
+    async fn before_reconnect(&self) { self.push("before_reconnect".into()); }
     fn step(&self, step: &str, state: StepState) { self.push(format!("step {step} {state:?}")); }
     async fn prompt(&self, p: &UiPrompt) -> Option<String> {
         self.push(format!("prompt {} secret={} {}", p.id, p.secret, p.text));

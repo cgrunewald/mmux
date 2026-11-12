@@ -463,8 +463,8 @@ color   = "#ff8fb1"
 
 [connectors.corp]
 kind = "command"
-before = [                          # run in order before connecting; any can be interactive
-  { run = "corp-vpn status || corp-vpn up", interactive = true },   # opens a local pane for Okta/Yubikey
+before = [                          # CLI example. The Mac app rejects interactive steps
+  { run = "corp-vpn status || corp-vpn up", interactive = true },
   { run = "klist -s || kinit",              interactive = true },
 ]
 stream = "corp-ssh --bastion bastion.corp {target} -- {remote_mmuxd} bridge"
@@ -506,8 +506,8 @@ on drop: classify(failure)
  └─ Fatal  → host marked failed; sidebar shows the reason + "Reconnect";
              the app retries it slowly + on wake / network change (R-AUTOCONNECT)</code></pre>
 <ul class="dense">
-  <li>Interactive <code>before</code> steps run in a temporary local pane, in a real PTY, so MFA tools that need a terminal work. The pane closes on success.</li>
-  <li>Several hosts using the same connector share one <code>prepare</code> (one VPN login and one kinit for all <code>corp</code> hosts). Results are cached for <code>session_ttl</code>.</li>
+  <li>Interactive <code>before</code> steps require the CLI’s terminal. The Mac app reports a configuration error. Use a script connector for prompts or a visible blocking hook for a browser or device sign-in.</li>
+  <li>Several hosts using the same connector share one <code>prepare</code> (one VPN login and one kinit for all <code>corp</code> hosts). Results are cached for <code>session_ttl</code>. The two-minute timeout includes waiting for another host.</li>
   <li><code>mmux host test &lt;name&gt;</code> runs prepare, exec and stream with verbose output, for debugging corporate setups.</li>
 </ul>
 
@@ -787,7 +787,7 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
 <h3>Example (defaults mirror your herdr config)</h3>
 <pre><code>[keys]
 prefix = "ctrl+s"
-prefix_timeout_ms = 1500           # 0 = wait forever
+prefix_timeout_ms = 0           # 0 = wait forever
 key_notation = "both"              # "ctrl+alt+h" (herdr) and "ctrl-alt-h" (aerospace) both parse
 layout = "qwerty"                  # match keys by physical position (keycode) or by character: keycode|char
 

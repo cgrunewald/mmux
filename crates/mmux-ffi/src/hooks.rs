@@ -16,7 +16,7 @@
 //!
 //! Gate: automatic connects (launch, retries) wait while a startup / resume / wake / unlock hook
 //! with `blocks = "connect"` is queued or running; a pre-connect hook (`on = "host-connect"`,
-//! `blocks = "connect"`) holds its host's every connect (once per host per away period). A hook
+//! `blocks = "connect"`) holds its host's every connect. A hook
 //! ends the wait however it ends; a failed or cancelled one toasts "connecting anyway" + Retry.
 //! A failed sheet waiting for Retry / Skip still holds the gate (you are looking at it).
 
@@ -70,9 +70,6 @@ struct St {
     sheets: Vec<Sheet>,
     next_sheet: u64,
     running: Option<Running>,
-    /// Bumped by startup / resume / wake / unlock: a pre-connect hook runs once per host per epoch.
-    epoch: u64,
-    pre_done: BTreeMap<(String, String), u64>,
     /// Test override: (shell, cwd) for every command.
     shell: Option<(String, PathBuf)>,
     /// Live process groups (hooks + `mmux.sh.run`): killed on quit.
@@ -148,7 +145,6 @@ fn spec(i: &Inner, name: &str) -> Option<HookSpec> {
 
 /// App launch (after the config loaded, before the launch connects).
 pub fn startup(i: &Arc<Inner>) {
-    i.hooks.st.lock().unwrap().epoch += 1;
     fire(i, HookEvent::Startup, None, 0);
 }
 
@@ -159,9 +155,6 @@ pub fn on_system(i: &Arc<Inner>, event: &str) {
     let raised = i.hooks.st.lock().unwrap().presence.observe(sig);
     for r in raised {
         i.emit_event(json!({"type": "hooks", "raised": r.event.as_str(), "away_ms": r.away_ms}));
-        if matches!(r.event, HookEvent::Resume | HookEvent::Wake | HookEvent::Unlock) {
-            i.hooks.st.lock().unwrap().epoch += 1;
-        }
         let names = {
             let hs = specs(i);
             i.hooks.st.lock().unwrap().presence.due(&hs, r, now)
@@ -178,7 +171,7 @@ pub fn on_host_state(i: &Arc<Inner>, host: &str, before: Option<ConnState>, afte
     let was = before == Some(ConnState::Connected);
     let ev = match (was, after) {
         (false, ConnState::Connected) => HookEvent::HostConnect,
-        (true, ConnState::Disconnected | ConnState::Failed) => HookEvent::HostDisconnect,
+        (true, ConnState::Reconnecting | ConnState::Disconnected | ConnState::Failed) => HookEvent::HostDisconnect,
         _ => return,
     };
     for h in specs(i).iter().filter(|h| h.on.contains(&ev) && !(ev == HookEvent::HostConnect && h.pre_connect())) {
@@ -276,26 +269,12 @@ fn blocked(st: &St, host: &str, automatic: bool) -> Option<String> {
     }).map(|(k, _)| k.clone())
 }
 
-/// Before `host` connects (hosts.rs; live, remote hosts): its pre-connect hooks are queued (once
-/// per away period), then this waits while a gate holds it. `automatic` = launch or a retry
+/// Before `host` connects (hosts.rs; live, remote hosts): its pre-connect hooks are queued, then this waits while a gate holds it. `automatic` = launch or a retry
 /// (startup / resume gates hold only those; a click connects at once unless a pre-connect hook runs).
 pub async fn before_connect(i: &Arc<Inner>, host: &str, automatic: bool) {
     let pre: Vec<HookSpec> = specs(i).into_iter().filter(|h| h.pre_connect()).collect();
     for h in pre {
-        let run = {
-            let mut st = i.hooks.st.lock().unwrap();
-            let epoch = st.epoch;
-            let k = (h.name.clone(), host.to_string());
-            if st.pre_done.get(&k) == Some(&epoch) {
-                false
-            } else {
-                st.pre_done.insert(k, epoch);
-                true
-            }
-        };
-        if run {
-            enqueue_checked(i, &h.name, HookEvent::HostConnect, Some(host.to_string()), 0);
-        }
+        enqueue_checked(i, &h.name, HookEvent::HostConnect, Some(host.to_string()), 0);
     }
     let mut said = false;
     loop {
@@ -653,6 +632,11 @@ async fn run_job(i: &Arc<Inner>, job: Job) {
         i.emit_event(json!({"type": "hooks", "hook": h.name, "attempt": attempts, "result": result.as_str(), "code": code}));
         match result {
             HookResult::Ok => {
+                // A passive event notification must not restart credentials.
+                // Connect gates and recovery hooks are the auth boundaries.
+                if h.blocks == Blocks::Connect || job.event == HookEvent::HostDisconnect {
+                    refresh_prepares(i, &job);
+                }
                 if h.ui == HookUi::Toast {
                     end.toast = Some((format!("✓ {title}"), "info", None));
                 }
@@ -758,6 +742,33 @@ fn run_commands(i: &Arc<Inner>, name: &str, cmds: &[mmux_model::config::Spanned]
                 i.toast_pub(format!("hook {name}: {}", e.message), "error")
             }
         }
+    }
+}
+
+/// A successful login may have superseded a command or script still waiting
+/// for credentials. Restart each affected connector once, keeping its waiters.
+fn refresh_prepares(i: &Inner, job: &Job) {
+    use mmux_core::connector::{prepare::PrepareCache, Config};
+
+    let hosts: Vec<_> = i.st.lock().unwrap().app.hosts.values()
+        .filter(|h| !h.local && matches!(h.state, ConnState::Connecting | ConnState::Reconnecting))
+        .filter(|h| job.host.as_ref().is_none_or(|name| name == &h.name))
+        .map(|h| h.name.clone())
+        .collect();
+    if hosts.is_empty() {
+        return;
+    }
+    let Some(text) = i.config_text.lock().unwrap().clone() else { return };
+    let Ok(cfg) = Config::parse(&text) else { return };
+    let mut keys = BTreeSet::new();
+    for name in hosts {
+        let connector = cfg.host(&name).connect;
+        if let Some(kind @ ("command" | "script")) = cfg.connector(&connector).map(|c| c.kind()) {
+            keys.insert(format!("{kind}:{connector}"));
+        }
+    }
+    for key in keys {
+        PrepareCache::global().refresh(&key);
     }
 }
 

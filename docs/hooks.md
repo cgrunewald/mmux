@@ -81,7 +81,7 @@ blocks = "connect"
 | `wake` | each wake from sleep (≥ `idle_after`, default any) | seconds asleep |
 | `unlock` | each screen unlock (≥ `idle_after`) | seconds locked |
 | `host-connect` | a machine goes live; with `blocks = "connect"`: **before** it connects (see §4) | 0 |
-| `host-disconnect` | a live machine drops | 0 |
+| `host-disconnect` | a live machine drops, including the first transition to reconnecting | 0 |
 
 - Order: hooks of one event run in config order; all hooks share **one queue**, so one sheet at
   a time (a "+N more" chip shows the queue).
@@ -95,12 +95,21 @@ blocks = "connect"
 1. `startup` / `resume` / `wake` / `unlock` hooks with `blocks` hold **automatic** connects (launch
    auto-connect and its retries) of remote machines until they end. A click on a machine connects now.
 2. `host-connect` hooks with `blocks` run **before** that machine connects — every connect,
-   clicks included — once per machine per launch / return (a reconnect in the same session
-   doesn't ask again). `when` picks the machines.
+   including manual retries and each redial after a dropped connection. Use a fast credential
+   check before starting a sign-in flow. `when` picks the machines.
 3. The local machine and fixture hosts are never held.
 4. Failure, timeout, Skip or Cancel **release** the gate: machines connect anyway (ssh may then ask
    for the key itself), with a warning toast + **Retry**. A failed sheet waiting on Retry / Skip
    keeps the gate shut — you decide.
+
+The app rejects connector steps with `interactive = true`. Those need the CLI's terminal.
+For a command that can complete without terminal input, use a blocking hook with a visible
+sheet. For a password or OTP prompt, use the script connector protocol.
+
+A successful connect gate or host-disconnect hook restarts shared command and script prepares
+for its connecting or reconnecting hosts. Each prepare has a two-minute deadline, including time waiting for another host.
+Use `then = ["host reconnect --all"]` to retry offline hosts and wake reconnecting hosts
+without replacing live connections.
 
 ## 5. JS hooks and `mmux.sh` / `mmux.ui`
 

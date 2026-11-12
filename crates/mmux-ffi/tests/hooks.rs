@@ -345,3 +345,25 @@ run = "echo $MMUX_HOOK_EVENT $MMUX_HOOK_HOST >> $T/hello"
     let skipped = h.core.recent_events().into_iter().filter(|e| e["type"] == "hooks" && e["skip"] == "when").count();
     assert!(skipped >= 1, "the other hosts were skipped by `when`");
 }
+
+#[test]
+fn host_disconnect_fires_once_as_soon_as_reconnect_starts() {
+    use mmux_model::store::{ConnState, Intent};
+    let h = core_with(r#"
+[[hook]]
+name = "drop"
+on = "host-disconnect"
+when = "host == 'atlas'"
+ui = "none"
+run = "true"
+"#);
+    let atlas = || h.core.with_state(|s| s.host_by_name("atlas").filter(|id| s.hosts[id].state == ConnState::Connected));
+    until("atlas live", LOAD, || atlas().is_some());
+    let host_id = atlas().unwrap();
+    let set = |state| h.core.dispatch(Intent::HostUpdate { host_id, name: "atlas".into(), state, latency_ms: None, local: false });
+    set(ConnState::Reconnecting);
+    until("drop hook fired", LOAD, || runs(&h, "drop").len() == 1);
+    set(ConnState::Reconnecting);
+    set(ConnState::Failed);
+    assert_eq!(h.core.recent_events().iter().filter(|e| e["hook"] == "drop" && e["queued"] == true).count(), 1);
+}

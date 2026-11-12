@@ -40,6 +40,8 @@ Templates: `{target}`, `{user}`, `{remote_mmuxd}`, `{cmd}` (exec), `{src}` `{dst
 values are quoted for their context; `{raw.<name>}` inserts unquoted; `{{`/`}}` = literal braces. `reauth_on`: `"exit:255"`, `"stderr~=<regex>"`, OR'd.
 `session_ttl`: `"10h"`, `"30m"`, `"1d"`, `"1h30m"` or seconds.
 
+`interactive = true` requires the CLI terminal. The app rejects it with a configuration error. Use the script connector for prompts. Prepare has a two-minute timeout, including waiting for other hosts.
+
 ## Built-in ssh
 
 `/usr/bin/ssh -T -o ServerAliveInterval=15 -o ServerAliveCountMax=3 [args] target -- '~/.local/bin/mmuxd' bridge`.
