@@ -21,6 +21,7 @@ use crate::core::{conn_state, host_id_for, HostHandle, Inner, Out};
 
 /// The connect sheet (§7): connector steps + prompts → `Intent::ConnectProgress`.
 pub struct AppUi {
+    gated: bool,
     pub i: Weak<Inner>,
     pub host_id: HostId,
     pub name: String,
@@ -33,8 +34,9 @@ pub struct AppUi {
 }
 
 impl AppUi {
-    pub fn new(i: &Arc<Inner>, host_id: HostId, name: &str, auto: bool) -> AppUi {
+    pub fn new(i: &Arc<Inner>, host_id: HostId, name: &str, auto: bool, gated: bool) -> AppUi {
         AppUi {
+            gated,
             i: Arc::downgrade(i),
             host_id,
             name: name.into(),
@@ -72,6 +74,14 @@ impl AppUi {
 
 #[async_trait]
 impl PromptUi for AppUi {
+    async fn before_reconnect(&self) {
+        if self.gated {
+            if let Some(i) = self.i.upgrade() {
+                crate::hooks::before_connect(&i, &self.name, true).await;
+            }
+        }
+    }
+
     fn step(&self, step: &str, state: StepState) {
         let st = match state {
             StepState::Running | StepState::Other => "active",
@@ -128,7 +138,27 @@ impl PromptUi for AppUi {
                 });
             }
         }
-        rx.await.ok().flatten()
+        // A timed-out or refreshed script prepare drops this future. Discard
+        // its abandoned prompt so it cannot keep automatic retries paused.
+        struct PromptGuard<'a> {
+            app: &'a AppUi,
+            rx: tokio::sync::oneshot::Receiver<Option<(String, bool)>>,
+        }
+        impl Drop for PromptGuard<'_> {
+            fn drop(&mut self) {
+                let Some(i) = self.app.i.upgrade() else { return };
+                let host_id = self.app.host_id;
+                let mut pending = i.prompts.lock().unwrap();
+                self.rx.close();
+                if pending.get(&host_id).is_some_and(|tx| tx.is_closed()) {
+                    pending.remove(&host_id);
+                    drop(pending);
+                    i.apply(Intent::ConnectDone { host_id });
+                }
+            }
+        }
+        let mut guard = PromptGuard { app: self, rx };
+        (&mut guard.rx).await.ok().flatten()
     }
 
     async fn open_url(&self, url: &str) {
@@ -153,18 +183,10 @@ impl PromptUi for AppUi {
 
     async fn run_interactive(
         &self,
-        cmd: &str,
-        env: &BTreeMap<String, String>,
+        _cmd: &str,
+        _env: &BTreeMap<String, String>,
     ) -> std::io::Result<i32> {
-        if self.quiet() {
-            return Err(std::io::Error::other(
-                "interactive step: waiting for the user (automatic retry skipped)",
-            ));
-        }
-        // TODO(app): run in a temporary local pane (§7); for now without a terminal.
-        mmux_core::connector::ui::NullUi
-            .run_interactive(cmd, env)
-            .await
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, INTERACTIVE_ERROR))
     }
 }
 
@@ -242,13 +264,22 @@ pub fn sync_live(i: &Arc<Inner>) {
     }
 }
 
+const INTERACTIVE_ERROR: &str = "interactive = true requires a terminal. Use a host-connect hook or the CLI.";
+
+fn app_connector(reg: &Registry, h: &mmux_core::connector::HostConfig) -> Result<DynConnector, String> {
+    if crate::autoconnect::interactive(&reg.config, &h.name) {
+        return Err(format!("[connectors.{}] {INTERACTIVE_ERROR}", h.connect));
+    }
+    reg.connector_for(h).map_err(|e| e.to_string())
+}
+
 /// Configured remote hosts (not the local machine) with their connectors.
 fn remote_hosts(reg: &Registry) -> Vec<(String, Result<DynConnector, String>)> {
     reg.hosts()
         .into_iter()
         .filter(|h| h.name != "local" && h.connect != "local")
         .map(|h| {
-            let c = reg.connector_for(&h).map_err(|e| e.to_string());
+            let c = app_connector(reg, &h);
             (h.name.clone(), c)
         })
         .collect()
@@ -285,6 +316,7 @@ fn start_host(i: &Arc<Inner>, name: String, local: bool, c: Result<DynConnector,
                 latency_ms: None,
                 local,
             });
+            crate::autoconnect::setup_error(i, &name, &e);
             i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": e}));
         }
     }
@@ -344,10 +376,10 @@ fn connect_host_gated(
     if local || fake.is_some() {
         opts.bootstrap = None;
     }
-    let app_ui = Arc::new(AppUi::new(i, id, &name, auto));
+    let gated = !local && fake.is_none();
+    let app_ui = Arc::new(AppUi::new(i, id, &name, auto, gated));
     let ui: Ui = app_ui.clone();
     let w = Arc::downgrade(i);
-    let gated = !local && fake.is_none();
     let span = tracing::info_span!("host", host = %name, local, auto);
     tracing::debug!(parent: &span, host = %name, connector = connector.kind(), automatic, "host connect requested");
     i.spawn(tracing::Instrument::instrument(async move {
@@ -384,6 +416,10 @@ fn connect_host_gated(
                 tracing::debug!(host = %name, err = %f, needed_user = app_ui.needed_user.load(Ordering::SeqCst), "host connect failed (app)");
                 i.apply(Intent::HostUpdate { host_id: id, name: name.clone(), state: ConnState::Failed, latency_ms: None, local });
                 i.emit_event(json!({"type": "host", "host": name, "state": "failed", "error": f.to_string(), "auto": auto}));
+                if let Some(note) = mmux_core::bootstrap::build_note(&f.to_string()) {
+                    crate::autoconnect::setup_error(&i, &name, note);
+                    return;
+                }
                 if app_ui.needed_user.load(Ordering::SeqCst) {
                     crate::autoconnect::needs_user(&i, &name);
                 }
@@ -400,7 +436,8 @@ fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
     i.spawn(async move {
         let mut st = h2.conn.state();
         while st.changed().await.is_ok() {
-            let s = conn_state(&st.borrow().clone());
+            let state = st.borrow().clone();
+            let s = conn_state(&state);
             let Some(i) = w.upgrade() else { return };
             // a replaced connection (reconnect click / auto retry) no longer speaks for the host
             if !i.host(&h2.id).is_some_and(|cur| Arc::ptr_eq(&cur, &h2)) {
@@ -425,6 +462,12 @@ fn watch_host(i: &Arc<Inner>, h: Arc<HostHandle>, latency_ms: Option<u32>) {
                 None => i.emit_event(json!({"type": "host", "host": h2.name, "state": s.name()})),
             }
             if h2.fake.is_none() {
+                if let mmux_core::conn::ConnState::Failed(reason) = &state {
+                    if let Some(note) = mmux_core::bootstrap::build_note(reason) {
+                        crate::autoconnect::setup_error(&i, &h2.name, note);
+                        continue;
+                    }
+                }
                 crate::autoconnect::on_state(&i, &h2.name, h2.local, s);
             }
         }
@@ -689,6 +732,14 @@ pub fn reconnect(i: &Arc<Inner>, name: &str) -> Result<(), String> {
             Err(format!("{name}: nothing to reconnect"))
         };
     }
+    // A dropped host already has a supervisor. Wake it instead of starting
+    // a parallel connection that would lose the attached pane streams.
+    if let Some(h) = i.host(&id) {
+        if matches!(*h.conn.state().borrow(), mmux_core::conn::ConnState::Reconnecting { .. }) {
+            h.conn.kick();
+            return Ok(());
+        }
+    }
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
     let cfg = mmux_core::connector::Config::parse(&text).unwrap_or_default();
     let reg = Registry::new(cfg);
@@ -721,7 +772,7 @@ fn live_connector(reg: &Registry, name: &str) -> Result<(bool, DynConnector), St
         .into_iter()
         .find(|h| h.name == name)
         .ok_or_else(|| format!("no [hosts.{name}] in config"))?;
-    Ok((false, reg.connector_for(&h).map_err(|e| e.to_string())?))
+    Ok((false, app_connector(reg, &h)?))
 }
 
 /// R-AUTOCONNECT: one automatic attempt for a live host (quiet UI, no sheet).

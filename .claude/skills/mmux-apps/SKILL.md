@@ -106,7 +106,7 @@ Panel/status requests arrive `from = mac`, so each needs a `"mac -> <role>"` tal
 4. Secrets: `mmux apps secret set gh-prs GH_TOKEN < token.txt` (stdin only) + `grants = ["secrets:GH_TOKEN"]` + `[[secrets]] name = "GH_TOKEN", roles = ["prs"]`.
 5. Withdraw one grant: `mmux apps revoke gh-prs pane.write --on atlas` (effective immediately). Remove: `mmux apps rm gh-prs`.
 6. In the app: `apps open` (Apps tab: r restart, l logs, o panel, u rollback, x remove), `apps panel gh-prs/prs`.
-7. A panel as a pane next to terminals: `open app:gh-prs/prs --split right` (palette: `Open <title> as a pane`);
+7. A panel as a pane next to terminals from the shell with `mmux app open app:gh-prs/prs --split right` (palette: `Open <title> as a pane`);
    `web-pane tile` (inspector tab → pane) · `web-pane dock` (pane → tab). One home per workspace; ⌃S works while the
    page has the keyboard (docs/apps.md §8 "Panels as panes").
 
@@ -202,7 +202,7 @@ Example: `apps/shot-feed`. CLI: `mmux blobs put|get|ls|stat|where|pin|unpin|gc -
 1. `mmux apps status gh-prs` → `gh-prs/prs@<node>  running …`.
 2. `mmux apps logs gh-prs/prs` shows the service's start line; `sup` lines show restarts/health.
 3. Status item text appears in the Apps tab; `mmux commands --source app:gh-prs` lists `gh-prs.refresh`.
-4. Headless request from JS: `mmux js 'return await mmux.machine().request({app:"gh-prs", role:"prs"}, "prs.summary", {})'`.
+4. Run `mmux app apps panel gh-prs/prs` with the Mac app open. Verify that the panel loads PRs or its empty state and the status item shows a summary. The panel and status item issue app-scoped requests. A standalone `mmux js` request naming the target app still runs as a non-app caller and cannot use its `mac -> prs` rule.
 
 ## Common errors
 

@@ -37,6 +37,25 @@ pub fn join(words: &[String]) -> String {
     words.iter().map(|w| if w == ";" { ";".to_string() } else { quote(w) }).collect::<Vec<_>>().join(" ")
 }
 
+// A single shell argument is a complete command line, like ctl run.
+fn command_text(words: &[String]) -> String {
+    match words {
+        [line] => line.clone(),
+        _ => join(words),
+    }
+}
+
+#[test]
+fn app_accepts_lines_and_preserves_argv_boundaries() {
+    let line = "open app:factory/board --split right";
+    for words in [vec![line.into()], line.split_whitespace().map(String::from).collect()] {
+        let text = command_text(&words);
+        assert_eq!(text, line);
+        mmux_model::command::parse_chain(&text).unwrap();
+    }
+    assert_eq!(command_text(&["rename".into(), "a b; c".into()]), "rename 'a b; c'");
+}
+
 /// One request/reply on the ctl socket.
 pub fn ctl_call(sock: &Path, cmd: &str, args: Value) -> Result<Value> {
     ctl_call_timeout(sock, cmd, args, Duration::from_secs(30))
@@ -66,7 +85,7 @@ pub fn run_app_command(words: &[String], sock: Option<&Path>) -> Result<i32> {
     if words.is_empty() {
         bail!("usage: mmux <command> (e.g. `mmux split right --host forge`; see `mmux skill install --print`)");
     }
-    let text = join(&words);
+    let text = command_text(&words);
     mmux_model::command::parse_chain(&text).map_err(|e| anyhow!("{e}"))?;
     let sock = sock.map(Path::to_path_buf).unwrap_or_else(default_socket);
     let r = ctl_call(&sock, "run", json!({"command": text}))?;

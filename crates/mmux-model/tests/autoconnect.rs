@@ -47,6 +47,9 @@ fn offline_host_row_shows_retry_note_quietly() {
     reduce(&mut s, Intent::HostRetry { host_id: PROD, label: Some("click to connect".into()) });
     assert_eq!(label(&s, "atlas"), ("retrying in 4m".into(), true));
     assert_eq!(label(&s, "prod-box"), ("corp · click to connect".into(), true));
+    let missing = "no daemon build for Linux aarch64";
+    reduce(&mut s, Intent::HostRetry { host_id: PROD, label: Some(missing.into()) });
+    assert_eq!(label(&s, "prod-box"), (missing.into(), true));
     // while connecting the row says so; once connected the note is gone for good
     reduce(&mut s, Intent::HostUpdate { host_id: ATLAS, name: "atlas".into(), state: ConnState::Connecting, latency_ms: None, local: false });
     assert_eq!(label(&s, "atlas").0, "connecting…");

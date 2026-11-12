@@ -2,6 +2,17 @@
 // hosts with latency at the bottom. G5: when core sends `tree` rows they are drawn instead.
 import AppKit
 
+extension SessionRowModel {
+    var hasSecondLine: Bool {
+        [branch, detail, attention, AgentBadges.text(agents)].contains { !($0 ?? "").isEmpty }
+    }
+
+    func sidebarTitle(soleSessionOf workspace: String?) -> String {
+        guard name == workspace, let host = host_dots.first?.name, !host.isEmpty else { return name }
+        return host == name ? "@\(host)" : host
+    }
+}
+
 public final class SidebarView: ChromeView {
     public var model: SidebarModel? { didSet { if oldValue != model { needsDisplay = true } } }
     /// Offscreen windows have no system title bar; draw the traffic lights so shots match the window.
@@ -9,10 +20,21 @@ public final class SidebarView: ChromeView {
     /// Pulse phase 0…1 for running glyphs (driven by RootView's animator; 0 = full opacity).
     public var pulse: CGFloat = 0 { didSet { if oldValue != pulse { needsDisplay = true } } }
 
+    var scroll: SidebarScrollModel? { didSet { if oldValue != scroll { needsDisplay = true } } }
+
+    /// Report only the clickable part of each row to core and ctl.
+    static func clipped(_ row: CGRect, to viewport: CGRect) -> CGRect? {
+        let hit = row.intersection(viewport)
+        return hit.isEmpty ? nil : hit
+    }
+
     static let lightsH: CGFloat = 44
     static let wsHeadH: CGFloat = 27
     static let rowH: CGFloat = 42
     static let hostH: CGFloat = 23.5
+    static func hostHeight(_ h: HostRowModel) -> CGFloat {
+        h.latency?.hasPrefix("no daemon build for ") == true ? 40 : hostH
+    }
     /// Agent badges drawn by the last pass (`sidebar.agents:<host>/<session>`), reported with the rows.
     var agentEls: [(String, CGRect)] = []
 
@@ -30,11 +52,13 @@ public final class SidebarView: ChromeView {
         var els: [(String, CGRect)] = [("sidebar", bounds)]
         agentEls = []
         let right = bounds.width - 16
-        var y = SidebarView.lightsH + 6
-        // the host footer owns the bottom: the workspace list is clipped above it (small windows)
-        let footTop = bounds.height - (10 + CGFloat(m.hosts.count) * SidebarView.hostH + 8)
+        let top = SidebarView.lightsH + 6
+        var y = top - (scroll?.offset ?? 0)
+        let footH = 18 + m.hosts.reduce(CGFloat.zero) { $0 + Self.hostHeight($1) }
+        let fy = scroll?.footer_top ?? (bounds.height - footH)
+        let list = CGRect(x: 0, y: top, width: bounds.width, height: max(0, fy - top))
         NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: CGRect(x: 0, y: 0, width: bounds.width, height: max(0, footTop))).addClip()
+        NSBezierPath(rect: list).addClip()
 
         if let tree = m.tree, !tree.isEmpty {
             for r in tree {
@@ -67,35 +91,43 @@ public final class SidebarView: ChromeView {
                     Draw.text(ws.name, x: 36, midY: head.midY, font: UITheme.sans(12, .semibold),
                               color: ws.active ? t["fg"] : t["muted"], maxWidth: right - 36 - 40)
                 }
-                if let c = ws.color { Draw.dot(CSSColor.parse(c), center: CGPoint(x: right - 3.5, y: head.midY), d: 5) }
+                if let c = ws.color { Draw.dot(CSSColor.parse(c), center: CGPoint(x: right - 3.5, y: head.midY), d: 7) }
                 els.append((ws.id, head))
                 y += SidebarView.wsHeadH
                 let rows = m.sessions.filter { $0.workspace == ws.id || ($0.workspace == nil && ws.active) }
                 for r in rows {
-                    let rr = CGRect(x: 8, y: y, width: bounds.width - 16, height: SidebarView.rowH)
-                    drawSession(r, in: rr)
+                    let rr = CGRect(x: 8, y: y, width: bounds.width - 16, height: r.hasSecondLine ? SidebarView.rowH : 24)
+                    drawSession(r, in: rr, title: r.sidebarTitle(soleSessionOf: rows.count == 1 ? ws.name : nil))
                     els.append((r.id, rr))
                     els += agentEls; agentEls = []
-                    y += SidebarView.rowH
+                    y += rr.height
                 }
-                y += 10
+                y += 6
             }
         }
 
         NSGraphicsContext.restoreGraphicsState()
-        els = els.filter { $0.0 == "sidebar" || $0.1.minY < footTop }
-        // hosts footer
-        let footH = 10 + CGFloat(m.hosts.count) * SidebarView.hostH + 8
-        let fy = bounds.height - footH
+        els = els.compactMap { id, rect in
+            if id == "sidebar" { return (id, rect) }
+            return Self.clipped(rect, to: list).map { (id, $0) }
+        }
+
+        let footer = CGRect(x: 0, y: fy, width: bounds.width, height: max(0, bounds.height - fy))
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: footer).addClip()
         Draw.fill(CGRect(x: 0, y: fy, width: bounds.width - 1, height: 1), t["line"])
-        var hy = fy + 10
+        var hy = fy + 10 - (scroll?.host_offset ?? 0)
         for h in m.hosts {
-            let hr = CGRect(x: 8, y: hy, width: bounds.width - 16, height: SidebarView.hostH)
+            let hr = CGRect(x: 8, y: hy, width: bounds.width - 16, height: Self.hostHeight(h))
             // light surfaces: a pale machine colour at 50% vanishes, so dim less there (#27)
             let alpha: CGFloat = h.dim == true ? (t.isLight ? 0.7 : 0.5) : 1
-            Draw.dot(CSSColor.parse(h.color).withAlphaComponent(alpha), center: CGPoint(x: 19.5, y: hr.midY))
-            let ne = Draw.text(h.name, x: 31, midY: hr.midY, font: UITheme.sans(12), color: t["muted"].withAlphaComponent(alpha), maxWidth: right - 31)
-            if let l = h.latency {
+            let twoLines = hr.height > Self.hostH
+            let nameY = twoLines ? hr.minY + 11 : hr.midY
+            Draw.dot(CSSColor.parse(h.color).withAlphaComponent(alpha), center: CGPoint(x: 19.5, y: nameY))
+            let ne = Draw.text(h.name, x: 31, midY: nameY, font: UITheme.sans(12), color: t["muted"].withAlphaComponent(alpha), maxWidth: right - 31)
+            if twoLines, let note = h.latency {
+                Draw.text(note, x: 31, midY: hr.maxY - 11, font: UITheme.sans(11), color: t["muted"], maxWidth: right - 31)
+            } else if let l = h.latency {
                 // QA-r2 N10: the detail yields to the name on narrow sidebars (truncated, then dropped) — never overprints
                 let lf = UITheme.mono(11)
                 let lc = t.color(h.latency_color ?? "muted").withAlphaComponent(alpha)
@@ -103,13 +135,14 @@ public final class SidebarView: ChromeView {
                 if Draw.width(l, lf) <= avail { Draw.textRight(l, right: right, midY: hr.midY, font: lf, color: lc) }
                 else if avail >= 28 { Draw.text(l, x: right - avail, midY: hr.midY, font: lf, color: lc, maxWidth: avail) }
             }
-            els.append((h.id, hr))
-            hy += SidebarView.hostH
+            if let hit = Self.clipped(hr, to: footer) { els.append((h.id, hit)) }
+            hy += hr.height
         }
+        NSGraphicsContext.restoreGraphicsState()
         elements = els
     }
 
-    func drawSession(_ r: SessionRowModel, in rr: CGRect) {
+    func drawSession(_ r: SessionRowModel, in rr: CGRect, title: String) {
         let t = theme
         if r.active { Draw.fill(rr, t["sel"], radius: 6) }
         let mid = rr.midY
@@ -117,11 +150,11 @@ public final class SidebarView: ChromeView {
         if r.pulse { gc = gc.withAlphaComponent(1 - 0.65 * pulse) }
         let gf = UITheme.sans(10)
         let gw = Draw.width(r.glyph, gf)
-        Draw.text(r.glyph, x: rr.minX + 28 + (14 - gw) / 2, midY: mid, font: gf, color: gc)
-        let tx = rr.minX + 28 + 14 + 8
+        Draw.text(r.glyph, x: 19.5 - gw / 2, midY: mid, font: gf, color: gc)
+        let tx: CGFloat = 36
         let dotsW = CGFloat(r.host_dots.count) * 10 - 3
         let nameW = rr.maxX - 8 - dotsW - 8 - tx
-        Draw.text(r.name, x: tx, midY: mid - 8, font: UITheme.sans(13, .medium), color: t["fg"], maxWidth: nameW)
+        Draw.text(title, x: tx, midY: r.hasSecondLine ? mid - 8 : mid, font: UITheme.sans(13, .medium), color: t["fg"], maxWidth: nameW)
         // agents badge (`◆1 ●2`): right of the second line, left of the machine dots; the branch yields to it
         let badgeW = AgentBadges.sessionWidth(r.agents, theme: t)
         let maxW = badgeW > 0 ? max(0, nameW - badgeW - 10) : nameW

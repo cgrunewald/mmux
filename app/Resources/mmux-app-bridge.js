@@ -20,7 +20,7 @@
 // window.__mmuxAppReply(id, ok, value); events window.__mmuxAppEvent(sub, msg);
 // context changes window.__mmuxAppContext(context) (after `context [{watch: true}]`);
 // theme window.__mmuxAppTheme(vars, scheme); panel closed window.__mmuxAppClosed().
-// Errors: {code: "denied"|"timeout"|"not_found"|"relay_down"|"invalid"|"busy"|"internal", message}.
+// Errors: {code: "denied"|"timeout"|"not_found"|"relay_down"|"invalid"|"busy"|"internal", message, origin: "service"|"bus"|"bridge", reason?}.
 // window.mmux, mmux.app and the window.__mmuxApp* hooks are frozen / non-writable.
 (function (init) {
   "use strict";
@@ -41,8 +41,10 @@
   var ctxOn = false;
   var ctxLast = null; // the newest context (kept current while no one listens)
 
-  function err(code, message) {
-    return Object.freeze({ code: code, message: String(message) });
+  function err(code, message, details) {
+    var error = { code: code, message: String(message), origin: (details && details.origin) || "bridge" };
+    if (details && typeof details.reason === "string") error.reason = details.reason;
+    return Object.freeze(error);
   }
 
   function freezeVars(v) {
@@ -188,7 +190,7 @@
     pending.delete(id);
     clearTimer(p.timer);
     if (ok) p.resolve(value);
-    else p.reject(err(value && value.code ? value.code : "internal", value && value.message ? value.message : "failed"));
+    else p.reject(err(value && value.code ? value.code : "internal", value && value.message ? value.message : "failed", value));
   });
   hook("__mmuxAppEvent", function (sub, msg) {
     var cb = subs.get(sub);

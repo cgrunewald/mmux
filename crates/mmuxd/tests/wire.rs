@@ -109,6 +109,28 @@ async fn git_worktree_session_changed_diff_stage() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn resource_picker_nonrepo_root() {
+    let env = start().await;
+    let mut c = env.client().await;
+    let dir = env.dir.path().join("notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("small.txt"), "tiny").unwrap();
+    // A non-repo cwd arrives over the wire. Open the fuzzy result verbatim.
+    let list = c.ok::<m::ResourceList>(&ResourceListParams {
+        root: Some(dir.to_string_lossy().into()),
+        kind: None,
+        query: "smltxt".into(),
+    }).await;
+    assert_eq!(list.resources.len(), 1);
+    let file = &list.resources[0].resource;
+    assert_eq!(file.uri, dir.join("small.txt").to_string_lossy());
+    assert_eq!(file.kind, ResourceKind::File);
+    let r = c.ok::<m::ResourceOpen>(&ResourceOpenParams { kind: file.kind.clone(), uri: file.uri.clone() }).await;
+    let ResourceContent::Inline { bytes, .. } = r.content else { panic!("inline") };
+    assert_eq!(bytes, b"tiny");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn resources_inline_data_fetch_and_portfwd() {
     let env = start().await;
     let mut c = env.client().await;

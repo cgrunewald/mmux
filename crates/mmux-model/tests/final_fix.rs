@@ -708,3 +708,20 @@ fn connect_sheet_closes_when_its_machine_connects() {
     h.run(Intent::ConnectProgress { host_id: ATLAS, steps: vec![step("atlas: reconnected", "done")], prompt: None, secret: false, digits: None });
     assert!(h.s.connect.is_none());
 }
+
+#[test]
+fn picker_fuzzy_files_precede_exact_ports_unless_url_filter_is_explicit() {
+    let mut h = H::new();
+    h.cmd("tab new");
+    let host_id = h.s.focused_pane().unwrap().host_id;
+    let entry = |kind: &str, title: &str| PickerEntry {
+        host_id, kind: kind.into(), title: title.into(), uri: title.into(), path: String::new(),
+    };
+    h.run(Intent::PickerCatalog { entries: vec![entry("url", ":3000"), entry("file", "a3b000.txt")] });
+    h.cmd("inspector picker");
+    h.run(Intent::PickerQuery { query: "3000".into() });
+    assert_eq!(h.s.picker_items()[0].kind, "file");
+    h.run(Intent::PickerQuery { query: "url:3000".into() });
+    let got: Vec<_> = h.s.picker_items().iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(got, [":3000"]);
+}

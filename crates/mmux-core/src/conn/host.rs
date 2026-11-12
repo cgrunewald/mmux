@@ -252,8 +252,8 @@ impl HostConn {
             attempt += 1;
             match hc.establish(need, true).await {
                 Ok(x) => break x,
-                Err(f) => {
-                    let class = match hc.next_step(&f, &mut rebootstrapped).await {
+                Err(mut f) => {
+                    let class = match hc.next_step(&mut f, &mut rebootstrapped).await {
                         Next::Again => {
                             attempt -= 1;
                             continue;
@@ -356,7 +356,7 @@ impl HostConn {
     /// Classify a failed attempt. An incompatible daemon gets one
     /// re-bootstrap (install our binary if remote, then restart the daemon)
     /// per connect/reconnect round; a second incompatible is Fatal (F3).
-    async fn next_step(&self, f: &Failure, rebootstrapped: &mut bool) -> Next {
+    async fn next_step(&self, f: &mut Failure, rebootstrapped: &mut bool) -> Next {
         if f.stage == classify::STAGE_INCOMPATIBLE {
             if *rebootstrapped {
                 self.note_failure(f, Class::Fatal);
@@ -370,11 +370,12 @@ impl HostConn {
                 Ok(()) => Next::Again,
                 Err(e) => {
                     self.note_failure(&e, Class::Fatal);
+                    if e.stage == bootstrap::MISSING_BUILD { *f = e; }
                     Next::Class(Class::Fatal)
                 }
             };
         }
-        let class = self.sh.connector.classify(f);
+        let class = if f.stage == bootstrap::MISSING_BUILD { Class::Fatal } else { self.sh.connector.classify(f) };
         self.note_failure(f, class);
         Next::Class(class)
     }
@@ -667,6 +668,10 @@ impl HostConn {
                     Need::Cached
                 }
             } };
+            self.sh.ui.before_reconnect().await;
+            if matches!(*self.sh.state.borrow(), ConnState::Closed) {
+                return None;
+            }
             match self.establish(need, false).await {
                 Ok((c, d)) => {
                     tracing::info!(
@@ -680,9 +685,9 @@ impl HostConn {
                     self.sh.ui.step(&format!("{}: reconnected", self.sh.name), StepState::Ok);
                     return Some((c, d));
                 }
-                Err(f) => {
+                Err(mut f) => {
                     failed_at = Instant::now();
-                    match self.next_step(&f, &mut rebootstrapped).await {
+                    match self.next_step(&mut f, &mut rebootstrapped).await {
                         Next::Again => again = true,
                         Next::Class(c) => class = c,
                     }

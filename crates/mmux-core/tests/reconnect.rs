@@ -312,7 +312,7 @@ async fn input_and_detach() {
 async fn retry_class_reconnect_has_no_attempt_cap() {
     let d = FakeDaemon::default();
     let conn = Arc::new(FakeConnector::new(d.clone()));
-    let (_s, u) = ui();
+    let (s, u) = ui();
     let o = ConnectOpts { backoff: Backoff::new(Duration::from_millis(1), Duration::from_millis(2)).exact(), ..opts() };
     assert_eq!(o.reconnect_deadline, None, "default: retry forever");
     let hc = HostConn::connect("fake", conn.clone(), u, o).await.unwrap();
@@ -332,6 +332,7 @@ async fn retry_class_reconnect_has_no_attempt_cap() {
         let _ = tokio::time::timeout(Duration::from_millis(200), st.changed()).await;
     }
     assert_eq!(hc.stats().retries, 150);
+    assert_eq!(s.events().iter().filter(|e| *e == "before_reconnect").count(), 151);
     assert_eq!(hc.stats().connects, 2);
 }
 
