@@ -40,6 +40,7 @@ async fn list_finds_files_worktrees_pages_logs_and_ports() {
 
     let r = svc
         .resource_list(ResourceListParams {
+            root: None,
             kind: None,
             query: "needle".into(),
         })
@@ -64,6 +65,7 @@ async fn list_finds_files_worktrees_pages_logs_and_ports() {
 
     let pages = svc
         .resource_list(ResourceListParams {
+            root: None,
             kind: Some(ResourceKind::Page),
             query: "".into(),
         })
@@ -76,6 +78,7 @@ async fn list_finds_files_worktrees_pages_logs_and_ports() {
         .ends_with("docs/report.html"));
     let logs = svc
         .resource_list(ResourceListParams {
+            root: None,
             kind: Some(ResourceKind::Log),
             query: "serv".into(),
         })
@@ -88,6 +91,7 @@ async fn list_finds_files_worktrees_pages_logs_and_ports() {
 
     let wts = svc
         .resource_list(ResourceListParams {
+            root: None,
             kind: Some(ResourceKind::Diff),
             query: "main".into(),
         })
@@ -103,6 +107,7 @@ async fn list_finds_files_worktrees_pages_logs_and_ports() {
     let port = listener.local_addr().unwrap().port();
     let urls = svc
         .resource_list(ResourceListParams {
+            root: None,
             kind: Some(ResourceKind::Url),
             query: port.to_string(),
         })
@@ -625,4 +630,29 @@ async fn file_resource_open_and_close_do_not_wait_for_the_os_watcher() {
     }
     let closed = t0.elapsed();
     assert!(worst < Duration::from_secs(1), "the runtime stalled {worst:?} after resource.close ({closed:?} in)");
+}
+
+#[tokio::test]
+async fn picker_walks_nonrepo_root_respects_ignores_and_keeps_late_hits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join(".gitignore"), "skip/\n").unwrap();
+    std::fs::create_dir(root.join("skip")).unwrap();
+    std::fs::write(root.join("skip/needle"), "").unwrap();
+    std::fs::write(root.join(".needle"), "").unwrap();
+    for n in 0..250 {
+        std::fs::write(root.join(format!("x{n}needle")), "").unwrap();
+    }
+    std::fs::write(root.join("needle"), "").unwrap();
+    let (svc, _rx) = service(false);
+    let search = |query: &str| svc.resource_list(ResourceListParams {
+        root: Some(root.display().to_string()),
+        kind: None,
+        query: query.into(),
+    });
+    let list = search("ndle").await.unwrap().resources;
+    assert_eq!(list.len(), mmux_git::resource::LIST_MAX);
+    assert_eq!(list[0].title, "needle");
+    assert!(search("skip").await.unwrap().resources.is_empty());
+    assert!(search(".needle").await.unwrap().resources.is_empty());
 }
