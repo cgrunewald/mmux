@@ -370,7 +370,9 @@ async fn phone_pairs_attaches_and_survives_the_network() {
         (info, Surface::new(st))
     };
     np.until("blank snapshot for a new pane", |s| s.snapshots == 1).await;
-    np.stream.input(b"echo new-pane-$((3+4))\r").await.unwrap();
+    // This pane uses the user's shell, including fish. Keep the expected
+    // output out of the typed command so a terminal echo alone cannot pass.
+    np.stream.input(b"printf 'new-pane-%s\\n' 7\r").await.unwrap();
     np.until("new pane echo", |s| s.screen().contains("new-pane-7")).await;
     np.stream.detach().await.unwrap();
     np.until("detached", |s| matches!(s.last, Some(PaneEvent::Detached { .. }))).await;
