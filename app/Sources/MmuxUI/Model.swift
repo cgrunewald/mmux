@@ -100,6 +100,12 @@ public struct TabModel: Codable, Equatable, Sendable {
     public var active: Bool
 }
 
+public struct SidebarScrollModel: Codable, Equatable, Sendable {
+    public var offset: CGFloat
+    public var footer_top: CGFloat
+    public var host_offset: CGFloat
+}
+
 public struct WindowModel: Codable, Equatable, Sendable {
     public var id: UInt64
     public var workspace: String
@@ -107,6 +113,7 @@ public struct WindowModel: Codable, Equatable, Sendable {
     public var panes: [PaneModel]
     public var handles: [HandleModel]
     public var sidebar_rect: Rect?
+    public var sidebar_scroll: SidebarScrollModel? = nil
     public var inspector_rect: Rect?
     public var status_rect: Rect
     public var tabs_rect: Rect

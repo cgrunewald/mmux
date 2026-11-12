@@ -778,3 +778,62 @@ fn hosted_panes_size_the_pty_from_the_host_rect() {
     assert!(fx.iter().any(|e| matches!(e, Effect::Resize { pane, .. } if *pane == a)), "{fx:?}");
     assert_eq!(h.s.sizes[&a], own);
 }
+
+#[test]
+fn workspace_host_routes_sessions_without_silent_local_fallback() {
+    let mut h = H::new();
+    let text = r#"
+[workspaces.1]
+host = "atlas"
+[workspaces.a]
+host = "unknown"
+"#;
+    reduce(&mut h.s, Intent::ConfigLoaded { file: "config.toml".into(), text: text.into() });
+    assert!(h.s.config_diagnostics.is_empty(), "{:?}", h.s.config_diagnostics);
+    assert!(h.s.view().sidebar.workspaces.iter().any(|w| w.index == "a"));
+    h.cmd("tab new");
+    assert_eq!(h.focused().host_id, ATLAS);
+    h.cmd("split right --host forge");
+    h.cmd("split down");
+    assert_eq!(h.focused().host_id, FORGE);
+    let target = |fx: Vec<Effect>| fx.into_iter().find_map(|e| match e {
+        Effect::SessionNew { host_id, .. } => Some(host_id),
+        _ => None,
+    });
+    assert_eq!(target(h.cmd("session new")), Some(ATLAS));
+    assert_eq!(target(h.cmd("session new other --host forge")), Some(FORGE));
+    h.cmd("workspace a");
+    assert_eq!(target(h.cmd("session new")), None);
+    assert!(h.s.toasts.last().unwrap().text.contains("unknown host"));
+    h.cmd("workspace 2");
+    assert_eq!(target(h.cmd("session new")), Some(MBP));
+}
+
+#[test]
+fn workspace_names_follow_config_until_renamed() {
+    let mut h = H::new();
+    let load = |s: &mut AppState, name: &str| {
+        let text = format!("[workspaces.1]\nname = '{name}'\n[workspaces.a]\nname = 'second'");
+        reduce(s, Intent::ConfigLoaded { file: "config.toml".into(), text });
+    };
+    let legacy = h.s.persist_json();
+    load(&mut h.s, "hero");
+    assert_eq!(h.s.workspaces["1"].name, "hero");
+    h.cmd("workspace second");
+    assert_eq!(h.s.ws_index(), "a");
+    reduce(&mut h.s, Intent::Restore { json: legacy });
+    assert_eq!(h.s.workspaces["1"].name, "hero");
+    assert_eq!(h.s.workspaces["a"].name, "second");
+    h.cmd("tab new");
+    load(&mut h.s, "build");
+    assert_eq!(h.s.workspaces["1"].name, "build");
+    let mut restored = AppState::new();
+    reduce(&mut restored, Intent::Restore { json: h.s.persist_json() });
+    load(&mut restored, "next");
+    assert_eq!(restored.workspaces["1"].name, "next");
+    h.cmd("workspace rename custom");
+    load(&mut h.s, "next");
+    assert_eq!(h.s.workspaces["1"].name, "custom");
+    reduce(&mut restored, Intent::Restore { json: h.s.persist_json() });
+    assert_eq!(restored.workspaces["1"].name, "custom");
+}
