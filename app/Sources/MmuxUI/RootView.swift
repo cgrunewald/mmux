@@ -78,6 +78,7 @@ public final class RootView: NSView {
             panes.values.forEach { applyTerminal(to: $0) }
             if op < 1, let w = window { w.isOpaque = false; w.backgroundColor = .clear }
         }
+        let scrollChanged = sidebar.scroll != win?.sidebar_scroll
         sidebar.scroll = win?.sidebar_scroll
         sidebar.model = vm.sidebar.visible ? vm.sidebar : nil
         status.model = vm.status
@@ -102,6 +103,13 @@ public final class RootView: NSView {
         updatePulse()
         needsLayout = true
         layoutSubtreeIfNeeded()
+        // The next ctl action must see the rows drawn at the new offset.
+        if scrollChanged && !sidebar.isHidden {
+            // Offscreen AppKit can defer display() until an unrelated window update.
+            // Sidebar hit regions are produced by draw(), including clipped rows.
+            if offscreen { _ = Snapshot.render(sidebar, scale: 1) }
+            reportFrames()
+        }
         syncWebFocus()   // web panes (WebPane.swift)
         herdrCanvas?.rootModelChanged()
     }

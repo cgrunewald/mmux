@@ -36,6 +36,29 @@ public struct AppPanelModel: Codable, Equatable, Sendable {
     public var key: String { "\(app)/\(panel)" }
 }
 
+/// The core shares a bridge by app/panel. Each page owns only its own subscriptions.
+struct PanelEventRoutes {
+    private(set) var subscriptions = Set<UInt64>()
+    private(set) var watchesContext = false
+
+    mutating func registered(_ sub: UInt64) { subscriptions.insert(sub) }
+
+    mutating func begin(_ op: String, args: Any?) -> Bool {
+        // The core accepts both positional and named arguments.
+        let first = (args as? [Any])?.first
+        let named = args as? [String: Any]
+        if op == "unsubscribe" {
+            guard let sub = (first ?? named?["sub"]) as? UInt64 else { return false }
+            return subscriptions.remove(sub) != nil
+        }
+        if op == "context", let options = (first ?? named?["opts"]) as? [String: Any],
+           let watch = options["watch"] as? Bool {
+            watchesContext = watch
+        }
+        return true
+    }
+}
+
 /// The panel's host view: one sandboxed WKWebView, its bridge, and its offscreen snapshot.
 public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// `mmux_app_panel_call(panel, json)`; the reply comes back through `reply(_:)`. Set by the app target.
@@ -56,7 +79,7 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var web: WKWebView?
     // The page starts at id 1 after every reload. A late reply must never resolve a new promise.
     private var pending: [String: Any] = [:]
-    private var subscriptions = Set<UInt64>()
+    private var routes = PanelEventRoutes()
     private var failure: String?
     private var snapshot: NSImage?
     private var titleWatch: NSKeyValueObservation?
@@ -117,6 +140,7 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard let p else { close(); return }
         teardown()
         panel = p
+        restarts.removeAll()
         load(p)
     }
 
@@ -263,9 +287,9 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         offscreenHost = nil
         web = nil
         if let panel {
-            for sub in subscriptions { Self.unsubscribe(panel.key, sub) }
+            for sub in routes.subscriptions { Self.unsubscribe(panel.key, sub) }
         }
-        subscriptions.removeAll()
+        routes = PanelEventRoutes()
         pending.removeAll()
         snapshot = nil
         failure = nil
@@ -322,12 +346,28 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
             deliver(id: id ?? NSNull(), ok: false, value: ["code": "internal", "message": "no core"])
             return
         }
-        pending[wire] = id ?? NSNull()
-        if body["op"] as? String == "unsubscribe", let sub = (body["args"] as? [UInt64])?.first {
-            subscriptions.remove(sub)
+        // Match MAX_MESSAGE in webpanel.rs before copying data into the FFI queue.
+        guard d.count <= Self.maxMessageBytes else {
+            deliver(id: id ?? NSNull(), ok: false, value: ["code": "invalid", "reason": "too_large",
+                    "message": "message is \(d.count) bytes (max \(Self.maxMessageBytes)) (too_large)"])
+            return
         }
-        call(p.key, s)   // the identity is the tab's panel, never anything in `body`
+        let op = body["op"] as? String ?? ""
+        guard routes.begin(op, args: body["args"]) else {
+            deliver(id: id ?? NSNull(), ok: true, value: ["removed": false])
+            return
+        }
+        pending[wire] = id ?? NSNull()
+        // A local watch:false must not switch off another window's shared watch.
+        if op == "context", !routes.watchesContext,
+           Self.live.allObjects.contains(where: { $0 !== self && $0.panel?.key == p.key && $0.routes.watchesContext }) {
+            call(p.key, Self.json(["op": "context", "id": wire]))
+        } else {
+            call(p.key, s)
+        }
     }
+
+    static let maxMessageBytes = 256 * 1024
 
     private static func unsubscribe(_ panel: String, _ sub: UInt64) {
         call?(panel, json(["op": "unsubscribe", "args": [sub]] as [String: Any]))
@@ -361,11 +401,14 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
                   let key = o["panel"] as? String else { return }
             let views = live.allObjects.filter { $0.panel?.key == key && $0.web != nil }
             if let ev = o["event"] as? [String: Any], let ctx = ev["context"] {
-                for v in views { v.contextEvent(ctx) }
+                for v in views where v.routes.watchesContext { v.contextEvent(ctx) }
                 return
             }
             if let ev = o["event"] as? [String: Any] {
-                for v in views { v.event(sub: ev["sub"] ?? NSNull(), msg: ev["msg"] ?? NSNull()) }
+                guard let sub = ev["sub"] as? UInt64 else { return }
+                for v in views where v.routes.subscriptions.contains(sub) {
+                    v.event(sub: sub, msg: ev["msg"] ?? NSNull())
+                }
                 return
             }
             let r = o["json"] as? [String: Any] ?? [:]
@@ -378,7 +421,7 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
                 if let sub { unsubscribe(key, sub) }
                 return
             }
-            if let sub { v.subscriptions.insert(sub) }
+            if let sub { v.routes.registered(sub) }
             v.deliver(id: id, ok: ok, value: r["value"] ?? NSNull())
         }
         if Thread.isMainThread { MainActor.assumeIsolated { route() } } else { DispatchQueue.main.async { route() } }
@@ -412,15 +455,18 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === web else { return }
         snapshot = nil
         needsDisplay = true
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard webView === web else { return }
         loadFailed(error)   // f43 (Diptych P1): say so, with Retry, instead of a blank panel
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === web else { return }
         loadFailed(error)   // f43
     }
 
@@ -440,6 +486,7 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === web else { return }
         // the page's promises died with it; start over
         guard let p = panel else { return }
         restarts = restarts.filter { $0.timeIntervalSinceNow > -60 } + [Date()]
@@ -454,10 +501,12 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// Takes a WKWebView snapshot so offscreen shots include the panel.
     public func prepareSnapshot(_ done: @escaping () -> Void) {
         guard let w = web, !isHidden, w.bounds.width > 0, w.bounds.height > 0 else { done(); return }
+        let requested = generation
         w.takeSnapshot(with: nil) { [weak self] img, _ in
-            self?.snapshot = img
-            self?.needsDisplay = true
-            done()
+            defer { done() }
+            guard let self, generation == requested else { return }
+            snapshot = img
+            needsDisplay = true
         }
     }
 

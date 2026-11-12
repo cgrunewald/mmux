@@ -246,3 +246,30 @@ fn check_api_resolves_themes() {
     let d = mmux_model::config::check("t.toml", "[theme]\nghostty = \"Dracula\"\n", &|n: &str| (n == "ghostty:Dracula").then(|| "background = #282a36\nforeground = #f8f8f2\npalette = 1=#ff5555\n".to_string()));
     assert!(d.is_empty(), "{}", render(&d));
 }
+
+#[test]
+fn invalid_durations_report_errors_without_overflow() {
+    for value in ["18446744073709551615h", "18446744073709551615s1s", "18446744073709551615s"] {
+        let text = format!("[ui]\nauto_connect_retry = \"{value}\"\n");
+        assert!(check("retry.toml", &text).iter().any(Diagnostic::is_error), "{value}");
+    }
+    assert!(check("retry.toml", "[ui]\nauto_connect_retry = \"1h30m5s\"").is_empty());
+}
+
+#[test]
+fn picker_scope_preserves_default_and_can_limit_extra_walks() {
+    assert_eq!(default_config().ui.picker_scope.extra_roots("/src"), ["~", "/src"]);
+    for (scope, expected) in [
+        ("home", vec!["~", "/src"]), ("cwd", vec!["/src"]), ("catalog", vec![]),
+    ] {
+        let text = format!("[ui]\npicker_scope = \"{scope}\"");
+        let (cfg, diagnostics) = parse_config("config.toml", &text);
+        assert!(diagnostics.is_empty());
+        let merged = merge_settings(&default_config(), &cfg.unwrap());
+        assert_eq!(merged.ui.picker_scope.extra_roots("/src"), expected);
+    }
+    assert_eq!(PickerScope::Home.extra_roots("~/"), ["~"]);
+    assert!(PickerScope::Cwd.extra_roots("relative").is_empty());
+    assert!(PickerScope::Catalog.extra_roots("~").is_empty());
+    assert!(check("config.toml", "[ui]\npicker_scope = \"typo\"").iter().any(Diagnostic::is_error));
+}

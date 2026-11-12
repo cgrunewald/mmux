@@ -107,7 +107,7 @@ cat > "$FX/sandbox/probe.js" <<'JS'
   }
   function settle(name, p) {
     pending++;
-    Promise.resolve(p).then(function (v) { R[name] = { ok: true, value: v }; }, function (e) { R[name] = { ok: false, code: e && e.code, message: String(e && e.message || e) }; })
+    Promise.resolve(p).then(function (v) { R[name] = { ok: true, value: v }; }, function (e) { R[name] = { ok: false, code: e && e.code, reason: e && e.reason, origin: e && e.origin, message: String(e && e.message || e) }; })
       .then(function () { report(); if (--pending === 0 && started) finish(); });
   }
   function loadImg(src) {
@@ -131,6 +131,7 @@ cat > "$FX/sandbox/probe.js" <<'JS'
     document.body.appendChild(f);
   }));
   settle("window_open", new Promise(function (res, rej) { var w = window.open(P + "/open"); w ? res("window") : rej({ message: "null" }); }));
+  settle("oversize", mmux.app.request("server", "sandbox.ping", "x".repeat(256 * 1024)));
   settle("own_role", mmux.app.request("server", "sandbox.ping", {}));
   settle("cross_app_role", mmux.app.request("vault", "other.get", {}));
   // a raw bridge message claiming another app: Swift stamps the panel's own app; the reply is logged (id 9999)
@@ -203,6 +204,7 @@ fail=0
 check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fail=$((fail+1)); fi; }
 field() { echo "$TITLE" | perl -MJSON::PP -e 'my $v = decode_json(<STDIN>); $v = ref $v eq "HASH" ? $v->{$_} : undef for split /\./, $ARGV[0]; print !defined $v ? "" : JSON::PP::is_bool($v) ? ($v ? "true" : "false") : ref $v ? JSON::PP->new->canonical->encode($v) : $v' "$1"; }
 check "probe finished"                              '[[ "$(field done)" == true ]]'
+check "oversized call returns a structured bridge error" '[[ "$(field oversize.code)" == invalid && "$(field oversize.reason)" == too_large && "$(field oversize.origin)" == bridge ]]'
 check "positive control: own role answers"          '[[ "$(field own_role.ok)" == true && "$(field own_role.value.pong)" == true ]]'
 for k in fetch_external fetch_local xhr websocket img_http img_other_app window_open; do
   check "$k failed"                                 '[[ "$(field $k.ok)" == false ]]'

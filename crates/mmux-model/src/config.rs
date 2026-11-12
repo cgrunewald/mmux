@@ -222,8 +222,36 @@ pub enum SidebarPosition {
     Right,
 }
 
+/// Extra file searches on the focused machine. The standard catalog is always available.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickerScope {
+    #[default]
+    Home,
+    Cwd,
+    Catalog,
+}
+
+impl PickerScope {
+    pub fn extra_roots(self, cwd: &str) -> Vec<String> {
+        let mut roots = Vec::new();
+        if self == Self::Home {
+            roots.push("~".to_owned());
+        }
+        if self != Self::Catalog && (cwd.starts_with('/') || cwd.starts_with("~/") || cwd == "~") {
+            let cwd = if cwd == "~/" { "~" } else { cwd };
+            if !roots.iter().any(|root| root == cwd) {
+                roots.push(cwd.to_owned());
+            }
+        }
+        roots
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiConfig {
+    #[serde(default)]
+    pub picker_scope: PickerScope,
     pub sidebar_position: SidebarPosition,
     pub toast: ToastDelivery,
     pub gaps: f64,
@@ -261,12 +289,13 @@ pub(crate) fn parse_secs(s: &str) -> Option<u64> {
         }
         let n: u64 = num.parse().ok()?;
         num.clear();
-        total += n * match c {
+        let factor = match c {
             'h' => 3600,
             'm' => 60,
             's' => 1,
             _ => return None,
         };
+        total = total.checked_add(n.checked_mul(factor)?)?;
     }
     num.is_empty().then_some(total)
 }
@@ -274,6 +303,7 @@ pub(crate) fn parse_secs(s: &str) -> Option<u64> {
 impl Default for UiConfig {
     fn default() -> Self {
         UiConfig {
+            picker_scope: PickerScope::default(),
             sidebar_position: SidebarPosition::Left,
             toast: ToastDelivery::App,
             gaps: 0.0,
@@ -1013,6 +1043,16 @@ fn parse_ui(cx: &mut Cx, t: &dyn TableLike, c: &mut Config) {
     for (k, ks, it) in entries(t) {
         c.ui_set.push(k.clone());
         match k.as_str() {
+            "picker_scope" => {
+                if let Some(s) = get_str(cx, it, &ks, "ui.picker_scope") {
+                    match s.value.as_str() {
+                        "home" => c.ui.picker_scope = PickerScope::Home,
+                        "cwd" => c.ui.picker_scope = PickerScope::Cwd,
+                        "catalog" => c.ui.picker_scope = PickerScope::Catalog,
+                        _ => cx.err(item_span(it, &ks), "ui.picker_scope must be home, cwd or catalog"),
+                    }
+                }
+            }
             "sidebar_position" | "sidebar" => {
                 if let Some(s) = get_str(cx, it, &ks, "ui.sidebar_position") {
                     match s.value.as_str() {
@@ -1069,7 +1109,8 @@ fn parse_ui(cx: &mut Cx, t: &dyn TableLike, c: &mut Config) {
                     Some(i) if i > 0 => Some(i as u64),
                     _ => it.as_str().and_then(parse_secs).filter(|n| *n > 0),
                 };
-                match v {
+                // The scheduler adds these values to a monotonic timestamp.
+                match v.filter(|&n| std::time::Instant::now().checked_add(std::time::Duration::from_secs(n)).is_some()) {
                     Some(n) if k == "auto_connect_retry" => c.ui.auto_connect_retry = n,
                     Some(n) => c.ui.auto_connect_max = n,
                     None => cx.err(item_span(it, &ks), format!("ui.{k} must be a duration like \"1m\", \"30s\" or seconds")),
