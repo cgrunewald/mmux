@@ -304,6 +304,8 @@ impl Default for CtlConfig {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct WorkspaceConfig {
+    /// Default host for new sessions and the first pane on this workspace.
+    pub host: Option<String>,
     pub name: Option<String>,
     pub color: Option<Color>,
 }
@@ -637,6 +639,7 @@ pub fn parse_config(file: &str, text: &str) -> (Option<Config>, Vec<Diagnostic>)
                             let mut w = WorkspaceConfig::default();
                             for (k2, s2, v) in entries(wt) {
                                 match k2.as_str() {
+                                    "host" => w.host = get_str(&mut cx, v, &s2, "workspace host").map(|s| s.value),
                                     "color" => w.color = get_color(&mut cx, v, &s2, "workspace color"),
                                     "name" => w.name = get_str(&mut cx, v, &s2, "workspace name").map(|s| s.value),
                                     _ => cx.warn(s2, format!("unknown key `workspaces.{wn}.{k2}`")),
@@ -1082,7 +1085,7 @@ fn parse_ui(cx: &mut Cx, t: &dyn TableLike, c: &mut Config) {
 pub const DEFAULT_CONFIG: &str = r##"
 [keys]
 prefix = "ctrl+s"
-prefix_timeout_ms = 1500
+prefix_timeout_ms = 0
 which_key_delay_ms = 400
 key_notation = "both"
 layout = "qwerty"

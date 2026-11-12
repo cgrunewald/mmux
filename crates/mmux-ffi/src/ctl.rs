@@ -1012,16 +1012,21 @@ async fn shot(i: &Arc<Inner>, a: &Value, w: u64) -> Result<Value, String> {
                 .ok_or_else(|| format!("no frame for `{el}`"))?,
         )
     } else if let Some(p) = s(a, "pane") {
-        let pr = i.resolve_pane(p).ok_or_else(|| format!("no pane `{p}`"))?;
-        let vm = i.st.lock().unwrap().app.view();
-        Some(
-            vm.windows
-                .iter()
-                .flat_map(|w| w.panes.iter())
-                .find(|x| x.pane == pr)
-                .map(|x| x.rect)
-                .ok_or("pane not visible")?,
-        )
+        // Web leaves have frames but no terminal in the live pane registry.
+        if let Some(rect) = t.get(&format!("pane:{p}")).and_then(|e| e.rect) {
+            Some(rect)
+        } else {
+            let pr = i.resolve_pane(p).ok_or_else(|| format!("no pane `{p}`"))?;
+            let vm = i.st.lock().unwrap().app.view();
+            Some(
+                vm.windows
+                    .iter()
+                    .flat_map(|w| w.panes.iter())
+                    .find(|x| x.pane == pr)
+                    .map(|x| x.rect)
+                    .ok_or("pane not visible")?,
+            )
+        }
     } else {
         None
     };
