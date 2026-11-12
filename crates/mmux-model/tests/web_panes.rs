@@ -269,3 +269,36 @@ fn panel_context_sees_a_web_pane_as_the_panels_home() {
     assert_eq!(c["worktree"]["path"], "/src/x", "{c}");
     assert_eq!(c["panel"]["app"], "beads-fleet");
 }
+
+#[test]
+fn reload_targets_only_the_focused_web_pane_and_tracks_installed_bundles() {
+    let (mut s, terminal) = state();
+    run(&mut s, "web-pane reload");
+    assert_eq!(s.focused_pane(), Some(terminal));
+    assert!(s.toasts.iter().any(|t| t.text.contains("not a web pane")));
+    assert!(command::parse("web-pane reload extra").is_err());
+    assert_eq!(command::parse("web-pane reload").unwrap().to_string(), "web-pane reload");
+    run(&mut s, "open app:beads-fleet/board");
+    run(&mut s, "open app:other/board");
+    let p = s.focused_pane();
+    let panels = |s: &AppState| s.view().windows[0].panes.iter().filter_map(|p| p.web.clone()).collect::<Vec<_>>();
+    let before = panels(&s);
+    run(&mut s, "web-pane reload");
+    let after = panels(&s);
+    assert_eq!(s.focused_pane(), p);
+    assert_eq!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
+    let mut app = s.apps.app("beads-fleet").unwrap().clone();
+    app.tree = "new-bundle".into();
+    let status = AppsSnapshot { apps: vec![app], ..Default::default() };
+    reduce(&mut s, Intent::AppsStatus { status: status.clone() });
+    let installed = panels(&s);
+    assert_ne!(installed[0], after[0]);
+    assert_eq!(installed[1], after[1]);
+    reduce(&mut s, Intent::AppsStatus { status });
+    assert_eq!(panels(&s), installed);
+    run(&mut s, "focus left");
+    run(&mut s, "web-pane dock");
+    let json = serde_json::to_value(s.view().inspector.content).unwrap();
+    assert_eq!(json["revision"], "new-bundle");
+}

@@ -121,6 +121,10 @@ public final class PaneView: ChromeView {
     /// (`InspectorView.tabsH / 2` = 22), for panes in the top row; same offset inside every other header.
     static let headerMid: CGFloat = InspectorView.tabsH / 2
 
+    static func headerCenter(_ rect: CGRect, web: Bool) -> CGFloat {
+        web ? rect.midY : min(rect.minY + headerMid, rect.maxY + 2)
+    }
+
     /// What fits in the header, right to left: state (always), diagnostics, zoom, branch (dropped first),
     /// then the cwd/path gets the rest and is truncated only when nothing else can go.
     public struct HeaderFit: Equatable {
@@ -150,13 +154,15 @@ public final class PaneView: ChromeView {
         let hr = CGRect(x: model.header_rect.x - model.rect.x, y: model.header_rect.y - model.rect.y,
                         width: model.header_rect.w, height: model.header_rect.h)
         if dirty.intersects(hr) {
-            let mid = min(hr.minY + PaneView.headerMid, hr.maxY + 2)
+            let mid = PaneView.headerCenter(hr, web: model.web != nil)
             let mc = CSSColor.parse(h.machine_color)
             var x = hr.minX + 14
             // core dims machine_color itself when the host isn't connected (one source, ffi-api §7.1 #1)
             Draw.dot(mc, center: CGPoint(x: x + 3.5, y: mid))
             x += 7 + 8
-            x = Draw.text(h.machine, x: x, midY: mid, font: UITheme.sans(11.5), color: model.focused ? t["fg"] : t["muted"]) + 8
+            if model.web == nil {
+                x = Draw.text(h.machine, x: x, midY: mid, font: UITheme.sans(11.5), color: model.focused ? t["fg"] : t["muted"]) + 8
+            }
             var right = hr.maxX - 14
             // state: dot + text in the meaning colour, far right
             if let st = stateText {
@@ -183,8 +189,8 @@ public final class PaneView: ChromeView {
             if model.zoomed {
                 right = Draw.textRight("zoomed", right: right, midY: mid, font: UITheme.sans(11), color: t["muted"]) - 12
             }
-            let mf = UITheme.mono(11)
-            let modified = h.cwd.hasSuffix(" ●")
+            let mf = model.web == nil ? UITheme.mono(11) : UITheme.sans(11.5)
+            let modified = model.web == nil && h.cwd.hasSuffix(" ●")
             let base = modified ? String(h.cwd.dropLast(2)) : h.cwd
             let cwdW = Draw.width(base, mf) + (modified ? 14 : 0)
             let b = h.branch.flatMap { $0.isEmpty ? nil : $0 }
@@ -195,7 +201,7 @@ public final class PaneView: ChromeView {
                 let e = Draw.text(base, x: x, midY: mid, font: mf, color: t["muted"], maxWidth: max(0, fit.cwdMax - 14))
                 Draw.text("●", x: e + 5, midY: mid, font: UITheme.sans(8), color: model.focused ? t["fg"] : t["muted"])
             } else {
-                Draw.text(base, x: x, midY: mid, font: mf, color: t["muted"], maxWidth: max(0, fit.cwdMax))
+                Draw.text(base, x: x, midY: mid, font: mf, color: model.web != nil && model.focused ? t["fg"] : t["muted"], maxWidth: max(0, fit.cwdMax))
             }
         }
         // grid (dimmed when unfocused, mocks: .pane:not(.focus) .scr { opacity: .62 })

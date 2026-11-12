@@ -239,6 +239,9 @@ pub struct InstanceRow {
 pub struct AppRow {
     pub name: String,
     pub version: String,
+    /// Full installed bundle identity for live panel refresh.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tree: String,
     pub tree8: String,
     pub installed_ms: u64,
     pub instances: Vec<InstanceRow>,
@@ -1385,7 +1388,7 @@ mod tests {
         let j = serde_json::to_value(&v).unwrap();
         assert_eq!(j["type"], "apps", "{j}");
         assert_eq!(serde_json::from_value::<InspectorContentView>(j).unwrap(), v);
-        let p = InspectorContentView::AppPanel { app: "beads-fleet".into(), panel: "board".into(), entry: "index.html".into() }; // f36
+        let p = InspectorContentView::AppPanel { app: "beads-fleet".into(), panel: "board".into(), entry: "index.html".into(), revision: String::new() }; // f36
         let j = serde_json::to_value(&p).unwrap();
         assert_eq!(j["type"], "app_panel", "{j}");
         assert_eq!(serde_json::from_value::<InspectorContentView>(j).unwrap(), p);

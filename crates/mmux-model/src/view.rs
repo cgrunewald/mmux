@@ -133,6 +133,9 @@ pub struct PaneView {
 /// `app` / `panel` come from the pane's own record (`app:<app>/<panel>`), never from the page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebPaneView {
+    /// Installed bundle plus the pane-local reload count.
+    #[serde(default)]
+    pub revision: String,
     pub app: String,
     pub panel: String,
     /// The panel's `[[ui.panel]] entry` (empty until the app is known: Swift shows "Loading…").
@@ -199,6 +202,8 @@ pub struct WindowView {
     pub panes: Vec<PaneView>,
     pub handles: Vec<HandleView>,
     pub sidebar_rect: Option<RectF>,
+    #[serde(default)]
+    pub sidebar_scroll: SidebarScroll,
     pub inspector_rect: Option<RectF>,
     pub status_rect: RectF,
     pub tabs_rect: RectF,
@@ -307,6 +312,64 @@ pub struct SidebarView {
     /// the same rows flat).
     #[serde(default)]
     pub groups: Vec<SidebarGroup>,
+}
+
+/// Independent, clipped scrollers. All lengths in points, matching SidebarView.swift.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SidebarScroll {
+    pub offset: f64,
+    pub max_offset: f64,
+    pub footer_top: f64,
+    pub host_offset: f64,
+    pub host_max: f64,
+}
+
+impl SidebarScroll {
+    pub fn wheel(&mut self, y: f64, dy: f64, precise: bool) {
+        let delta = if precise { dy } else { dy * 24.0 };
+        if y >= self.footer_top {
+            self.host_offset = (self.host_offset - delta).clamp(0.0, self.host_max);
+        } else if y >= 50.0 {
+            self.offset = (self.offset - delta).clamp(0.0, self.max_offset);
+        }
+    }
+}
+
+impl SidebarView {
+    /// Until the user manually scrolls, reveal the focused row and its heading when possible.
+    pub fn scroll_layout(&self, height: f64, workspace: &str, manual: Option<f64>, hosts: f64) -> SidebarScroll {
+        let available = (height - 50.0).max(0.0);
+        let footer = 18.0 + self.hosts.iter().map(|h| if h.label.starts_with("no daemon build for ") { 40.0 } else { 23.5 }).sum::<f64>();
+        let pinned = footer.min(available / 3.0);
+        let visible = available - pinned;
+        let mut y = 0.0_f64;
+        let mut reveal = 0.0;
+        for group in &self.groups {
+            y += 27.0;
+            let mut end = y;
+            for (i, row) in group.sessions.iter().enumerate() {
+                let detail = !row.detail.is_empty() || row.branch.as_deref().is_some_and(|b| !b.is_empty())
+                    || row.attention.as_deref().is_some_and(|a| !a.is_empty()) || row.agents.as_ref().is_some_and(|a| !a.text.is_empty());
+                y += if detail { 42.0 } else { 24.0 };
+                if i == 0 || row.active {
+                    end = y;
+                }
+            }
+            if group.index == workspace {
+                reveal = (end - visible).max(0.0);
+            }
+            y += 6.0;
+        }
+        let max_offset = (y - visible).max(0.0);
+        let host_max = footer - pinned;
+        SidebarScroll {
+            offset: manual.unwrap_or(reveal).clamp(0.0, max_offset),
+            max_offset,
+            footer_top: height - pinned,
+            host_offset: hosts.clamp(0.0, host_max),
+            host_max,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -500,7 +563,7 @@ pub enum InspectorContentView {
     Apps(crate::apps::AppsView),
     /// An app's web panel (kind `app-panel`, uri `app:<app>/<panel>`): Swift loads
     /// `mmux-app://<app>/<entry>` in a sandboxed web view (harness/apps/CONTRACTS.md §12.2).
-    AppPanel { app: String, panel: String, #[serde(default)] entry: String }, // f36: entry = the panel's [[ui.panel]] entry
+    AppPanel { app: String, panel: String, #[serde(default)] entry: String, #[serde(default)] revision: String }, // f36: entry = the panel's [[ui.panel]] entry
 }
 
 /// Inspector "Changes" body (mock: `atlas · feat/fanout   2 files · +14 −3  [Stage all]`).

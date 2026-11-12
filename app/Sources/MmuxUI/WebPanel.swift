@@ -28,6 +28,8 @@ public struct AppPanelModel: Codable, Equatable, Sendable {
     public var panel: String
     /// The `[[ui.panel]] entry` inside the app's bundle (`web/index.html`); empty until the app is known.
     public var entry: String? = nil
+    /// Part of equality so show(_:) recreates the page on install or explicit reload.
+    public var revision: String? = nil
     /// Element id `apppanel:<app>/<panel>`.
     public var id: String { "apppanel:\(app)/\(panel)" }
     /// The bridge's panel id `<app>/<panel>` (mmux_app_panel_call).
@@ -52,7 +54,9 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
     public private(set) var panel: AppPanelModel?
     public var theme: UITheme = UITheme(BuiltinThemes.model("graphite")) { didSet { if oldValue !== theme { pushTheme() } } }
     private(set) var web: WKWebView?
-    private var pending = Set<String>()
+    // The page starts at id 1 after every reload. A late reply must never resolve a new promise.
+    private var pending: [String: Any] = [:]
+    private var subscriptions = Set<UInt64>()
     private var failure: String?
     private var snapshot: NSImage?
     private var titleWatch: NSKeyValueObservation?
@@ -258,6 +262,10 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         // closed" (applicationShouldTerminateAfterLastWindowClosed) when offscreen — the app quit on `inspector close`
         offscreenHost = nil
         web = nil
+        if let panel {
+            for sub in subscriptions { Self.unsubscribe(panel.key, sub) }
+        }
+        subscriptions.removeAll()
         pending.removeAll()
         snapshot = nil
         failure = nil
@@ -299,26 +307,34 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
             Self.log("\(panel?.key ?? "-") refused a message from \(m.frameInfo.securityOrigin.protocol)://\(m.frameInfo.securityOrigin.host)")
             return
         }
-        let body = m.body as? [String: Any] ?? [:]
+        var body = m.body as? [String: Any] ?? [:]
         let id = body["id"]
+        let wire = (body["op"] as? String == "subscribe" ? "sub:" : "") + UUID().uuidString
+        body["id"] = wire
         guard JSONSerialization.isValidJSONObject(body), let d = try? JSONSerialization.data(withJSONObject: body),
               let s = String(data: d, encoding: .utf8) else {
             if let id { deliver(id: id, ok: false, value: ["code": "invalid", "message": "not a JSON object {id, op, args}"]) }
             return
         }
         let key = id.map { Self.json($0) } ?? "null"
-        pending.insert(key)
         Self.log("\(p.key) call op=\(body["op"] as? String ?? "?") id=\(key)")
         guard let call = Self.call else {
             deliver(id: id ?? NSNull(), ok: false, value: ["code": "internal", "message": "no core"])
             return
         }
+        pending[wire] = id ?? NSNull()
+        if body["op"] as? String == "unsubscribe", let sub = (body["args"] as? [UInt64])?.first {
+            subscriptions.remove(sub)
+        }
         call(p.key, s)   // the identity is the tab's panel, never anything in `body`
+    }
+
+    private static func unsubscribe(_ panel: String, _ sub: UInt64) {
+        call?(panel, json(["op": "unsubscribe", "args": [sub]] as [String: Any]))
     }
 
     private func deliver(id: Any, ok: Bool, value: Any) {
         let key = Self.json(id)
-        pending.remove(key)
         guard let w = web else { return }
         let v = value is NSNull ? "null" : Self.json(value)
         Self.log("\(panel?.key ?? "-") reply id=\(key) \(ok ? "ok" : "err \((value as? [String: Any])?["code"] as? String ?? "?")")")
@@ -353,11 +369,17 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
                 return
             }
             let r = o["json"] as? [String: Any] ?? [:]
-            let id = r["id"] ?? o["id"] ?? NSNull()
-            let idKey = Self.json(id)
-            // the view that sent this id (two windows may show the same panel)
-            guard let v = views.first(where: { $0.pending.contains(idKey) }) else { return }
-            v.deliver(id: id, ok: r["ok"] as? Bool ?? false, value: r["value"] ?? NSNull())
+            guard let wire = (r["id"] ?? o["id"]) as? String else { return }
+            let ok = r["ok"] as? Bool ?? false
+            let sub = ok && wire.hasPrefix("sub:") ? (r["value"] as? [String: Any])?["sub"] as? UInt64 : nil
+            guard let v = views.first(where: { $0.pending[wire] != nil }),
+                  let id = v.pending.removeValue(forKey: wire) else {
+                // Subscribe may finish just after the old page was torn down.
+                if let sub { unsubscribe(key, sub) }
+                return
+            }
+            if let sub { v.subscriptions.insert(sub) }
+            v.deliver(id: id, ok: ok, value: r["value"] ?? NSNull())
         }
         if Thread.isMainThread { MainActor.assumeIsolated { route() } } else { DispatchQueue.main.async { route() } }
     }

@@ -260,6 +260,24 @@ fn route_samples_resolve_to_their_commands() {
 }
 
 #[test]
+fn reconnect_all_skips_live_and_inflight_hosts() {
+    let mut s = state();
+    for state in [ConnState::Disconnected, ConnState::Reconnecting, ConnState::Failed, ConnState::Connecting, ConnState::Connected] {
+        s.hosts.get_mut(&FORGE).unwrap().state = state;
+        let effects = reduce(&mut s, Intent::Command { text: "host reconnect --all".into() });
+        let hosts: Vec<_> = effects.into_iter().filter_map(|e| match e {
+            Effect::HostReconnect { name } => Some(name),
+            _ => None,
+        }).collect();
+        if matches!(state, ConnState::Connecting | ConnState::Connected) {
+            assert!(hosts.is_empty());
+        } else {
+            assert_eq!(hosts, ["forge"]);
+        }
+    }
+}
+
+#[test]
 fn clicks_run_through_the_reducer() {
     let mut s = state();
     // sidebar host: offline → `host reconnect`

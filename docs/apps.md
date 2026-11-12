@@ -316,6 +316,14 @@ commands to the palette. Those requests come `from` `mac`, so `[talk]` needs `"m
 lines for them. fleet-health's status item reads `5 up` on the design topology (test
 `fleet_health_runs`).
 
+Panel requests reject with `code`, `message`, `origin` and an optional `reason`.
+Check `origin` to distinguish a service response (`service`) from a routing failure
+(`bus`) or local validation (`bridge`). For example, a service can return
+`{code: "not_found", origin: "service", reason: "bd_missing", message: "…"}`.
+Update the daemon hosting the service to receive the `service` marker. Replies
+from older daemons default to `bus`. A target app name in standalone `mmux js`
+does not grant the caller the panel’s permissions.
+
 ### Workspace context in a panel
 
 A panel can see what the user is looking at in the window that shows it, e.g. to keep a todo
@@ -350,7 +358,11 @@ A panel can also live in the pane layout, next to terminals, instead of the insp
 open app:beads-fleet/board --split right    # = web-pane open …; --split right|down|left|up (default right)
 web-pane tile [right|down|left|up]          # the inspector's active panel tab → a pane
 web-pane dock                               # the focused web pane → an inspector tab
+web-pane reload                             # refresh the focused panel in place
 ```
+
+From the shell, use `mmux app 'open app:beads-fleet/board --split right'`.
+After installing a changed bundle, open panels refresh automatically.
 
 The palette has an `Open <title> as a pane` row for every installed panel.
 
@@ -358,7 +370,7 @@ The palette has an `Open <title> as a pane` row for every installed panel.
    closes its tab, and opening a panel that already has a home in the workspace focuses it. Other
    workspaces and windows get their own web view; bridge replies go to the view that made the call.
 2. **A pane like any other.** Split, move, swap, zoom, resize, `focus left|right|…`, `pane close` and
-   `tab close` work on it; it has the pane header (`● <app>  <panel title>`) and the focus line. It is
+   `tab close` work on it; it has a centered panel title (with the app name for conflicting titles) and the focus line. It is
    saved and restored with the workspace (`web_panes` in the saved state; the layout keeps its shape).
 3. **Same sandbox.** The pane shows the same `WebPanelView` as the inspector: the `mmux-app://` scheme
    handler, the content rules, a non-persistent store and the injected bridge. Bridge calls carry the

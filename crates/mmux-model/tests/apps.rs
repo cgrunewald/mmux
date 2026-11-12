@@ -59,6 +59,7 @@ fn fixture_snapshot() -> AppsSnapshot {
         snap.apps.push(AppRow {
             name: name.clone(),
             version: s("version"),
+            tree: s("tree8"),
             tree8: s("tree8"),
             installed_ms: a["installed_ms"].as_u64().unwrap_or(0),
             instances,
