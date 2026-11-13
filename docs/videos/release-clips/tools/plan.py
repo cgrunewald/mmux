@@ -8,7 +8,7 @@ films = json.loads((here / "films.json").read_text())
 
 def ctl(name, *args):
     p = subprocess.run(
-        ["splice", "ctl", "--project", "mmux-" + name + "-20261212", *map(str, args)],
+        ["splice", "ctl", "--project", "mmux-" + name + "-signal", *map(str, args)],
         capture_output=True,
         check=False,
         text=True,
@@ -69,7 +69,7 @@ if __name__ == "__main__":
         status = ctl(name, "status")
         assert (
             status["duration"] == 0
-            and status["project"]["name"] == "mmux-" + name + "-20261212"
+            and status["project"]["name"] == "mmux-" + name + "-signal"
         )
         ctl(name, "canvas", "--size", "1920x1080", "--fps", 60)
         beats = ctl(name, "story", "read")["story"]["beats"]

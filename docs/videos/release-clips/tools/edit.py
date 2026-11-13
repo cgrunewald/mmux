@@ -89,19 +89,17 @@ def scene(name, finish):
         }
 
     layers = []
-    for j, (x, y, w, h) in enumerate(
-        [(929, 335, 56, 82), (993, 312, 52, 36), (993, 358, 52, 36)]
-    ):
+    for j, color in enumerate(["#77c2ff", "#ffb261", "#83eb8a"]):
         layers.append(
             {
                 "type": "rect",
-                "x": x,
-                "y": y,
-                "width": w,
-                "height": h,
-                "radius": 9,
-                "fill": ["#ffffff", a, "#ffffff88"][j],
-                "enter": enter(0.08 + j * 0.07),
+                "x": 902 + j * 58,
+                "y": 647,
+                "width": 48,
+                "height": 5,
+                "radius": 2.5,
+                "fill": color,
+                "enter": enter(0.34 + j * 0.08),
             }
         )
     layers.extend(
@@ -109,7 +107,7 @@ def scene(name, finish):
             label(440, "mmux     /     " + f["title"].upper(), 26, 0.2, True, a),
             label(555, f["end"] if finish else f["hook"], 82, 0.35),
             label(
-                686,
+                728,
                 "github.com/cgrunewald/mmux"
                 if finish
                 else "FIELD SERIES     /     0" + str(list(films).index(name) + 1),
@@ -151,7 +149,7 @@ def build(n):
         return ctl(n, *args)
 
     r = c("read")
-    assert r["duration"] == 0 and r["project"]["name"] == "mmux-" + n + "-20261212"
+    assert r["duration"] == 0 and r["project"]["name"] == "mmux-" + n + "-signal"
 
     def imp(p):
         for m in r["media"]:
@@ -249,7 +247,7 @@ def build(n):
             "--color",
             "#ffffff",
             "--box",
-            "#0a101ded",
+            "#070a11ef",
             "--enter",
             "fade",
             "--enter-for",
