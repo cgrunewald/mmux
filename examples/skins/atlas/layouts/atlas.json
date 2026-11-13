@@ -1,0 +1,106 @@
+{
+  "id": "root",
+  "type": "column",
+  "titlebar": "none",
+  "traffic_lights": [
+    14,
+    17
+  ],
+  "background": "chrome",
+  "theme": "atlas",
+  "colors": {
+    "chrome": "#0e202a",
+    "canvas": "#0e202a",
+    "surface": "#152e39",
+    "selected": "#255264",
+    "muted": "#89abb8",
+    "dim": "#89abb8",
+    "border": "#204251",
+    "accent": "#77f2ca",
+    "working": "#73cbff",
+    "blocked": "#ff856e",
+    "done": "#77f2ca",
+    "idle": "#89abb8",
+    "hover": "#152e39"
+  },
+  "terminal_padding": [
+    12,
+    14
+  ],
+  "children": [
+    {
+      "type": "block",
+      "id": "atlas-bar",
+      "size": {
+        "px": 50
+      },
+      "content": {
+        "mod": "atlas-bar"
+      },
+      "window_drag": true
+    },
+    {
+      "id": "main",
+      "type": "row",
+      "children": [
+        {
+          "type": "block",
+          "id": "atlas-rail",
+          "size": {
+            "px": 254
+          },
+          "content": {
+            "mod": "atlas-rail"
+          }
+        },
+        {
+          "id": "terminal",
+          "type": "block",
+          "background": "#0e202a",
+          "content": {
+            "tab": "active",
+            "pane": {
+              "gap": 8,
+              "background": "#0b171f",
+              "radius": 0,
+              "border": {
+                "width": 1,
+                "color": "border"
+              },
+              "focus": {
+                "width": 1.5,
+                "color": "accent"
+              },
+              "focus_lone": false,
+              "header": {
+                "content": {
+                  "mod": "pane"
+                },
+                "height": 34,
+                "position": "top",
+                "reveal": "always"
+              }
+            }
+          }
+        }
+      ],
+      "divider": {
+        "width": 1,
+        "color": "border",
+        "hover": "accent",
+        "active": "accent"
+      },
+      "gap": 7
+    },
+    {
+      "type": "block",
+      "id": "atlas-foot",
+      "size": {
+        "px": 33
+      },
+      "content": {
+        "mod": "atlas-foot"
+      }
+    }
+  ]
+}

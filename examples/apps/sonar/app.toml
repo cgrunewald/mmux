@@ -1,0 +1,26 @@
+name = "sonar"
+version = "1.0.0"
+description = "Measure the round trip from each machine to a common listening post"
+[roles.station]
+place = { count = 1, prefer = ["label:always-on"] }
+service = { exec = ["node", "station.mjs"], restart = "always" }
+serve = ["echo.ping", "echo.map", "echo.status"]
+on = ["echo.sample"]
+[roles.probe]
+place = { every = true }
+service = { exec = ["node", "probe.mjs"], restart = "always" }
+on = ["echo.sweep"]
+[talk]
+"probe -> station" = ["topic:echo.ping", "topic:echo.sample"]
+"station -> probe" = ["topic:echo.sweep"]
+"mac -> station" = ["topic:echo.map", "topic:echo.status"]
+"station -> mac" = ["topic:echo.changed"]
+[network]
+needs = ["request", "signal"]
+[ui]
+status = { role = "station", command = "echo.status", every = "15s" }
+[[ui.panel]]
+id = "map"
+kind = "web"
+entry = "web/index.html"
+title = "Sonar"

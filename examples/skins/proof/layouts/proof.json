@@ -1,0 +1,108 @@
+{
+  "id": "root",
+  "type": "column",
+  "titlebar": "none",
+  "traffic_lights": [
+    14,
+    17
+  ],
+  "background": "chrome",
+  "theme": "proof",
+  "colors": {
+    "chrome": "#f4efe3",
+    "canvas": "#f4efe3",
+    "surface": "#ede6d6",
+    "selected": "#eadfca",
+    "muted": "#686251",
+    "dim": "#686251",
+    "border": "#d7d1c1",
+    "accent": "#be361b",
+    "working": "#195a93",
+    "blocked": "#a82c3c",
+    "done": "#276b46",
+    "idle": "#686251",
+    "hover": "#ede6d6"
+  },
+  "terminal_padding": [
+    12,
+    14
+  ],
+  "children": [
+    {
+      "type": "block",
+      "id": "proof-bar",
+      "size": {
+        "px": 50
+      },
+      "content": {
+        "mod": "proof-bar"
+      },
+      "window_drag": true
+    },
+    {
+      "id": "main",
+      "type": "row",
+      "children": [
+        {
+          "id": "terminal",
+          "type": "block",
+          "background": "#f4efe3",
+          "content": {
+            "tab": "active",
+            "pane": {
+              "gap": 2,
+              "background": "#fffdf6",
+              "radius": 0,
+              "border": {
+                "width": 1,
+                "color": "border"
+              },
+              "focus": {
+                "width": 1.5,
+                "color": "accent"
+              },
+              "focus_lone": false,
+              "header": {
+                "content": {
+                  "mod": "pane"
+                },
+                "height": 34,
+                "position": "top",
+                "reveal": "always"
+              }
+            }
+          }
+        },
+        {
+          "id": "inspector",
+          "type": "block",
+          "size": {
+            "px": 410
+          },
+          "min": 260,
+          "max": 720,
+          "content": {
+            "mod": "mmux.inspector"
+          }
+        }
+      ],
+      "divider": {
+        "width": 1,
+        "color": "border",
+        "hover": "accent",
+        "active": "accent"
+      },
+      "gap": 0
+    },
+    {
+      "type": "block",
+      "id": "proof-foot",
+      "size": {
+        "px": 33
+      },
+      "content": {
+        "mod": "proof-foot"
+      }
+    }
+  ]
+}

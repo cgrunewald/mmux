@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+    Pinboard</title
+  ><link rel="stylesheet" href="style.css" />
+  <main
+    id="viewport"
+    tabindex="0"
+    aria-label="Shared board. Drag to pan, scroll to zoom, double click for a card."
+  >
+    <div id="cards"></div>
+  </main>
+  <header>
+    <div class="word"><span class="mark"></span>Pinboard</div>
+    <div id="count" aria-live="polite">Connecting…</div>
+    <input
+      id="search"
+      type="search"
+      placeholder="Find text or @people"
+      autocomplete="off"
+      aria-label="Search cards"
+    /><button id="add" class="primary">＋ Add</button>
+  </header>
+  <section id="empty" hidden>
+    <h1>A little room to think.</h1>
+    <p>Add a task for @someone or leave a note for your agents.</p>
+    <button id="start">Create the first card</button>
+  </section>
+  <footer>
+    <button id="mode" aria-label="Toggle list or canvas">List</button
+    ><button id="fit" title="Fit all cards">Fit</button><button id="minus" aria-label="Zoom out">−</button
+    ><output id="scale">100%</output><button id="plus" aria-label="Zoom in">+</button
+    ><button id="filter" aria-pressed="false">Open tasks</button>
+  </footer>
+  <button id="notice" role="status" hidden></button>
+  <dialog>
+    <form id="editor">
+      <div class="row">
+        <select id="kind" aria-label="Kind">
+          <option value="task">Task</option>
+          <option value="note">Note</option></select
+        ><button type="button" id="close" aria-label="Cancel">✕</button>
+      </div>
+      <textarea
+        maxlength="600"
+        required
+        placeholder="What's next? Tag a human with @name"
+        aria-label="Card text"
+        autofocus
+      ></textarea>
+      <div id="colors"></div>
+      <small id="hint">⌘ Enter to save</small>
+      <div class="row">
+        <button id="remove" type="button">Delete</button
+        ><button class="primary" id="save">Save card</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="board.js"></script>
+</html>
