@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>mmux — Every machine. One terminal.</title>
+    <meta
+      name="description"
+      content="A Mac terminal for your laptop, dev boxes and remote agents. Split panes across machines, reconnect to running shells and bring remote builds home."
+    />
+    <meta name="theme-color" content="#0a1121" />
+    <link rel="icon" href="media/icon.png" />
+    <link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="media/horizon.png" as="image" />
+    <link rel="stylesheet" href="main.css" />
+    <script defer src="main.js"></script>
+  </head>
+  <body>
+    <svg
+      width="0"
+      height="0"
+      style="position: absolute"
+      aria-hidden="true"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <symbol id="mark" viewBox="0 0 34 30">
+        <rect x="0" y="1" width="15" height="28" rx="3" fill="currentColor" />
+        <rect x="18" y="1" width="15" height="12.5" rx="3" fill="#ffac79" />
+        <rect x="18" y="16.5" width="15" height="12.5" rx="3" fill="#91dbcd" />
+      </symbol>
+      <symbol id="play" viewBox="0 0 24 24">
+        <path
+          d="M6 4.8a1.5 1.5 0 0 1 2.3-1.26l12.1 7.2a1.5 1.5 0 0 1 0 2.52l-12.1 7.2A1.5 1.5 0 0 1 6 19.2z"
+          fill="currentColor"
+          stroke="none"
+        />
+      </symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 16v4h16v-4" /></symbol>
+
+      <symbol id="copy" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="12" height="13" rx="2" />
+        <path d="M5 16H3V4a1 1 0 0 1 1-1h12v2" />
+      </symbol>
+    </svg>
+    <a class="skip" href="#main">Skip to main content</a>
+    <div class="sky" aria-hidden="true">
+      <div id="land"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    </div>
+    <header id="home">
+      <a class="brand" href="#home" aria-label="mmux home"
+        ><svg><use href="#mark" /></svg>mmux</a
+      >
+      <nav aria-label="Main" id="navigation">
+        <a href="#how">How it works</a><a href="#skins">Skins</a><a href="#apps">Mini apps</a
+        ><a href="#questions">FAQ</a>
+      </nav>
+      <a class="repo" href="https://github.com/cgrunewald/mmux">GitHub</a>
+      <button class="menu" aria-expanded="false" aria-controls="navigation" aria-label="Toggle navigation">
+        <span></span><span></span>
+      </button>
+    </header>
+    <main id="main">
+      <section class="hero">
+        <h1>Every machine.<br />One terminal.</h1>
+        <p>
+          A native Mac terminal for your laptop, remote dev boxes,<br class="wide" />
+          and the agents working across them.
+        </p>
+        <div class="actions">
+          <a class="button light" href="#download"
+            ><svg><use href="#down" /></svg>Download for Mac</a
+          >
+          <button class="button ghost" data-film="skins">
+            <svg><use href="#play" /></svg>Watch demo <span>0:34</span>
+          </button>
+        </div>
+      </section>
+      <section id="skins" aria-label="Try the skins" class="showcase">
+        <div class="screen">
+          <button id="enlarge" aria-label="Enlarge the selected skin">
+            <img
+              src="media/orbit.png"
+              width="2720"
+              height="1632"
+              alt="Orbit in mmux with two remote agents, three terminal panes and a sunset illustration"
+              fetchpriority="high"
+            /><span class="expand"
+              ><svg viewBox="0 0 24 24"><path d="M4 10V4h6M14 4h6v6m0 4v6h-6M10 20H4v-6" /></svg
+            ></span>
+          </button>
+        </div>
+        <div class="skinbox">
+          <div class="skinbuttons" role="group" aria-label="Skin previews">
+            <button data-skin="orbit" aria-pressed="true"><span></span>Orbit</button>
+            <button data-skin="atlas" aria-pressed="false"><span></span>Atlas</button>
+            <button data-skin="proof" aria-pressed="false"><span></span>Proof</button>
+          </div>
+          <p id="description" aria-live="polite">
+            Keep the agent queue in sight. Jump to the pane that needs you.
+          </p>
+          <button class="quiet" id="skin-guide">Install Orbit</button>
+        </div>
+      </section>
+      <section class="story wrap" id="how">
+        <div class="intro">
+          <span class="eyebrow">Sessions</span>
+          <h2>Close the lid.<br />Keep your place.</h2>
+          <p>
+            Each machine runs a tiny daemon that owns its shells. Lose Wi-Fi or leave your desk and the job
+            keeps running. Come back to the same panes, with the output you missed.
+          </p>
+          <button id="simulate" class="linebutton" aria-pressed="false">
+            <span class="switch"><i></i></span><span id="simlabel">Simulate a drop</span>
+          </button>
+        </div>
+        <div class="network" role="group" aria-label="Illustration of a connection dropping and resuming">
+          <svg viewBox="0 0 520 360" aria-hidden="true" preserveAspectRatio="none">
+            <g>
+              <path id="route1" d="M118 180 H177 C261 180 197 63 283 63 H346" />
+              <path id="route2" d="M118 180 H346" />
+              <path id="route3" d="M118 180 H177 C261 180 197 297 283 297 H346" />
+            </g>
+            <circle r="3.5" fill="#ffb389">
+              <animateMotion dur="3s" repeatCount="indefinite"><mpath href="#route1" /></animateMotion>
+            </circle>
+            <circle r="3.5" fill="#99edce">
+              <animateMotion dur="2.7s" begin="-1.1s" repeatCount="indefinite">
+                <mpath href="#route2" />
+              </animateMotion>
+            </circle>
+            <circle r="3.5" fill="#afaeff">
+              <animateMotion dur="2.8s" begin="-2s" repeatCount="indefinite">
+                <mpath href="#route3" />
+              </animateMotion>
+            </circle>
+          </svg>
+          <div class="computer">
+            <svg><use href="#mark" /></svg><b>Your Mac</b><small>Connected</small>
+          </div>
+          <div class="machines">
+            <div><b>atlas</b><small>Running tests</small></div>
+            <div><b>forge</b><small>Building</small></div>
+            <div><b>devbox-7</b><small>Agent active</small></div>
+          </div>
+          <div id="network-note" role="status">Illustration · Three live sessions</div>
+        </div>
+      </section>
+      <section class="commands wrap" aria-label="Terminal commands">
+        <div>
+          <h3>Split across hosts.</h3>
+          <p>Keep a laptop shell beside a Linux build. A color tells you where each command will run.</p>
+          <div class="code"><code>mmux split right --host atlas</code></div>
+        </div>
+        <div>
+          <h3>Bring localhost home.</h3>
+          <p>Run this in a remote pane to see a dev server in the inspector over the existing connection.</p>
+          <div class="code"><code>mmux open http://localhost:5173</code></div>
+        </div>
+        <div>
+          <h3>Pick up a session.</h3>
+          <p>List every session across your machines. Attach to the one you left running.</p>
+          <div class="code"><code>mmux attach atlas:dev</code></div>
+        </div>
+      </section>
+      <section id="apps">
+        <div class="wrap">
+          <span class="eyebrow">Mini apps</span>
+          <div class="apphead">
+            <h2>Made for the mesh.</h2>
+            <p>Small services run where your work lives. Their panels open right beside your terminal.</p>
+          </div>
+          <div class="appstage">
+            <div class="applist" role="group" aria-label="Explore the mini apps">
+              <button data-app="pinboard" aria-pressed="true">
+                <b>Pinboard</b><span>Shared tasks</span><i>●</i>
+              </button>
+              <button data-app="sonar" aria-pressed="false">
+                <b>Sonar</b><span>Network timing</span><i>●</i>
+              </button>
+              <button data-app="parcel" aria-pressed="false">
+                <b>Parcel</b><span>Image delivery</span><i>●</i>
+              </button>
+              <div id="appcopy" aria-live="polite">
+                <p id="appdesc">
+                  Give your agents one infinite canvas. Leave a task on a dev box, tag a human and check it
+                  off on the Mac.
+                </p>
+                <span class="protocol">Role requests · Signals · MCP</span>
+              </div>
+              <button id="app-guide" class="quiet">Install Pinboard</button>
+            </div>
+            <div class="app-preview" data-current="pinboard">
+              <button id="app-film" data-film="pinboard" aria-label="Watch Pinboard">
+                <img
+                  loading="lazy"
+                  src="media/pinboard.png"
+                  alt="Pinboard canvas with tasks from five machines"
+                  width="1360"
+                  height="816"
+                /><span
+                  ><svg><use href="#play" /></svg> <span id="film-label">Watch Pinboard</span>
+                  <em>0:34</em></span
+                >
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="wrap library" id="films">
+        <span class="eyebrow">Field series</span>
+        <div class="apphead">
+          <h2>See it in motion.</h2>
+          <p>Four short films. Actual product captures with sample data, narration and captions.</p>
+        </div>
+        <div class="films"></div>
+      </section>
+      <section id="questions" class="wrap">
+        <div>
+          <span class="eyebrow">FAQ</span>
+          <h2>Good to know.</h2>
+        </div>
+        <div>
+          <details>
+            <summary>What do I need?</summary>
+            <p>
+              The Mac app runs on Apple Silicon with macOS 14 or later. It bundles daemons for Linux on arm64
+              and x86_64, and macOS on Intel and Apple Silicon. You'll need a working SSH connection for each
+              SSH host.
+            </p>
+          </details>
+          <details>
+            <summary>How do I connect a host?</summary>
+            <p>
+              Start with an SSH alias that already works. Add it to <code>~/.config/mmux/config.toml</code>,
+              then select it in mmux. Replace atlas with your own machine name.
+            </p>
+            <div class="code"><code>[hosts.atlas] connect = "ssh" target = "atlas"</code></div>
+          </details>
+          <details>
+            <summary>What happens if my connection drops?</summary>
+            <p>
+              While the remote daemon is running, your shells keep going. mmux reconnects and resumes the
+              stream when the link returns. A reboot of the machine running the job can still stop the
+              process.
+            </p>
+          </details>
+          <details>
+            <summary>How does the connection work?</summary>
+            <p>
+              mmux uses SSH for setup and can switch to QUIC over Tailscale when available. SSH is the
+              fallback. Remote previews travel through the existing connection.
+            </p>
+          </details>
+          <details>
+            <summary>Are the examples built in?</summary>
+            <p>
+              The three skins and three mini apps are optional source examples. You’ll need an authorized
+              checkout. Mini apps also need a configured fleet and Node 22.18 or newer on eligible machines.
+              Review the requested access before installation.
+            </p>
+          </details>
+          <details>
+            <summary>Is mmux free?</summary>
+            <p>
+              Yes. The official app and binaries are free for personal and commercial use. The source
+              repository is private. GitHub access is required for the release link on this page.
+            </p>
+          </details>
+        </div>
+      </section>
+      <section id="download">
+        <div class="wrap">
+          <img src="media/icon.png" width="100" height="100" loading="lazy" alt="" />
+          <h2>Bring it all home.</h2>
+          <p>mmux 0.5.1 &nbsp; · &nbsp; Apple Silicon &nbsp; · &nbsp; macOS 14+</p>
+          <a
+            class="button light"
+            href="https://github.com/cgrunewald/mmux/releases/download/v0.5.1/mmux-0.5.1.dmg"
+            ><svg><use href="#down" /></svg>Download the DMG</a
+          >
+          <p class="release">
+            Private GitHub access required. Developer ID signed.<br />This pre-release is not notarized. macOS
+            may block first launch.
+          </p>
+          <a class="notes" href="https://github.com/cgrunewald/mmux/releases/tag/v0.5.1"
+            >Release notes and checksums</a
+          >
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a class="brand" href="#home"
+        ><svg><use href="#mark" /></svg>mmux</a
+      ><span>© 2026 Calvin Grunewald</span><a href="#films">Films</a
+      ><a href="https://github.com/cgrunewald/mmux">GitHub ↗</a><a href="#home">Back to top</a>
+    </footer>
+    <dialog id="viewer" aria-label="Media viewer">
+      <button class="close" aria-label="Close viewer">×</button>
+      <div class="content"></div>
+    </dialog>
+    <dialog id="guide" aria-labelledby="guide-title">
+      <button class="close" aria-label="Close guide">×</button><span class="eyebrow">Setup</span>
+      <h2 id="guide-title"></h2>
+      <p id="requirements"></p>
+      <div class="code"><code></code></div>
+      <p id="next"></p>
+    </dialog>
+    <div class="message" role="status"></div>
+  </body>
+</html>

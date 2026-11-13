@@ -1,0 +1,245 @@
+const $ = (q) => document.querySelector(q),
+  all = (q) => [...document.querySelectorAll(q)];
+const skins = {
+  orbit: [
+    "Orbit",
+    "Keep the agent queue in sight. Jump to the pane that needs you.",
+    "Agent priority rail and sunset artwork beside three terminals",
+  ],
+  atlas: [
+    "Atlas",
+    "Follow the fleet from a single rail of machines, sessions and branches.",
+    "Teal topology map above host availability and a session list",
+  ],
+  proof: [
+    "Proof",
+    "Read a diff beside your code in a quiet, paper-colored workspace.",
+    "Ivory review workspace with editor, tests and a native diff inspector",
+  ],
+};
+const apps = {
+  pinboard: [
+    "Pinboard",
+    "Give your agents one infinite canvas. Leave a task on a dev box, tag a human and check it off on the Mac.",
+    "Role requests · Signals · MCP",
+    "canvas",
+    "Shared notes on a dotted canvas",
+  ],
+  sonar: [
+    "Sonar",
+    "Time a round trip from each machine to a shared station. Select a probe to inspect its history, or sweep the whole mesh.",
+    "Round trips · Broadcast signals",
+    "map",
+    "Live samples and radar view in Sonar",
+  ],
+  parcel: [
+    "Parcel",
+    "Drop a PNG or JPEG in a remote outbox. Review it on the Mac, filter by machine and check its content ID.",
+    "Fleet KV · Durable RPC · Blobs",
+    "inbox",
+    "Three proofs from remote machines",
+  ],
+};
+const films = {
+  skins: "Three ways to work",
+  pinboard: "A note from a remote agent",
+  sonar: "A pulse across the mesh",
+  parcel: "The journey of a render",
+};
+const viewer = $("#viewer"),
+  guide = $("#guide"),
+  reduce = matchMedia("(prefers-reduced-motion: reduce)");
+let skin = "orbit",
+  app = "pinboard";
+function changeImage(img, src, description) {
+  img.src = "media/" + src + ".png";
+  img.alt = description;
+  if (!reduce.matches)
+    img.animate(
+      [
+        { opacity: 0.35, transform: "translateY(4px)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 320, easing: "ease-out" },
+    );
+}
+function control(kind, fn) {
+  const group = all("[data-" + kind + "]");
+  group.forEach((button, index) => {
+    button.onclick = () => {
+      group.forEach((b) => b.setAttribute("aria-pressed", b === button));
+      fn(button.dataset[kind]);
+    };
+    button.onkeydown = (e) => {
+      if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+      e.preventDefault();
+      const next = group[(index + (e.key === "ArrowLeft" ? -1 : 1) + group.length) % group.length];
+      next.focus();
+      next.click();
+    };
+  });
+}
+control("skin", (name) => {
+  skin = name;
+  const [title, description, alt] = skins[name];
+  changeImage($("#enlarge img"), name, alt);
+  $("#description").textContent = description;
+  $("#skin-guide").firstChild.textContent = "Install " + title + " ";
+  $("#enlarge").setAttribute("aria-label", "Enlarge " + title);
+});
+control("app", (name) => {
+  app = name;
+  const [title, body, proto, , alt] = apps[name];
+  $("#appdesc").textContent = body;
+  $(".protocol").textContent = proto;
+  $(".app-preview").dataset.current = name;
+  changeImage($("#app-film img"), name, alt);
+  $("#app-film").dataset.film = name;
+  $("#app-film").setAttribute("aria-label", "Watch " + title);
+  $("#film-label").textContent = "Watch " + title;
+  $("#app-guide").firstChild.textContent = "Install " + title + " ";
+});
+function show(content) {
+  viewer.querySelector(".content").replaceChildren(content);
+  viewer.showModal();
+}
+$("#enlarge").onclick = () => show($("#enlarge img").cloneNode());
+function play(n) {
+  const video = document.createElement("video");
+  video.src = "media/" + n + ".mp4";
+  video.controls = true;
+  video.playsInline = true;
+  if (location.protocol !== "file:") {
+    const track = document.createElement("track");
+    track.kind = "captions";
+    track.srclang = "en";
+    track.label = "English";
+    track.src = "media/" + n + ".vtt";
+    video.append(track);
+  }
+  video.setAttribute("aria-label", films[n] + ", narrated with captions");
+  video.onerror = () => {
+    const fallback = document.createElement("a");
+    fallback.href = "media/" + n + ".mp4";
+    fallback.textContent = "Open the MP4 directly ↗";
+    video.replaceWith(fallback);
+  };
+  show(video);
+  video.play().catch(() => {});
+}
+for (const [key, label] of Object.entries(films)) {
+  const button = document.createElement("button");
+  button.dataset.film = key;
+  button.setAttribute("aria-label", "Play " + label);
+  button.innerHTML =
+    '<span class="still"><img loading="lazy" src="media/' +
+    key +
+    '-poster.jpg" width="960" height="540" alt=""><i><svg aria-hidden="true"><use href="#play"/></svg></i></span><span class="filmname">' +
+    label +
+    "<small>00:34</small></span>";
+  $(".films").append(button);
+}
+all("[data-film]").forEach((b) => (b.onclick = () => play(b.dataset.film)));
+viewer.onclose = () => {
+  const v = viewer.querySelector("video");
+  if (v) {
+    v.onerror = null;
+    v.pause();
+    v.removeAttribute("src");
+    v.load();
+  }
+  viewer.querySelector(".content").replaceChildren();
+};
+for (const d of [guide, viewer]) {
+  d.querySelector(".close").onclick = () => d.close();
+  d.onclick = (e) => {
+    if (e.target !== d) return;
+    const r = d.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close();
+  };
+}
+function setup(isApp) {
+  const key = isApp ? app : skin;
+  $("#guide-title").textContent = (isApp ? apps : skins)[key][0];
+  $("#requirements").textContent =
+    "From an authorized checkout containing the examples, run these commands on your Mac. " +
+    (isApp
+      ? "Configure your fleet and install Node 22.18+ on eligible machines first."
+      : "Review the skin audit before accepting installation.");
+  $("#guide code").textContent = isApp
+    ? "mmux apps install ./examples/apps/" +
+      key +
+      "\nmmux app 'open app:" +
+      key +
+      "/" +
+      apps[key][3] +
+      " --split right'"
+    : "mmux herdr audit ./examples/skins/" +
+      key +
+      "\nmmux herdr add ./examples/skins/" +
+      key +
+      "\nmmux herdr check --strict " +
+      key +
+      "\nmmux herdr use " +
+      key;
+  $("#next").textContent = isApp
+    ? "Review role placement and permissions before approving. See examples/apps/" +
+      key +
+      "/README.md for usage."
+    : "For matching native colors, merge terminal.toml from the skin directory into your theme settings. Return to the default window with mmux herdr use off.";
+  guide.showModal();
+}
+$("#app-guide").onclick = () => setup(true);
+$("#skin-guide").onclick = () => setup(false);
+for (const box of all(".code")) {
+  const b = document.createElement("button");
+  b.setAttribute("aria-label", "Copy command");
+  b.innerHTML = '<svg aria-hidden="true"><use href="#copy"/></svg>';
+  const label = b.innerHTML;
+  let timer;
+  b.onclick = async () => {
+    const code = box.querySelector("code");
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      b.textContent = "✓";
+      b.setAttribute("aria-label", "Copied");
+    } catch {
+      const r = document.createRange();
+      r.selectNodeContents(code);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      b.textContent = "⌘C";
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      b.innerHTML = label;
+      b.setAttribute("aria-label", "Copy command");
+    }, 1900);
+  };
+  box.append(b);
+}
+$("#simulate").onclick = () => {
+  const off = $(".network").classList.toggle("offline");
+  $("#simulate").setAttribute("aria-pressed", off);
+  $("#simlabel").textContent = off ? "Reconnect" : "Simulate a drop";
+  $(".computer small").textContent = off ? "Offline" : "Connected";
+  $("#network-note").textContent = off
+    ? "Illustration · Remote work continues"
+    : "Illustration · Three sessions resumed";
+};
+const menu = $(".menu");
+function nav(open) {
+  menu.setAttribute("aria-expanded", open);
+  $("#navigation").classList.toggle("open", open);
+}
+menu.onclick = () => nav(menu.getAttribute("aria-expanded") !== "true");
+document.addEventListener("click", (e) => {
+  if (!menu.contains(e.target)) nav(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+    nav(false);
+    menu.focus();
+  }
+});
