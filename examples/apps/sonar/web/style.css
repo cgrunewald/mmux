@@ -1,0 +1,243 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  color: #e6f8ff;
+  background: #071621;
+  margin: auto;
+  padding: clamp(14px, 3vw, 42px);
+  max-width: 1540px;
+  font:
+    14px system-ui,
+    sans-serif;
+  --a: #54efd2;
+  --m: #92afbd;
+  --l: #254050;
+  font-variant-numeric: tabular-nums;
+}
+header,
+h1,
+button,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+header {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--l);
+}
+h1 {
+  font-size: 23px;
+  letter-spacing: -1px;
+  margin: 0;
+  flex: none;
+}
+h1 svg {
+  width: 31px;
+  fill: none;
+  stroke: var(--a);
+  stroke-width: 1.5;
+}
+#hub {
+  font:
+    12px ui-monospace,
+    monospace;
+  color: var(--m);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+button {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  border-radius: 8px;
+}
+button:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 3px;
+}
+button:hover {
+  background: #123444;
+}
+#sweep {
+  margin-left: auto;
+  color: #061e25;
+  background: var(--a);
+  font-weight: 650;
+  font-size: 13px;
+  padding: 0 16px;
+  min-height: 38px;
+  white-space: nowrap;
+  flex: none;
+}
+#sweep:hover {
+  background: white;
+}
+#sweep:disabled {
+  opacity: 0.6;
+}
+[role="status"] {
+  color: #ffcb93;
+  margin: 14px 0;
+}
+[role="status"]:empty {
+  display: none;
+}
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.34fr) minmax(300px, 1fr);
+  gap: 4%;
+  align-items: center;
+  margin: 2% 0;
+}
+#map {
+  width: 100%;
+  aspect-ratio: 1;
+  position: relative;
+  background: radial-gradient(circle, #133953, #09202f 52%, transparent 70%);
+  isolation: isolate;
+}
+#map:before {
+  content: "";
+  position: absolute;
+  inset: 5%;
+  background: conic-gradient(transparent 74%, #27ddca26 99.8%, #52ffed);
+  border-radius: 50%;
+  animation: scan 13s linear infinite;
+  z-index: -1;
+}
+@keyframes scan {
+  to {
+    transform: rotate(1turn);
+  }
+}
+#grid {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#nodes button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  background: #071621eb;
+  border: 1px solid #31556a;
+  display: grid;
+  place-items: center;
+  padding: 6px 9px;
+  max-width: 30%;
+  font:
+    clamp(10px, 1.3vw, 13px) ui-monospace,
+    monospace;
+  overflow: hidden;
+  white-space: nowrap;
+}
+#nodes button span {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+#nodes button[aria-pressed="true"] {
+  border-color: var(--a);
+  color: #051c24;
+  background: var(--a);
+}
+#nodes button.silent {
+  border-color: #ffb35f;
+  color: #ffb35f;
+  background: #291f1d;
+}
+#telemetry {
+  min-width: 0;
+}
+#summary {
+  border-bottom: 1px solid var(--l);
+  padding: 12px 0 20px;
+}
+#summary strong {
+  font-size: clamp(44px, 6vw, 76px);
+  line-height: 1.26;
+  letter-spacing: -0.07em;
+  font-weight: 500;
+}
+small,
+footer {
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  color: var(--m);
+  overflow-wrap: anywhere;
+}
+#summary svg {
+  height: 84px;
+  width: 100%;
+  margin: 16px 0 4px;
+  display: block;
+}
+#list button {
+  padding: 13px 8px;
+  width: 100%;
+  border-radius: 0;
+  border-bottom: 1px solid var(--l);
+}
+#list button[aria-pressed="true"] {
+  background: #102e3c;
+}
+#list button span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#list small {
+  margin-left: auto;
+  color: var(--a);
+  flex: none;
+}
+i {
+  color: var(--a);
+  font-style: normal;
+}
+.silent i,
+.silent small {
+  color: #ffc482 !important;
+}
+footer {
+  margin-top: 16px;
+}
+@media (max-width: 780px) {
+  main {
+    display: block;
+  }
+  #map {
+    max-width: 440px;
+    margin: auto;
+  }
+  #hub {
+    display: none;
+  }
+  #telemetry {
+    padding-bottom: 16px;
+  }
+  #nodes button {
+    min-height: 36px;
+  }
+  #summary svg {
+    height: 50px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #map:before {
+    animation: none;
+  }
+}
+@media (pointer: coarse) {
+  button,
+  #nodes button {
+    min-height: 44px;
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "layout:orbit": {
+    "ctrl-shift-b": "layout.toggle:orbit-rail"
+  }
+}

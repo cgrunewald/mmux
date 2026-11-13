@@ -1,0 +1,106 @@
+{
+  "id": "root",
+  "type": "column",
+  "titlebar": "none",
+  "traffic_lights": [
+    14,
+    17
+  ],
+  "background": "chrome",
+  "theme": "orbit",
+  "colors": {
+    "chrome": "#211b2c",
+    "canvas": "#211b2c",
+    "surface": "#2d253e",
+    "selected": "#483259",
+    "muted": "#b8a6cc",
+    "dim": "#b8a6cc",
+    "border": "#453852",
+    "accent": "#f7b376",
+    "working": "#9aaffe",
+    "blocked": "#ff8898",
+    "done": "#84e2c0",
+    "idle": "#b8a6cc",
+    "hover": "#2d253e"
+  },
+  "terminal_padding": [
+    12,
+    14
+  ],
+  "children": [
+    {
+      "type": "block",
+      "id": "orbit-bar",
+      "size": {
+        "px": 50
+      },
+      "content": {
+        "mod": "orbit-bar"
+      },
+      "window_drag": true
+    },
+    {
+      "id": "main",
+      "type": "row",
+      "children": [
+        {
+          "id": "terminal",
+          "type": "block",
+          "background": "#211b2c",
+          "content": {
+            "tab": "active",
+            "pane": {
+              "gap": 8,
+              "background": "#15121c",
+              "radius": 0,
+              "border": {
+                "width": 1,
+                "color": "border"
+              },
+              "focus": {
+                "width": 1.5,
+                "color": "accent"
+              },
+              "focus_lone": false,
+              "header": {
+                "content": {
+                  "mod": "pane"
+                },
+                "height": 34,
+                "position": "top",
+                "reveal": "always"
+              }
+            }
+          }
+        },
+        {
+          "type": "block",
+          "id": "orbit-rail",
+          "size": {
+            "px": 254
+          },
+          "content": {
+            "mod": "orbit-rail"
+          }
+        }
+      ],
+      "divider": {
+        "width": 1,
+        "color": "border",
+        "hover": "accent",
+        "active": "accent"
+      },
+      "gap": 7
+    },
+    {
+      "type": "block",
+      "id": "orbit-foot",
+      "size": {
+        "px": 33
+      },
+      "content": {
+        "mod": "orbit-foot"
+      }
+    }
+  ]
+}

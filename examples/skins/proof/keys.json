@@ -1,0 +1,5 @@
+{
+  "layout:proof": {
+    "ctrl-shift-b": "layout.toggle:inspector"
+  }
+}

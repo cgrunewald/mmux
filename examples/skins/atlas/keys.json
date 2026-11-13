@@ -1,0 +1,5 @@
+{
+  "layout:atlas": {
+    "ctrl-shift-b": "layout.toggle:atlas-rail"
+  }
+}

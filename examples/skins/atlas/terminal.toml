@@ -1,0 +1,3 @@
+# Optional matching native colors. Merge into your existing theme table.
+[theme]
+name = "atlas"

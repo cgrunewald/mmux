@@ -1,0 +1,29 @@
+name = "pinboard"
+version = "1.0.0"
+description = "An infinite canvas for tasks, field notes and human handoffs"
+[roles.board]
+place = { count = 1, prefer = ["label:always-on"] }
+service = { exec = ["node", "board.mjs"], restart = "always" }
+serve = ["pins.list", "pins.edit", "pins.summary"]
+failover = "none"
+
+[roles.pen]
+place = { every = true }
+service = { exec = ["node", "pen.mjs"], restart = "always" }
+
+[talk]
+"mac -> board" = ["topic:pins.*"]
+"pen -> board" = ["topic:pins.list", "topic:pins.edit"]
+"board -> mac" = ["topic:pins.changed","topic:pins.mention"]
+
+[network]
+needs = ["request", "signal"]
+
+[ui]
+notifications = ["pins.mention"]
+status = { role = "board", command = "pins.summary", every = "20s" }
+[[ui.panel]]
+id = "canvas"
+kind = "web"
+entry = "web/index.html"
+title = "Pinboard"

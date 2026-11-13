@@ -1,0 +1,27 @@
+name = "parcel"
+version = "1.0.0"
+description = "A contact sheet for PNG and JPEG proofs from remote builds"
+[roles.drop]
+place = { every = true }
+service = { exec = ["node", "drop.mjs"], restart = "always" }
+grants = ["blobs"]
+[roles.index]
+place = { count = 1, prefer = ["label:always-on"] }
+service = { exec = ["node", "index.mjs"], restart = "always" }
+serve = ["proof.add", "proof.list"]
+kv = true
+failover = "none"
+[blobs]
+quota_mb = 256
+ttl = "7d"
+[talk]
+"drop -> index" = ["topic:proof.add"]
+"index -> mac" = ["topic:proof.changed"]
+"mac -> index" = ["topic:proof.list"]
+[network]
+needs = ["request","signal","durable"]
+[[ui.panel]]
+id = "inbox"
+kind = "web"
+title = "Parcel"
+entry = "web/index.html"

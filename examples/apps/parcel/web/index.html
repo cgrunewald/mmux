@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>
+    Parcel</title
+  ><link rel="stylesheet" href="style.css" />
+  <header>
+    <h1>
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M2 10L16 2l14 8v14l-14 7L2 24z" fill="#ed5028" />
+        <path d="M2 10l14 7 14-7M16 17v14M9 6l14 7" stroke="#fff" fill="none" stroke-width="2" /></svg
+      >Parcel
+    </h1>
+    <span id="count"></span><button id="refresh">Refresh</button>
+  </header>
+  <p id="status" role="status">Opening inbox…</p>
+  <div id="empty" hidden>
+    <h2>Waiting for proofs</h2>
+    <p>Save a PNG or JPEG to Parcel’s outbox on a connected machine. Each proof can be up to 8 MiB.</p>
+  </div>
+  <main hidden>
+    <section>
+      <div id="hero">
+        <img alt="" id="image" /><button id="zoom" title="Toggle actual size">1:1</button>
+        <p id="missing" hidden>Preview unavailable. Reconnect the source or send this file again.</p>
+      </div>
+      <div class="meta">
+        <h2 id="name"></h2>
+        <span id="size"></span>
+      </div>
+      <div class="meta"><b id="source"></b><time></time></div>
+      <details>
+        <summary>Content ID</summary>
+        <code></code>
+      </details>
+    </section>
+    <aside>
+      <div id="filters">
+        <select aria-label="Source machine">
+          <option value="">All machines</option></select
+        ><span id="position"></span>
+      </div>
+      <div id="strip"></div>
+    </aside>
+  </main>
+  <script src="parcel.js"></script>
+</html>
