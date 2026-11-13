@@ -1,0 +1,144 @@
+{
+  "pinboard": {
+    "title": "Pinboard",
+    "accent": "#ffc165",
+    "hook": "An agent left me a note.",
+    "end": "Pick it up anywhere.",
+    "beats": [
+      [
+        5,
+        "One canvas",
+        "My agents work on different machines. We share one board.",
+        "Open the live canvas with four cards from four nodes."
+      ],
+      [
+        6,
+        "A remote write",
+        "On my dev box, an agent adds a task and tags me.",
+        "Use pin_add through the MCP adapter on devbox-7. Check @maya appears."
+      ],
+      [
+        5,
+        "Mentions",
+        "I search for my name to see what needs my attention.",
+        "Type @maya. Only matching cards remain."
+      ],
+      [
+        6,
+        "A human edit",
+        "I check off the task, then bring the rest of the board back.",
+        "Complete the card, clear the search and show all cards."
+      ],
+      [
+        6,
+        "Rearrange",
+        "I can move the note. Every machine sees the change.",
+        "Drag the card. Read its final coordinates and completion through another pen."
+      ]
+    ]
+  },
+  "sonar": {
+    "title": "Sonar",
+    "accent": "#60ead0",
+    "hook": "How far is a round trip?",
+    "end": "Know your round trip.",
+    "beats": [
+      [
+        5,
+        "Five machines",
+        "These five machines all report to the same station.",
+        "Start with the five-node loopback map and sample history."
+      ],
+      [
+        6,
+        "A baseline",
+        "I pick a machine to see its recent round trips.",
+        "Select atlas and inspect its chart."
+      ],
+      [
+        5,
+        "Two networks",
+        "Now I can compare it with a dev box across the gateway.",
+        "Select devbox-7 in the reporting list."
+      ],
+      [
+        6,
+        "A fresh sweep",
+        "One click asks every probe for a fresh measurement.",
+        "Click Sweep and verify later samples."
+      ],
+      [
+        6,
+        "History",
+        "The line shows each sample, so a spike stays in view.",
+        "Show recent history and select a final probe."
+      ]
+    ]
+  },
+  "parcel": {
+    "title": "Parcel",
+    "accent": "#ff9662",
+    "hook": "Where did that render land?",
+    "end": "From build to review.",
+    "beats": [
+      [
+        5,
+        "Inbox",
+        "My builds run on different machines. The images land here.",
+        "Open the inbox with three design proofs."
+      ],
+      [
+        6,
+        "Remote drop",
+        "I drop a fresh render into the outbox on my dev machine.",
+        "Add a PNG to the devbox-7 outbox and show its arrival."
+      ],
+      [
+        5,
+        "Preview",
+        "I open the proof without copying a path or starting a server.",
+        "Select the received image."
+      ],
+      [6, "Source", "I can also filter by machine.", "Choose devbox-7 and check the reduced list."],
+      [
+        6,
+        "Identity",
+        "Every file has a content ID. Identical copies share it.",
+        "Expand Content ID and compare with the local SHA-256."
+      ]
+    ]
+  },
+  "skins": {
+    "title": "Three skins",
+    "accent": "#c8acff",
+    "hook": "One terminal. Three perspectives.",
+    "end": "Make the window yours.",
+    "beats": [
+      [
+        5,
+        "Atlas",
+        "With Atlas, I see every machine and every session.",
+        "Show machine availability beside the test workspace."
+      ],
+      [6, "Focus", "I move into a pane and give it the whole workspace.", "Focus the editor and zoom it."],
+      [
+        5,
+        "Proof",
+        "For review, Proof puts the changes right beside the code.",
+        "Open Proof with the native inspector and diff."
+      ],
+      [
+        6,
+        "Orbit",
+        "Orbit shows which agents are working, and which are done.",
+        "Switch to Orbit and focus the benchmark pane."
+      ],
+      [
+        6,
+        "Ready",
+        "My sessions stay in place while I change how I work.",
+        "Return to the full layout. Confirm the configured panel and focus."
+      ]
+    ]
+  }
+}

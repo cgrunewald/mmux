@@ -1,0 +1,9 @@
+# mmux marketing site
+
+Static, standalone HTML, CSS and JavaScript in [public](public). Serve locally with `python3 -m http.server 48511 --bind 127.0.0.1 --directory site/public` from the repository root. The private preview contains only this web distribution. There are no analytics, app credentials or live connections to a fleet.
+
+- **Visual system.** The original pixel landscape echoes Orbit. Geist provides the main typography and Geist Mono the machine labels. Self-hosted font licenses are included. The three-pane mark uses the arrangement and color accents of the app icon. The network illustration is interactive and clearly labeled as a simulation.
+- **Art.** To regenerate the desktop, tablet and phone backgrounds, install `@napi-rs/canvas@1.2.1` into a separate tools directory and set `NODE_PATH` to its node_modules folder. Run `node site/tools/horizon.cjs` once for each argument, `desktop`, `tablet` and `mobile`. The generator is deterministic.
+- **Media.** Skin images are native 2× captures. App images and film posters come from the [Splice production](../docs/videos/release-clips/README.md). MP4s are web copies of the four exports, with fast-start metadata and VTT captions. The masters stay in Movies. No film is fetched until someone plays it.
+- **Tests.** With [example test dependencies](../examples/tests/README.md) installed and the static server running, use `node site/tools/check.mjs` from the root. Set `SITE_URL` to change the origin. Chrome checks five sizes and plays all four videos. Screenshots go to `target/site-checks`.
+- **Distribution.** The GitHub downloads require repository access. Version 0.5.1 is a signed, unnotarized pre-release. When updating versions, update both the download text and link and the assertion in the browser check. Review access and licensing before public distribution.

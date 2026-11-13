@@ -1,0 +1,22 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:02.500
+[Instrumental music]
+
+00:00:02.620 --> 00:00:07.380
+My builds run on different machines. The images land here.
+
+00:00:07.620 --> 00:00:13.380
+I drop a fresh render into the outbox on my dev machine.
+
+00:00:13.620 --> 00:00:18.380
+I open the proof without copying a path or starting a server.
+
+00:00:18.620 --> 00:00:24.380
+I can also filter by machine.
+
+00:00:24.620 --> 00:00:30.380
+Every file has a content ID. Identical copies share it.
+
+00:00:30.500 --> 00:00:34.000
+[Music fades]

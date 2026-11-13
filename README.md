@@ -13,6 +13,8 @@ Each machine gets a color. Panes from `mbp`, `atlas` and `forge` sit side by sid
 shows live git diffs, HTML pages and dev servers from whichever machine they live on. Sessions survive network
 drops, sleeps, daemon upgrades and reboots.
 
+[Explore three skins and three mesh apps](examples/README.md) · [Watch the field series](docs/videos/release-clips/README.md) · [Run the website](site/README.md)
+
 ## Features
 
 - **Many machines, one window.** ssh hosts, bastions, VPN + Kerberos + MFA flows, AWS SSM, Tailscale, or any
