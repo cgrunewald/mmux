@@ -1,11 +1,10 @@
 """Frame real captures without changing their layout or playback speed."""
 
+import base64
 import os
 import subprocess
 import sys
 from pathlib import Path
-
-from plan import films
 
 root = Path(os.environ["VIDEO_WORK"])
 raw = root / "raw"
@@ -22,23 +21,41 @@ def run(*args):
 
 
 def design(n):
-    color = films[n]["accent"]
-    alt = {
-        "pinboard": "#9a3b45",
-        "parcel": "#d34937",
-        "sonar": "#126ac7",
-        "skins": "#6340b4",
-    }[n]
-    art = f'''<defs>
- <radialGradient id="halo"><stop stop-color="{color}" stop-opacity=".57"/><stop offset=".45" stop-color="{alt}" stop-opacity=".47"/><stop offset="1" stop-color="{alt}" stop-opacity="0"/></radialGradient>
- <linearGradient id="fill" x2="1" y2="1"><stop stop-color="#080d19"/><stop offset=".52" stop-color="#151b32"/><stop offset="1" stop-color="#070912"/></linearGradient>
- <filter id="blur" x="-.2" y="-.2" width="1.4" height="1.4"><feGaussianBlur stdDeviation="30"/></filter></defs>
- <rect width="1920" height="1080" fill="url(#fill)"/>
- <ellipse cx="255" cy="815" rx="1110" ry="640" fill="url(#halo)"/>
- <ellipse cx="1810" cy="249" rx="1040" ry="900" fill="url(#halo)"/>'''
-    for j in range(96):
-        art += f'<path d="M-40 {550 + j * 4} C 570 {1290 + j * 9} 1470 {130 - j * 11} 1970 {635 - j * 5}" stroke="{color}" opacity=".11" fill="none"/>'
-    vector(ed / (n + "-bg.png"), 1920, 1080, art)
+    # The same three lights and placement as app/Resources/brand/icon.svg.
+    art = """<defs>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#151926"/><stop offset="1" stop-color="#06070c"/></linearGradient>
+    <filter id="blur" x="-.3" y="-.5" width="1.6" height="2"><feGaussianBlur stdDeviation="32"/></filter></defs>
+    <rect width="1920" height="1080" fill="url(#field)"/>"""
+    for key, color, x, y, rx, ry in [
+        ("blue", "#3d95ff", 34, 460, 820, 870),
+        ("amber", "#ffa04a", 1870, 130, 620, 550),
+        ("green", "#62d66c", 1890, 970, 660, 650),
+    ]:
+        art += f"""<radialGradient id="{key}"><stop stop-color="{color}" stop-opacity=".56"/>
+        <stop offset=".46" stop-color="{color}" stop-opacity=".19"/>
+        <stop offset="1" stop-color="{color}" stop-opacity="0"/></radialGradient>
+        <ellipse cx="{x}" cy="{y}" rx="{rx}" ry="{ry}" fill="url(#{key})"/>"""
+    # Machined, softly lit tracks follow the three edges of the app icon.
+    for j in range(32):
+        for color, path in [
+            (
+                "#77c2ff",
+                f"M-40 {190 + 8 * j} C 195 {205 + j * 9} 147 {800 + j * 8} 540 {1150 + j * 6}",
+            ),
+            (
+                "#ffb261",
+                f"M{1400 + 9 * j} -20 Q {1660 + 3 * j} {327 + j * 4} 1950 {300 + j * 7}",
+            ),
+            (
+                "#83eb8a",
+                f"M{1170 + 9 * j} 1120 Q {1580 + 3 * j} {935 - j * 6} 1960 {844 - j * 7}",
+            ),
+        ]:
+            art += f'<path d="{path}" stroke="{color}" stroke-opacity=".13" stroke-width="1" fill="none"/>'
+    icon = Path(__file__).resolve().parents[4] / "site/public/media/icon.png"
+    image = base64.b64encode(icon.read_bytes()).decode("ascii")
+    lockup = f'<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="data:image/png;base64,{image}" x="844" y="170" width="232" height="232"/>'
+    vector(ed / (n + "-bg.png"), 1920, 1080, art + lockup)
     art += '<rect x="184" y="61" width="1552" height="933" rx="35" filter="url(#blur)" fill="#000000" opacity=".68"/><rect x="188" y="47" width="1544" height="932" rx="25" stroke="#ffffff" opacity=".39" fill="none"/>'
     vector(ed / (n + "-shadow.png"), 1920, 1080, art)
     vector(

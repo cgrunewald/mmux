@@ -1,7 +1,7 @@
 {
   "pinboard": {
     "title": "Pinboard",
-    "accent": "#ffc165",
+    "accent": "#ffb261",
     "hook": "An agent left me a note.",
     "end": "Pick it up anywhere.",
     "beats": [
@@ -39,7 +39,7 @@
   },
   "sonar": {
     "title": "Sonar",
-    "accent": "#60ead0",
+    "accent": "#77c2ff",
     "hook": "How far is a round trip?",
     "end": "Know your round trip.",
     "beats": [
@@ -77,7 +77,7 @@
   },
   "parcel": {
     "title": "Parcel",
-    "accent": "#ff9662",
+    "accent": "#83eb8a",
     "hook": "Where did that render land?",
     "end": "From build to review.",
     "beats": [
@@ -99,7 +99,12 @@
         "I open the proof without copying a path or starting a server.",
         "Select the received image."
       ],
-      [6, "Source", "I can also filter by machine.", "Choose devbox-7 and check the reduced list."],
+      [
+        6,
+        "Source",
+        "I can also filter by machine.",
+        "Choose devbox-7 and check the reduced list."
+      ],
       [
         6,
         "Identity",
@@ -110,7 +115,7 @@
   },
   "skins": {
     "title": "Three skins",
-    "accent": "#c8acff",
+    "accent": "#77c2ff",
     "hook": "One terminal. Three perspectives.",
     "end": "Make the window yours.",
     "beats": [
@@ -120,7 +125,12 @@
         "With Atlas, I see every machine and every session.",
         "Show machine availability beside the test workspace."
       ],
-      [6, "Focus", "I move into a pane and give it the whole workspace.", "Focus the editor and zoom it."],
+      [
+        6,
+        "Focus",
+        "I move into a pane and give it the whole workspace.",
+        "Focus the editor and zoom it."
+      ],
       [
         5,
         "Proof",

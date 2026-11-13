@@ -49,7 +49,7 @@ const films = {
 const viewer = $("#viewer"),
   guide = $("#guide"),
   reduce = matchMedia("(prefers-reduced-motion: reduce)");
-let skin = "orbit",
+let skin = "atlas",
   app = "pinboard";
 function changeImage(img, src, description) {
   img.src = "media/" + src + ".png";
