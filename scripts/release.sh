@@ -149,7 +149,7 @@ trap rollback ERR
 
 echo "== bump"
 bump "$VER"
-git commit -qam "release $TAG" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+git commit -qam "release $TAG"
 git tag -a "$TAG" -m "mmux $VER"
 echo "== package"
 DMGBUILD="$DMGPY" scripts/package-dmg.sh
