@@ -2919,7 +2919,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-app-sdk"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "mmux-fakefleet",
  "mmux-plugin-sdk",
@@ -2934,7 +2934,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-appstate"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "proptest",
  "redb",
@@ -2950,7 +2950,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-cli"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2988,7 +2988,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-client"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3010,7 +3010,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-client-ffi"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "mmux-client",
  "thiserror",
@@ -3021,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3047,7 +3047,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-fakefleet"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "mmux-app-sdk",
@@ -3070,7 +3070,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-ffi"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3102,7 +3102,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-fleet"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "jiff",
@@ -3121,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-fleetctl"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3144,7 +3144,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-git"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "gix",
  "ignore",
@@ -3162,7 +3162,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-herdr"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "boa_engine",
  "boa_gc",
@@ -3183,7 +3183,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-js"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "boa_engine",
  "boa_gc",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-link"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3226,7 +3226,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-log"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "jiff",
  "libc",
@@ -3240,7 +3240,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-model"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "mmux-js",
  "mmux-proto",
@@ -3257,7 +3257,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-plugin-host"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "libc",
  "mmux-plugin-sdk",
@@ -3278,7 +3278,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-plugin-sdk"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "mmux-proto",
  "serde",
@@ -3289,11 +3289,11 @@ dependencies = [
 
 [[package]]
 name = "mmux-plugin-wit"
-version = "0.5.1"
+version = "0.6.0"
 
 [[package]]
 name = "mmux-proto"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "futures",
@@ -3310,7 +3310,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-quic"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3335,7 +3335,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-relay"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-testkit"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -3369,7 +3369,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-vt"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "proptest",
  "serde",
@@ -3379,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "mmuxd"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "async-trait",
