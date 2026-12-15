@@ -18,3 +18,5 @@
 # local beads database (bd)
 .beads/
 .beads.gate.lock
+/docs/videos/release-clips/tools/bin/
+/docs/img/raw/live-*/

@@ -1,22 +1,22 @@
 WEBVTT
 
 00:00:00.000 --> 00:00:02.500
-[Instrumental music]
+[Music]
 
-00:00:02.620 --> 00:00:07.380
-My agents work on different machines. We share one board.
+00:00:05.090 --> 00:00:11.580
+devbox-7 · an agent adds a task for @maya
 
-00:00:07.620 --> 00:00:13.380
-On my dev box, an agent adds a task and tags me.
+00:00:11.680 --> 00:00:16.090
+mac · filter the board to @maya
 
-00:00:13.620 --> 00:00:18.380
-I search for my name to see what needs my attention.
+00:00:16.190 --> 00:00:19.790
+mac · complete the task
 
-00:00:18.620 --> 00:00:24.380
-I check off the task, then bring the rest of the board back.
+00:00:19.890 --> 00:00:24.430
+mac · clear the filter, move the card
 
-00:00:24.620 --> 00:00:30.380
-I can move the note. Every machine sees the change.
+00:00:24.530 --> 00:00:31.160
+devbox-7 · read the board back
 
-00:00:30.500 --> 00:00:34.000
-[Music fades]
+00:00:31.210 --> 00:00:34.717
+[Music]

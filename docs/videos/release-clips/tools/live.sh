@@ -1,0 +1,258 @@
+#!/bin/bash
+# Guest only (scripts/vm-run.sh). The real mmux app, on screen, as the controller of a local test fleet:
+# one `mmux daemon serve` per machine (mac is the app's own daemon; the others sit behind command
+# connectors, as ssh hosts would). The app under test is installed for real and its panel opens in a pane.
+#   scripts/vm-run.sh 'bash docs/videos/release-clips/tools/live.sh <pinboard|sonar|parcel> [up|take]'
+#   up:   bring the fleet up, install, open the panel, screenshot (a check run)
+#   take: up, then the film's timed beats with a frame capture loop (docs/img/raw/live-<app>/)
+set -Eeuo pipefail
+[[ ${MMUX_IN_VM:-} == 1 ]] || { echo "guest only" >&2; exit 2; }
+APPNAME=${1:?app}; MODE=${2:-up}
+ROOT=$PWD
+APP=$ROOT/app/build/mmux.app
+CTL=$APP/Contents/MacOS/mmux-ctl
+MMUX=$APP/Contents/Resources/bin/mmux
+PW=${VM_PASSWORD:-lume}
+NODES=(atlas omarchy beads-hub devbox-7)
+T=$(mktemp -d /tmp/film.XXXX); SOCK=$T/ctl.sock
+OUT=$ROOT/docs/img/raw/live-$APPNAME; rm -rf "$OUT"; mkdir -p "$OUT"
+BASE_PATH="$HOME/node/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+PIDS=(); APPPID=; OLDHOST=$(hostname)
+log() { echo "[$(date +%T)] $*"; }
+REC=
+cleanup() {
+  [[ -n "$REC" ]] && { kill -INT "$REC" 2>/dev/null; wait "$REC" 2>/dev/null || true; }
+  [[ -S "$SOCK" ]] && MMUX_CTL="$SOCK" "$CTL" shot "$OUT/zz-exit.png" --scale 2 >/dev/null 2>&1 || true
+  [[ -n "$APPPID" ]] && kill "$APPPID" 2>/dev/null || true
+  for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
+  echo "$PW" | sudo -S -p '' hostname "$OLDHOST" 2>/dev/null || true
+  cp "$T"/*.log "$T"/*/*.log "$OUT/" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'echo "ERR line $LINENO: $BASH_COMMAND"' ERR
+ctl() { MMUX_CTL="$SOCK" "$CTL" --agent film "$@" 2>&1; }
+jget() { local k="$1" j; j="$(cat)"; osascript -l JavaScript -e 'function run(a){var d;try{d=JSON.parse(a[1])}catch(e){return "null"};var r=(d&&d.result!==undefined)?d.result:d;a[0].split(".").forEach(function(k){r=(r&&typeof r==="object")?r[k]:undefined});return JSON.stringify(r===undefined?null:r)}' "$k" "$j" 2>/dev/null; }
+
+# Accessibility for real (--os) input, the display awake, the Mac named "mac"
+TCC="/Library/Application Support/com.apple.TCC/TCC.db"
+for svc in kTCCServiceAccessibility kTCCServicePostEvent; do
+  for c in "dev.mmux.app|0" "$APP/Contents/MacOS/mmux|1"; do
+    echo "$PW" | sudo -S -p '' sqlite3 "$TCC" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','${c%|*}',${c#*|},2,4,1,'UNUSED',0,CAST(strftime('%s','now') AS INTEGER));"
+  done
+done
+nohup caffeinate -u -t 1200 >/dev/null 2>&1 &
+echo "$PW" | sudo -S -p '' hostname mac
+pkill -f "$APP/Contents/MacOS/mmux" 2>/dev/null || true
+
+daemon() {  # <name>: its own HOME, node on PATH for app services
+  local d="$T/$1"; mkdir -p "$d/home/.local/bin"; ln -sf "$MMUX" "$d/home/.local/bin/mmuxd"; ln -sf "$MMUX" "$d/home/.local/bin/mmux"
+  env -i HOME="$d/home" PATH="$d/home/.local/bin:$BASE_PATH" TMPDIR="$T" "$MMUX" daemon serve --socket "$d/d.sock" >"$d/mmuxd.log" 2>&1 &
+  PIDS+=($!)
+  for _ in $(seq 1 200); do [[ -S "$d/d.sock" ]] && return 0; sleep 0.1; done
+  echo "daemon $1 did not start: $(cat "$d/mmuxd.log")"; exit 1
+}
+log "daemons"
+for n in mac "${NODES[@]}"; do daemon "$n"; done
+
+mkdir -p "$T/cfg" "$T/keys"
+{
+  printf '[ctl]\nos_input = true\n\n'
+  for n in "${NODES[@]}"; do
+    printf '[hosts.%s]\nconnect = "%s"\n[connectors.%s]\nkind = "command"\nstream = "%s daemon bridge --socket %s"\nexec = "HOME=%s sh -c {cmd}"\n\n' \
+      "$n" "$n" "$n" "'$MMUX'" "'$T/$n/d.sock'" "'$T/$n/home'"
+  done
+} > "$T/cfg/config.toml"
+
+log "app"
+open -n "$APP" --stdout "$T/app.log" --stderr "$T/app.log" \
+  --env "MMUX_CONFIG=$T/cfg/config.toml" --env "MMUX_SOCKET=$T/mac/d.sock" --env "HOME=$T/mac/home" \
+  --env "MMUX_KEYS=file:$T/keys" --env MMUX_ALERTS=log --env "MMUX_ALERT_LOG=$T/alerts.log" --env MMUX_WEBPANEL_LOG=1 \
+  --env "PATH=$BASE_PATH" \
+  --args --size ${WIN:-1600x900} --config "$T/cfg" --data "$T/data" --ctl-socket "$SOCK"
+for _ in $(seq 1 150); do [[ -S "$SOCK" ]] && break; sleep 0.1; done
+[[ -S "$SOCK" ]] || { echo "app did not start"; cat "$T/app.log"; exit 1; }
+APPPID=$(pgrep -n -f "$APP/Contents/MacOS/mmux --size")
+log "hosts"
+for _ in $(seq 1 120); do
+  st=$(ctl state --path hosts)
+  up=$(grep -o '"connected"' <<<"$st" | wc -l | tr -d ' ' || true)
+  [[ "$up" -ge 5 ]] && break; sleep 0.5
+done
+echo "$st" | head -c 1500; echo
+ctl shot "$OUT/00-hosts.png" --scale 2 >/dev/null
+
+log "enroll"
+# Sonar's film enrolls devbox-7 on camera
+ENROLL=(atlas omarchy beads-hub devbox-7); [[ $APPNAME == sonar ]] && ENROLL=(atlas omarchy beads-hub)
+printf '%s\n' "{\"cmd\":\"apps.fleet.enroll\",\"args\":{\"hosts\":[$(printf '"%s",' "${ENROLL[@]}" | sed 's/,$//')]}}" | ctl call; echo
+printf '%s\n' '{"cmd":"apps.fleet.label","args":{"host":"beads-hub","labels":["always-on"]}}' | ctl call; echo
+
+log "install $APPNAME"
+ctl apps install "$ROOT/examples/apps/$APPNAME" --yes; echo
+for _ in $(seq 1 120); do
+  a=$(ctl apps || true); grep -q '"running"' <<<"$a" && break; sleep 0.5
+done
+echo "$a" | head -c 2000; echo
+
+case $APPNAME in pinboard) panel=canvas;; sonar) panel=map;; parcel) panel=inbox;; esac
+FIND=$ROOT/docs/videos/release-clips/tools/bin/find
+# on <node> <cmd…>: run a command as that machine (its HOME, so the app's state dir is that node's)
+on() { local n=$1; shift; env -i HOME="$T/$n/home" PATH="$T/$n/home/.local/bin:$BASE_PATH" TMPDIR="$T" "$@"; }
+# window shot → OCR → centre of the first match, in window points (shot is --scale 2)
+PAGE=${PAGE:-1}   # 1: OCR matches only inside the web pane (x >= WEB_X); 0: anywhere
+WEB_X=0
+match() { ctl shot "$T/w.png" --scale 2 >/dev/null; "$FIND" "$T/w.png" "$1" | osascript -l JavaScript -e 'function run(a){var d=JSON.parse(a[0]).filter(function(b){return b.x/2>=+a[1]});if(!d.length)return "";var b=d[0];return [b.x/2,b.y/2,(b.x+b.w)/2,(b.y+b.h)/2].map(Math.round).join(" ")}' "$(cat)" "$([[ $PAGE == 1 ]] && echo "$WEB_X" || echo 0)"; }
+at() { local b; b=($(match "$1")); [[ ${#b[@]} == 4 ]] && echo "$(((b[0] + b[2]) / 2)) $(((b[1] + b[3]) / 2))"; }
+click_text() { local p; p=$(at "$1"); [[ -n "$p" ]] || { echo "no '$1' on screen"; return 1; }; ctl --os click $p >/dev/null; }
+# type like a person: one key at a time
+human() { local s=$1 i c r; for ((i=0;i<${#s};i+=3)); do c=${s:i:3}; r=$(ctl --os keys "$c") || { echo "keys '$c' failed: $r"; return 1; }; done; }
+
+# every machine's shell says where it is
+for n in mac "${NODES[@]}"; do printf 'PROMPT="%%F{244}%s%%f %%F{39}%%1~%%f %%# "\ncd %s\n' "$n" "$ROOT/examples/apps/$APPNAME" > "$T/$n/home/.zshrc"; done
+# Parcel: each machine's outbox (the drop role's state dir) as $OUT, a renders folder in devbox-7's home
+outbox() { local d; for _ in $(seq 1 60); do d=$(find "$T/$1/home" -type d -name outbox -path '*parcel*' 2>/dev/null | head -1); [[ -n "$d" ]] && { echo "$d"; return; }; sleep 0.5; done; echo "no outbox on $1" >&2; return 1; }
+if [[ $APPNAME == parcel ]]; then
+  for n in devbox-7; do d=$(outbox "$n") && printf 'OUT=%s\n' "$d" >> "$T/$n/home/.zshrc"; done
+  mkdir -p "$T/devbox-7/home/renders"; cp "$ROOT/docs/videos/release-clips/tools/live-assets/hero-render-v7.png" "$T/devbox-7/home/renders/"
+  sed -i '' "s|^cd .*|cd $T/devbox-7/home/renders|" "$T/devbox-7/home/.zshrc"
+fi
+
+log "screen: $(osascript -e 'tell application "Finder" to get bounds of window of desktop' 2>&1)"
+
+# ---- Pinboard: the board lives on beads-hub; a pen on every machine. Seed four cards from four machines.
+seed_pinboard() {
+  local P="$ROOT/examples/apps/pinboard/pin.mjs"
+  on atlas    node "$P" '{"op":"add","text":"Render queue drained on atlas","kind":"note","x":-420,"y":-150,"color":"sky"}'
+  on mac      node "$P" '{"op":"add","text":"Ship notes for 0.6 @leo","kind":"task","x":-60,"y":-190,"color":"lemon"}'
+  on omarchy  node "$P" '{"op":"add","text":"Linux build green on omarchy","kind":"note","x":300,"y":-140,"color":"mint"}'
+  on beads-hub node "$P" '{"op":"add","text":"Rotate the hub key Friday","kind":"task","x":-300,"y":140,"color":"rose"}'
+}
+
+LEFT=devbox-7; [[ $APPNAME == sonar ]] && LEFT=mac
+layout() {  # a terminal on $LEFT (left), the app's panel (right)
+  if [[ $LEFT == mac ]]; then ctl run "pane new"; else ctl run "pane new --host $LEFT"; fi; echo
+  sleep 1.5
+  TERM_PANE=$(ctl state --path focused_pane | tr -d '"')
+  ctl run "open app:$APPNAME/$panel --split right"; echo
+  for _ in $(seq 1 50); do [[ "$(ctl state --path focused_pane)" == *web/* ]] && break; sleep 0.1; done
+  WEB_PANE=$(ctl state --path focused_pane | tr -d '"')
+  ctl run "resize left ${GROW:-22}" >/dev/null
+  sleep 0.5
+  WEB_X=$(ctl find 'id:webpane:*' | osascript -l JavaScript -e 'function run(a){var d=JSON.parse(a[0]);d=d.result||d;return String(Math.round(d[0].rect.x))}' "$(cat)")
+  log "panes: term=$TERM_PANE web=$WEB_PANE (page from x=$WEB_X)"
+}
+
+# ---- Parcel: two proofs already in the inbox, from atlas and omarchy
+seed_parcel() {
+  cp "$ROOT/docs/videos/release-clips/tools/live-assets/shot-0142.png" "$(outbox atlas)/"
+  cp "$ROOT/docs/videos/release-clips/tools/live-assets/sim-frame-0088.png" "$(outbox omarchy)/"
+  for _ in $(seq 1 60); do [[ $(ls "$(outbox atlas)" "$(outbox omarchy)" | grep -c '\.sent$' || true) -ge 2 ]] && return 0; sleep 0.5; done
+  echo "seed proofs not sent"; ls -la "$(outbox atlas)" "$(outbox omarchy)"; return 1
+}
+[[ $APPNAME == pinboard ]] && { log "seed"; seed_pinboard; }
+[[ $APPNAME == parcel ]] && { log "seed"; seed_parcel; }
+layout
+sleep 4
+ctl shot "$OUT/01-layout.png" --scale 2 >/dev/null
+if [[ $MODE == probe && $APPNAME != pinboard ]]; then
+  PAGE=0; log "ocr: $("$FIND" "$OUT/01-layout.png" | head -c 3000)"
+  sleep 12; ctl shot "$OUT/p1.png" --scale 2 >/dev/null
+  log "status: $(on mac env MMUX_CTL="$SOCK" mmux apps status $APPNAME 2>&1 | head -40)"
+  log "done (probe)"; exit 0
+fi
+if [[ $MODE == probe ]]; then
+  ctl --os click --el "pane:$TERM_PANE" >/dev/null; sleep 0.6
+  P=$(at "Find text"); log "search at $P"; ctl --os click $P >/dev/null; sleep 0.8
+  log "focused after click: $(ctl state --path focused_pane) fr"
+  ctl --os keys '@ma' ; echo; sleep 0.5; ctl --os keys 'ya'; echo; sleep 1
+  ctl shot "$OUT/p1.png" --scale 2 >/dev/null; log "ocr: $("$FIND" "$OUT/p1.png" maya | head -c 400)"
+  ctl --os click $P >/dev/null; sleep 0.5; ctl --os keys 'xy'; sleep 1
+  ctl shot "$OUT/p2.png" --scale 2 >/dev/null; log "ocr2: $("$FIND" "$OUT/p2.png" xy | head -c 300)"
+  log "done (probe)"; exit 0
+fi
+[[ $MODE == take ]] || { log "done (up)"; exit 0; }
+
+# ---- the take: a real screen recording of the real app (real cursor, real keys)
+# box <needle>: "left top right bottom" in window points of the first OCR match
+box() { match "$1"; }
+# checkbox_of <card text>: the task card's checkbox, on the row of its TASK label, 159 pt right of it at 81 %
+# (the toolbar's zoom; cards scale with it)
+checkbox_of() {
+  ctl shot "$T/w.png" --scale 2 >/dev/null
+  osascript -l JavaScript -e 'function run(a){var all=JSON.parse(a[0]);
+    var zm=null;all.forEach(function(b){var m=/(\d{2,3})\s*%/.exec(b.text);if(m&&!zm)zm=+m[1]});var z=zm||81;
+    var t=all.filter(function(b){return b.x/2>=+a[1] && b.text.indexOf(a[2])>=0})[0];if(!t)return "";
+    var k=all.filter(function(b){return b.x/2>=+a[1] && /^TASK$/.test(b.text.trim()) && Math.abs(b.x-t.x)<40 && b.y<t.y})
+      .sort(function(p,q){return q.y-p.y})[0];if(!k)return "";
+    return Math.round(k.x/2+159*z/81)+" "+Math.round((k.y+k.h/2)/2)+" "+z}' \
+    "$("$FIND" "$T/w.png")" "$WEB_X" "$1"
+}
+wait_text() { local i; for i in $(seq 1 60); do [[ -n "$(box "$1")" ]] && return 0; sleep 0.25; done; echo "never saw '$1'"; return 1; }
+T0=
+beat() { echo "$(osascript -l JavaScript -e "($(perl -MTime::HiRes=time -e 'printf "%.3f",time')-$T0).toFixed(2)")	$*" >> "$OUT/beats.tsv"; log "beat: $*"; }
+hold() { sleep "$1"; }
+start_rec() {
+  screencapture -v -V 120 -x "$OUT/take.mov" >"$T/rec.log" 2>&1 & REC=$!
+  sleep 1.2; T0=$(perl -MTime::HiRes=time -e 'printf "%.3f",time'); : > "$OUT/beats.tsv"; beat start
+}
+stop_rec() { beat end; kill -INT "$REC" 2>/dev/null; wait "$REC" 2>/dev/null || true; REC=; }
+web_click() { ctl --os click $((WEB_X + 90)) 12 >/dev/null; sleep 0.4; }   # the pane's title bar: focus the page
+term_click() { ctl --os click --el "pane:$TERM_PANE" >/dev/null; sleep 0.4; }
+
+take_pinboard() {
+  local P b x y
+  start_rec; hold 2.5
+  beat "devbox-7: an agent adds a task for @maya"
+  term_click
+  human "node pin.mjs add 'Review the final renders @maya'"; hold 0.4; ctl --os keys '<CR>' >/dev/null
+  wait_text "Review the final"; hold 2.5
+  beat "Mac: filter the board to @maya"
+  web_click; SEARCH=$(at "Find text"); ctl --os click $SEARCH >/dev/null; hold 0.4; human "@maya"; hold 2.6
+  beat "Mac: complete the task"
+  b=($(checkbox_of "Review the final")); [[ ${#b[@]} == 3 ]] || { echo "no checkbox"; return 1; }; log "checkbox ${b[*]} (x y zoom)"
+  ctl --os move ${b[0]} ${b[1]} >/dev/null; hold 0.5; ctl --os click ${b[0]} ${b[1]} >/dev/null; hold 2.2
+  beat "Mac: clear the filter, move the card"
+  ctl --os click $SEARCH >/dev/null; ctl --os keys '<D-a><BS>' >/dev/null; hold 1.4
+  b=($(box "Review the final")); x=$(((b[0] + b[2]) / 2)); y=$((b[3] + 20))
+  ctl --os drag $x $y $((x + 60)) $((y + 170)) >/dev/null; hold 2.2
+  beat "devbox-7: read the board back"
+  term_click
+  human "node pin.mjs list @maya"; hold 0.4; ctl --os keys '<CR>' >/dev/null; hold 4.5
+  stop_rec
+  log "check from atlas: $(on atlas node "$ROOT/examples/apps/pinboard/pin.mjs" list @maya)"
+}
+take_sonar() {
+  local SWEEP
+  start_rec; hold 3
+  beat "Mac: four machines report round trips to the station on beads-hub"
+  hold 3.5
+  beat "Mac: enroll devbox-7 in the fleet"
+  term_click
+  human "mmux fleet enroll devbox-7"; hold 0.4; ctl --os keys '<CR>' >/dev/null; hold 3
+  beat "Mac: install again, Sonar places a probe on devbox-7"
+  human "mmux apps install . --yes"; hold 0.4; ctl --os keys '<CR>' >/dev/null
+  wait_text "devbox-7"; hold 2
+  beat "devbox-7: its probe reports in"
+  web_click; click_text "devbox-7"; hold 3
+  beat "Mac: sweep, every probe reports now"
+  SWEEP=$(at "Sweep"); ctl --os move $SWEEP >/dev/null; hold 0.4
+  ctl --os click $SWEEP >/dev/null; hold 3.2; ctl --os click $SWEEP >/dev/null; hold 3.2; ctl --os click $SWEEP >/dev/null; hold 4
+  stop_rec
+}
+take_parcel() {
+  start_rec; hold 3
+  beat "devbox-7: a build drops a render into the outbox"
+  term_click
+  human 'cp hero-render-v7.png $OUT/'; hold 0.4; ctl --os keys '<CR>' >/dev/null
+  wait_text "hero-render"; hold 2.2
+  beat "Mac: open the new proof, from devbox-7, and its content ID"
+  web_click; click_text "hero-render"; hold 1.8; click_text "Content ID"; hold 3.5
+  beat "devbox-7: the same digest on disk"
+  term_click
+  human 'shasum -a 256 $OUT/hero*'; hold 0.4; ctl --os keys '<CR>' >/dev/null; hold 5
+  stop_rec
+}
+take_$APPNAME
+ctl shot "$OUT/02-end.png" --scale 2 >/dev/null
+cat "$OUT/beats.tsv"
+log "done (take)"
