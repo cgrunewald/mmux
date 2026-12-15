@@ -197,7 +197,7 @@ fn install_resolves_refs_and_keeps_the_checkout() {
     assert!(out.contains(&format!("@{} (v0.10.0)", &c2[..7])), "{out}");
     let plan = stub.plans().pop().unwrap();
     assert_eq!(plan["args"]["source"].as_str(), Some(checkout.to_str().unwrap()), "stages from the checkout");
-    assert!(out.contains(&format!("\"source\": \"{url}@{} (v0.10.0)\"", &c2[..7])), "the plan names repo@sha (tag): {out}");
+    assert!(out.contains(&format!("from {url}@{} (v0.10.0)", &c2[..7])), "the plan names repo@sha (tag): {out}");
     let en = e.entry("hello");
     assert_eq!((en["source"].as_str(), &en["ref"], en["sha"].as_str(), en["kind"].as_str(), en["tag"].as_str()), (Some(url.as_str()), &Value::Null, Some(c2.as_str()), Some("app"), Some("v0.10.0")));
     assert_eq!((en["checkout"].as_str(), en["path"].as_str(), en["url"].as_str()), (checkout.to_str(), Some(""), Some(url.as_str())));

@@ -67,6 +67,19 @@ pub fn run(args: &[String]) -> i32 {
                 },
                 _ => json!({}),
             };
+            if verb == "enroll" && !a.json {
+                // the same lines as the headless enroll, not the ctl reply's JSON
+                return match ctx::ctl(&sock, "apps.fleet.enroll", args) {
+                    Ok(v) => {
+                        print!("{}", enroll_lines(&v));
+                        exit::OK
+                    }
+                    Err(e) => {
+                        eprintln!("mmux {NOUN}: {e}");
+                        ctx::ctl_exit(&e)
+                    }
+                };
+            }
             ctx::ctl_print(NOUN, &sock, &format!("apps.fleet.{verb}"), args, a.json)
         }
         Mode::Headless => {
@@ -92,6 +105,25 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
+/// One enrolled machine, as both enroll paths print it.
+fn enroll_line(host: &str, fingerprint: &str, version: &str, caps: &[String]) -> String {
+    format!("enrolled {host}  machine key {fingerprint}  mmuxd {}  caps {}", if version.is_empty() { "?" } else { version }, caps.join(","))
+}
+
+/// The app's `apps.fleet.enroll` reply as the headless enroll prints it.
+fn enroll_lines(v: &serde_json::Value) -> String {
+    let s = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_owned();
+    let mut out = String::new();
+    for e in v["enrolled"].as_array().into_iter().flatten() {
+        let caps: Vec<String> = e["caps"].as_array().into_iter().flatten().map(s).collect();
+        out += &enroll_line(&s(&e["host"]), &s(&e["fingerprint"]), &s(&e["version"]), &caps);
+        out.push('\n');
+    }
+    let machines: Vec<String> = v["machines"].as_array().into_iter().flatten().map(s).collect();
+    out += &format!("roster v{}: {}\n", v["roster_version"].as_u64().unwrap_or(0), machines.join(", "));
+    out
+}
+
 /// `fleet enroll <host>…`: one at a time (each bumps the roster), then the roster.
 async fn enroll(h: &Headless, a: &Args) -> i32 {
     let hosts: Vec<String> = a.pos[1..].to_vec();
@@ -107,7 +139,7 @@ async fn enroll(h: &Headless, a: &Args) -> i32 {
             continue;
         }
         match h.ctl.enroll(host).await {
-            Ok(id) => println!("enrolled {host}  machine key {}  mmuxd {}  caps {}", id.fingerprint, if id.version.is_empty() { "?" } else { &id.version }, id.caps.join(",")),
+            Ok(id) => println!("{}", enroll_line(host, &id.fingerprint, &id.version, &id.caps)),
             Err(e) => {
                 let c = fail(NOUN, &e);
                 if matches!(&e, CtlError::Rpc { .. }) && e.reason().as_deref() == Some(mmux_proto::fleet::reason::FLEET_MISMATCH) {
@@ -227,4 +259,16 @@ fn docs(ctl: &Controller, json_out: bool) -> i32 {
         None => println!("network: none (every machine on the Mac relay)"),
     }
     exit::OK
+}
+
+#[cfg(test)]
+mod enroll_print {
+    use super::*;
+
+    #[test]
+    fn app_reply_prints_like_headless() {
+        let v = json!({"enrolled": [{"host": "devbox-7", "fingerprint": "sha256:57bc", "version": "0.6.0", "caps": ["apps", "fleet"]}],
+                       "roster_version": 6, "machines": ["atlas", "devbox-7", "mac"]});
+        assert_eq!(enroll_lines(&v), "enrolled devbox-7  machine key sha256:57bc  mmuxd 0.6.0  caps apps,fleet\nroster v6: atlas, devbox-7, mac\n");
+    }
 }

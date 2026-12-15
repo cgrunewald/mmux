@@ -122,3 +122,26 @@ fn set_goes_through_the_running_app() {
     assert!(err.contains("does not apply --set"), "{err}");
     assert!(seen.lock().unwrap().iter().all(|r| r["cmd"] == "apps.plan"), "installed anyway: {:?}", seen.lock().unwrap());
 }
+
+/// `mmux apps install .` through the running app: the app gets the directory as an absolute path.
+/// Before the fix it got `.`, resolved it against its own working directory (`/`) and refused the
+/// "bundle" (`var: symlinks are refused in a bundle`).
+#[test]
+fn relative_source_goes_to_the_app_absolute() {
+    let t = tempfile::Builder::new().prefix("mmsr").tempdir_in("/tmp").unwrap();
+    let (app, home) = (t.path().join("app"), t.path().join("h"));
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(app.join("app.toml"), APP).unwrap();
+    let sock = t.path().join("ctl.sock");
+    let (seen, h) = stub_app(&sock, serde_json::json!({"app": "cfgshow", "tree": "a1b2", "consent": {"needs_prompt": true}, "config": {}}));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_mmux"));
+    c.args(["apps", "install", ".", "--yes"]).current_dir(&app).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &home)
+        .env("MMUX_AGENTS_TTY", "0").env("MMUX_CTL", &sock);
+    let out = c.output().expect("run mmux");
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    h.join().unwrap();
+    let seen = seen.lock().unwrap().clone();
+    let want = std::fs::canonicalize(&app).unwrap().to_string_lossy().into_owned(); // the cwd as the process sees it
+    assert!(seen.iter().all(|r| r["args"]["source"].as_str() == Some(want.as_str())), "{seen:?}");
+}

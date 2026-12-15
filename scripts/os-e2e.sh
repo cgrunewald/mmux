@@ -373,6 +373,10 @@ r="$(ctl find 'id:webpane:*')"
 [[ "$r" == *'"id":"webpane:beads-fleet/board"'* ]] && ok "the web pane's page is in the element tree" || bad "no webpane:beads-fleet/board: $r"
 sleep 2.5   # the board's first bridge replies
 mkdir -p "$ROOT/docs/img/os-e2e"; screencapture -x "$ROOT/docs/img/os-e2e/web-pane.png" 2>/dev/null
+# keys the page does not use (no field focused) come back up from WebKit; they used to bounce between the root
+# view and the page until the stack overflowed and the app crashed (first seen typing `@` into Pinboard)
+ctl --os keys '@`' >/dev/null; sleep 0.8
+[[ "$(fp)" == "$web" ]] && ok "keys the page does not use leave the app running, the web pane focused" || bad "after unused keys: focused $(fp)"
 ctl --os keys '<C-s>k' >/dev/null; sleep 0.6
 [[ "$(fp)" == "$term" ]] && ok "real ⌃S k with the page focused moved focus to the terminal ($term)" || bad "⌃S h from the web pane: focused $(fp), want $term"
 screencapture -x "$ROOT/docs/img/os-e2e/web-pane-left.png" 2>/dev/null
