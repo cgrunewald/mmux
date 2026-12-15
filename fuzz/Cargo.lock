@@ -2423,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-appstate"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "redb",
  "serde",
@@ -2455,7 +2455,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-fleet"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "jiff",
@@ -2472,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-git"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "gix",
  "ignore",
@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-herdr"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "boa_engine",
  "boa_gc",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-js"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "boa_engine",
  "boa_gc",
@@ -2517,7 +2517,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-link"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-log"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "jiff",
  "libc",
@@ -2553,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-model"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "mmux-proto",
  "regex",
@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-plugin-host"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "libc",
  "mmux-plugin-sdk",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-plugin-sdk"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "mmux-proto",
  "serde",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-proto"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bytes",
  "futures",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-quic"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "mmux-vt"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -2635,7 +2635,7 @@ dependencies = [
 
 [[package]]
 name = "mmuxd"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "async-trait",
