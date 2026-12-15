@@ -78,18 +78,20 @@ try {
     await shot("details");
     await page.click(".hero .light");
     await shot("download");
-    assert.match(await page.getAttribute("#download .button", "href"), /0\.5\.1\.dmg$/);
+    assert.match(await page.getAttribute("#download .button", "href"), /0\.6\.1\.dmg$/);
+    // films play inline, in place of the still
     await page.click("#app-film");
-    await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.1);
+    await page.waitForFunction(() => document.querySelector(".app-preview video")?.currentTime > 0.1);
     await shot("playback");
-    await page.keyboard.press("Escape");
-    await page.locator("video").waitFor({ state: "detached" });
+    await page.click('[data-app="sonar"]');
+    await page.locator(".app-preview video").waitFor({ state: "detached" });
     assert.equal(await page.locator("video").count(), 0);
     console.log(width, "PASS");
     await page.close();
   }
-  await Promise.all(
-    ["skins", "pinboard", "sonar", "parcel"].map(async (name) => {
+  // one at a time: a simple local server stalls four parallel video streams
+  for (const name of ["skins", "pinboard", "sonar", "parcel"]) {
+    {
       const page = await browser.newPage();
       await page.goto(root);
       await page.click('.films [data-film="' + name + '"]');
@@ -98,11 +100,11 @@ try {
         const v = document.querySelector("video");
         return [v.videoWidth, v.videoHeight, Math.round(v.duration)];
       });
-      assert.deepEqual(info, [1920, 1080, 34]);
+      assert.deepEqual(info, [1920, 1080, { skins: 34, pinboard: 35, sonar: 40, parcel: 30 }[name]]);
       console.log(name, "played to end");
       await page.close();
-    }),
-  );
+    }
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

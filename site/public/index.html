@@ -205,10 +205,10 @@
               <button id="app-film" data-film="pinboard" aria-label="Watch Pinboard">
                 <img
                   loading="lazy"
-                  src="media/pinboard.png"
-                  alt="Pinboard canvas with tasks from five machines"
-                  width="1360"
-                  height="816"
+                  src="media/app-pinboard.jpg"
+                  alt="Pinboard open in an mmux pane beside a devbox-7 shell that just added a task for @maya"
+                  width="1760"
+                  height="882"
                 /><span
                   ><svg><use href="#play" /></svg> <span id="film-label">Watch Pinboard</span>
                   <em>0:35</em></span
@@ -249,7 +249,9 @@
               Start with an SSH alias that already works. Add it to <code>~/.config/mmux/config.toml</code>,
               then select it in mmux. Replace atlas with your own machine name.
             </p>
-            <div class="code"><code>[hosts.atlas] connect = "ssh" target = "atlas"</code></div>
+            <div class="code"><code>[hosts.atlas]
+connect = "ssh"
+target = "atlas"</code></div>
           </details>
           <details>
             <summary>What happens if my connection drops?</summary>
@@ -269,9 +271,10 @@
           <details>
             <summary>Are the examples built in?</summary>
             <p>
-              The three skins and three mini apps are optional source examples. You’ll need an authorized
-              checkout. Mini apps also need a configured fleet and Node 22.18 or newer on eligible machines.
-              Review the requested access before installation.
+              The three skins and three mini apps are optional examples in the
+              <a href="https://github.com/cgrunewald/mmux/tree/main/examples">GitHub repository</a>. Clone it
+              and use the Install links above. Mini apps also need a configured fleet and Node 22.18 or newer on
+              eligible machines. Review the requested access before installation.
             </p>
           </details>
           <details>
@@ -313,7 +316,7 @@
     </dialog>
     <dialog id="guide" aria-labelledby="guide-title">
       <button class="close" aria-label="Close guide">×</button><span class="eyebrow">Setup</span>
-      <h2 id="guide-title"></h2>
+      <h2 id="guide-title" tabindex="-1"></h2>
       <p id="requirements"></p>
       <div class="code"><code></code></div>
       <p id="next"></p>

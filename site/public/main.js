@@ -23,21 +23,21 @@ const apps = {
     "Give your agents one infinite canvas. Leave a task on a dev box, tag a human and check it off on the Mac.",
     "Role requests · Signals · MCP",
     "canvas",
-    "Shared notes on a dotted canvas",
+    "Pinboard open in an mmux pane beside a devbox-7 shell that just added a task for @maya",
   ],
   sonar: [
     "Sonar",
     "Time a round trip from each machine to a shared station. Select a probe to inspect its history, or sweep the whole mesh.",
     "Round trips · Broadcast signals",
     "map",
-    "Live samples and radar view in Sonar",
+    "Sonar in an mmux pane: round trips from five machines to the station on beads-hub",
   ],
   parcel: [
     "Parcel",
     "Drop a PNG or JPEG in a remote outbox. Review it on the Mac, filter by machine and check its content ID.",
     "Fleet KV · Durable RPC · Blobs",
     "inbox",
-    "Three proofs from remote machines",
+    "Parcel in an mmux pane showing a render from devbox-7 and its content ID, beside the shell that sent it",
   ],
 };
 const films = {
@@ -53,7 +53,7 @@ const viewer = $("#viewer"),
 let skin = "atlas",
   app = "pinboard";
 function changeImage(img, src, description) {
-  img.src = "media/" + src + ".png";
+  img.src = "media/" + src;
   img.alt = description;
   if (!reduce.matches)
     img.animate(
@@ -83,7 +83,8 @@ function control(kind, fn) {
 control("skin", (name) => {
   skin = name;
   const [title, description, alt] = skins[name];
-  changeImage($("#enlarge img"), name, alt);
+  stopInline($(".screen"));
+  changeImage($("#enlarge img"), name + ".png", alt);
   $("#description").textContent = description;
   $("#skin-guide").firstChild.textContent = "Install " + title + " ";
   $("#enlarge").setAttribute("aria-label", "Enlarge " + title);
@@ -94,7 +95,8 @@ control("app", (name) => {
   $("#appdesc").textContent = body;
   $(".protocol").textContent = proto;
   $(".app-preview").dataset.current = name;
-  changeImage($("#app-film img"), name, alt);
+  stopInline($(".app-preview"));
+  changeImage($("#app-film img"), "app-" + name + ".jpg", alt);
   $("#app-film").dataset.film = name;
   $("#app-film").setAttribute("aria-label", "Watch " + title);
   $("#film-label").textContent = "Watch " + title;
@@ -106,11 +108,15 @@ function show(content) {
   viewer.showModal();
 }
 $("#enlarge").onclick = () => show($("#enlarge img").cloneNode());
-function play(n) {
+// Films play inline, in place of the still that was clicked. One plays at a time.
+function film(n) {
   const video = document.createElement("video");
   video.src = "media/" + n + ".mp4";
+  video.poster = "media/" + n + "-poster.jpg";
+  video.className = "inline";
   video.controls = true;
   video.playsInline = true;
+  video.preload = "auto";
   if (location.protocol !== "file:") {
     const track = document.createElement("track");
     track.kind = "captions";
@@ -122,37 +128,67 @@ function play(n) {
   video.setAttribute("aria-label", films[n] + ", a live capture with each step labelled");
   video.onerror = () => {
     const fallback = document.createElement("a");
+    fallback.className = "inline fallback";
     fallback.href = "media/" + n + ".mp4";
     fallback.textContent = "Open the MP4 directly ↗";
     video.replaceWith(fallback);
   };
-  show(video);
+  video.addEventListener("play", () => {
+    for (const v of all("video.inline")) if (v !== video) v.pause();
+  });
+  return video;
+}
+// slot: the element that holds the still; trigger: the button replaced by the video
+function playInline(slot, trigger, n) {
+  stopInline(slot);
+  const video = film(n);
+  trigger.hidden = true;
+  slot.classList.add("playing");
+  trigger.after(video);
   video.play().catch(() => {});
+  video.focus({ preventScroll: true });
+  return video;
 }
-for (const [key, label] of Object.entries(films)) {
-  const button = document.createElement("button");
-  button.dataset.film = key;
-  button.setAttribute("aria-label", "Play " + label);
-  button.innerHTML =
-    '<span class="still"><img loading="lazy" src="media/' +
-    key +
-    '-poster.jpg" width="960" height="540" alt=""><i><svg aria-hidden="true"><use href="#play"/></svg></i></span><span class="filmname">' +
-    label +
-    "<small>0" +
-    lengths[key] +
-    "</small></span>";
-  $(".films").append(button);
-}
-all("[data-film]").forEach((b) => (b.onclick = () => play(b.dataset.film)));
-viewer.onclose = () => {
-  const v = viewer.querySelector("video");
-  if (v) {
+function stopInline(slot) {
+  const v = slot.querySelector(".inline");
+  if (!v) return;
+  if (v.tagName === "VIDEO") {
     v.onerror = null;
     v.pause();
     v.removeAttribute("src");
     v.load();
   }
-  viewer.querySelector(".content").replaceChildren();
+  v.remove();
+  slot.classList.remove("playing");
+  for (const b of slot.querySelectorAll("[hidden]")) b.hidden = false;
+}
+for (const [key, label] of Object.entries(films)) {
+  const tile = document.createElement("div");
+  tile.className = "film";
+  tile.innerHTML =
+    '<div class="still"><button data-film="' +
+    key +
+    '" aria-label="Play ' +
+    label +
+    ", " +
+    lengths[key] +
+    '"><img loading="lazy" src="media/' +
+    key +
+    '-poster.jpg" width="960" height="540" alt=""><i><svg aria-hidden="true"><use href="#play"/></svg></i></button></div>' +
+    '<p class="filmname">' +
+    label +
+    "<small>" +
+    lengths[key] +
+    "</small></p>";
+  $(".films").append(tile);
+}
+for (const b of all(".films [data-film]")) b.onclick = () => playInline(b.parentElement, b, b.dataset.film);
+$("#app-film").onclick = () => playInline($(".app-preview"), $("#app-film"), app);
+// the hero's demo plays in the skins screen just below it
+$(".hero [data-film]").onclick = () => {
+  const screen = $(".screen");
+  screen.scrollIntoView({ behavior: reduce.matches ? "auto" : "smooth", block: "center" });
+  playInline(screen, $("#enlarge"), "skins");
 };
 for (const d of [guide, viewer]) {
   d.querySelector(".close").onclick = () => d.close();
@@ -166,11 +202,13 @@ function setup(isApp) {
   const key = isApp ? app : skin;
   $("#guide-title").textContent = (isApp ? apps : skins)[key][0];
   $("#requirements").textContent =
-    "From an authorized checkout containing the examples, run these commands on your Mac. " +
+    "In a clone of github.com/cgrunewald/mmux, run these commands on your Mac. " +
     (isApp
       ? "Configure your fleet and install Node 22.18+ on eligible machines first."
       : "Review the skin audit before accepting installation.");
-  $("#guide code").textContent = isApp
+  $("#guide code").textContent =
+    "git clone https://github.com/cgrunewald/mmux\ncd mmux\n" +
+    (isApp
     ? "mmux apps install ./examples/apps/" +
       key +
       "\nmmux app 'open app:" +
@@ -185,13 +223,14 @@ function setup(isApp) {
       "\nmmux herdr check --strict " +
       key +
       "\nmmux herdr use " +
-      key;
+      key);
   $("#next").textContent = isApp
     ? "Review role placement and permissions before approving. See examples/apps/" +
       key +
       "/README.md for usage."
     : "For matching native colors, merge terminal.toml from the skin directory into your theme settings. Return to the default window with mmux herdr use off.";
   guide.showModal();
+  $("#guide-title").focus();
 }
 $("#app-guide").onclick = () => setup(true);
 $("#skin-guide").onclick = () => setup(false);
@@ -253,7 +292,7 @@ document.addEventListener("keydown", (e) => {
   const el = $(".repo .stars");
   if (!el) return;
   const show = (n) => {
-    if (typeof n !== "number") return;
+    if (typeof n !== "number" || n < 1) return;
     el.lastElementChild.textContent = n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n);
     el.closest(".repo").setAttribute("aria-label", `mmux on GitHub, ${n} stars`);
     el.hidden = false;
