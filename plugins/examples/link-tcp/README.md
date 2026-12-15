@@ -20,7 +20,7 @@ so a buggy driver can drop or garble frames but cannot forge them.
 [[driver]]
 name   = "link-tcp"
 exec   = ["./driver.mjs"]          # exec[0] is the pinned file; it has a node shebang
-sha256 = "25c37ad4210a212e66a6c5bd8718cc63132ccee6fa168fee0c953102c8b5049b"
+sha256 = "3dd51539afea5144c53846237bb905591c3b0b97cdba0a38a63077d222d4f57d"
 
 [[fabric]]
 name     = "lab"
