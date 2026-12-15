@@ -551,6 +551,7 @@ public final class RootView: NSView {
     }
 
     public override func keyDown(with e: NSEvent) {
+        if webKeyCameBack(e) { return }   // a web page's unused key on its way up the responder chain (WebPane.swift)
         if HookSheet.key(e, overlay: hook, sink: sink) { return }   // hooks: modal (Esc / Return → `hooks press`)
         if PairSheet.key(e, overlay: pair, paletteOpen: model?.palette != nil, sink: sink) { return }   // pair: modal (Esc → `pair-phone close`)
         if ConsentSheet.key(e, overlay: consent, sink: sink) { return }   // f37: the consent sheet is modal (Esc = Cancel)
@@ -583,7 +584,7 @@ public final class RootView: NSView {
         sink.paste(t)
         return true
     }
-    public override func keyUp(with e: NSEvent) { if !consent.isHidden || !hook.isHidden || (!pair.isHidden && model?.palette == nil) { return }; sendKey(e, release: true) }   // f37: modal sheet
+    public override func keyUp(with e: NSEvent) { if webKeyCameBack(e) { return }; if !consent.isHidden || !hook.isHidden || (!pair.isHidden && model?.palette == nil) { return }; sendKey(e, release: true) }   // f37: modal sheet
     /// A real wheel / trackpad scroll. Every child view is hit-transparent, so without this the event fell off the
     /// responder chain: the inspector (a long Agents list) and the panes' scrollback never scrolled.
     public override func scrollWheel(with e: NSEvent) { scrollWheelSynth(e, at: point(e), synthetic: RootView.synthesizing) }

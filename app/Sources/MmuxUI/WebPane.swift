@@ -23,6 +23,22 @@ final class KeyedWebView: WKWebView {
     weak var owner: WebPanelView?
     /// The keyDown that performKeyEquivalent already routed (AppKit offers the same event to keyDown next).
     private var routed: (TimeInterval, UInt16)?
+    /// Key events handed to WebKit (the last few). WebKit sends a key the page did not use back through
+    /// NSApp.sendEvent and up the responder chain to RootView. Core has already passed it through, so it ends
+    /// there: RootView used to give it to core again and back to the page (deliverToWebPane), WebKit sent it up
+    /// again, and so on until the stack overflowed (a typed `@` with no field focused crashed the app).
+    private var toPage: [(TimeInterval, UInt16, NSEvent.EventType)] = []
+
+    /// True for a key event this view already handed to WebKit (WebKit is returning it unused).
+    func cameBack(_ e: NSEvent) -> Bool {
+        toPage.contains { $0.0 == e.timestamp && $0.1 == e.keyCode && $0.2 == e.type }
+    }
+
+    private func toWebKit(_ e: NSEvent) {
+        toPage.append((e.timestamp, e.keyCode, e.type))
+        if toPage.count > 8 { toPage.removeFirst() }
+        if e.type == .keyUp { super.keyUp(with: e) } else { super.keyDown(with: e) }
+    }
 
     /// In a web pane (not the inspector): its keys are routed through core.
     private var root: RootView? {
@@ -38,7 +54,7 @@ final class KeyedWebView: WKWebView {
     }
 
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard e.type == .keyDown, window?.firstResponder === self, root != nil else { return super.performKeyEquivalent(with: e) }
+        guard e.type == .keyDown, window?.firstResponder === self, root != nil, !cameBack(e) else { return super.performKeyEquivalent(with: e) }
         routed = (e.timestamp, e.keyCode)
         if route(e, release: false) { return true }
         if edit(e) { routed = nil; return true }
@@ -73,26 +89,29 @@ final class KeyedWebView: WKWebView {
     }
 
     override func keyDown(with e: NSEvent) {
+        // WebKit re-sending a key the page did not use: let it finish (it passes the key up, where it stops)
+        if cameBack(e) { super.keyDown(with: e); return }
         if let r = routed, r.0 == e.timestamp, r.1 == e.keyCode {
             routed = nil
-            super.keyDown(with: e)   // core already passed it through in performKeyEquivalent
+            toWebKit(e)   // core already passed it through in performKeyEquivalent
             return
         }
         if route(e, release: false) { return }
         // the window hands ⌘-keys straight to keyDown (no key-equivalent pass): edit chords are done here too
         if edit(e) { return }
-        super.keyDown(with: e)
+        toWebKit(e)
     }
 
     override func keyUp(with e: NSEvent) {
+        if cameBack(e) { super.keyUp(with: e); return }
         if route(e, release: true) { return }
-        super.keyUp(with: e)
+        toWebKit(e)
     }
 
     /// A key core passed through while the root view had the keyboard (ctl-synthesized keys): the page gets it.
     func deliver(_ e: NSEvent) {
         if e.type == .keyDown, edit(e) { return }
-        if e.type == .keyUp { super.keyUp(with: e) } else { super.keyDown(with: e) }
+        toWebKit(e)
     }
 }
 
@@ -169,8 +188,16 @@ extension RootView {
     /// (ctl-synthesized keys reach the root view): the page gets it.
     func deliverToWebPane(_ e: NSEvent) -> Bool {
         guard !webKeysBlocked, let v = focusedWebView else { return false }
+        if v.cameBack(e) { return true }   // the page already had it and did not use it
         v.deliver(e)
         return true
+    }
+
+    /// A key a web view (a pane's or the inspector's) handed to WebKit and WebKit sent back up unused: core
+    /// already saw it, so RootView drops it instead of routing it again.
+    func webKeyCameBack(_ e: NSEvent) -> Bool {
+        if let v = window?.firstResponder as? KeyedWebView, v.cameBack(e) { return true }
+        return focusedWebView?.cameBack(e) == true
     }
 
     /// Mouse: inside the focused web pane's web view, the page gets the event; anywhere else the root view.

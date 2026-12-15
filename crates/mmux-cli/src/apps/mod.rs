@@ -274,6 +274,19 @@ pub fn print_plan(plan: &InstallPlan) {
     print_consent(&plan.consent);
 }
 
+/// The app's `apps.plan` reply for a human, as [`print_plan`] prints a headless plan.
+fn print_ctl_plan(plan: &Value, src: &str) {
+    match serde_json::from_value::<ConsentPlan>(plan["consent"].clone()) {
+        Ok(cp) => {
+            let s = |k: &str| plan[k].as_str().unwrap_or_default().to_owned();
+            let from = Some(s("source")).filter(|f| !f.is_empty()).unwrap_or_else(|| src.to_owned());
+            println!("{} {} · tree {} · from {from}", s("app"), s("version"), short(&s("tree")));
+            print_consent(&cp);
+        }
+        Err(_) => ctx::print_value(plan, false),
+    }
+}
+
 fn print_consent(cp: &ConsentPlan) {
     let w = cp.machines.keys().map(|n| n.chars().count()).max().unwrap_or(0);
     for (node, mc) in &cp.machines {
@@ -881,7 +894,12 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
     let p = |i: usize| a.pos.get(i).cloned().unwrap_or_default();
     match verb {
         "install" => {
-            let src = p(1);
+            // a local directory goes to the app as an absolute path: the app resolves a relative one
+            // against its own working directory (`.` was the app's `/`)
+            let src = match std::path::absolute(p(1)) {
+                Ok(abs) if abs.is_dir() => abs.display().to_string(),
+                _ => p(1),
+            };
             // fu-agents: --set goes to the app's controller as `set` (it stages with the values, as the
             // headless path does): the plan shown and approved below is that bundle, and the install
             // must be the same tree (the app refuses another)
@@ -901,7 +919,7 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
                 o.insert("source".into(), json!(l)); // `mmux install`: the repo and commit, not the checkout
             }
             if !a.json {
-                ctx::print_value(&plan, false);
+                print_ctl_plan(&plan, &src);
             }
             let needs = plan.pointer("/consent/needs_prompt").and_then(Value::as_bool).unwrap_or(true);
             let app = plan.get("app").and_then(Value::as_str).unwrap_or(&src).to_owned();
@@ -909,7 +927,24 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
                 return c;
             }
             let tree = plan.get("tree").cloned().unwrap_or(Value::Null); // fu-agents: what was approved
-            ctx::ctl_print(NOUN, sock, "apps.install", json!({"source": src, "approve": true, "set": set, "tree": tree}), a.json) // fu-agents: set + tree
+            let args = json!({"source": src, "approve": true, "set": set, "tree": tree}); // fu-agents: set + tree
+            if a.json {
+                return ctx::ctl_print(NOUN, sock, "apps.install", args, true);
+            }
+            // the same report as the headless install, not the ctl reply's JSON
+            match ctx::ctl(sock, "apps.install", args) {
+                Ok(v) => match serde_json::from_value::<InstallReport>(v["report"].clone()) {
+                    Ok(r) => finish(&r, false, None, "installed"),
+                    Err(_) => {
+                        ctx::print_value(&v, false);
+                        exit::OK
+                    }
+                },
+                Err(e) => {
+                    eprintln!("mmux apps: {e}");
+                    ctx::ctl_exit(&e)
+                }
+            }
         }
         "dev" => {
             eprintln!("mmux apps dev: runs its own controller; close the app or pass --headless");
