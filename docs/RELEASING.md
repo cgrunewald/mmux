@@ -22,9 +22,12 @@ signed daemons → `SHA256SUMS` → core (embeds those hashes) → app → DMG.
    `.venv-dmg/bin/dmgbuild`. `scripts/package-dmg.sh --which-dmgbuild` prints the one it will use.
 2. **Notary profile** (only for notarized releases). Store the credentials once in the keychain:
    ```sh
-   xcrun notarytool store-credentials mmux-notary   # Apple ID, team ID, app-specific password
+   xcrun notarytool store-credentials mmux-notary --apple-id <email> --team-id 97D7HWS32V \
+     --keychain ~/Library/Keychains/login.keychain-db   # asks for an app-specific password
    ```
-   Then pass `NOTARY_PROFILE=mmux-notary` (and `NOTARY_KEYCHAIN=<path>` if it is not in the default keychain).
+   Save it in the login keychain file with `--keychain`. Without it, current notarytool keeps the profile in the
+   data-protection keychain, which shells outside the desktop session (ssh, agents) cannot read. Then pass
+   `NOTARY_PROFILE=mmux-notary NOTARY_KEYCHAIN=~/Library/Keychains/login.keychain-db`.
    `release.sh` checks the profile first (`xcrun notarytool history --keychain-profile mmux-notary`) and stops
    before it commits or builds anything if the profile is missing or doesn't work. Without `NOTARY_PROFILE`
    the DMG is signed but not notarized, and the release notes say so.
@@ -48,7 +51,7 @@ signs and notarizes when the secrets below exist, and creates the release.
 ## Path 2: local script
 
 ```sh
-NOTARY_PROFILE=mmux-notary scripts/release.sh 0.2.0     # --dry-run prints the plan and changes nothing
+NOTARY_PROFILE=mmux-notary NOTARY_KEYCHAIN=~/Library/Keychains/login.keychain-db scripts/release.sh 0.2.0   # --dry-run: plan only
 ```
 
 `scripts/release.sh` checks for dmgbuild, a working notary profile (when `NOTARY_PROFILE` is set), no
