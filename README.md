@@ -180,4 +180,7 @@ like. The source code in this repository is not licensed for copying, modificati
 SDK and the example plugins are MIT, so anyone can write plugins. See [LICENSE](LICENSE),
 [sdk/LICENSE](sdk/LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).
 
+Report security problems privately as described in [SECURITY.md](SECURITY.md). Issues are welcome. Pull requests
+are accepted only by prior arrangement ([CONTRIBUTING.md](CONTRIBUTING.md)).
+
 Copyright © 2026 Calvin Grunewald

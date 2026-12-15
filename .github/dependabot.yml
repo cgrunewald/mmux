@@ -1,0 +1,11 @@
+# Keeps the SHA-pinned workflow actions current. Cargo vulnerabilities arrive as Dependabot alerts and
+# security-update PRs; routine crate bumps stay manual (cargo update + the full test suite).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

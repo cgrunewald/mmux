@@ -38,14 +38,14 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Select newest Xcode
         run: |
           x=$(printf '%s\n' /Applications/Xcode_*.app | sort -V | tail -1)
           sudo xcode-select -s "$x"
           printf '%s\n' /Applications/Xcode_*.app; xcodebuild -version; swift --version
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-unknown-linux-musl,x86_64-unknown-linux-musl
@@ -66,13 +66,13 @@ jobs:
           fi
           echo "mmux $v (pre-release: $pre, dry run: $dry)"
 
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-zigbuild
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release
       - name: dmgbuild
@@ -129,7 +129,7 @@ jobs:
           scripts/release.sh --stage "${{ steps.ver.outputs.version }}" "$RUNNER_TEMP/assets"
           ( cd "$RUNNER_TEMP/assets" && shasum -a 256 -- * > SHA256SUMS && cat SHA256SUMS )
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mmux-${{ steps.ver.outputs.version }}
           path: ${{ runner.temp }}/assets/
