@@ -1,22 +1,22 @@
 WEBVTT
 
 00:00:00.000 --> 00:00:02.500
-[Instrumental music]
+[Music]
 
-00:00:02.620 --> 00:00:07.380
-These five machines all report to the same station.
+00:00:05.600 --> 00:00:09.040
+mac · four machines report round trips to the station on beads-hub
 
-00:00:07.620 --> 00:00:13.380
-I pick a machine to see its recent round trips.
+00:00:09.140 --> 00:00:13.690
+mac · enroll devbox-7 in the fleet
 
-00:00:13.620 --> 00:00:18.380
-Now I can compare it with a dev box across the gateway.
+00:00:13.790 --> 00:00:19.290
+mac · install again, Sonar places a probe on devbox-7
 
-00:00:18.620 --> 00:00:24.380
-One click asks every probe for a fresh measurement.
+00:00:19.390 --> 00:00:23.820
+devbox-7 · its probe reports in
 
-00:00:24.620 --> 00:00:30.380
-The line shows each sample, so a spike stays in view.
+00:00:23.920 --> 00:00:36.540
+mac · sweep, every probe reports now
 
-00:00:30.500 --> 00:00:34.000
-[Music fades]
+00:00:36.590 --> 00:00:40.083
+[Music]

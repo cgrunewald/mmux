@@ -46,6 +46,7 @@ const films = {
   sonar: "A pulse across the mesh",
   parcel: "The journey of a render",
 };
+const lengths = { skins: "0:34", pinboard: "0:35", sonar: "0:40", parcel: "0:30" };
 const viewer = $("#viewer"),
   guide = $("#guide"),
   reduce = matchMedia("(prefers-reduced-motion: reduce)");
@@ -97,6 +98,7 @@ control("app", (name) => {
   $("#app-film").dataset.film = name;
   $("#app-film").setAttribute("aria-label", "Watch " + title);
   $("#film-label").textContent = "Watch " + title;
+  $("#film-label").nextElementSibling.textContent = lengths[name];
   $("#app-guide").firstChild.textContent = "Install " + title + " ";
 });
 function show(content) {
@@ -117,7 +119,7 @@ function play(n) {
     track.src = "media/" + n + ".vtt";
     video.append(track);
   }
-  video.setAttribute("aria-label", films[n] + ", narrated with captions");
+  video.setAttribute("aria-label", films[n] + ", a live capture with each step labelled");
   video.onerror = () => {
     const fallback = document.createElement("a");
     fallback.href = "media/" + n + ".mp4";
@@ -136,7 +138,9 @@ for (const [key, label] of Object.entries(films)) {
     key +
     '-poster.jpg" width="960" height="540" alt=""><i><svg aria-hidden="true"><use href="#play"/></svg></i></span><span class="filmname">' +
     label +
-    "<small>00:34</small></span>";
+    "<small>0" +
+    lengths[key] +
+    "</small></span>";
   $(".films").append(button);
 }
 all("[data-film]").forEach((b) => (b.onclick = () => play(b.dataset.film)));

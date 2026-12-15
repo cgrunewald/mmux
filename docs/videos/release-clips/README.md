@@ -1,13 +1,36 @@
 # mmux field series
 
-Four short films from the v0.5.1 Mac build and the example bundles at `d650df8`. Each has five beats, an opening, an end card, English captions, a local synthetic voice and a five-part score. Each saved Splice project embeds the takes it uses, generated scenes, score and narration. The website serves fast-start copies of the exports with selectable caption tracks.
+Four short films. The current cuts are the live edition below. The first edition used the v0.5.1 Mac build and the example bundles at `d650df8`. Each had five beats, an opening, an end card, English captions, a local synthetic voice and a five-part score. Each saved Splice project embeds the takes it uses, generated scenes, score and narration. The website serves fast-start copies of the exports with selectable caption tracks.
 
 | Film | How it was made | Watch | Run notes |
 | --- | --- | --- | --- |
-| [Pinboard](mmux-pinboard/scenario.md) | An MCP write on devbox-7, a human edit on the Mac and a confirming read from atlas | [34 s](../../../site/public/media/pinboard.mp4) | [Checks](mmux-pinboard/runs/2026-12-12-local.md) |
-| [Sonar](mmux-sonar/scenario.md) | Five probes, live round trips, a sweep | [34 s](../../../site/public/media/sonar.mp4) | [Checks](mmux-sonar/runs/2026-12-12-local.md) |
-| [Parcel](mmux-parcel/scenario.md) | A remote image moves into a shared inbox | [34 s](../../../site/public/media/parcel.mp4) | [Checks](mmux-parcel/runs/2026-12-12-local.md) |
+| [Pinboard](mmux-pinboard/scenario.md) | A write from a devbox-7 shell, a human edit on the Mac and a read back on devbox-7 | [35 s](../../../site/public/media/pinboard.mp4) | [Checks](mmux-pinboard/runs/2026-12-12-local.md) |
+| [Sonar](mmux-sonar/scenario.md) | devbox-7 joins, its probe reports, a sweep | [40 s](../../../site/public/media/sonar.mp4) | [Checks](mmux-sonar/runs/2026-12-12-local.md) |
+| [Parcel](mmux-parcel/scenario.md) | A render from devbox-7 lands in the inbox with a matching digest | [30 s](../../../site/public/media/parcel.mp4) | [Checks](mmux-parcel/runs/2026-12-12-local.md) |
 | [Three skins](mmux-skins/scenario.md) | Atlas, Proof and Orbit in the native Mac renderer | [34 s](../../../site/public/media/skins.mp4) | [Checks](mmux-skins/runs/2026-12-12-local.md) |
+
+## Live edition · 15 December 2026
+
+The website's films have no narration. Pinboard, Sonar and Parcel were reshot as live screen recordings of the real mmux app: each mini app is installed for real and opened in a web pane next to a terminal. The earlier cuts showed the web panel alone behind a temporary adapter, so nothing on screen proved the app was running.
+
+- **The fleet:** one `mmux daemon serve` per machine, each with its own HOME, in the macOS test VM. The machines are mac (the app's own daemon), atlas, omarchy, beads-hub and devbox-7. The others sit behind command connectors, as ssh hosts would.
+- **The input:** every click and keystroke is real macOS input sent through `mmux-ctl --os`. The status bar's "film is driving" and the cursor's "film" tag are mmux's own indicator for an automation client.
+- **The captions:** each step is labelled under the window, naming the machine it happens on. The caption tracks carry the same text.
+
+| Film | What it shows |
+| --- | --- |
+| Pinboard | A devbox-7 shell adds a task for @maya with `pin.mjs`. On the Mac it is filtered, completed and moved. devbox-7 reads the new state back. |
+| Sonar | Four probes report to the station on beads-hub. The Mac enrolls devbox-7 and installs again. devbox-7's probe appears on the map, then sweeps. |
+| Parcel | devbox-7 copies a PNG into Parcel's outbox. The Mac opens the new proof and its content ID. `shasum` on devbox-7 prints the same digest. |
+| Skins | The Signal edition's framed recording without its voice and captions. |
+
+Rebuild:
+
+1. On the host, run `swiftc -O tools/find.swift -o tools/bin/find`. This builds the Vision OCR helper that locates text on screen.
+2. Build the app with `scripts/build-app.sh`, then set the VM display to 3200x1800 (`lume set mmux-vm --display 3200x1800`).
+3. For each mini app, run `scripts/vm-run.sh 'WIN=1560x860 bash docs/videos/release-clips/tools/live.sh <app> take'`. This writes `take.mov` (the whole screen), `beats.tsv` and stills to `docs/img/raw/live-<app>/`.
+4. Assemble each film with `python3 tools/live-cut.py <app> <that dir> <out.mp4>`, or `python3 tools/live-cut.py skins - <out.mp4>` for skins. This reads the opening and end scenes, background and score from the Signal Splice project. It does not modify the project. The script crops the window out of the recording at its original speed. It encodes with `+faststart` and the score at -20 LUFS.
+5. Set the VM display back to 1024x768.
 
 ## Signal edition · 13 December 2026
 
