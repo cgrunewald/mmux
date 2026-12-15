@@ -247,3 +247,28 @@ document.addEventListener("keydown", (e) => {
     menu.focus();
   }
 });
+
+// GitHub star count on the header button (public API, cached an hour; hidden if it can't load)
+(async () => {
+  const el = $(".repo .stars");
+  if (!el) return;
+  const show = (n) => {
+    if (typeof n !== "number") return;
+    el.lastElementChild.textContent = n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n);
+    el.closest(".repo").setAttribute("aria-label", `mmux on GitHub, ${n} stars`);
+    el.hidden = false;
+  };
+  try {
+    const c = JSON.parse(localStorage.getItem("gh-stars") || "null");
+    if (c && Date.now() - c.t < 36e5) return show(c.n);
+  } catch {}
+  try {
+    const r = await fetch("https://api.github.com/repos/cgrunewald/mmux", { headers: { Accept: "application/vnd.github+json" } });
+    if (!r.ok) return;
+    const n = (await r.json()).stargazers_count;
+    show(n);
+    try {
+      localStorage.setItem("gh-stars", JSON.stringify({ n, t: Date.now() }));
+    } catch {}
+  } catch {}
+})();

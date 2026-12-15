@@ -1564,3 +1564,50 @@ dialog .close {
   margin-bottom: 32px;
   color: var(--muted);
 }
+
+/* GitHub button: mark + label, then the live star count in a split segment */
+.repo {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.repo-name,
+.stars {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 15px;
+}
+.stars {
+  border-left: 1px solid #ffffff40;
+  padding-left: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.stars[hidden] {
+  display: none;
+}
+.stars svg {
+  width: 14px;
+  height: 14px;
+  color: #e3b341;
+}
+@media (max-width: 800px) {
+  .repo {
+    display: flex;
+    margin-left: auto;
+    margin-right: 12px;
+    font-size: 14px;
+  }
+  .repo-name,
+  .stars {
+    padding: 8px 12px;
+  }
+  .repo-name > span {
+    display: none;
+  }
+}
+@media (max-width: 375px) {
+  .stars {
+    display: none;
+  }
+}
