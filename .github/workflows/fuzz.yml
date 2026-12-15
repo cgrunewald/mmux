@@ -36,12 +36,12 @@ jobs:
     outputs:
       targets: ${{ steps.list.outputs.targets }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz -> target
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-fuzz
       - name: cargo fuzz build
@@ -57,7 +57,7 @@ jobs:
         run: |
           # shellcheck disable=SC2046 # one target per word
           tar czf fuzz-bins.tgz -C fuzz/target/x86_64-unknown-linux-gnu/release $(cargo +nightly fuzz list --fuzz-dir fuzz)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-bins
           path: fuzz-bins.tgz
@@ -73,8 +73,8 @@ jobs:
       matrix:
         target: ${{ fromJson(needs.build.outputs.targets) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: fuzz-bins
       - name: fuzz
@@ -92,7 +92,7 @@ jobs:
           "./$T" "${args[@]}" "-max_total_time=$SECS" -timeout=60 -rss_limit_mb=4096 -max_len=65536 \
             "-artifact_prefix=artifacts/$T/" -print_final_stats=1
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-crash-${{ matrix.target }}
           path: artifacts/${{ matrix.target }}
