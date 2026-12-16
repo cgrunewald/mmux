@@ -342,6 +342,25 @@ commands to the palette. Those requests come `from` `mac`, so `[talk]` needs `"m
 lines for them. fleet-health's status item reads `5 up` on the design topology (test
 `fleet_health_runs`).
 
+### Status replies and attention
+
+The `[ui] status` command's reply is one line of text: a string, or `{text}`. To say that
+something needs the user, reply `{text, attention: true}`:
+
+```js
+app.serve("factory.summary", () => statusReply(`${need} need you · ${flight} in flight`, need > 0));
+// → {"text": "2 need you · 3 in flight", "attention": true}   (need = 0: {"text": "0 need you · …"})
+```
+
+`statusReply` is in the TypeScript SDK; in Rust, reply
+`StatusReply::new(text).attention(need > 0).into()`. With `attention: true` the status-bar item
+carries `attention` (`mmux apps --json` → `status_items[].attention`), and each of the app's panels
+open as a web pane gets a sidebar row marked like a waiting session: ◆ in the waiting colour, with
+the status text as its attention line. herdr skins list the same rows as spaces (`kind: "web"`,
+`status: "blocked"`, `attention`, `detail`). The next reply without `attention` (or a plain
+string) clears the mark. An app that is failed, degraded or waiting for consent is marked with
+that word first, whatever its reply says.
+
 Panel requests reject with `code`, `message`, `origin` and an optional `reason`.
 Check `origin` to distinguish a service response (`service`) from a routing failure
 (`bus`) or local validation (`bridge`). For example, a service can return

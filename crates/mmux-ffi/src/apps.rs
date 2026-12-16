@@ -16,7 +16,7 @@
 //!    hosts.rs on_event: app.instance ─► StatusFeeder::instance ─► watch() ─► Intent::AppInstance
 //!                       bus.inbound (app signal to the Mac) ─► Intent::AppSignal + panel subscriptions
 //!    watch() Snapshot ─► AppsSnapshot (manifest panels + [ui], wall_ms) ─► Intent::AppsStatus
-//!                     ─► [ui] status polls: app.ui.request every every_ms ─► Intent::AppStatusText
+//!                     ─► [ui] status polls: app.ui.request every every_ms ─► Intent::AppStatus (`{text, attention}` or a string)
 //!    Effect::AppAction restart|logs|rollback|rm|command|consent|open_panel ─► controller / daemon
 //!    ctl apps install <src> [--yes] ─► stage ─► plan ─► Intent::AppConsent (sheet) ─► pending plan
 //!        sheet / `ctl apps consent approve|cancel` ─► AppAction consent ─► Controller::apply
@@ -676,7 +676,10 @@ fn sync_polls(i: &Arc<Inner>) {
                 let role = poll.role.clone().or_else(|| serving_role(&live.manifests(), &poll.app, &poll.topic));
                 if let Some(role) = role {
                     match live.ui_request(&poll.app, &role, &poll.topic, &Value::Null, 5_000, "").await {
-                        Ok(v) => i.apply(Intent::AppStatusText { app: poll.app.clone(), text: reply_text(&v) }),
+                        Ok(v) => {
+                            let (text, attention) = status_reply(&v);
+                            i.apply(Intent::AppStatus { app: poll.app.clone(), text, attention })
+                        }
                         Err(e) => tracing::debug!(app = %poll.app, role = %role, err = %e.message, "apps: [ui] status poll failed"),
                     }
                 }
@@ -691,6 +694,16 @@ fn sync_polls(i: &Arc<Inner>) {
 /// The first role of `app` whose `serve` matches `topic`.
 fn serving_role(ms: &BTreeMap<String, AppManifest>, app: &str, topic: &str) -> Option<String> {
     ms.get(app)?.roles.iter().find(|(_, r)| r.serve.iter().any(|p| mmux_proto::relay::topic_matches(p, topic))).map(|(n, _)| n.clone())
+}
+
+/// GH #3: a `[ui] status` reply: its text ([`reply_text`]) and whether it flags that something
+/// needs the user (`{text, attention: true}`; a plain string, or any other shape, = no).
+pub fn status_reply(v: &Value) -> (Option<String>, bool) {
+    match v.get("attention").and_then(Value::as_bool) {
+        // `{attention}` without text: no text, not the object as JSON
+        Some(attention) => (v.get("text").and_then(Value::as_str).map(str::to_owned), attention),
+        None => (reply_text(v), false),
+    }
 }
 
 /// A request reply as one line of text: a string, `{text}`, or compact JSON.

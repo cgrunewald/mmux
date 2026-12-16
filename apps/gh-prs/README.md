@@ -128,7 +128,7 @@ reply; no process is left. The real `gh` never runs.
 `vendor/mmux-app-sdk.mjs` is `sdk/app-ts/dist/index.js` copied unchanged (only `node:` imports):
 
 ```
-sha256 e6d82bd55b1d1b87738fe9983df317b3b2d5c349beb33a13806db38490d5b187
+sha256 3d7e31e6bbd871ba858f92611cbc1fc69f3876790799b1075e72d4bcc2fd5d79
 ```
 
 To update: `cp sdk/app-ts/dist/index.js apps/gh-prs/vendor/mmux-app-sdk.mjs`, then put the new

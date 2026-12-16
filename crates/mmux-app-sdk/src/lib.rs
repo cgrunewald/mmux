@@ -55,7 +55,7 @@ pub use agents::{AgentError, AgentEvent, AgentSession, Agents, AttachTarget, Eve
 pub use app::{new_key, parse_duration, App, InboundMsg, ReqOpts, Sent, SignalOpts, Target, BACKOFF_MAX, BACKOFF_MIN, DEFAULT_TIMEOUT, SDK_NAME, STOP_GRACE};
 pub use blobs::{BlobInfo, BlobList, BlobReader, Blobs, PutOpts as BlobPutOpts};
 pub use client::{Client, Notification};
-pub use commands::{CommandResult, Commands, RunResult}; // f63
+pub use commands::{CommandResult, Commands, RunResult, StatusReply}; // f63; StatusReply: GH #3
 pub use error::{AppError, ErrorCode};
 pub use keepalive::KeepAlive;
 pub use pool::{pattern_specificity, topic_matches, MAX_WORKERS};

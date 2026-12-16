@@ -125,6 +125,12 @@ export class CommandsApi {
         return { ok: !!r?.ok, results: Array.isArray(r?.results) ? r.results : [], node: typeof r?.node === "string" ? r.node : this.port.node };
     }
 }
+/** A `[ui] status` reply: `{text}`, plus `attention: true` when set (see {@link StatusReply}). */
+export function statusReply(text, attention = false) {
+    if (typeof text !== "string")
+        throw new TypeError("statusReply(text: string, attention?: boolean)");
+    return attention ? { text, attention: true } : { text };
+}
 
 // ---- src/index.ts
 // @mmux/app-sdk: the TypeScript SDK for mmux fleet app services (harness/apps/CONTRACTS.md §7.4).

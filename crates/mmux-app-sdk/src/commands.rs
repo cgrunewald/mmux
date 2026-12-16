@@ -27,6 +27,48 @@ pub const UI_NODE: &str = "mac";
 /// The app-socket method.
 pub const METHOD: &str = "ui.commands.run";
 
+/// GH #3: what a `[ui] status` handler replies. A plain string still works; reply with this to flag
+/// that something needs the user: `attention: true` marks the app's status-bar item and its panels'
+/// sidebar rows like a waiting session (the text is what the row says). A later reply without it
+/// clears it.
+///
+/// ```no_run
+/// use mmux_app_sdk::{App, StatusReply};
+/// let app = App::from_env()?;
+/// app.serve("factory.summary", |_msg| {
+///     let (need, flight) = (2, 3);
+///     Ok(StatusReply::new(format!("{need} need you · {flight} in flight")).attention(need > 0).into())
+/// })?;
+/// # Ok::<(), mmux_app_sdk::AppError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusReply {
+    pub text: String,
+    /// Omitted when false (the reply is then `{text}`, read like a plain string).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub attention: bool,
+}
+
+impl StatusReply {
+    /// `{text}`: no attention.
+    pub fn new(text: impl Into<String>) -> Self {
+        StatusReply { text: text.into(), attention: false }
+    }
+
+    /// Set whether something needs the user.
+    pub fn attention(mut self, on: bool) -> Self {
+        self.attention = on;
+        self
+    }
+}
+
+impl From<StatusReply> for Value {
+    fn from(r: StatusReply) -> Value {
+        serde_json::to_value(r).unwrap_or(Value::Null)
+    }
+}
+
 /// One command's outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -75,5 +117,21 @@ impl Commands {
         let cmds: Vec<&str> = commands.iter().map(AsRef::as_ref).collect();
         let v = self.machine.call(METHOD, json!({"commands": cmds, "context": context}))?;
         serde_json::from_value(v.clone()).map_err(|_| RemoteError::Call { node: self.node().to_owned(), error: crate::AppError::bad_reply(METHOD, &v) })
+    }
+}
+
+#[cfg(test)]
+mod status_reply_tests {
+    use super::*;
+
+    #[test]
+    fn status_reply_json() {
+        assert_eq!(Value::from(StatusReply::new("3 in flight")), json!({"text": "3 in flight"}), "no attention: text only");
+        assert_eq!(Value::from(StatusReply::new("2 need you").attention(true)), json!({"text": "2 need you", "attention": true}));
+        assert_eq!(Value::from(StatusReply::new("0 need you").attention(false)), json!({"text": "0 need you"}));
+        let back: StatusReply = serde_json::from_value(json!({"text": "x", "attention": true})).unwrap();
+        assert_eq!(back, StatusReply::new("x").attention(true));
+        let plain: StatusReply = serde_json::from_value(json!({"text": "x"})).unwrap();
+        assert!(!plain.attention);
     }
 }

@@ -801,6 +801,10 @@ pub enum Intent {
     AppInstance { node: String, ev: mmux_proto::fleet::InstanceStatus },
     /// `[ui] status` reply text for the app's status item (None hides it).
     AppStatusText { app: String, text: Option<String> },
+    /// GH #3: a `[ui] status` reply with its attention flag (`{text, attention: true}` = something
+    /// needs the user: the status item and the app's sidebar rows are marked). `AppStatusText` =
+    /// this with `attention: false`.
+    AppStatus { app: String, text: Option<String>, attention: bool },
     /// A consent plan to show (`ConsentPlan` JSON, §9.4).
     AppConsent { plan: serde_json::Value },
     /// The sheet's answer; `deselected` = `<node>:<grant>` the user unticked.
@@ -3266,27 +3270,49 @@ impl AppState {
         self.apps.app(&app).and_then(|a| a.panels.iter().find(|p| p.name == panel)).map(|p| p.title.clone()).filter(|t| !t.is_empty()).unwrap_or(panel)
     }
 
+    /// GH #3: the sidebar rows of every open web pane (app panel), in workspace / tab / layout
+    /// order, as [`Self::view`] lists them after the sessions (herdr skins list the same rows).
+    pub fn web_pane_rows(&self) -> Vec<SessionRow> {
+        let focused = self.focused_pane();
+        let mut wss: Vec<&Workspace> = self.workspaces.values().collect();
+        wss.sort_by_key(|w| ws_order(&w.index));
+        let mut rows = Vec::new();
+        for w in wss {
+            for p in w.tabs.iter().flat_map(|t| t.layout.leaves()).filter(|p| p.is_web()) {
+                rows.push(self.web_pane_row(p, &w.index, focused == Some(p)));
+            }
+        }
+        rows
+    }
+
     /// GH #3: a web pane's sidebar row (under workspace `ws`): the panel title, the app's live
     /// `[ui] status` text as the second line, and its status item's health as the glyph colour;
     /// an app that isn't running well (failed / degraded / needs consent) is marked like a
-    /// waiting session (◆, the health word first in the meaning colour).
+    /// waiting session (◆, the health word first in the meaning colour), and so is one whose
+    /// status reply flagged attention (`{text, attention: true}`: the status text is the
+    /// attention, in the waiting colour).
     fn web_pane_row(&self, p: PaneRef, ws: &str, active: bool) -> SessionRow {
         let uri = self.web_panes.get(&p.pane_id).cloned().unwrap_or_default();
         let (app, _) = crate::apps::parse_panel_uri(&uri).unwrap_or_default();
-        let (text, state) = match self.apps.app_status(&app) {
-            Some((text, state)) => (text, state),
-            // not installed (yet): no health to show; the pane itself says so
-            None => (None, ""),
-        };
-        let attention = crate::apps::AppsModel::health_word(state).map(str::to_owned);
+        // not installed (yet): no health to show (`""`); the pane itself says so
+        let (text, state, needs_user) = self.apps.app_status(&app).unwrap_or_default();
+        let health = crate::apps::AppsModel::health_word(state).map(str::to_owned);
+        let flagged = needs_user && health.is_none();
+        let attention = health.or_else(|| flagged.then(|| text.clone().unwrap_or_else(|| "needs you".into())));
         let status = match (&attention, state) {
             (Some(_), _) => Status::Waiting,
             (None, "running") => Status::Running,
             _ => Status::Idle,
         };
-        let status_color = self.active.theme.token(crate::apps::AppsModel::health_token(state));
+        let status_color = if flagged {
+            self.active.config.status_colors.get("waiting").copied().or_else(|| self.active.theme.token("warn"))
+        } else {
+            self.active.theme.token(crate::apps::AppsModel::health_token(state))
+        };
         let line = text.unwrap_or_else(|| app.clone());
         let detail = match &attention {
+            // the flagged status text is the attention itself: not twice
+            Some(_) if flagged => attention.clone().unwrap_or_default(),
             Some(a) if !line.is_empty() => format!("{a} · {line}"),
             Some(a) => a.clone(),
             None => line,
@@ -4234,12 +4260,7 @@ impl AppState {
             })
             .collect();
         // GH #3: web panes (app panels), after the sessions, in workspace / tab / layout order
-        let focused = self.focused_pane();
-        for w in &wss {
-            for p in w.tabs.iter().flat_map(|t| t.layout.leaves()).filter(|p| p.is_web()) {
-                sessions.push(self.web_pane_row(p, &w.index, focused == Some(p)));
-            }
-        }
+        sessions.extend(self.web_pane_rows());
         let hosts = self
             .hosts_in_order()
             .into_iter()
@@ -4880,6 +4901,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
         }
         Intent::AppInstance { node, ev } => _ = s.apps.apply_instance(&node, ev, s.now_ms),
         Intent::AppStatusText { app, text } => s.apps.apply_status_text(&app, text),
+        Intent::AppStatus { app, text, attention } => s.apps.apply_status_reply(&app, text, attention),
         Intent::AppSignal { node, app, topic, data } => {
             fx.extend(s.apps.apply_signal(&node, &app, &topic, &data, s.now_ms));
             fx.extend(s.apps.next_deadline().map(|at_ms| Effect::ScheduleTick { at_ms }));

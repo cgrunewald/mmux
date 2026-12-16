@@ -74,6 +74,19 @@ export declare class CommandsApi {
         context?: unknown;
     }): Promise<RunResult>;
 }
+/**
+ * GH #3: what a `[ui] status` handler returns. A plain string still works; return this shape to flag
+ * that something needs the user: `attention: true` marks the app's status-bar item and its panels'
+ * sidebar rows like a waiting session (the text is what the row says). A later reply without it clears it.
+ *
+ *   app.serve("factory.summary", () => statusReply(`${n} need you · ${m} in flight`, n > 0));
+ */
+export interface StatusReply {
+    text: string;
+    attention?: boolean;
+}
+/** A `[ui] status` reply: `{text}`, plus `attention: true` when set (see {@link StatusReply}). */
+export declare function statusReply(text: string, attention?: boolean): StatusReply;
 
 // ---- src/index.ts
 /** Frame one JSON message: `Content-Length: N\r\n\r\n<utf-8 body>`. */

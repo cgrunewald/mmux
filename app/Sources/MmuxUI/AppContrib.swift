@@ -20,6 +20,8 @@ public struct AppStatusItemModel: Codable, Equatable, Sendable {
     public var tooltip: String?
     /// running | degraded | failed | consent
     public var state: String?
+    /// The app's status reply said something needs the user (`{text, attention: true}`); omitted when false.
+    public var attention: Bool? = nil
 }
 
 /// Core `PaneHeader.app_badges` entry (`mmux_model::apps::AppBadge`).
@@ -90,7 +92,7 @@ public enum AppContrib {
         var r = right
         for (i, it) in v.enumerated().reversed() {
             let end = r
-            r = Draw.textRight(it.label ?? "", right: r, midY: midY, font: font, color: t["muted"])
+            r = Draw.textRight(it.label ?? "", right: r, midY: midY, font: font, color: t[it.attention == true ? "warn" : "muted"])   // GH #3
             if let w = healthWord(it.state) { r = Draw.textRight(w, right: r - 6, midY: midY, font: wordFont, color: t[token(state: it.state)]) }   // fu-ui
             if names { r = Draw.textRight(it.app ?? "", right: r - 6, midY: midY, font: nameFont, color: t["muted"]) }
             Draw.dot(t[token(state: it.state)], center: CGPoint(x: r - 6 - 3, y: midY), d: 6)

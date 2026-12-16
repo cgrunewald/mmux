@@ -7,6 +7,10 @@
 //! - space = mmux session (`SessionInfo`): `{id: session id, index (1-based, sessions order), name, named,
 //!   folder: cwd, machine: host name | null (local), branch, active (holds the focused pane), status,
 //!   tabs: [one tab], workspace}`.
+//! - web space (GH #3) = an app panel open as a web pane, after the sessions, as the mmux sidebar's web row
+//!   (`AppState::web_pane_rows`): `{id: "web/<pane>", index, name: panel title, named: true, folder: "",
+//!   machine: null, branch: null, active, status: "blocked" when marked else null, workspace, tabs: [],
+//!   kind: "web", app, pane, detail: status text, attention}`. `space.select` on it focuses the web pane.
 //! - tab = `{id: "tab<n>", index: 1, name: session name, named: false, active: true, status, panes,
 //!   zoomed, settled: false, …, tree}`. `<n>` counts sessions in the order this app first saw them
 //!   ([`TabNums`]): stable while the app runs, larger for newer ones, and free of the session id's digits
@@ -899,6 +903,20 @@ impl Bridge {
             .ok_or_else(|| "no such space".to_string())
     }
 
+    /// GH #3: the sidebar row id (`sidebar.session:web/<pane>`) of the web-pane space `args` names: by
+    /// `id` (`web/<pane>`) or by an `index` past the sessions (web spaces follow them, see [`build_snapshot`]).
+    fn web_space_of(&self, i: &Inner, args: &Value) -> Option<String> {
+        let st = i.st.lock().unwrap();
+        let app = &st.app;
+        let rows = app.web_pane_rows();
+        let row = match (args.get("id").and_then(Value::as_str), args.get("index").and_then(Value::as_u64)) {
+            (Some(id), _) => rows.into_iter().find(|r| r.pane.as_deref() == Some(id)),
+            (None, Some(n)) => (n as usize).checked_sub(app.sessions.len() + 1).and_then(|k| rows.into_iter().nth(k)),
+            (None, None) => None,
+        };
+        row.map(|r| r.id)
+    }
+
     fn cmd(i: &Arc<Inner>, text: impl Into<String>) -> Result<Value, String> {
         i.apply(Intent::Command { text: text.into() });
         Ok(Value::Null)
@@ -1001,6 +1019,11 @@ impl HerdrData for Bridge {
                 Self::cmd(&i, t)
             }
             "session select" | "tab select" => {
+                // GH #3: a web pane's space (`web/<pane>`, or its index after the sessions) focuses that pane
+                if let Some(row) = self.web_space_of(&i, &args) {
+                    i.click_element(&row);
+                    return Ok(Value::Null);
+                }
                 let (host, sid, name) = self.session_of(&i, &args)?;
                 // its last focused pane (names repeat across machines, so not the sidebar's by-name click)
                 let pane = {
@@ -1698,6 +1721,31 @@ pub fn build_snapshot(
                 "changed_at": null, "working_since": null,
                 "tree": serde_json::to_value(&tree).unwrap_or(Value::Null),
             }],
+        }));
+    }
+
+    // GH #3: app panels open as web panes, one space each after the sessions (the mmux sidebar's web
+    // rows: same title, status text and attention). No tabs or folder (nothing to lay out or run git in);
+    // `status` = "blocked" when the row is marked (a space "needs you"), else null.
+    for r in app.web_pane_rows() {
+        let id = r.pane.clone().unwrap_or_default();
+        spaces.push(json!({
+            "id": id,
+            "index": spaces.len() + 1,
+            "name": r.name,
+            "named": true,
+            "folder": "",
+            "machine": null,
+            "branch": null,
+            "active": r.active,
+            "status": r.attention.as_ref().map(|_| "blocked"),
+            "workspace": r.workspace,
+            "tabs": [],
+            "kind": "web",
+            "app": r.app,
+            "pane": r.pane,
+            "detail": r.detail,
+            "attention": r.attention,
         }));
     }
 

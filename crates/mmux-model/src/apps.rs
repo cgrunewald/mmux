@@ -5,6 +5,7 @@
 //!  ffi apps.rs ─► Intent::AppsStatus{status}      ─► AppsModel::apply_status(status, now)
 //!             ─► Intent::AppInstance{node, ev}    ─► apply_instance(node, ev, now)   (newer since_ms wins)
 //!             ─► Intent::AppStatusText{app, text} ─► apply_status_text               ([ui] status reply, ≤ 64 chars)
+//!             ─► Intent::AppStatus{app, text, attention} ─► apply_status_reply       (`{text, attention: true}` reply)
 //!             ─► Intent::AppSignal{node, app, topic, data} ─► apply_signal ─► badges · Effect::AppNotify
 //!             ─► Intent::AppLogs{key, result}     ─► apply_logs                      (insp.apps.logs:<key>)
 //!             ─► Intent::AppConsent{plan}         ─► consent_prompt ─► Effect::AppConsentPrompt
@@ -334,6 +335,10 @@ pub struct AppsModel {
     badges: BTreeMap<(String, String, String), BadgeEntry>,
     #[serde(skip)]
     notify: BTreeMap<String, NotifyWindow>,
+    /// GH #3: apps whose last `[ui] status` reply said something needs the user
+    /// (`{text, attention: true}`); a plain string reply clears it.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub status_attention: BTreeSet<String>,
 }
 
 impl AppsModel {
@@ -398,6 +403,8 @@ impl AppsModel {
         apps.sort_by(|x, y| x.name.cmp(&y.name));
         apps.dedup_by(|x, y| x.name == y.name);
         self.apps = apps;
+        let names: BTreeSet<&str> = self.apps.iter().map(|a| a.name.as_str()).collect();
+        self.status_attention.retain(|a| names.contains(a.as_str()));
         self.old_daemons = old.into_iter().collect();
         let keys: BTreeSet<&str> = self.apps.iter().flat_map(|a| a.instances.iter().map(|i| i.key.as_str())).collect();
         self.logs.retain(|k, _| keys.contains(k.as_str()));
@@ -460,9 +467,25 @@ impl AppsModel {
     /// `Intent::AppStatusText`: `[ui] status` reply text (one line, ≤ 64 chars; None or empty
     /// hides the item). Unknown apps are ignored.
     pub fn apply_status_text(&mut self, app: &str, text: Option<String>) {
-        if let Some(a) = self.app_mut(app) {
-            a.status_text = text.map(|t| clip(&t, STATUS_TEXT_MAX)).filter(|t| !t.is_empty());
+        self.apply_status_reply(app, text, false);
+    }
+
+    /// `Intent::AppStatus`: a `[ui] status` reply with its attention flag (GH #3: `{text, attention:
+    /// true}` = something needs the user; the status item and the app's sidebar rows are marked).
+    /// Unknown apps are ignored.
+    pub fn apply_status_reply(&mut self, app: &str, text: Option<String>, attention: bool) {
+        let Some(a) = self.app_mut(app) else { return };
+        a.status_text = text.map(|t| clip(&t, STATUS_TEXT_MAX)).filter(|t| !t.is_empty());
+        if attention {
+            self.status_attention.insert(app.to_owned());
+        } else {
+            self.status_attention.remove(app);
         }
+    }
+
+    /// GH #3: the app's last `[ui] status` reply flagged attention.
+    pub fn status_needs_user(&self, app: &str) -> bool {
+        self.status_attention.contains(app) && self.app(app).is_some()
     }
 
     /// `Intent::AppLogs`: an instance's log lines (opens its log view).
@@ -958,15 +981,16 @@ impl AppsModel {
                     label: text,
                     command: Some("apps open".into()),
                     state: state.into(),
+                    attention: self.status_attention.contains(&a.name),
                 })
             })
             .collect()
     }
 
-    /// GH #3: an installed app's `[ui] status` text and health (`running|degraded|failed|consent`),
-    /// the same two fields its status item ([`Self::status_items`]) carries. None = not installed.
-    pub fn app_status(&self, app: &str) -> Option<(Option<String>, &'static str)> {
-        self.app(app).map(|a| (a.status_text.clone().filter(|t| !t.is_empty()), Self::health(a)))
+    /// GH #3: an installed app's `[ui] status` text, health (`running|degraded|failed|consent`) and
+    /// attention flag, the same fields its status item ([`Self::status_items`]) carries. None = not installed.
+    pub fn app_status(&self, app: &str) -> Option<(Option<String>, &'static str, bool)> {
+        self.app(app).map(|a| (a.status_text.clone().filter(|t| !t.is_empty()), Self::health(a), self.status_attention.contains(app)))
     }
 
     /// The word the status bar draws next to an app's health dot when it isn't running well
@@ -1237,6 +1261,10 @@ pub struct StatusItem {
     pub tooltip: String,
     /// The app's health (`running|degraded|failed|consent`).
     pub state: String,
+    /// GH #3: the `[ui] status` reply said something needs the user (`{text, attention: true}`).
+    /// Omitted when false (older readers see the same JSON as before).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub attention: bool,
 }
 
 /// A `[ui] commands` palette entry.
