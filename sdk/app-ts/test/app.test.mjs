@@ -464,3 +464,50 @@ test("the design's worker runs as written: claim, renew, spawn, wait, done, then
     d.close();
   }
 });
+
+test("targets (GH #9): a string is a role, {role}, {node}, \"mac\"; anything else is invalid_params on every method", async () => {
+  const d = await fakeDaemon((m) => {
+    if (m === "bus.request") return { reply: "ok" };
+    if (m === "bus.signal") return { id: "s1", queued: false };
+    if (m === "stream.open") throw rpcErr(ErrorCodes.NotFound, "not_found", "no stream here");
+    return undefined;
+  });
+  const app = new App(d.env());
+  try {
+    const ok = [
+      ["hub", "role:beads-fleet/hub"],
+      [{ role: "hub" }, "role:beads-fleet/hub"],
+      [{ node: "atlas" }, "atlas"],
+      ["mac", "mac"],
+      [{ role: "mac" }, "role:beads-fleet/mac"],
+    ];
+    for (const [target, to] of ok) {
+      assert.equal(app.wire(target), to);
+      assert.equal(await app.request(target, "t.req", { n: 1 }), "ok");
+      assert.equal(d.calls("bus.request").at(-1).params.to, to, `request ${JSON.stringify(target)}`);
+      await app.signal(target, "t.sig");
+      assert.equal(d.calls("bus.signal").at(-1).params.to, to, `signal ${JSON.stringify(target)}`);
+      await assert.rejects(app.streams.open(target, "logs"), (e) => e.kind === "not_found");
+      assert.equal(d.calls("stream.open").at(-1).params.to, to, `stream.open ${JSON.stringify(target)}`);
+      app.keepAlive(target, "t.beat", null, "1h").stop();
+    }
+    await app.signal(null, "t.all");
+    assert.equal("to" in d.calls("bus.signal").at(-1).params, false, "null signal = broadcast");
+
+    const sent = () => d.calls("bus.request").length + d.calls("bus.signal").length + d.calls("stream.open").length;
+    const before = sent();
+    const bad = (e) => e instanceof RpcError && e.code === ErrorCodes.InvalidParams && e.kind === "invalid_params" && /target must be \{role\}, \{node\} or "mac"/.test(e.message);
+    for (const target of [42, null, {}, undefined, "", { role: "" }, { node: 7 }, { role: "a", node: "b" }, [], true]) {
+      const what = `target ${String(JSON.stringify(target))}`;
+      assert.throws(() => app.wire(target), bad, what);
+      await assert.rejects(app.request(target, "t.req"), bad, `request ${what}`);
+      if (target !== null) await assert.rejects(app.signal(target, "t.sig"), bad, `signal ${what}`);
+      await assert.rejects(app.streams.open(target, "logs"), bad, `stream.open ${what}`);
+      assert.throws(() => app.keepAlive(target, "t.beat", null, "1h"), bad, `keepAlive ${what}`);
+    }
+    assert.equal(sent(), before, "an invalid target never reaches the daemon");
+  } finally {
+    app.close();
+    d.close();
+  }
+});

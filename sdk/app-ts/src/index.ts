@@ -217,14 +217,26 @@ export class Client {
 
 // -------------------------------------------------------------------- types
 
+function describeTarget(t: unknown): string {
+  try {
+    return JSON.stringify(t) ?? String(t);
+  } catch {
+    return String(t);
+  }
+}
+
 function ms(d: Duration, what: string): number {
   const v = parseDuration(d);
   if (v === undefined) throw new RpcError(ErrorCodes.InvalidParams, `${what}: not a duration: ${JSON.stringify(d)}`);
   return v;
 }
 
-/** Where a request or signal goes: a role of this app, a node, or the Mac. */
-export type Target = { role: string } | { node: string } | "mac";
+/**
+ * Where a request or signal goes: a role of this app (`{ role }`, or a bare string as in a panel's
+ * `mmux.app.request("hub", …)`), a node (`{ node }`), or the Mac (`"mac"`, which wins over a role
+ * named `mac`: write `{ role: "mac" }` for that).
+ */
+export type Target = { role: string } | { node: string } | "mac" | string;
 
 /** Does `topic` match `pattern`? `*` = one segment, a final `**` = one or more (as the daemon). */
 export function topicMatches(pattern: string, topic: string): boolean {
@@ -700,11 +712,20 @@ export class App {
 
   // ------------------------------------------------------------------ bus
 
-  /** The bus `to`: `role:<app>/<role>`, a node name, or `mac`. */
+  /**
+   * The bus `to`: `role:<app>/<role>`, a node name, or `mac`. A string is a role name (`"mac"` is
+   * the Mac); anything else that is not `{role}` / `{node}` with a non-empty string → `invalid_params`.
+   */
   wire(target: Target): string {
     if (target === "mac") return "mac";
-    if ("role" in target) return `role:${this.app}/${target.role}`;
-    return target.node;
+    const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+    if (nonEmpty(target)) return `role:${this.app}/${target}`;
+    if (target !== null && typeof target === "object" && !Array.isArray(target)) {
+      const t = target as { role?: unknown; node?: unknown };
+      if (nonEmpty(t.role) && t.node === undefined) return `role:${this.app}/${t.role}`;
+      if (nonEmpty(t.node) && t.role === undefined) return t.node;
+    }
+    throw new RpcError(ErrorCodes.InvalidParams, `target must be {role}, {node} or "mac", got ${describeTarget(target)}`, { code: "invalid_params" });
   }
 
   /**
@@ -783,6 +804,7 @@ export class App {
    * calls `onLost` once (as the Rust `keep_alive_with`).
    */
   keepAlive(target: Target, topic: string, data: unknown, every: Duration, onLost?: (e: RpcError) => void): KeepAlive {
+    this.wire(target); // a bad target throws now, not on every beat
     const period = ms(every, "every");
     if (period <= 0) throw new RpcError(ErrorCodes.InvalidParams, "every: must be > 0");
     let busy = false;

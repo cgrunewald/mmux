@@ -113,12 +113,16 @@ export declare class Client {
     private dispatch;
     private fail;
 }
-/** Where a request or signal goes: a role of this app, a node, or the Mac. */
+/**
+ * Where a request or signal goes: a role of this app (`{ role }`, or a bare string as in a panel's
+ * `mmux.app.request("hub", …)`), a node (`{ node }`), or the Mac (`"mac"`, which wins over a role
+ * named `mac`: write `{ role: "mac" }` for that).
+ */
 export type Target = {
     role: string;
 } | {
     node: string;
-} | "mac";
+} | "mac" | string;
 /** Does `topic` match `pattern`? `*` = one segment, a final `**` = one or more (as the daemon). */
 export declare function topicMatches(pattern: string, topic: string): boolean;
 export interface RequestOpts {
@@ -457,7 +461,10 @@ export declare class App {
     }): Promise<R>;
     /** Stop: no reconnects, the socket closes, sleeps wake. */
     close(): void;
-    /** The bus `to`: `role:<app>/<role>`, a node name, or `mac`. */
+    /**
+     * The bus `to`: `role:<app>/<role>`, a node name, or `mac`. A string is a role name (`"mac"` is
+     * the Mac); anything else that is not `{role}` / `{node}` with a non-empty string → `invalid_params`.
+     */
     wire(target: Target): string;
     /**
      * A request: `{reply}`'s value. `relay_down` / `timeout` / `busy` are retried with the **same

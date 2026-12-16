@@ -320,6 +320,14 @@ export class Client {
     }
 }
 // -------------------------------------------------------------------- types
+function describeTarget(t) {
+    try {
+        return JSON.stringify(t) ?? String(t);
+    }
+    catch {
+        return String(t);
+    }
+}
 function ms(d, what) {
     const v = parseDuration(d);
     if (v === undefined)
@@ -551,13 +559,24 @@ export class App {
         this.cur = null;
     }
     // ------------------------------------------------------------------ bus
-    /** The bus `to`: `role:<app>/<role>`, a node name, or `mac`. */
+    /**
+     * The bus `to`: `role:<app>/<role>`, a node name, or `mac`. A string is a role name (`"mac"` is
+     * the Mac); anything else that is not `{role}` / `{node}` with a non-empty string → `invalid_params`.
+     */
     wire(target) {
         if (target === "mac")
             return "mac";
-        if ("role" in target)
-            return `role:${this.app}/${target.role}`;
-        return target.node;
+        const nonEmpty = (v) => typeof v === "string" && v.length > 0;
+        if (nonEmpty(target))
+            return `role:${this.app}/${target}`;
+        if (target !== null && typeof target === "object" && !Array.isArray(target)) {
+            const t = target;
+            if (nonEmpty(t.role) && t.node === undefined)
+                return `role:${this.app}/${t.role}`;
+            if (nonEmpty(t.node) && t.role === undefined)
+                return t.node;
+        }
+        throw new RpcError(ErrorCodes.InvalidParams, `target must be {role}, {node} or "mac", got ${describeTarget(target)}`, { code: "invalid_params" });
     }
     /**
      * A request: `{reply}`'s value. `relay_down` / `timeout` / `busy` are retried with the **same
@@ -642,6 +661,7 @@ export class App {
      * calls `onLost` once (as the Rust `keep_alive_with`).
      */
     keepAlive(target, topic, data, every, onLost) {
+        this.wire(target); // a bad target throws now, not on every beat
         const period = ms(every, "every");
         if (period <= 0)
             throw new RpcError(ErrorCodes.InvalidParams, "every: must be > 0");
