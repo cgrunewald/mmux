@@ -499,6 +499,12 @@ The palette has an `Open <title> as a pane` row for every installed panel.
    shown page (an expression, or statements with `return`; promises are awaited) and prints the JSON
    result. eval needs every `[ctl] require_approval` group a driving command would (read, pointer,
    keys, type, run) and is logged to `ctl.log`.
+   `mmux ctl apps panel <app>/<panel> call '<json>'` (the panel's bridge, as the panel) and the
+   `mmux apps` / `mmux fleet` commands that change something (install, consent, restart, rollback,
+   rm, rollout, stop, start, run, revoke, secret set, fleet enroll / label / network) are the `apps`
+   group: with `[ctl] require_approval = ["apps"]` (or `"act"`) the first one asks you, and each is
+   logged to `ctl.log` (never a secret's value). Off unless you list it, like every group; status,
+   logs, plan and docs are `read`.
 
 ## 9. CLI
 

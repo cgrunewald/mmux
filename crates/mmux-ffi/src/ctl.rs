@@ -318,6 +318,24 @@ pub fn approval_group(cmd: &str) -> &'static str {
     }
 }
 
+/// The `apps.*` ctl verbs (`mmux apps|fleet|net …` while the app runs) that only read.
+const APPS_READ_VERBS: [&str; 8] = ["apps.plan", "apps.status", "apps.logs", "apps.jobs.history", "apps.jobs.log", "apps.net.status", "apps.net.path", "apps.fleet.docs"];
+
+/// Approval group of an `apps` / `apps.*` ctl command: `apps` for what changes the fleet or acts as an
+/// app (install, consent, restart, rollback, rm, rollout, stop/start, run, revoke, secret, fleet
+/// enroll/label/network, and `apps panel … call`: the panel's bridge, as the panel), `read` for the
+/// rest. Like every group it asks only when `[ctl] require_approval` lists it (or `act`): off by
+/// default. `apps panel … eval` has its own groups ([`EVAL_GROUPS`]).
+pub fn apps_approval_group(cmd: &str, a: &Value) -> &'static str {
+    if cmd.starts_with("apps.") {
+        return if APPS_READ_VERBS.contains(&cmd) { "read" } else { "apps" };
+    }
+    match crate::apps::words(a).first().map(String::as_str) {
+        Some("install" | "consent" | "restart" | "rollback" | "rm" | "panel") => "apps",
+        _ => "read",
+    }
+}
+
 /// `[ctl] require_approval = ["pointer", "send-keys", ...]`: first use asks the user.
 async fn approve(i: &Arc<Inner>, group: &str, agent: &str) -> Result<(), String> {
     let need =
@@ -520,6 +538,23 @@ async fn run(
     }
     if !cmd.is_empty() && (COMMANDS.iter().any(|(c, _)| *c == cmd) || cmd == "message") {
         approve(i, approval_group(cmd), agent).await?;
+    }
+    // `apps` / `apps.*` (not panel eval, gated below): the `apps` group for what acts, logged to ctl.log
+    if (cmd == "apps" && eval_args(a).is_none()) || cmd.starts_with("apps.") {
+        let g = apps_approval_group(cmd, a);
+        if g == "apps" {
+            // a secret's value (and a network doc's full text) never goes to ctl.log
+            let mut logged = a.clone();
+            if let Some(o) = logged.as_object_mut() {
+                for k in ["value", "text"] {
+                    if o.contains_key(k) {
+                        o.insert(k.into(), json!("<redacted>"));
+                    }
+                }
+            }
+            log_action(i, agent, pid, cmd, &logged);
+        }
+        approve(i, g, agent).await?;
     }
     match cmd {
         "help" => Ok(json!(COMMANDS

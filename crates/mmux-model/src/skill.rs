@@ -33,7 +33,7 @@ pub const CTL_COMMANDS: &[(&str, &str)] = &[
 ];
 
 /// `[ctl] require_approval` groups for the skill text (see config::APPROVAL_GROUPS).
-const APPROVAL: &str = "pointer (click hover move drag scroll), keys, type, send-keys, run (run hooks), shot, notify (say notify message), read (state tree find panes read-pane events wait wait-message help), act (all but read). `apps panel <app>/<panel> eval` needs read, pointer, keys, type and run";
+const APPROVAL: &str = "pointer (click hover move drag scroll), keys, type, send-keys, run (run hooks), shot, notify (say notify message), apps (`apps panel … call`, and app/fleet changes: install, consent, restart, rollback, rm, rollout, stop, start, run, revoke, secret, fleet enroll/label/network), read (state tree find panes read-pane events wait wait-message help), act (all but read). `apps panel <app>/<panel> eval` needs read, pointer, keys, type and run";
 
 /// The SKILL.md text for app `version`.
 pub fn skill_md(version: &str) -> String {

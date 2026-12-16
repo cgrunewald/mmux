@@ -279,6 +279,47 @@ fn eval_is_gated_like_ctl_driving() {
     assert!(h.approvals_asked().is_empty());
 }
 
+/// `apps panel … call` (the panel's bridge, as the panel) and the `apps.*` verbs that change the fleet are
+/// the `apps` approval group: asked once when `[ctl] require_approval` lists `apps` (or `act`), never by
+/// default; listing and the read-only verbs are `read`. Each is logged to ctl.log, a secret's value never.
+#[test]
+fn panel_call_and_app_changes_are_gated_by_the_apps_group() {
+    let _l = lock();
+    let call = |c: &mut Client| ctl(c, "apps", json!({"words": ["panel", BOARD, "call", json!({"id": 7, "op": "status"}).to_string()]}));
+
+    // refused: the call never reaches the panel, a change verb is refused the same way, reading is not asked
+    let h = start("apps.json", "[ctl]\nrequire_approval = [\"apps\"]\n");
+    h.swift.refuse.lock().unwrap().push("apps".into());
+    let mut c = h.client();
+    let e = call(&mut c).unwrap_err();
+    assert!(e.contains("apps not approved"), "{e}");
+    assert!(ctl(&mut c, "apps.stop", json!({"target": "beads-fleet/worker"})).unwrap_err().contains("apps not approved"));
+    ctl(&mut c, "apps", json!({})).expect("listing is read, not asked");
+    drop(c);
+    drop(h);
+
+    // allowed: asked once for both, then it runs; logged; a secret value stays out of ctl.log
+    for cfg in ["[ctl]\nrequire_approval = [\"apps\"]\n", "[ctl]\nrequire_approval = [\"act\"]\n"] {
+        let h = start("apps.json", cfg);
+        let mut c = h.client();
+        assert_eq!(call(&mut c).unwrap()["ok"], true, "{cfg}");
+        assert_eq!(call(&mut c).unwrap()["ok"], true, "{cfg}");
+        let _ = ctl(&mut c, "apps.secret.set", json!({"app": "beads-fleet", "name": "token", "value": "s3cr3t-value"})); // fixture mode: no controller
+        assert_eq!(h.approvals_asked(), vec!["apps".to_owned()], "{cfg}");
+        let log = h.ctl_log();
+        assert!(log.lines().any(|l| l.contains("\"cmd\":\"apps\"") && l.contains("\"panel\"")), "{log}");
+        assert!(log.contains("apps.secret.set") && !log.contains("s3cr3t"), "{log}");
+    }
+
+    // `read` alone, or nothing configured: a panel call asks nothing
+    for cfg in ["[ctl]\nrequire_approval = [\"read\"]\n", ""] {
+        let h = start("apps.json", cfg);
+        let mut c = h.client();
+        assert_eq!(call(&mut c).unwrap()["ok"], true, "{cfg}");
+        assert!(!h.approvals_asked().contains(&"apps".to_owned()), "{cfg}");
+    }
+}
+
 /// `ctl keys` / `ctl type` with a web pane focused: every chord goes to Swift (a Keys request, which the
 /// app routes through the page's web view: core first, then the page), never straight to core, where a
 /// passed-through key reached nothing. A terminal pane keeps the core path.

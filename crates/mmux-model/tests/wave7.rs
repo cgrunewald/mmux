@@ -330,9 +330,9 @@ fn per_host_and_repo_settings_parse() {
 
 #[test]
 fn approval_groups_cover_every_ctl_group() {
-    let (c, d) = mmux_model::config::parse_config("c.toml", "[ctl]\nrequire_approval = [\"type\", \"keys\", \"run\", \"shot\", \"notify\", \"read\", \"act\", \"pointer\", \"send-keys\"]\n");
+    let (c, d) = mmux_model::config::parse_config("c.toml", "[ctl]\nrequire_approval = [\"type\", \"keys\", \"run\", \"shot\", \"notify\", \"apps\", \"read\", \"act\", \"pointer\", \"send-keys\"]\n");
     assert!(d.is_empty(), "{d:?}");
-    assert_eq!(c.unwrap().ctl.require_approval.len(), 9);
+    assert_eq!(c.unwrap().ctl.require_approval.len(), 10);
     let (_, d) = mmux_model::config::parse_config("c.toml", "[ctl]\nrequire_approval = [\"typo\"]\n");
     assert!(d.iter().any(|x| x.message.contains("unknown approval class `typo`")), "{d:?}");
 }

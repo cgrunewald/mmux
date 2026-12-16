@@ -341,7 +341,7 @@ pub struct WorkspaceConfig {
 }
 
 /// `[ctl] require_approval` groups (§14, F7). `act` = every group except `read`.
-pub const APPROVAL_GROUPS: [&str; 9] = ["pointer", "keys", "type", "send-keys", "run", "shot", "notify", "read", "act"];
+pub const APPROVAL_GROUPS: [&str; 10] = ["pointer", "keys", "type", "send-keys", "run", "shot", "notify", "apps", "read", "act"];
 
 pub const HOOK_NAMES: [&str; 3] = ["after-startup", "on-focus-changed", "on-worktree-created"];
 

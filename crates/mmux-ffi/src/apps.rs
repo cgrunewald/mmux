@@ -1450,7 +1450,7 @@ pub unsafe extern "C" fn mmux_app_panel_file(app: *const c_char, path: *const c_
 // ---------------------------------------------------------------- ctl
 
 /// The words of a ctl call: `{"words": [..]}` (the CLI's positional args) or the keyed form.
-fn words(a: &Value) -> Vec<String> {
+pub(crate) fn words(a: &Value) -> Vec<String> {
     if let Some(w) = a.get("words").and_then(Value::as_array) {
         return w.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
     }
