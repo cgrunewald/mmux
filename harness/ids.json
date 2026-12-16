@@ -38,5 +38,14 @@
   "f18": "mr-ak8",
   "f19": "mr-foy",
   "f20": "mr-btt",
-  "f21": "mr-5c8"
+  "f21": "mr-5c8",
+  "g01-monitor-flake": "gh-voe",
+  "g02-fleet-recovery": "gh-47m",
+  "g03-sdk-string-role": "gh-yew",
+  "g04-mac-path": "gh-2vk",
+  "g05-webpane-input": "gh-3ej",
+  "g06-interactive-connector": "gh-kj9",
+  "g07-sidebar-webpanes": "gh-rxw",
+  "g08-replace-key-app": "gh-dn0",
+  "g09-sidebar-attention": "gh-raq"
 }
