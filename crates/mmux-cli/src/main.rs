@@ -353,10 +353,16 @@ async fn run(cli: Cli) -> Result<i32> {
                 println!("no hosts in {} (any ssh target works: mmux ls <host>)", mmux_core::connector::config::default_path().display());
             }
             let store = mmux_core::connector::transport::Store::default();
+            // GH #4: a connector step with interactive = true works here but fails every connect in the app
+            let path = mmux_core::connector::config::default_path();
+            let interactive = mmux_model::config::interactive_steps(&path.display().to_string(), &std::fs::read_to_string(&path).unwrap_or_default());
             for h in hosts {
                 let kind = reg.config.connector(&h.connect).map(|c| c.kind()).unwrap_or("?");
                 let via = if h.connect == kind { String::new() } else { format!(" via {}", h.connect) };
                 println!("{:<16} {:<8} {:<28} {}", h.name, kind, format!("{}{via}", h.target), quic::describe_host(&reg, &h.name, &store));
+                if let Some(s) = interactive.iter().find(|s| s.connector == h.connect) {
+                    println!("  ! in the app: {}", s.host_note());
+                }
             }
             Ok(0)
         }

@@ -106,6 +106,31 @@ The app rejects connector steps with `interactive = true`. Those need the CLI's 
 For a command that can complete without terminal input, use a blocking hook with a visible
 sheet. For a password or OTP prompt, use the script connector protocol.
 
+**Migrating a 0.4 `interactive = true` step.** The config still loads, but `mmux config check`
+and the app's config diagnostics warn at the step (file:line:col), and every host using that
+connector shows the problem in its sidebar row (and fails to connect in the app). The warning
+prints the hook to write, built from your connector, its `run` and its hosts. For
+
+```toml
+[hosts.devbox]
+connect = "corp"
+
+[connectors.corp]
+before = [{ run = "corp-vpn up", interactive = true }]
+```
+
+remove the step from `before` and add
+
+```toml
+[[hook]]
+name = "corp-before"
+on = "host-connect"
+blocks = "connect"
+when = "host == 'devbox'"           # several hosts: "host in ['devbox', 'prod']"
+title = "corp: corp-vpn up"
+run = "corp-vpn up"
+```
+
 A successful connect gate or host-disconnect hook restarts shared command and script prepares
 for its connecting or reconnecting hosts. Each prepare has a two-minute deadline, including time waiting for another host.
 Use `then = ["host reconnect --all"]` to retry offline hosts and wake reconnecting hosts

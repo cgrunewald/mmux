@@ -221,7 +221,7 @@ pub fn start_live(i: &Arc<Inner>) {
         true,
         reg.connector_for(&local).map_err(|e| e.to_string()),
     );
-    for (name, c) in remote_hosts(&reg) {
+    for (name, c) in remote_hosts(&reg, &text) {
         start_host(i, name, false, c);
     }
     crate::autoconnect::start(i);
@@ -255,7 +255,7 @@ pub fn sync_live(i: &Arc<Inner>) {
     let reg = Registry::new(cfg);
     let known: std::collections::HashSet<HostId> =
         i.st.lock().unwrap().app.hosts.keys().copied().collect();
-    for (name, c) in remote_hosts(&reg) {
+    for (name, c) in remote_hosts(&reg, &text) {
         if !known.contains(&host_id_for(&name)) {
             tracing::info!(host = %name, "hosts: host added by config reload");
             i.emit_event(json!({"type": "host_added", "host": name}));
@@ -265,21 +265,44 @@ pub fn sync_live(i: &Arc<Inner>) {
 }
 
 const INTERACTIVE_ERROR: &str = "interactive = true requires a terminal. Use a host-connect hook or the CLI.";
+/// What both forms of the interactive-step error say (this one and `InteractiveStep::host_note`).
+const INTERACTIVE_MARK: &str = "interactive = true requires a terminal";
 
-fn app_connector(reg: &Registry, h: &mmux_core::connector::HostConfig) -> Result<DynConnector, String> {
+/// GH #4: the host-listing note for each host whose connector has a `before` step with
+/// `interactive = true` (the app can't run it): what's wrong and the `[[hook]]` to write
+/// instead, built from the connector's name, `run` and hosts. `text` is the config file.
+pub fn interactive_notes(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for s in mmux_model::config::interactive_steps("config.toml", text) {
+        for h in &s.hosts {
+            out.entry(h.clone()).or_insert_with(|| s.host_note());
+        }
+    }
+    out
+}
+
+fn app_connector(
+    reg: &Registry,
+    h: &mmux_core::connector::HostConfig,
+    notes: &BTreeMap<String, String>,
+) -> Result<DynConnector, String> {
     if crate::autoconnect::interactive(&reg.config, &h.name) {
-        return Err(format!("[connectors.{}] {INTERACTIVE_ERROR}", h.connect));
+        return Err(notes
+            .get(&h.name)
+            .cloned()
+            .unwrap_or_else(|| format!("[connectors.{}] {INTERACTIVE_ERROR}", h.connect)));
     }
     reg.connector_for(h).map_err(|e| e.to_string())
 }
 
 /// Configured remote hosts (not the local machine) with their connectors.
-fn remote_hosts(reg: &Registry) -> Vec<(String, Result<DynConnector, String>)> {
+fn remote_hosts(reg: &Registry, text: &str) -> Vec<(String, Result<DynConnector, String>)> {
+    let notes = interactive_notes(text);
     reg.hosts()
         .into_iter()
         .filter(|h| h.name != "local" && h.connect != "local")
         .map(|h| {
-            let c = app_connector(reg, &h);
+            let c = app_connector(reg, &h, &notes);
             (h.name.clone(), c)
         })
         .collect()
@@ -299,9 +322,16 @@ fn start_host(i: &Arc<Inner>, name: String, local: bool, c: Result<DynConnector,
             local,
         });
         crate::autoconnect::on_state(i, &name, local, ConnState::Disconnected);
-        i.emit_event(
-            json!({"type": "host", "host": name, "state": "disconnected", "auto_connect": false}),
-        );
+        match &c {
+            // a connector the app can't run: the row says so now, not after a click (GH #4)
+            Err(e) if e.contains(INTERACTIVE_MARK) => {
+                crate::autoconnect::setup_error(i, &name, e);
+                i.emit_event(json!({"type": "host", "host": name, "state": "disconnected", "auto_connect": false, "error": e}));
+            }
+            _ => i.emit_event(
+                json!({"type": "host", "host": name, "state": "disconnected", "auto_connect": false}),
+            ),
+        }
         return;
     }
     match c {
@@ -743,7 +773,7 @@ pub fn reconnect(i: &Arc<Inner>, name: &str) -> Result<(), String> {
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
     let cfg = mmux_core::connector::Config::parse(&text).unwrap_or_default();
     let reg = Registry::new(cfg);
-    let (local, c) = live_connector(&reg, name).inspect_err(|e| tracing::warn!(host = %name, err = %e, "host reconnect: no connector"))?;
+    let (local, c) = live_connector(&reg, &text, name).inspect_err(|e| tracing::warn!(host = %name, err = %e, "host reconnect: no connector"))?;
     tracing::info!(host = %name, "host reconnect requested by the user");
     crate::autoconnect::user_connect(i, name);
     connect_host(
@@ -759,7 +789,7 @@ pub fn reconnect(i: &Arc<Inner>, name: &str) -> Result<(), String> {
 }
 
 /// The connector of a live host by sidebar name (the local machine included).
-fn live_connector(reg: &Registry, name: &str) -> Result<(bool, DynConnector), String> {
+fn live_connector(reg: &Registry, text: &str, name: &str) -> Result<(bool, DynConnector), String> {
     if name == local_name() {
         return Ok((
             true,
@@ -772,14 +802,14 @@ fn live_connector(reg: &Registry, name: &str) -> Result<(bool, DynConnector), St
         .into_iter()
         .find(|h| h.name == name)
         .ok_or_else(|| format!("no [hosts.{name}] in config"))?;
-    Ok((false, app_connector(reg, &h)?))
+    Ok((false, app_connector(reg, &h, &interactive_notes(text))?))
 }
 
 /// R-AUTOCONNECT: one automatic attempt for a live host (quiet UI, no sheet).
 pub fn connect_auto(i: &Arc<Inner>, name: &str) -> Result<(), String> {
     let text = i.config_text.lock().unwrap().clone().unwrap_or_default();
     let reg = Registry::new(mmux_core::connector::Config::parse(&text).map_err(|e| e.to_string())?);
-    let (local, c) = live_connector(&reg, name)?;
+    let (local, c) = live_connector(&reg, &text, name)?;
     connect_host_with(
         i,
         name.to_string(),

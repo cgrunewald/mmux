@@ -712,7 +712,147 @@ pub fn parse_config(file: &str, text: &str) -> (Option<Config>, Vec<Diagnostic>)
             _ => cx.warn(ks, format!("unknown section `{k}`")),
         }
     }
+    // GH #4: loads (the CLI runs these steps), but every host using it fails in the app
+    for s in interactive_in(root, &sm) {
+        cx.diags.push(Diagnostic::warning(s.loc.clone(), s.message()));
+    }
     (Some(c), cx.diags)
+}
+
+// ---------------------------------------------------------------- interactive connector steps
+
+/// A `[connectors.X] before` step with `interactive = true` (GH #4). The CLI runs it on the
+/// terminal; the app has none, so every host using the connector fails to connect there.
+/// The app-side replacement is a pre-connect `[[hook]]` with the same `run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractiveStep {
+    /// The connector's name (`[connectors.<connector>]`).
+    pub connector: String,
+    /// The step's `run`.
+    pub run: String,
+    /// Where `interactive` is written.
+    pub loc: Loc,
+    /// `[hosts.*]` with `connect = "<connector>"`, in file order.
+    pub hosts: Vec<String>,
+    /// The suggested hook's name (`<connector>-before`, numbered when it has several).
+    pub hook_name: String,
+}
+
+fn toml_str(s: &str) -> String {
+    toml_edit::Value::from(s).to_string().trim().to_string()
+}
+
+impl InteractiveStep {
+    /// The `when` matching this connector's hosts (`None` when no host uses it).
+    pub fn when(&self) -> Option<String> {
+        let q = |h: &str| if h.contains('\'') { format!("\"{h}\"") } else { format!("'{h}'") };
+        match self.hosts.as_slice() {
+            [] => None,
+            [h] => Some(format!("host == {}", q(h))),
+            hs => Some(format!("host in [{}]", hs.iter().map(|h| q(h)).collect::<Vec<_>>().join(", "))),
+        }
+    }
+
+    /// The `[[hook]]` to write instead (TOML, ends without a newline).
+    pub fn hook_snippet(&self) -> String {
+        let when = match self.when() {
+            Some(w) => format!("when = {}", toml_str(&w)),
+            None => format!(
+                "when = \"host == 'HOST'\"   # no [hosts.*] has connect = {} yet",
+                toml_str(&self.connector)
+            ),
+        };
+        format!(
+            "[[hook]]\nname = {}\non = \"host-connect\"\nblocks = \"connect\"\n{when}\ntitle = {}\nrun = {}",
+            toml_str(&self.hook_name),
+            toml_str(&format!("{}: {}", self.connector, self.run)),
+            toml_str(&self.run),
+        )
+    }
+
+    /// The config diagnostic's message: what's wrong and the hook to write instead.
+    pub fn message(&self) -> String {
+        let hosts = if self.hosts.is_empty() { "no host uses it yet".to_string() } else { format!("hosts: {}", self.hosts.join(", ")) };
+        format!(
+            "[connectors.{}] before step `{}` has interactive = true: the app has no terminal, so every host \
+             using this connector fails to connect in the app ({hosts}); only the mmux CLI runs it. \
+             For the app, remove the step from `before` and add this hook (runs before each connect, output in a sheet):\n{}",
+            self.connector,
+            self.run,
+            self.hook_snippet()
+        )
+    }
+
+    /// One line for a host listing (`mmux hosts`, the app's host row).
+    pub fn host_note(&self) -> String {
+        let when = self.when().map(|w| format!(", when = {}", toml_str(&w))).unwrap_or_default();
+        format!(
+            "[connectors.{}] interactive = true requires a terminal. Use a host-connect hook instead: \
+             [[hook]] on = \"host-connect\", blocks = \"connect\"{when}, run = {}",
+            self.connector,
+            toml_str(&self.run)
+        )
+    }
+}
+
+/// Every `before` step with `interactive = true` in the config `text` (empty when it doesn't parse).
+pub fn interactive_steps(file: &str, text: &str) -> Vec<InteractiveStep> {
+    let sm = SourceMap::new(file, text);
+    match ImDocument::parse(text.to_string()) {
+        Ok(doc) => interactive_in(doc.as_table(), &sm),
+        Err(_) => vec![],
+    }
+}
+
+fn interactive_in(root: &dyn TableLike, sm: &SourceMap) -> Vec<InteractiveStep> {
+    let Some(conns) = root.get("connectors").and_then(Item::as_table_like) else { return vec![] };
+    let mut host_conn: Vec<(String, String)> = vec![];
+    if let Some(hosts) = root.get("hosts").and_then(Item::as_table_like) {
+        for (name, _, it) in entries(hosts) {
+            let connect = it.as_table_like().and_then(|t| t.get("connect")).and_then(Item::as_str).unwrap_or("ssh");
+            host_conn.push((name, connect.to_string()));
+        }
+    }
+    let mut out = vec![];
+    for (cname, _, cit) in entries(conns) {
+        let Some(ct) = cit.as_table_like() else { continue };
+        if ct.get("kind").and_then(Item::as_str).is_some_and(|k| k != "command") {
+            continue; // only command connectors have `before`
+        }
+        let mut steps: Vec<&dyn TableLike> = vec![];
+        match ct.get("before") {
+            Some(Item::ArrayOfTables(a)) => steps.extend(a.iter().map(|t| t as &dyn TableLike)),
+            Some(b) => {
+                if let Some(a) = b.as_array() {
+                    steps.extend(a.iter().filter_map(|v| v.as_inline_table()).map(|t| t as &dyn TableLike));
+                }
+            }
+            None => {}
+        }
+        let hits: Vec<(String, Loc)> = steps
+            .into_iter()
+            .filter_map(|t| {
+                let (k, v) = t.get_key_value("interactive")?;
+                if v.as_bool() != Some(true) {
+                    return None;
+                }
+                let run = t.get("run").and_then(Item::as_str)?;
+                Some((run.to_string(), sm.span_loc(k.span().or_else(|| v.span()))))
+            })
+            .collect();
+        let hosts: Vec<String> = host_conn.iter().filter(|(_, c)| *c == cname).map(|(h, _)| h.clone()).collect();
+        let slug: String = cname
+            .chars()
+            .map(|c| c.to_ascii_lowercase())
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+            .collect();
+        let n = hits.len();
+        for (i, (run, loc)) in hits.into_iter().enumerate() {
+            let hook_name = if n == 1 { format!("{slug}-before") } else { format!("{slug}-before-{}", i + 1) };
+            out.push(InteractiveStep { connector: cname.clone(), run, loc, hosts: hosts.clone(), hook_name });
+        }
+    }
+    out
 }
 
 pub fn valid_ws_index(s: &str) -> bool {
