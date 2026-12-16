@@ -932,12 +932,13 @@ async fn watch_run(inner: Arc<Inner>, job: Arc<Job>, mut child: Child, kill_rx: 
             }
             _ = rss.tick() => {
                 let Some(pg) = pg else { continue };
-                if supervisor::group_rss(pg).is_some_and(|b| b > limit_mb.saturating_mul(1024 * 1024)) {
-                    job.log(&format!("memory over the {limit_mb} MB limit (SIGKILL)"));
-                    tracing::warn!(limit_mb, "job run over its memory limit (SIGKILL)");
+                if let Some(mem) = supervisor::group_memory(pg).filter(|m| m.bytes > limit_mb.saturating_mul(1024 * 1024)) {
+                    let over = mem.over_text(limit_mb);
+                    job.log(&format!("{over} (SIGKILL)"));
+                    tracing::warn!(bytes = mem.bytes, measured = mem.what, limit_mb, "job run over its memory limit (SIGKILL)");
                     unsafe { libc::killpg(pg, libc::SIGKILL) };
                     let st = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|r| r.ok());
-                    break (st, Some(("failed", format!("memory over the {limit_mb} MB limit"))));
+                    break (st, Some(("failed", over)));
                 }
             }
         }

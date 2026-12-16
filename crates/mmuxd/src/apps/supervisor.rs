@@ -9,7 +9,7 @@
 //!    │                    service's first bus.serve ([`Supervisor::ready`], f41), at most ready_wait_ms
 //!    │                    after its app.hello when that comes within ready_wait_ms of the spawn ([`Supervisor::hello`], f43), else of the spawn
 //!    │                                  │                  │ (policy ≠ never: SIGTERM → SIGKILL 5 s)
-//!    │                    exit / RSS > memory_mb / unhealthy kill
+//!    │                    exit / anon mem > memory_mb / unhealthy kill
 //!    │                                  ▼
 //!    │     policy says no ─► stopped    ≥ 10 crashes in 10 min ─► failed (crash_loop)
 //!    └── backoff (1 s → 60 s ×2; reset after 60 s up)
@@ -20,8 +20,9 @@
 //! ```
 //!
 //! Containment is ported from `mmux_plugin_host::process`: own process group,
-//! RLIMIT_CORE 0, RLIMIT_CPU (`cpu_secs`), RLIMIT_NOFILE (`nofile`, 4096), an
-//! RSS watchdog over the whole group (`memory_mb`, 1024) and `killpg`. After
+//! RLIMIT_CORE 0, RLIMIT_CPU (`cpu_secs`), RLIMIT_NOFILE (`nofile`, 4096), a
+//! memory watchdog over the whole group (`memory_mb`, 1024; anonymous memory,
+//! not RSS: [`group_memory`], GitHub #11) and `killpg`. After
 //! the leader exits the group is SIGKILLed, so nothing a service forked
 //! outlives it. The child env is cleared to a small allowlist plus §7.1:
 //! the daemon's own env (tokens, keys) never reaches a service.
@@ -120,7 +121,7 @@ pub struct SupervisorOpts {
     pub health_failures: u32,
     /// `push`: longest gap between `health.ok`s.
     pub push_window_ms: u64,
-    /// RSS watchdog period.
+    /// Memory watchdog period ([`group_memory`]).
     pub rss_every_ms: u64,
     /// SIGTERM → SIGKILL.
     pub stop_grace_ms: u64,
@@ -828,10 +829,10 @@ async fn supervise(inst: &Arc<Instance>, spec: &InstanceSpec, mut child: Child, 
             }
             _ = rss_tick.tick() => {
                 let Some(pg) = pg else { continue };
-                let Some(rss) = group_rss(pg) else { continue };
-                if rss > limit_mb.saturating_mul(1024 * 1024) {
-                    inst.log(LogStream::Sup, &format!("memory {} MB over the {limit_mb} MB limit (SIGKILL)", rss / (1024 * 1024)));
-                    tracing::warn!(bytes = rss, limit_mb, "service over its memory limit (SIGKILL)");
+                let Some(mem) = group_memory(pg) else { continue };
+                if mem.bytes > limit_mb.saturating_mul(1024 * 1024) {
+                    inst.log(LogStream::Sup, &format!("{} (SIGKILL)", mem.over_text(limit_mb)));
+                    tracing::warn!(bytes = mem.bytes, measured = mem.what, limit_mb, "service over its memory limit (SIGKILL)");
                     unsafe { libc::killpg(pg, libc::SIGKILL) };
                     let st = tokio::time::timeout(Duration::from_secs(2), child.wait()).await.ok().and_then(|r| r.ok());
                     break (st, Some("memory".to_owned()), false);
@@ -853,15 +854,77 @@ async fn supervise(inst: &Arc<Instance>, spec: &InstanceSpec, mut child: Child, 
     Outcome { pid, status, cause, stopped }
 }
 
-/// Resident set of every process in group `pg` (leader alone when the group
-/// cannot be listed).
-pub(crate) fn group_rss(pg: i32) -> Option<u64> {
-    let pids = group_pids(pg);
-    if pids.is_empty() {
-        return mmux_plugin_host::process::rss_bytes(pg as u32);
-    }
-    Some(pids.into_iter().filter_map(mmux_plugin_host::process::rss_bytes).sum())
+/// What `limits.memory_mb` holds a group to (GitHub #11): its **anonymous**
+/// memory, summed over every process in the group. Not RSS: RSS counts
+/// file-backed pages a process mmapped (git mmaps its pack files), so `git
+/// fetch` on a big repo looked like a 2 GB service and was SIGKILLed
+/// mid-write. Clean file pages can be dropped by the kernel at any time; they
+/// are not the service's memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupMemory {
+    pub bytes: u64,
+    /// What `bytes` measured, for the kill line: `anonymous`, or `rss` where
+    /// the anonymous reading is not available (Linux before 4.5).
+    pub what: &'static str,
 }
+
+impl GroupMemory {
+    /// `memory 1298 MB (anonymous) over the 1024 MB limit`.
+    pub fn over_text(&self, limit_mb: u64) -> String { format!("memory {} MB ({}) over the {limit_mb} MB limit", self.bytes / (1024 * 1024), self.what) }
+}
+
+/// [`GroupMemory`] of process group `pg` (the leader alone when the group
+/// cannot be listed); `None` when nothing in it could be read. One reading for
+/// the service watchdog and the job runner (`jobs.rs`).
+///
+/// - **Linux:** `RssAnon` from `/proc/<pid>/status` (heap, stacks, private
+///   copies of mapped pages). `RssFile` (mmapped and executable files) is left
+///   out, and so is `RssShmem`: it also holds mapped tmpfs files (a repo
+///   under a tmpfs `/tmp`), which would bring #11 back there. The cost: shared
+///   anonymous memory (`MAP_SHARED|MAP_ANONYMOUS`, SysV shm) is not counted.
+/// - **macOS:** `proc_pid_rusage` `ri_phys_footprint`: dirty anonymous memory
+///   plus its compressed part (what Activity Monitor calls Memory), without
+///   clean file-backed pages.
+pub fn group_memory(pg: i32) -> Option<GroupMemory> {
+    let mut pids = group_pids(pg);
+    if pids.is_empty() {
+        pids.push(pg as u32);
+    }
+    let mut what = "anonymous";
+    let mut total = None;
+    for pid in pids {
+        let Some((b, w)) = process_memory(pid) else { continue };
+        if w != "anonymous" {
+            what = w;
+        }
+        total = Some(total.unwrap_or(0) + b);
+    }
+    total.map(|bytes| GroupMemory { bytes, what })
+}
+
+#[cfg(target_os = "linux")]
+fn process_memory(pid: u32) -> Option<(u64, &'static str)> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let kb = |key: &str| -> Option<u64> {
+        status.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.split_whitespace().next()?.parse::<u64>().ok())
+    };
+    match kb("RssAnon") {
+        Some(anon) => Some((anon * 1024, "anonymous")),
+        // RssAnon exists since Linux 4.5; before that the only per-process
+        // reading is the whole resident set (file pages included), as before #11.
+        None => mmux_plugin_host::process::rss_bytes(pid).map(|b| (b, "rss")),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn process_memory(pid: u32) -> Option<(u64, &'static str)> {
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::proc_pid_rusage(pid as libc::c_int, libc::RUSAGE_INFO_V2, &mut info as *mut _ as *mut libc::rusage_info_t) };
+    (r == 0).then_some((info.ri_phys_footprint, "anonymous"))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_memory(_pid: u32) -> Option<(u64, &'static str)> { None }
 
 #[cfg(target_os = "macos")]
 fn group_pids(pg: i32) -> Vec<u32> {
@@ -1258,9 +1321,10 @@ mod tests {
     }
 
     #[test]
-    fn group_rss_reads_this_process() {
-        let me = std::process::id() as i32;
+    fn group_memory_reads_this_process() {
         let pg = unsafe { libc::getpgrp() };
-        assert!(group_rss(pg).unwrap_or(0) > 0 || mmux_plugin_host::process::rss_bytes(me as u32).is_some());
+        let m = group_memory(pg).expect("own group readable");
+        assert!(m.bytes > 0 && m.bytes < 64 << 30, "{m:?}");
+        assert_eq!(GroupMemory { bytes: 1298 << 20, what: "anonymous" }.over_text(1024), "memory 1298 MB (anonymous) over the 1024 MB limit");
     }
 }

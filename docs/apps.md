@@ -162,6 +162,24 @@ the program, then restart mmuxd (which also reads the login PATH again), the rol
 (`app.restart`), or `mmux apps rollout` a new version. A job run fails the same
 way (`spawn node: exec: node not found on PATH`).
 
+### Memory limit: `limits.memory_mb`
+
+A service or job run over `limits.memory_mb` (default 1024) is SIGKILLed with its whole process
+group (checked every 2 s): a service is restarted per its `restart` policy (cause `memory`), a job
+run ends `failed`. The log line names what was measured: `memory 1298 MB (anonymous) over the
+1024 MB limit (SIGKILL)`. The limit counts the group's **anonymous** memory (heap, stacks, private
+copies of pages), summed over every process in the group, not its RSS:
+
+- **Linux:** `RssAnon` from `/proc/<pid>/status`. `RssFile` and `RssShmem` are not counted
+  (so neither is a file on a tmpfs, nor shared anonymous memory). Kernels before 4.5 have no
+  `RssAnon`; there the whole RSS is used and the line says `(rss)`.
+- **macOS:** `ri_phys_footprint` (`proc_pid_rusage`): dirty anonymous memory plus its
+  compressed part, the Memory column of Activity Monitor; clean file-backed pages are not in it.
+
+Memory-mapped files do not count: `git fetch` or `git worktree add` on a big repo mmaps its pack
+files, and those pages are the file's, not the service's (GitHub #11; test mmuxd
+`apps_supervisor` `memory_limit_counts_anonymous_memory_not_mmapped_files`).
+
 ## 3. Who may talk: `[talk]`
 
 Each line `"<role> -> <role|mac>" = ["topic:<pattern>", …]` allows requests and signals from the

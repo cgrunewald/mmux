@@ -407,6 +407,102 @@ async fn memory_limit_kills_and_restarts() {
     t.finish(&[]).await;
 }
 
+/// GitHub #11: `memory_mb` holds a service to its anonymous memory, not its
+/// RSS. A process that mmaps and reads a file 4× the limit (git with its pack
+/// files) runs on; one that allocates and touches as much is SIGKILLed. Both
+/// are this test binary run again as [`memhog_child`].
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn memory_limit_counts_anonymous_memory_not_mmapped_files() {
+    const LIMIT_MB: u64 = 32;
+    const HOG_MB: u64 = 128;
+    let t = setup(fast());
+    // the "pack file" sits on disk under target/, not in /tmp (tmpfs on some Linux hosts)
+    let packs = tempfile::Builder::new().prefix("mmf-pack").tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let pack = packs.path().join("pack.bin");
+    std::fs::write(&pack, vec![0x5a_u8; (HOG_MB << 20) as usize]).unwrap();
+    let hog = |role: &str, mode: &str| {
+        let mut spec = t.spec(role, "alloc.sh", &[], Restart::Never);
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        spec.service.exec = vec![exe, "memhog_child".into(), "--exact".into(), "--ignored".into(), "--test-threads=1".into()];
+        spec.service.env = BTreeMap::from([
+            ("HOG_MODE".to_owned(), mode.to_owned()),
+            ("HOG_MB".to_owned(), HOG_MB.to_string()),
+            ("HOG_FILE".to_owned(), pack.to_string_lossy().into_owned()),
+            ("HOG_READY".to_owned(), t.path(&format!("{role}.ready")).to_string_lossy().into_owned()),
+        ]);
+        spec.service.limits = Limits { memory_mb: Some(LIMIT_MB), ..Default::default() };
+        spec
+    };
+    let limit = LIMIT_MB << 20;
+
+    t.sup.ensure(hog("mmap", "mmap")).await.unwrap();
+    let mmap_ready = t.path("mmap.ready");
+    assert!(mmux_testkit::wait_until_async(mmux_testkit::CAP, || mmap_ready.exists()).await, "mmap child never touched its mapping: {}", t.log_text("mmap"));
+    let pid = t.st("mmap").pid.expect("mmap child running");
+    // the old reading (RSS) is over the limit: an RSS watchdog would kill it now
+    let rss_over = mmux_testkit::wait_until_async(mmux_testkit::CAP, || mmux_plugin_host::process::rss_bytes(pid).is_some_and(|b| b > limit)).await;
+    assert!(rss_over, "RSS {:?} never passed {LIMIT_MB} MB", mmux_plugin_host::process::rss_bytes(pid));
+    let mem = mmuxd::apps::supervisor::group_memory(pid as i32).expect("group readable");
+    assert!(mem.bytes < limit && mem.what == "anonymous", "{mem:?} with {} MB mapped", HOG_MB);
+
+    t.sup.ensure(hog("anon", "anon")).await.unwrap();
+    let killed = mmux_testkit::wait_until_async(mmux_testkit::CAP, || t.runs("anon").iter().any(|r| r.cause.as_deref() == Some("memory"))).await;
+    assert!(killed, "anon child not killed: {:?}\n{}", t.runs("anon"), t.log_text("anon"));
+    let r = t.runs("anon").into_iter().find(|r| r.cause.as_deref() == Some("memory")).unwrap();
+    assert_eq!(r.exit, Some(-libc::SIGKILL), "{r:?}");
+    assert!(t.log_text("anon").contains(&format!("MB (anonymous) over the {LIMIT_MB} MB limit (SIGKILL)")), "{}", t.log_text("anon"));
+
+    // 10 more watchdog periods (100 ms) with the mapping resident: still the same run
+    tokio::time::sleep(mmux_testkit::scaled(Duration::from_secs(1))).await;
+    assert!(t.runs("mmap").is_empty(), "mmap child was stopped: {:?}\n{}", t.runs("mmap"), t.log_text("mmap"));
+    let st = t.st("mmap");
+    assert_eq!((st.state, st.pid), (InstanceState::Running, Some(pid)), "{st:?}\n{}", t.log_text("mmap"));
+    t.finish(&[]).await;
+}
+
+/// The process [`memory_limit_counts_anonymous_memory_not_mmapped_files`]
+/// runs (this binary again, with `HOG_*` set): `mmap` maps `HOG_FILE`
+/// read-only and reads every page, `anon` allocates `HOG_MB` and writes every
+/// page; then it writes `HOG_READY` and keeps the pages touched. Without
+/// `HOG_MODE` (a plain `--ignored` run) it does nothing.
+#[test]
+#[ignore = "child process of memory_limit_counts_anonymous_memory_not_mmapped_files"]
+fn memhog_child() {
+    let Ok(mode) = std::env::var("HOG_MODE") else { return };
+    let len = std::env::var("HOG_MB").unwrap().parse::<usize>().unwrap() << 20;
+    let ready = std::env::var("HOG_READY").unwrap();
+    let ptr: *mut u8 = match mode.as_str() {
+        "mmap" => {
+            let f = std::fs::File::open(std::env::var("HOG_FILE").unwrap()).unwrap();
+            use std::os::fd::AsRawFd;
+            let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0) };
+            assert_ne!(p, libc::MAP_FAILED);
+            p as *mut u8
+        }
+        "anon" => Box::leak(vec![0u8; len].into_boxed_slice()).as_mut_ptr(),
+        m => panic!("HOG_MODE {m}"),
+    };
+    let touch = |n: u8| {
+        let mut sum = 0u64;
+        for off in (0..len).step_by(4096) {
+            unsafe {
+                if mode == "anon" {
+                    ptr.add(off).write_volatile(n | 1);
+                } else {
+                    sum += ptr.add(off).read_volatile() as u64;
+                }
+            }
+        }
+        std::hint::black_box(sum);
+    };
+    touch(1);
+    std::fs::write(&ready, "ready").unwrap();
+    for n in 2.. {
+        std::thread::sleep(Duration::from_millis(50));
+        touch(n);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn logs_keep_the_newest_512k_and_cut_long_lines() {
     let t = setup(fast());
