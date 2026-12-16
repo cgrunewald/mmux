@@ -62,7 +62,7 @@ impl CtlError {
             CtlError::Invalid(_) => exit::USAGE,
             CtlError::Fleet(FleetError::BadSignature | FleetError::Unsigned | FleetError::FleetMismatch) => exit::VERIFY,
             CtlError::Rpc { error, .. } => match (error.code, mmux_proto::fleet::reason_of(error)) {
-                (_, Some(reason::BUNDLE_SHA | reason::DRIVER_SHA | reason::BAD_SIGNATURE)) => exit::VERIFY,
+                (_, Some(reason::BUNDLE_SHA | reason::DRIVER_SHA | reason::BAD_SIGNATURE | reason::FLEET_MISMATCH)) => exit::VERIFY, // gh-47m: another fleet's key, as `mmux fleet` documents
                 (ErrorCode::PermissionDenied, _) => exit::DENIED,
                 (ErrorCode::RelayDown, _) => exit::RELAY_DOWN,
                 (ErrorCode::Timeout, _) => exit::TIMEOUT,

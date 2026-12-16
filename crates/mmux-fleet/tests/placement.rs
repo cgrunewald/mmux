@@ -271,6 +271,32 @@ place = { count = 1, where = ["label:gpu-box"] }"#, "t")]);
     assert_eq!(f.solve(&none, None, 0).unwrap_err()[0].reason, NO_CANDIDATE);
 }
 
+/// GH #5: a label no machine of the roster carries names the enrolled machines;
+/// a label that exists (but on no eligible machine) does not get the hint.
+#[test]
+fn no_candidate_for_a_label_nobody_has_lists_the_roster() {
+    let gpu = apps(&[(r#"name = "a"
+[roles.s]
+place = { count = 1, where = ["label:gpu-box"] }"#, "t")]);
+    let f = Fleet::new(&[("a1", &["x"]), ("a2", &[])]);
+    let err = f.solve(&gpu, None, 0).unwrap_err();
+    assert_eq!(err[0].reason, NO_CANDIDATE);
+    assert!(err[0].detail.ends_with("where [label:gpu-box] (no machine in the roster has that label; enrolled: a1, a2)"), "{}", err[0].detail);
+    let err = Fleet::new(&[]).solve(&gpu, None, 0).unwrap_err();
+    assert!(err[0].detail.contains("(no machine in the roster has that label; enrolled: none)"), "{}", err[0].detail);
+    // the label exists, but only on an old daemon: the cap is the reason, not the label
+    let mut f = Fleet::new(&[("a1", &[])]);
+    f.add("old", &["gpu-box"], &["fleet"]);
+    let err = f.solve(&gpu, None, 0).unwrap_err();
+    assert!(err[0].detail.contains("no apps cap: old") && !err[0].detail.contains("no machine in the roster has that label"), "{}", err[0].detail);
+    // the every-role path too
+    let every = apps(&[(r#"name = "a"
+[roles.w]
+place = { every = true, where = ["label:agents"] }"#, "t")]);
+    let err = Fleet::new(&[("a1", &[])]).solve(&every, None, 0).unwrap_err();
+    assert!(err[0].detail.contains("every: no machine matches where [label:agents] (no machine in the roster has that label; enrolled: a1)"), "{}", err[0].detail);
+}
+
 #[test]
 fn one_bad_app_fails_the_solve_but_names_only_itself() {
     let f = design_fleet();

@@ -454,6 +454,7 @@ impl Apps {
         match call {
             FleetCall::Identity => ok(&self.fleetdocs.identity(&self.bus.node(), d.advertised_caps())),
             FleetCall::Enroll(p) => ok(&self.fleetdocs.enroll(d, conn, p)?), // f18: caller check, machine key, signer
+            FleetCall::ReplaceKey(p) => ok(&self.fleetdocs.replace_key(d, conn, p)?), // gh-47m: enroll --replace-key (same caller check)
             FleetCall::Push(p) => ok(&self.fleetdocs.push(d, conn, p)?), // f18: caller check; any change → on_docs_changed + event
             FleetCall::Docs => ok(&self.fleetdocs.docs()),
             FleetCall::Get(p) => ok(&self.fleetdocs.get(&p)?),

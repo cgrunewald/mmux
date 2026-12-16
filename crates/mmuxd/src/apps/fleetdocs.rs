@@ -5,8 +5,11 @@
 //! ```text
 //!  <state_dir>/fleet/  fleet.pub (pin)  machine.key (0600, at enroll)  <kind>.signed (DocStore)
 //!
-//!  fleet.enroll{node, fleet_pub} ─► caller check ─► pin (other key → fleet_mismatch)
+//!  fleet.enroll{node, fleet_pub} ─► caller check ─► pin (other key → fleet_mismatch, names --replace-key)
 //!                                                 ─► MachineKey::load_or_create ─► Bus::set_signer
+//!  fleet.replace_key{node, fleet_pub} ─► the same caller check ─► other key pinned?
+//!        ─► drop pin + docs + machine.key ─► refresh view ─► on_docs_changed (no placement: placed apps stop)
+//!        ─► pin fleet_pub ─► new machine key ─► Bus::set_signer         (never over the bus: not a FleetSink topic)
 //!  fleet.push{docs}  ─► caller check ─► DocStore::accept per doc (sig, pin, version) ─► outcome per doc
 //!                      any changed ─► refresh roster view ─► Apps::on_docs_changed + event fleet.docs
 //!  bus request mmux.fleet.push|docs|get ─► FleetSink: from must be a roster control node
@@ -15,7 +18,7 @@
 //!  boot (Apps::bind) ─► signer (if enrolled), verifier, FleetSink installed on the bus
 //! ```
 //!
-//! Who may call `fleet.enroll` / `fleet.push` directly: the `peer::Others::App`
+//! Who may call `fleet.enroll` / `fleet.replace_key` / `fleet.push` directly: the `peer::Others::App`
 //! rule — a local process outside every pane of this daemon (the app, its ssh
 //! bridge, `mmux` tooling) or a connection without a local process (QUIC,
 //! the attached relay). Plugins and processes of a pane → `PermissionDenied`.
@@ -169,10 +172,61 @@ impl FleetDocs {
             return Err(rpc(ErrorCode::InvalidParams, "fleet.enroll: `node` is empty"));
         }
         let store = self.inner.store_or_create()?;
-        store.pin(&PublicKey(p.fleet_pub)).map_err(|e| match e.reason() {
-            Some(r) => fleet_error(ErrorCode::PermissionDenied, r, format!("fleet.enroll: {e} (this machine is enrolled in another fleet)")),
+        store.pin(&PublicKey(p.fleet_pub.clone())).map_err(|e| match e.reason() {
+            Some(r) => fleet_error(
+                ErrorCode::PermissionDenied,
+                r,
+                format!(
+                    "fleet.enroll: {e} (this machine is enrolled in another fleet); if that fleet's key is lost, replace it with `mmux fleet enroll {} --replace-key` (drops this machine's old fleet docs and the apps they placed)",
+                    p.node
+                ),
+            ),
             None => rpc(ErrorCode::InvalidParams, format!("fleet.enroll: {e}")),
         })?;
+        self.finish_enroll(d, p.node)
+    }
+
+    /// `fleet.replace_key{node, fleet_pub}` from `conn` (`mmux fleet enroll
+    /// --replace-key`, GH #6): the same caller check as `fleet.enroll` (never
+    /// a plugin or a pane's process, never a bus message), then, when another
+    /// fleet key is pinned: drop that pin and every doc it signed (in memory
+    /// and on disk), drop the machine key (a new one is made), stop the app
+    /// instances the old placement put here, and enroll under `fleet_pub`. The
+    /// same key (or no pin) = a plain enroll. No daemon restart: the store,
+    /// the verifier's view and the bus signer are replaced in place.
+    pub fn replace_key(&self, d: &Arc<Daemon>, conn: &ConnCtx, p: FleetEnrollParams) -> Result<MachineIdentity, RpcError> {
+        check_caller(d, conn, "fleet.replace_key")?;
+        if p.node.is_empty() {
+            return Err(rpc(ErrorCode::InvalidParams, "fleet.replace_key: `node` is empty"));
+        }
+        let store = self.inner.store_or_create()?;
+        let old = store.pinned();
+        let replaced = store.replace_pin(&PublicKey(p.fleet_pub.clone())).map_err(|e| rpc(ErrorCode::InvalidParams, format!("fleet.replace_key: {e}")))?;
+        if replaced {
+            // the old fleet's machine identity goes with it (only this method's caller check guards it)
+            *self.inner.key.lock().unwrap() = None;
+            let path = self.inner.dir.join(MACHINE_KEY_FILE);
+            if let Err(e) = std::fs::remove_file(&path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(rpc(ErrorCode::Internal, format!("fleet.replace_key: machine key {}: {e}", path.display())));
+                }
+            }
+            tracing::warn!(
+                node = %p.node,
+                old = %old.map(|k| k.fingerprint()).unwrap_or_default(),
+                new = %PublicKey(p.fleet_pub.clone()).fingerprint(),
+                "fleet key replaced: old fleet docs dropped, placed apps stop"
+            );
+            self.inner.refresh_view();
+            self.inner.changes.fetch_add(1, Ordering::SeqCst);
+            // no placement now: reconcile stops every instance the old one put here
+            d.apps.on_docs_changed();
+        }
+        self.finish_enroll(d, p.node)
+    }
+
+    /// The machine key (made on first enrollment) signs outbound bus messages.
+    fn finish_enroll(&self, d: &Arc<Daemon>, node: String) -> Result<MachineIdentity, RpcError> {
         let key = {
             let mut k = self.inner.key.lock().unwrap();
             match k.as_ref() {
@@ -187,8 +241,8 @@ impl FleetDocs {
         };
         d.bus.set_signer(Arc::new(KeySigner(key)));
         // stub: f17 (Bus has no node setter yet; the node name comes from relay.attach)
-        tracing::info!(node = %p.node, fingerprint = %self.pinned().map(|k| k.fingerprint()).unwrap_or_default(), "enrolled in fleet");
-        let node = if d.bus.node().is_empty() { p.node } else { d.bus.node() };
+        tracing::info!(node = %node, fingerprint = %self.pinned().map(|k| k.fingerprint()).unwrap_or_default(), "enrolled in fleet");
+        let node = if d.bus.node().is_empty() { node } else { d.bus.node() };
         Ok(self.identity(&node, d.advertised_caps()))
     }
 
@@ -444,6 +498,7 @@ mod tests {
         assert!(e.message.contains("plugin"), "{e:?}");
         let p = FleetEnrollParams { node: "n".into(), fleet_pub: mmux_fleet::FleetKey::generate().unwrap().public().0 };
         assert_eq!(d.apps.fleetdocs.enroll(&d, &conn(true), p.clone()).unwrap_err().code, ErrorCode::PermissionDenied);
+        assert_eq!(d.apps.fleetdocs.replace_key(&d, &conn(true), p.clone()).unwrap_err().code, ErrorCode::PermissionDenied, "--replace-key: the same caller check");
         assert!(d.apps.fleetdocs.pinned().is_none(), "nothing pinned for a plugin");
         assert_eq!(d.apps.fleetdocs.push(&d, &conn(true), FleetPushParams::default()).unwrap_err().code, ErrorCode::PermissionDenied);
         check_caller(&d, &conn(false), "fleet.push").expect("no local process: QUIC / relay");

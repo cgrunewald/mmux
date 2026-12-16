@@ -418,6 +418,40 @@ fn doc_store_drops_docs_signed_by_anything_but_the_stored_pin() {
     assert!(matches!(DocStore::open(fresh.path()).unwrap().pin(&PublicKey("AAAA".into())), Err(FleetError::Key(_))));
 }
 
+/// GH #6: `replace_pin` drops every doc of the old fleet (memory and disk) and
+/// pins the new key; the same key or no pin drops nothing; bad key text changes nothing.
+#[test]
+fn doc_store_replace_pin_drops_the_old_fleet() {
+    let f = fleet();
+    let dir = tmp();
+    let store = DocStore::open(dir.path()).unwrap();
+    store.pin(&f.fleet.public()).unwrap();
+    store.accept(&signed::sign_doc(DocKind::Roster, 3, &f.roster, &f.fleet, 1).unwrap(), &f.fleet.public()).unwrap();
+    store.accept(&signed::sign_doc(DocKind::Placement, 2, &placement(1), &f.fleet, 1).unwrap(), &f.fleet.public()).unwrap();
+
+    assert!(matches!(store.replace_pin(&PublicKey("AAAA".into())), Err(FleetError::Key(_))));
+    assert_eq!(store.pinned(), Some(f.fleet.public()), "bad key text: nothing changed");
+    assert!(!store.replace_pin(&f.fleet.public()).unwrap(), "same key: nothing dropped");
+    assert_eq!(store.versions().len(), 2);
+
+    let new = FleetKey::generate().unwrap();
+    assert!(matches!(store.pin(&new.public()), Err(FleetError::FleetMismatch)), "pin never replaces");
+    assert!(store.replace_pin(&new.public()).unwrap(), "another key: the old docs are dropped");
+    assert_eq!(store.pinned(), Some(new.public()));
+    assert!(store.versions().is_empty(), "{:?}", store.versions());
+    assert!(!dir.path().join("roster.signed").exists() && !dir.path().join("placement.signed").exists());
+    // v1 of the new fleet is accepted (no stale v3 held); the old fleet's docs are refused
+    store.accept(&signed::sign_doc(DocKind::Roster, 1, &f.roster, &new, 2).unwrap(), &new.public()).unwrap();
+    assert!(matches!(store.accept(&signed::sign_doc(DocKind::Roster, 9, &f.roster, &f.fleet, 3).unwrap(), &f.fleet.public()), Err(FleetError::FleetMismatch)));
+    let reopened = DocStore::open(dir.path()).unwrap();
+    assert_eq!((reopened.pinned(), reopened.versions().get(&DocKind::Roster).copied()), (Some(new.public()), Some(1)), "the new pin and doc survive a reopen");
+
+    let fresh = tmp();
+    let s = DocStore::open(fresh.path()).unwrap();
+    assert!(!s.replace_pin(&new.public()).unwrap(), "no pin yet: a plain pin");
+    assert_eq!(s.pinned(), Some(new.public()));
+}
+
 // ------------------------------------------------------------------ roster
 
 #[test]

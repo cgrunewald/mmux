@@ -380,3 +380,80 @@ async fn pane_processes_may_not_enroll_or_push() {
     // reads stay open to everyone
     assert_eq!(w.ok::<fm::FleetDocs>(&Empty {}).await.docs.len(), 1);
 }
+
+/// gh-47m (GH #6): `fleet.replace_key` through the socket. Another fleet key
+/// pinned → the old pin, every doc it signed and the machine key are dropped in
+/// the running daemon (no restart), the new key is pinned and the old fleet's
+/// docs are refused; plain `fleet.enroll` still refuses, with the recovery named.
+/// A pane process may not call it, and it is never served over the bus.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replace_key_drops_the_old_fleet_without_a_restart() {
+    let env = start().await;
+    let mut c = env.client().await;
+    let dir = env.dir.path().join("state/fleet");
+    let old = FleetKey::generate().unwrap();
+    let me = enroll(&mut c, &old).await.unwrap();
+    let (ctl, beta) = (MachineKey::generate().unwrap(), MachineKey::generate().unwrap());
+    let ro = sign_doc(DocKind::Roster, 5, &roster(&old, &me, &ctl, &beta), &old, 10).unwrap();
+    let pl = sign_doc(DocKind::Placement, 3, &placement(NODE), &old, 10).unwrap();
+    assert!(push(&mut c, &[&ro, &pl]).await.unwrap().docs.iter().all(|o| o.changed));
+    let changes = env.daemon.apps.fleetdocs.changes();
+
+    let new = FleetKey::generate().unwrap();
+    let e = denied(enroll(&mut c, &new).await, "plain enroll under another key");
+    assert_eq!(fleet::reason_of(&e), Some(reason::FLEET_MISMATCH));
+    assert!(e.message.contains(&format!("mmux fleet enroll {NODE} --replace-key")), "the recovery is named: {e:?}");
+
+    // a pane process may not replace the key
+    let s = session(&mut c, None).await;
+    let p = spawn(&mut c, s, sh(PANE_RUNNER), (120, 24)).await;
+    assert!(c.wait_until(T, |c| c.text(p.channel).contains("RUNNER-READY")).await, "runner pane");
+    let mut w = in_pane(&env, &mut c, p.pane.id).await;
+    let e = denied(w.call::<fm::FleetReplaceKey>(&enroll_p(&new)).await.unwrap(), "a pane process replacing the key");
+    assert!(e.message.contains("process of pane"), "{e:?}");
+    // nor a bus message, even from the roster's control node (signed by its key)
+    let mut mac = relay(&env, "").await;
+    let mut m = msg("rk", "ctl", &fleet::topics::for_method("fleet.replace_key"), BusKind::Request, to_value(&enroll_p(&new)).unwrap());
+    sign_msg(&mut m, &ctl);
+    assert!(deliver(&mut mac, m).await.is_err(), "fleet.replace_key is not a bus topic");
+    assert_eq!(env.daemon.apps.fleetdocs.pinned(), Some(old.public()), "still the old fleet");
+    // a bad key changes nothing
+    let e = c.call::<fm::FleetReplaceKey>(&FleetEnrollParams { node: NODE.into(), fleet_pub: "not-a-key".into() }).await.unwrap().unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidParams, "{e:?}");
+    assert_eq!(env.daemon.apps.fleetdocs.pinned(), Some(old.public()));
+    assert!(env.daemon.apps.fleetdocs.placement().is_some());
+
+    // the app replaces it: the same daemon, a new pin, no old docs, a new machine key
+    let id = c.ok::<fm::FleetReplaceKey>(&enroll_p(&new)).await;
+    assert_eq!(id.fleet, Some(new.public().fingerprint()));
+    assert!(!id.sign_pub.is_empty() && id.sign_pub != me.sign_pub, "a new machine key: {id:?}");
+    assert_eq!(mode(&dir.join("machine.key")), 0o600);
+    assert_eq!(std::fs::read_to_string(dir.join("fleet.pub")).unwrap().trim(), new.public().0);
+    assert!(env.daemon.apps.fleetdocs.placement().is_none() && env.daemon.apps.fleetdocs.roster().is_none(), "old docs gone from memory");
+    assert!(!dir.join("roster.signed").exists() && !dir.join("placement.signed").exists(), "and from disk");
+    assert_eq!(c.ok::<fm::FleetDocs>(&Empty {}).await, FleetDocsResult { fleet: Some(new.public().fingerprint()), docs: vec![] });
+    assert_eq!(env.daemon.apps.fleetdocs.changes(), changes + 1, "the drop reconciles (placed apps stop)");
+
+    // the old fleet's docs are refused; the new fleet's v1 is taken (nothing stale held)
+    let old_pl = sign_doc(DocKind::Placement, 4, &placement(NODE), &old, 11).unwrap();
+    let r = push(&mut c, &[&old_pl]).await.unwrap();
+    assert_eq!((r.docs[0].changed, r.docs[0].error.as_deref()), (false, Some(reason::BAD_SIGNATURE)), "checked against the new pin");
+    assert!(env.daemon.apps.fleetdocs.placement().is_none());
+    let ro1 = sign_doc(DocKind::Roster, 1, &roster(&new, &id, &ctl, &beta), &new, 12).unwrap();
+    assert!(push(&mut c, &[&ro1]).await.unwrap().docs[0].changed);
+    // outbound bus messages are signed by the new machine key
+    let mut r = relay(&env, "").await;
+    let out = emit(&mut c, &mut r, "after.replace").await;
+    assert_eq!(verify_msg(&out, &env.daemon.apps.fleetdocs.roster().unwrap().1), Ok(()), "{out:?}");
+
+    // the same key again: a plain enroll (nothing dropped, same machine key)
+    let again = c.ok::<fm::FleetReplaceKey>(&enroll_p(&new)).await;
+    assert_eq!(again.sign_pub, id.sign_pub);
+    assert_eq!(env.daemon.apps.fleetdocs.roster().map(|r| r.0), Some(1), "the new roster stays");
+
+    // a restart keeps the new fleet
+    let mut cfg = config(env.dir.path());
+    cfg.socket = env.dir.path().join("run/mmuxd2.sock");
+    let d2 = Daemon::new(cfg);
+    assert_eq!((d2.apps.fleetdocs.pinned(), d2.apps.fleetdocs.roster().map(|r| r.0)), (Some(new.public()), Some(1)));
+}

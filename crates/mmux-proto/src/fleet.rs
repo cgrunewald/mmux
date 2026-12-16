@@ -370,7 +370,9 @@ pub struct MachineIdentity {
 }
 
 /// `fleet.enroll{node, fleet_pub}` → [`MachineIdentity`]. A different
-/// `fleet_pub` than the pinned one → `PermissionDenied` reason `fleet_mismatch`.
+/// `fleet_pub` than the pinned one → `PermissionDenied` reason `fleet_mismatch`
+/// (the message names `mmux fleet enroll <node> --replace-key`). Also the
+/// params of `fleet.replace_key`, which replaces the pin instead.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FleetEnrollParams {
@@ -959,6 +961,10 @@ pub mod m {
         FleetIdentity = "fleet.identity": Empty => MachineIdentity;
         /// Pin the fleet key, create the machine key.
         FleetEnroll = "fleet.enroll": FleetEnrollParams => MachineIdentity;
+        /// `mmux fleet enroll --replace-key` (GH #6): enroll under `fleet_pub`
+        /// even when another fleet key is pinned; that fleet's docs and the app
+        /// instances they placed are dropped first. Same caller check as `fleet.enroll`.
+        FleetReplaceKey = "fleet.replace_key": FleetEnrollParams => MachineIdentity;
         /// Signed docs from the controller.
         FleetPush = "fleet.push": FleetPushParams => FleetPushResult;
         FleetDocs = "fleet.docs": Empty => FleetDocsResult;
@@ -1028,6 +1034,8 @@ pub const TOPICS: &[&str] = &["app.instance", "net.link", "fleet.docs"];
 pub enum FleetCall {
     Identity,
     Enroll(FleetEnrollParams),
+    /// `fleet.replace_key` (same params as `fleet.enroll`).
+    ReplaceKey(FleetEnrollParams),
     Push(FleetPushParams),
     Docs,
     Get(FleetGetParams),
@@ -1064,6 +1072,7 @@ pub fn decode(call: &crate::methods::Call) -> Option<Result<FleetCall, crate::er
     try_decode! {
         FleetIdentity => |_| FleetCall::Identity;
         FleetEnroll => FleetCall::Enroll;
+        FleetReplaceKey => FleetCall::ReplaceKey;
         FleetPush => FleetCall::Push;
         FleetDocs => |_| FleetCall::Docs;
         FleetGet => FleetCall::Get;

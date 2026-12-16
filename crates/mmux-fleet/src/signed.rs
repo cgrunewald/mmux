@@ -234,6 +234,42 @@ impl DocStore {
     }
 
     pub fn pinned(&self) -> Option<PublicKey> { self.held.lock().unwrap_or_else(|e| e.into_inner()).pinned.clone() }
+
+    /// Trust `key` instead of the pinned fleet key (`mmux fleet enroll
+    /// --replace-key`, GH #6): when another key is pinned, every held doc is
+    /// dropped (on disk and in memory) and `key` is pinned. Returns whether
+    /// anything was dropped: `false` = no pin yet or the same key (a plain
+    /// [`pin`](Self::pin)). A key that is not base64 of 32 bytes →
+    /// [`FleetError::Key`] and nothing changes.
+    ///
+    /// Crash-safe order: the docs go first, then the pin is rewritten; a doc
+    /// file left behind never verifies against the new pin at the next open.
+    pub fn replace_pin(&self, key: &PublicKey) -> Result<bool> {
+        if key.raw().is_none() {
+            return Err(FleetError::Key("fleet key is not a base64 Ed25519 public key".into()));
+        }
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        match &held.pinned {
+            Some(p) if p == key => return Ok(false),
+            None => {
+                write_atomic(&self.dir, PIN_FILE, key.as_b64().as_bytes())?;
+                held.pinned = Some(key.clone());
+                return Ok(false);
+            }
+            Some(_) => {}
+        }
+        for kind in DocKind::ALL {
+            match std::fs::remove_file(self.dir.join(doc_file(kind))) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            held.docs.remove(&kind);
+        }
+        write_atomic(&self.dir, PIN_FILE, key.as_b64().as_bytes())?;
+        held.pinned = Some(key.clone());
+        Ok(true)
+    }
 }
 
 /// `<dir>/<name>` = `bytes`, `0600`: tmp + fsync + rename + fsync dir.

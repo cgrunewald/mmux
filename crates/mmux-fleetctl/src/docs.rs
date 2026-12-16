@@ -527,9 +527,43 @@ impl Controller {
             return Err(CtlError::Invalid(vec![Diag::whole(format!("bad node name `{node}`"))]));
         }
         let key = self.key()?;
+        self.enroll_locked(&key, node, "fleet.enroll").await
+    }
+
+    /// `mmux fleet enroll <node> --replace-key` (GH #6): like [`enroll`](Self::enroll),
+    /// but `node` replaces the fleet key it has pinned with this controller's
+    /// (`fleet.replace_key`: it drops the old fleet's docs and the app instances
+    /// they placed). The caller has confirmed (tty or `--yes`).
+    ///
+    /// When the controller's own doc store is pinned to another key (the old
+    /// fleet key is lost but its docs are still here) those docs can never be
+    /// signed again: they are dropped too, with the registered apps and fences
+    /// that went with them (`labels.toml` stays). Only the key from
+    /// [`KeyProvider`](crate::KeyProvider) is ever sent.
+    pub async fn enroll_replacing_key(&self, node: &str) -> Result<MachineIdentity> {
+        let _op = self.docs.op.lock().await;
+        if !label_ok(node) {
+            return Err(CtlError::Invalid(vec![Diag::whole(format!("bad node name `{node}`"))]));
+        }
+        let key = self.keys.fleet_key()?;
+        if self.docs.store.replace_pin(&key.public())? {
+            tracing::warn!(fleet = %key.public().fingerprint(), "fleetctl: the controller's docs were signed by another fleet key: dropped");
+            self.docs.save_apps(&BTreeMap::new())?;
+            self.docs.save_fences(&[])?;
+            let mut g = self.docs.lock();
+            g.apps.clear();
+            g.fences.clear();
+            g.acked.clear();
+        }
+        let key = self.key()?;
+        self.enroll_locked(&key, node, "fleet.replace_key").await
+    }
+
+    /// `method` (`fleet.enroll` | `fleet.replace_key`) on `node`, then the roster, policy and push.
+    async fn enroll_locked(&self, key: &FleetKey, node: &str, method: &str) -> Result<MachineIdentity> {
         let fleet_pub = key.public().as_b64().to_owned();
-        let v = self.link.call(node, "fleet.enroll", serde_json::json!({ "node": node, "fleet_pub": fleet_pub })).await?;
-        let id: MachineIdentity = serde_json::from_value(v).map_err(|e| CtlError::Other(format!("{node}: fleet.enroll result: {e}")))?;
+        let v = self.link.call(node, method, serde_json::json!({ "node": node, "fleet_pub": fleet_pub })).await?;
+        let id: MachineIdentity = serde_json::from_value(v).map_err(|e| CtlError::Other(format!("{node}: {method} result: {e}")))?;
         if id.sign_pub.is_empty() {
             return Err(CtlError::Other(format!("{node}: enrolled without a machine key")));
         }
@@ -537,8 +571,12 @@ impl Controller {
         let prev = roster.machine(node).cloned();
         let enrolled_ms = prev.as_ref().filter(|p| p.sign_pub == id.sign_pub).map_or_else(wall_ms, |p| p.enrolled_ms);
         let m = Machine { sign_pub: id.sign_pub.clone(), labels: self.labels_for(node), enrolled_ms, ..Default::default() };
-        self.refresh_roster(&key, roster.with_machine(node, m))?;
-        self.ensure_policy(&key)?;
+        self.refresh_roster(key, roster.with_machine(node, m))?;
+        self.ensure_policy(key)?;
+        if method == "fleet.replace_key" {
+            // it holds none of our docs now: push every version again
+            self.docs.lock().acked.remove(node);
+        }
         self.fetch_facts(node).await;
         self.push_locked().await;
         Ok(id)
@@ -550,24 +588,25 @@ impl Controller {
         Ok(self.push_locked().await)
     }
 
-    /// Replace a machine's labels (new roster version when enrolled; kept in
-    /// `labels.toml` and used at enrollment otherwise).
+    /// Replace an enrolled machine's labels (a new roster version; also kept in
+    /// `labels.toml`). A machine not in the roster → an error naming `mmux
+    /// fleet enroll` and nothing is stored (GH #5: labels on a machine that
+    /// never enrolled place nothing).
     pub async fn set_labels(&self, node: &str, labels: BTreeSet<String>) -> Result<()> {
         let bad: Vec<Diag> = labels.iter().filter(|l| !label_ok(l)).map(|l| Diag::whole(format!("bad label `{l}` (letters, digits, . _ : -)"))).collect();
         if !bad.is_empty() {
             return Err(CtlError::Invalid(bad));
         }
         let _op = self.docs.op.lock().await;
+        let Some((_, roster)) = self.roster().filter(|(_, r)| r.machine(node).is_some()) else {
+            return Err(CtlError::Other(format!("{node} is not enrolled: run mmux fleet enroll {node}")));
+        };
         let all = {
             let mut g = self.docs.lock();
             g.labels.insert(node.to_owned(), labels.clone());
             g.labels.clone()
         };
         self.docs.save_labels(&all)?;
-        let Some((_, roster)) = self.roster() else { return Ok(()) };
-        if roster.machine(node).is_none() {
-            return Ok(());
-        }
         let key = self.key()?;
         if self.refresh_roster(&key, roster.set_labels(node, labels))? {
             self.push_locked().await;

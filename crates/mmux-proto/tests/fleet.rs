@@ -216,6 +216,7 @@ fn method_and_topic_lists_are_complete_and_new() {
     let want = [
         "fleet.identity",
         "fleet.enroll",
+        "fleet.replace_key",
         "fleet.push",
         "fleet.docs",
         "fleet.get",

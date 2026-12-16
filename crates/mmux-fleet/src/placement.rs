@@ -123,6 +123,18 @@ fn parse_sels(app: &str, role_name: &str, role: &Role) -> Result<Sels, PlaceErro
     }
 }
 
+/// GH #5: when a `label:x` the role requires is on no machine of the roster at
+/// all, say so and name the enrolled machines (a label set on a machine that
+/// never enrolled is the usual cause).
+fn label_hint(roster: &Roster, where_: &[Selector]) -> String {
+    let missing = where_.iter().any(|w| matches!(w, Selector::Label(l) if !roster.machines.values().any(|m| m.labels.contains(l))));
+    if !missing {
+        return String::new();
+    }
+    let enrolled: Vec<&str> = roster.machines.keys().map(String::as_str).collect();
+    format!(" (no machine in the roster has that label; enrolled: {})", if enrolled.is_empty() { "none".to_owned() } else { enrolled.join(", ") })
+}
+
 fn solve_app(input: &SolveInput<'_>, app: &str, m: &AppManifest, tree: &str, load: &BTreeMap<String, usize>) -> Result<AppPlacement, Vec<PlaceError>> {
     let cur_app = input.current.and_then(|p| p.apps.get(app));
     // Base candidates: enrolled, `apps` cap, on a fabric whose link carries every need.
@@ -177,7 +189,7 @@ fn solve_app(input: &SolveInput<'_>, app: &str, m: &AppManifest, tree: &str, loa
             .collect()
     };
     let score = |s: &Sels, c: &Candidate| s.prefer.iter().filter(|p| p.matches(c)).count();
-    let detail_of = |role: &Role| format!("where [{}]{}", role.place.where_.join(", "), why_not());
+    let detail_of = |role: &Role, s: &Sels| format!("where [{}]{}{}", role.place.where_.join(", "), why_not(), label_hint(input.roster, &s.where_));
     let down = |node: &str| if input.reachable.contains(node) { None } else { input.down_since.get(node).copied() };
 
     // count roles first, then every roles.
@@ -188,7 +200,7 @@ fn solve_app(input: &SolveInput<'_>, app: &str, m: &AppManifest, tree: &str, loa
         let cur = cur_app.and_then(|a| a.roles.get(name));
         let nodes: Vec<String> = if role.place.every {
             if cands.is_empty() {
-                errors.push(PlaceError { app: app.into(), role: name.clone(), reason: NO_CANDIDATE.into(), detail: format!("every: no machine matches {}", detail_of(role)) });
+                errors.push(PlaceError { app: app.into(), role: name.clone(), reason: NO_CANDIDATE.into(), detail: format!("every: no machine matches {}", detail_of(role, s)) });
                 continue;
             }
             let mut v: Vec<(usize, &Candidate)> = cands.iter().map(|c| (score(s, c), c)).collect();
@@ -220,9 +232,9 @@ fn solve_app(input: &SolveInput<'_>, app: &str, m: &AppManifest, tree: &str, loa
             chosen.extend(fresh.into_iter().take(want.saturating_sub(chosen.len())).map(|(_, _, c)| c.node.clone()));
             if chosen.len() < want {
                 let (reason, detail) = if chosen.is_empty() {
-                    (NO_CANDIDATE, format!("count = {want}: no machine matches {}", detail_of(role)))
+                    (NO_CANDIDATE, format!("count = {want}: no machine matches {}", detail_of(role, s)))
                 } else {
-                    (COUNT_UNMET, format!("count = {want}: only {} ({}) match {}", chosen.len(), chosen.join(", "), detail_of(role)))
+                    (COUNT_UNMET, format!("count = {want}: only {} ({}) match {}", chosen.len(), chosen.join(", "), detail_of(role, s)))
                 };
                 errors.push(PlaceError { app: app.into(), role: name.clone(), reason: reason.into(), detail });
                 continue;
