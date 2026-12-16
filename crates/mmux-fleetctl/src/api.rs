@@ -213,6 +213,9 @@ pub struct AppStatus {
     pub instances: Vec<InstanceStatus>,
     /// `(role, node)` placed but not reported.
     pub placed_but_missing: Vec<(String, String)>,
+    /// GH #12: `(role, why)` of roles placed on no machine (an `every` role nobody matches), e.g. `("worker", "0 machines match label:factory-worker")`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub empty_roles: Vec<(String, String)>,
     pub health: AppHealth,
 }
 

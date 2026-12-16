@@ -71,6 +71,7 @@ fn placement(epoch: u64) -> Placement {
                 bundle: "abcd1234".into(),
                 bundle_by_node: [("forge".to_owned(), "eeee5678".to_owned())].into(),
                 roles: [("server".to_owned(), role(&["atlas"], true)), ("worker".to_owned(), role(&["forge", "mac"], false))].into(),
+                ..Default::default()
             },
         )]
         .into(),

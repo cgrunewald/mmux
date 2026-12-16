@@ -10,7 +10,7 @@ use mmux_proto::{fleet::reason, handshake::caps};
 use crate::{
     network,
     selector::Candidate,
-    types::{AppManifest, AppPlacement, Facts, Failover, Need, Placement, Role, RolePlacement, Roster, Selector, Topology},
+    types::{AppManifest, AppPlacement, Facts, Failover, Need, Placement, Role, RolePlacement, Roster, Selector, Topology, HOLD_ALL},
 };
 
 /// Default `failover_after` (CONTRACTS §9.6).
@@ -52,6 +52,27 @@ pub const COUNT_UNMET: &str = "count_unmet";
 ///
 /// Apps in name order, each fully: `count` roles first (role-name order), then
 /// `every` roles, so `!role:<count role>` in an `every` role sees its holders.
+///
+/// GH #12: an `every` role that matches no machine is not an error: zero is a
+/// normal size for an "on every matching machine" pool (no worker labelled
+/// yet). It is placed with `nodes = []` (kept in the placement, so status can
+/// say "0 machines match ...") and the app's other roles place as usual. A
+/// `count` role still fails with [`NO_CANDIDATE`] / [`COUNT_UNMET`], and then
+/// the whole app does. Affinity with an empty `every` role: it has no holders,
+/// so `role:<it>` matches no machine and `!role:<it>` matches every machine.
+/// An `every` role that needs `role:<empty every role>` is empty too (not an
+/// error); a `count` role is solved before any `every` role, so `role:<every
+/// role>` never matches there and such a count role is `no_candidate`, as
+/// before. The solver places from the roster it is given; the controller
+/// solves again on install, on control failover, and (GH #13) whenever the
+/// roster changes (a label added or removed, a machine enrolled).
+///
+/// GH #13 operator holds ([`AppPlacement::held`], `mmux apps stop`) carry over
+/// from `current`: a held machine is no candidate for that role (an `every`
+/// role just leaves it out; a `count` role moves to another matching machine,
+/// or fails with [`NO_CANDIDATE`] / [`COUNT_UNMET`] naming the hold when none
+/// is left); [`HOLD_ALL`] places the role nowhere, without an error, so a
+/// paused `count` role is not moved by failover either.
 /// The instance load used to break ties counts every app placed before.
 /// Epoch/committed carry over from `current`: solve never fences or commits
 /// ([`fence`] / [`commit`] do); a `count` role whose holders change gets
@@ -192,17 +213,23 @@ fn solve_app(input: &SolveInput<'_>, app: &str, m: &AppManifest, tree: &str, loa
     let detail_of = |role: &Role, s: &Sels| format!("where [{}]{}{}", role.place.where_.join(", "), why_not(), label_hint(input.roster, &s.where_));
     let down = |node: &str| if input.reachable.contains(node) { None } else { input.down_since.get(node).copied() };
 
+    // GH #13: operator holds carry over (roles the manifest still has); held machines are no candidates
+    let held: BTreeMap<String, BTreeSet<String>> = cur_app.map(|a| a.held.iter().filter(|(r, h)| m.roles.contains_key(*r) && !h.is_empty()).map(|(r, h)| (r.clone(), h.clone())).collect()).unwrap_or_default();
+    let no_hold = BTreeSet::new();
+
     // count roles first, then every roles.
     let order = m.roles.iter().filter(|(_, r)| !r.place.every).chain(m.roles.iter().filter(|(_, r)| r.place.every));
     for (name, role) in order {
         let s = &sels[name.as_str()];
-        let cands = matching(s, &roles_here);
+        let hold = held.get(name).unwrap_or(&no_hold);
+        let cands: Vec<Candidate> = matching(s, &roles_here).into_iter().filter(|c| !hold.contains(&c.node)).collect();
         let cur = cur_app.and_then(|a| a.roles.get(name));
-        let nodes: Vec<String> = if role.place.every {
-            if cands.is_empty() {
-                errors.push(PlaceError { app: app.into(), role: name.clone(), reason: NO_CANDIDATE.into(), detail: format!("every: no machine matches {}", detail_of(role, s)) });
-                continue;
-            }
+        let held_why = || if hold.is_empty() { String::new() } else { format!(" (stopped with `mmux apps stop` on {})", hold.iter().cloned().collect::<Vec<_>>().join(", ")) };
+        let nodes: Vec<String> = if hold.contains(HOLD_ALL) {
+            // the whole role is stopped: no instance anywhere, not an error, failover moves nothing
+            Vec::new()
+        } else if role.place.every {
+            // GH #12: no matching machine = an empty pool, not an error (falls through with no nodes)
             let mut v: Vec<(usize, &Candidate)> = cands.iter().map(|c| (score(s, c), c)).collect();
             v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.node.cmp(&b.1.node)));
             v.into_iter().map(|(_, c)| c.node.clone()).collect()
@@ -232,9 +259,9 @@ fn solve_app(input: &SolveInput<'_>, app: &str, m: &AppManifest, tree: &str, loa
             chosen.extend(fresh.into_iter().take(want.saturating_sub(chosen.len())).map(|(_, _, c)| c.node.clone()));
             if chosen.len() < want {
                 let (reason, detail) = if chosen.is_empty() {
-                    (NO_CANDIDATE, format!("count = {want}: no machine matches {}", detail_of(role, s)))
+                    (NO_CANDIDATE, format!("count = {want}: no machine matches {}{}", detail_of(role, s), held_why()))
                 } else {
-                    (COUNT_UNMET, format!("count = {want}: only {} ({}) match {}", chosen.len(), chosen.join(", "), detail_of(role, s)))
+                    (COUNT_UNMET, format!("count = {want}: only {} ({}) match {}{}", chosen.len(), chosen.join(", "), detail_of(role, s), held_why()))
                 };
                 errors.push(PlaceError { app: app.into(), role: name.clone(), reason: reason.into(), detail });
                 continue;
@@ -259,7 +286,7 @@ fn solve_app(input: &SolveInput<'_>, app: &str, m: &AppManifest, tree: &str, loa
     let bundle_by_node = cur_app
         .map(|a| a.bundle_by_node.iter().filter(|(n, _)| placed.contains(n)).map(|(n, t)| (n.clone(), t.clone())).collect())
         .unwrap_or_default();
-    Ok(AppPlacement { bundle: tree.to_owned(), bundle_by_node, roles })
+    Ok(AppPlacement { bundle: tree.to_owned(), bundle_by_node, roles, held })
 }
 
 /// Nodes for `role:<app>/<role>`: placement order, with `from` first if it

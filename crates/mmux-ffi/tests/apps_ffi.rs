@@ -406,6 +406,15 @@ fn live_install_consent_and_panel_bridge() {
     assert!(verb(&mut c, "apps.net.path", json!({"from": "mac", "to": "atlas"})).is_err(), "no network doc yet");
     let sec = verb(&mut c, "apps.secret.set", json!({"app": "echo-a", "name": "token", "value": "s3cr3t-value"})).unwrap();
     assert!(sec["bytes"] == 12 && !sec.to_string().contains("s3cr3t"), "{sec}");
+    // GH #13: `mmux apps stop|start` while the app runs: a hold on the whole role, shown as held, then lifted
+    let stop = verb(&mut c, "apps.stop", json!({"target": "echo-a/server"})).unwrap();
+    assert!(stop["held"] == true && stop["replaced"]["version"].as_u64().unwrap_or(0) > 0, "{stop}");
+    let st = verb(&mut c, "apps.status", json!({"app": "echo-a"})).unwrap();
+    assert!(st.to_string().contains("held"), "{st}");
+    assert!(verb(&mut c, "apps.stop", json!({"target": "echo-a"})).unwrap_err().contains("<app>/<role>"));
+    assert!(verb(&mut c, "apps.stop", json!({"target": "echo-a/nope"})).unwrap_err().contains("no role nope"));
+    let start = verb(&mut c, "apps.start", json!({"target": "echo-a/server"})).unwrap();
+    assert!(start["held"] == false && start["replaced"]["version"].as_u64().unwrap_or(0) > 0, "{start}");
     verb(&mut c, "apps.rm", json!({"app": "echo-b"})).unwrap();
     assert!(verb(&mut c, "apps.status", json!({"app": "echo-b"})).unwrap_err().contains("no_instance"));
     // the plan asks; install without approve:true never installs (the app does not approve for the CLI)

@@ -20,6 +20,9 @@
 //!                                                         else ─► WaitingForHubs{missing}
 //!               4. failover_due (control roles, holder down ≥ failover_after) ─► solve without
 //!                  the holder ─► fence v+1 (committed: false) ─► push ─► Fenced
+//!               5. GH #13: a node up again ─► replace (install.rs)
+//!  set_labels / enroll ─► roster v+1 ─► push ─► GH #13 replace (install.rs): placement follows the
+//!               roster; a moved count role is fenced here (sign_placement), committed when its hubs acked
 //! ```
 //!
 //! A fence commits only when **every** hub has acked it (§0 planner 8): a hub
@@ -43,7 +46,10 @@ use mmux_proto::fleet::{FleetPushParams, FleetPushResult, MachineIdentity, Signe
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
-use crate::api::{Controller, CtlError, CtlEvent, FleetLink, NodePush, PushReport, Result};
+use crate::{
+    api::{Controller, CtlError, CtlEvent, FleetLink, NodePush, PushReport, Result},
+    install::Replaced,
+};
 
 /// f58: how long an explicit push (enroll, label, network, docs update, `push_docs`) keeps
 /// re-sending to a target that has not acked every held version. Ticks re-push on their own.
@@ -97,6 +103,15 @@ pub struct Fence {
     pub from: Vec<String>,
     /// Every hub of every fabric the app's roles use.
     pub hubs: Vec<String>,
+}
+
+/// GH #13: a `count` role a re-placement moves to `holder` (from `from`): fenced like a failover.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Move {
+    pub app: String,
+    pub role: String,
+    pub holder: String,
+    pub from: Vec<String>,
 }
 
 /// Docs to replace in one go (f28's install / rm / rollback / rollout, `mmux
@@ -527,7 +542,10 @@ impl Controller {
             return Err(CtlError::Invalid(vec![Diag::whole(format!("bad node name `{node}`"))]));
         }
         let key = self.key()?;
-        self.enroll_locked(&key, node, "fleet.enroll").await
+        let id = self.enroll_locked(&key, node, "fleet.enroll").await?;
+        drop(_op);
+        self.follow_roster("enroll").await; // GH #13: a new machine may match `every` roles
+        Ok(id)
     }
 
     /// `mmux fleet enroll <node> --replace-key` (GH #6): like [`enroll`](Self::enroll),
@@ -556,7 +574,10 @@ impl Controller {
             g.acked.clear();
         }
         let key = self.key()?;
-        self.enroll_locked(&key, node, "fleet.replace_key").await
+        let id = self.enroll_locked(&key, node, "fleet.replace_key").await?;
+        drop(_op);
+        self.follow_roster("enroll").await; // GH #13
+        Ok(id)
     }
 
     /// `method` (`fleet.enroll` | `fleet.replace_key`) on `node`, then the roster, policy and push.
@@ -592,26 +613,34 @@ impl Controller {
     /// `labels.toml`). A machine not in the roster → an error naming `mmux
     /// fleet enroll` and nothing is stored (GH #5: labels on a machine that
     /// never enrolled place nothing).
-    pub async fn set_labels(&self, node: &str, labels: BTreeSet<String>) -> Result<()> {
+    ///
+    /// GH #13: placement follows: a changed roster re-places every installed app
+    /// ([`replace`](Self::replace)): instances on machines that no longer match stop,
+    /// `every` roles start on machines that now match. What moved is returned; a
+    /// re-placement that fails is logged and in [`Replaced::warnings`] (the labels stay).
+    pub async fn set_labels(&self, node: &str, labels: BTreeSet<String>) -> Result<Replaced> {
         let bad: Vec<Diag> = labels.iter().filter(|l| !label_ok(l)).map(|l| Diag::whole(format!("bad label `{l}` (letters, digits, . _ : -)"))).collect();
         if !bad.is_empty() {
             return Err(CtlError::Invalid(bad));
         }
-        let _op = self.docs.op.lock().await;
-        let Some((_, roster)) = self.roster().filter(|(_, r)| r.machine(node).is_some()) else {
-            return Err(CtlError::Other(format!("{node} is not enrolled: run mmux fleet enroll {node}")));
-        };
-        let all = {
-            let mut g = self.docs.lock();
-            g.labels.insert(node.to_owned(), labels.clone());
-            g.labels.clone()
-        };
-        self.docs.save_labels(&all)?;
-        let key = self.key()?;
-        if self.refresh_roster(&key, roster.set_labels(node, labels))? {
+        {
+            let _op = self.docs.op.lock().await;
+            let Some((_, roster)) = self.roster().filter(|(_, r)| r.machine(node).is_some()) else {
+                return Err(CtlError::Other(format!("{node} is not enrolled: run mmux fleet enroll {node}")));
+            };
+            let all = {
+                let mut g = self.docs.lock();
+                g.labels.insert(node.to_owned(), labels.clone());
+                g.labels.clone()
+            };
+            self.docs.save_labels(&all)?;
+            let key = self.key()?;
+            if !self.refresh_roster(&key, roster.set_labels(node, labels))? {
+                return Ok(Replaced::default());
+            }
             self.push_locked().await;
         }
-        Ok(())
+        Ok(self.follow_roster("labels").await)
     }
 
     /// Parse network.toml (any `Diag` → refused, nothing pushed), sign, push.
@@ -653,7 +682,17 @@ impl Controller {
     }
 
     /// Reachability, retries, failover (fence → all hubs ack → commit).
+    /// GH #13: a machine reachable again → re-place (a label it got while it
+    /// was down, or a bundle it could not take then, places it now).
     pub async fn tick(&self, now_ms: u64) -> Result<Vec<CtlEvent>> {
+        let events = self.tick_locked(now_ms).await?;
+        if events.iter().any(|e| matches!(e, CtlEvent::NodeUp { .. })) {
+            self.follow_roster("node up").await;
+        }
+        Ok(events)
+    }
+
+    async fn tick_locked(&self, now_ms: u64) -> Result<Vec<CtlEvent>> {
         let _op = self.docs.op.lock().await;
         let mut events = Vec::new();
         let Some((_, roster)) = self.roster() else { return Ok(events) };
@@ -780,6 +819,46 @@ impl Controller {
             }
         }
         Ok(())
+    }
+
+    /// GH #13: sign `placement` (a re-placement after a roster change or an operator hold),
+    /// fencing each of `moves` exactly as a control failover does: the role's epoch is
+    /// already bumped and `committed = false` in `placement`; a [`Fence`] per move waits for
+    /// every hub of the app's fabrics. Push; the fences whose hubs all acked commit at once
+    /// (v+2, pushed again), the others on a later [`tick`](Self::tick). Unchanged → nothing.
+    pub(crate) async fn sign_placement(&self, placement: &Placement, moves: Vec<Move>) -> Result<(PushReport, Vec<CtlEvent>)> {
+        let _op = self.docs.op.lock().await;
+        let mut events = Vec::new();
+        let key = self.key()?;
+        let before = self.placement().map(|p| p.1).unwrap_or_default();
+        if !self.sign_if_changed(&key, DocKind::Placement, placement)? {
+            return Ok((PushReport::default(), events));
+        }
+        let version = self.docs.version(DocKind::Placement);
+        let roster = self.roster().map(|r| r.1).unwrap_or_default();
+        let net = self.network().map(|n| n.1);
+        let mut fenced = Vec::new();
+        for m in moves {
+            let Some(rp) = placement.apps.get(&m.app).and_then(|a| a.roles.get(&m.role)).filter(|rp| !rp.committed) else { continue };
+            let hubs = hubs_for_app(&m.app, &[&before, placement], &roster, net.as_ref());
+            tracing::info!(app = %m.app, role = %m.role, version, holder = %m.holder, from = ?m.from, hubs = ?hubs, "fleetctl: re-placed: fenced");
+            events.push(CtlEvent::Fenced { app: m.app.clone(), role: m.role.clone(), version, new_holder: m.holder.clone() });
+            fenced.push(Fence { app: m.app, role: m.role, version, epoch: rp.epoch, holder: m.holder, from: m.from, hubs });
+        }
+        if !fenced.is_empty() {
+            let all = {
+                let mut g = self.docs.lock();
+                g.fences.retain(|f| !fenced.iter().any(|n| n.app == f.app && n.role == f.role));
+                g.fences.extend(fenced);
+                g.fences.clone()
+            };
+            self.docs.save_fences(&all)?;
+        }
+        let mut report = self.push_locked().await;
+        if self.check_fences(&mut events)? {
+            report = self.push_locked().await;
+        }
+        Ok((report, events))
     }
 
     /// Hubs of `f` that have not acked placement ≥ `f.version`.

@@ -1,6 +1,6 @@
 ---
 name: mmux-apps
-description: Build, install and operate mmux fleet apps (and plugins). Scaffolds with `mmux apps new` (incl. `--template cli-tool`, `--template job`), writes app.toml (roles, place, grants, [talk], [[commands]], [ui] status/panels, [config], secrets, agent_tools, scheduled jobs: schedule + run, [blobs]), uses the TS/Rust app SDK, walks consent (powerful grants), install/dev/status/logs/rollout/rollback/rm/revoke/secret, installs from GitHub with `mmux install owner/repo` (`mmux sources`, `mmux update`), publishes with `mmux publish`, finds apps with `mmux search`, and tests on the fake fleet; reference apps gh-prs, fleet-health, beads-fleet. Use when someone says "build an app that…", "wrap <tool> as an mmux app", "show X in a panel/status item", "run a service on every machine", "run X nightly on my devboxes" / "schedule a cron job on machines", "add a palette command from an app", "share screenshots/files/media between machines" (fleet blobs), "install/upgrade/roll back an app", "install an app from GitHub", "update my apps", "publish/release my app", "write a plugin", or an app install fails/exits 7.
+description: Build, install and operate mmux fleet apps (and plugins). Scaffolds with `mmux apps new` (incl. `--template cli-tool`, `--template job`), writes app.toml (roles, place, grants, [talk], [[commands]], [ui] status/panels, [config], secrets, agent_tools, scheduled jobs: schedule + run, [blobs]), uses the TS/Rust app SDK, walks consent (powerful grants), install/dev/status/logs/stop/start/rollout/rollback/rm/revoke/secret, installs from GitHub with `mmux install owner/repo` (`mmux sources`, `mmux update`), publishes with `mmux publish`, finds apps with `mmux search`, and tests on the fake fleet; reference apps gh-prs, fleet-health, beads-fleet. Use when someone says "build an app that…", "wrap <tool> as an mmux app", "show X in a panel/status item", "run a service on every machine", "run X nightly on my devboxes" / "schedule a cron job on machines", "add a palette command from an app", "share screenshots/files/media between machines" (fleet blobs), "install/upgrade/roll back an app", "stop a role on one machine", "install an app from GitHub", "update my apps", "publish/release my app", "write a plugin", or an app install fails/exits 7.
 ---
 
 # mmux fleet apps
@@ -102,6 +102,11 @@ Panel/status requests arrive `from = mac`, so each needs a `"mac -> <role>"` tal
    - `mmux sources` (update available?) · `mmux update <app>|--all [--yes]` (old → new sha + files changed; same
      permissions: no prompt; new ones: y/N, no tty → exit 7, nothing changes).
 2. `mmux apps status [gh-prs] [--node N] [--json]` · `mmux apps logs gh-prs/prs [--node N] [-f]` · mmux's own logs on that machine (daemon placing/supervising it): `mmux logs mmuxd --node N --grep gh-prs`
+2b. Stop one role on one machine (misbehaving worker): `mmux apps stop gh-prs/prs --node atlas` (no `--node`: the whole
+   role, everywhere; a count role is paused, never moved) · undo: `mmux apps start gh-prs/prs [--node atlas]`. Held in
+   the signed placement: survives restarts, re-installs, failover; status shows `stopped (held)`. A `count` role stopped
+   with `--node` moves to another match (refused if none). Placement follows labels: `mmux fleet label <m> <l> [--rm]`
+   starts/stops instances at once, no re-install needed (docs/apps.md §2).
 3. Canary: `mmux apps rollout gh-prs --on atlas [<src>] [--yes]` · back: `mmux apps rollback gh-prs [<tree>]` (last 3 kept).
 4. Secrets: `mmux apps secret set gh-prs GH_TOKEN < token.txt` (stdin only) + `grants = ["secrets:GH_TOKEN"]` + `[[secrets]] name = "GH_TOKEN", roles = ["prs"]`.
 5. Withdraw one grant: `mmux apps revoke gh-prs pane.write --on atlas` (effective immediately). Remove: `mmux apps rm gh-prs`.

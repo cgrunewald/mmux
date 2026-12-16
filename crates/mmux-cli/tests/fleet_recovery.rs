@@ -11,6 +11,7 @@
 //!  install echo ─► running ─► lose the fleet key ─► enroll: fleet_mismatch + "--replace-key"
 //!  --replace-key without a tty and --yes ─► exit 7, nothing changed
 //!  --replace-key --yes ─► same daemons (no restart): new pin, old docs + placed apps gone ─► install echo ─► running
+//!  GH #13: apps stop echo/worker --node forge ─► stopped (held) ─► re-install keeps it ─► apps start ─► running
 //! ```
 
 mod support;
@@ -318,6 +319,73 @@ async fn no_candidate_names_the_roster_and_replace_key_recovers_a_lost_fleet_key
     assert_eq!(c, 0);
     let st = instances(&json(&out));
     assert!(st.iter().any(|i| i.0 == "echo" && i.1 == "server" && i.2 == "atlas" && i.3 == "running"), "{out}");
+
+    let _ = tokio::time::timeout(Duration::from_secs(3), relay.stop()).await;
+    for n in &nodes {
+        n.daemon.shutdown().await;
+    }
+}
+
+/// GH #13 through the built binary, headless: `apps stop echo/worker --node forge`
+/// stops forge's worker only, `apps status` says `stopped (held)` (`reason: held`),
+/// a re-install keeps it stopped, `apps start` brings it back. Bad targets exit 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apps_stop_and_start_hold_one_role_on_one_machine() {
+    let fake = fake_service();
+    isolate_process_home();
+    let names = ["atlas", "forge"];
+    let mut nodes = Vec::new();
+    for n in names {
+        nodes.push(start_node(n).await);
+    }
+    let set = StaticNodes::new();
+    for (n, node) in names.iter().zip(&nodes) {
+        set.insert(n, node.conn.clone());
+    }
+    let relay = Relay::start(Arc::new(set.clone()) as Arc<dyn Nodes>, mmux_relay::RelayConfig::default(), "mac");
+    for (n, node) in names.iter().zip(&nodes) {
+        wait_until(&format!("{n} attached to the relay"), || node.daemon.bus.node() == *n).await;
+    }
+    let (atlas, forge) = (&nodes[0].daemon, &nodes[1].daemon);
+    let home = Arc::new(Home::new());
+    let cfg: String = names.iter().zip(&nodes).map(|(n, node)| host_toml(n, &node.sock)).collect();
+    std::fs::write(home.p().join("config.toml"), &cfg).unwrap();
+    let (c, out, err) = cli(&home, &["fleet", "enroll", "atlas", "forge"]).await;
+    assert_eq!(c, 0, "{out}{err}");
+    let echo = mmux_fakefleet::stage(&echo_fixture(), &[("bin/fake-service", &fake)]).unwrap();
+    let echo_dir = echo.path().display().to_string();
+    let (c, out, err) = cli(&home, &["apps", "install", &echo_dir, "--yes"]).await;
+    assert_eq!(c, 0, "{out}{err}");
+    wait_until("echo up on atlas and forge", || runs(atlas, "echo") && runs(forge, "echo")).await;
+
+    assert_eq!(cli(&home, &["apps", "stop", "echo"]).await.0, exit::USAGE, "a role is required");
+    assert_eq!(cli(&home, &["apps", "stop", "echo/worker", "--node", "atlas,forge"]).await.0, exit::USAGE, "one node at a time");
+    let (c, _, err) = cli(&home, &["apps", "stop", "echo/nope", "--node", "forge"]).await;
+    assert_eq!(c, exit::USAGE, "{err}");
+    assert!(err.contains("echo has no role nope"), "{err}");
+
+    let (c, out, err) = cli(&home, &["apps", "stop", "echo/worker", "--node", "forge"]).await;
+    assert_eq!(c, 0, "{out}{err}");
+    assert!(out.contains("stopped echo/worker on forge") && out.contains("echo/worker: stops on forge"), "{out}");
+    wait_until("forge's worker stops", || !runs(forge, "echo")).await;
+    assert!(runs(atlas, "echo"), "the server on atlas is untouched");
+    let (c, out, _) = cli(&home, &["apps", "status", "echo"]).await;
+    assert_eq!(c, 0);
+    assert!(out.lines().any(|l| l.starts_with("echo/worker@forge ") && l.contains(" stopped (held) ")), "{out}");
+    let (_, out, _) = cli(&home, &["apps", "status", "--json"]).await;
+    let held = json(&out)["apps"][0]["instances"].as_array().cloned().unwrap_or_default().into_iter().find(|i| i["role"] == "worker" && i["node"] == "forge");
+    assert_eq!(held.as_ref().map(|i| (i["state"].clone(), i["reason"].clone())), Some((Value::from("stopped"), Value::from("held"))), "{out}");
+
+    let (c, out, err) = cli(&home, &["apps", "install", &echo_dir, "--yes"]).await;
+    assert_eq!(c, 0, "{out}{err}");
+    assert!(out.contains("warning [held] role worker: stopped on forge"), "{out}");
+    assert!(!runs(forge, "echo"), "a re-install keeps it stopped");
+
+    let (c, out, err) = cli(&home, &["apps", "start", "echo/worker", "--node", "forge", "--json"]).await;
+    assert_eq!(c, 0, "{out}{err}");
+    let v = json(&out);
+    assert_eq!((v["held"].as_array().map(Vec::len), v["changes"][0]["added"][0].as_str()), (Some(0), Some("forge")), "{out}");
+    wait_until("forge's worker is back", || runs(forge, "echo")).await;
 
     let _ = tokio::time::timeout(Duration::from_secs(3), relay.stop()).await;
     for n in &nodes {

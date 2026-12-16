@@ -1877,6 +1877,15 @@ pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, Str
             };
             serde_json::to_value(ctl.rollback(&app, &tree).await.map_err(cerr)?).unwrap_or_default()
         }
+        // GH #13: an operator hold on one role (every machine, or one with `node`); the reply is what moved
+        "apps.stop" | "apps.start" => {
+            let target = need("target")?;
+            let (app, role) = target.split_once('/').filter(|(a, r)| !a.is_empty() && !r.is_empty()).ok_or_else(|| format!("{cmd}: want <app>/<role>, got `{target}`"))?;
+            let node = arg_str(a, "node");
+            let how = if cmd == "apps.stop" { mmux_fleetctl::install::Hold::Stop } else { mmux_fleetctl::install::Hold::Start };
+            let rep = ctl.hold(app, role, node.as_deref(), how).await.map_err(cerr)?;
+            json!({"app": app, "role": role, "node": node, "held": how == mmux_fleetctl::install::Hold::Stop, "replaced": serde_json::to_value(rep).unwrap_or_default()})
+        }
         "apps.rm" => {
             let app = need("app")?;
             ctl.remove(&app).await.map_err(cerr)?;
@@ -1979,8 +1988,8 @@ pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, Str
             let given: BTreeSet<String> = arg_list(a, "labels").into_iter().collect();
             let current = ctl.roster().and_then(|r| r.1.machines.get(&host).map(|m| m.labels.clone())).unwrap_or_else(|| ctl.labels_for(&host));
             let labels: BTreeSet<String> = if truthy(a.get("rm")) { current.difference(&given).cloned().collect() } else { current.union(&given).cloned().collect() };
-            ctl.set_labels(&host, labels.clone()).await.map_err(cerr)?;
-            json!({"host": host, "labels": labels, "roster_version": ctl.roster().map_or(0, |r| r.0)})
+            let moved = ctl.set_labels(&host, labels.clone()).await.map_err(cerr)?;
+            json!({"host": host, "labels": labels, "roster_version": ctl.roster().map_or(0, |r| r.0), "replaced": serde_json::to_value(moved).unwrap_or_default()})
         }
         "apps.fleet.network" => {
             let text = a.get("text").and_then(Value::as_str).ok_or_else(|| format!("{cmd}: missing `text`"))?;

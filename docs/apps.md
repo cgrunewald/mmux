@@ -123,6 +123,53 @@ filtered by `where` (`label:x`, `node:x`, `power:ac`) and ordered by `prefer`. W
 machine the solver falls back to the others in name order (beads-fleet's server lands on `atlas`
 when no machine carries `label:beads-hub`).
 
+### Placement follows the roster (GH #13)
+
+The controller solves placement again whenever the roster changes (`mmux fleet label`, `--rm` too;
+`mmux fleet enroll`; a machine reachable again), not only at install:
+
+- A machine that no longer matches a role's `where` loses that instance (the doc push stops it);
+  the other machines are untouched.
+- An `every` role starts on each machine that now matches: the controller pushes the installed
+  bundle from its cache and activates it there. A machine the bundle cannot reach now is left out
+  (a warning) and placed when it is reachable again or on the next `mmux apps install`.
+- A `count` role whose holder no longer matches moves exactly as a control failover moves it:
+  `epoch + 1`, fenced (`committed = false`, nothing routes to it) until every hub of the app's
+  fabrics holds the new placement, then committed. A role with a failover in flight is left alone.
+- `mmux apps install` of an unchanged bundle (`0 chunk(s) sent`) solves again and applies the
+  difference too.
+
+### Stopping a role: `mmux apps stop` / `start`
+
+```text
+mmux apps stop demo/worker --node forge   → stopped demo/worker on forge: it stays stopped (restarts, re-installs, failover) …
+                                               demo/worker: stops on forge
+mmux apps status demo                     → demo/worker@forge  stopped (held)  -  restarts 0  v 3f2a91c0
+mmux apps start demo/worker --node forge  → started demo/worker on forge
+                                               demo/worker: starts on forge
+mmux apps stop demo/server                → the whole role, every machine; `apps start demo/server` undoes it
+```
+
+A stop is an operator hold kept in the signed placement (`held` in the app's placement:
+role → machines, or `*` for the whole role), so it survives a daemon restart, a re-install of any
+version, label changes and failover. `--json` prints the hold and what moved.
+
+- `every` role, `--node N`: no instance on N; the other machines keep theirs; N stays out even when
+  it matches. Without `--node`: no instance anywhere, including machines that match later.
+- `count` role, `--node N`: N is no candidate any more, so the instance **moves** to another
+  matching machine (fenced like a failover). With nowhere else to go the stop is refused
+  (reason `no_candidate`, the error names the held machines), nothing changed: stop the whole role.
+- `count` role without `--node`: the role is **paused**: no instance anywhere, and failover does not
+  move it (there is no holder to fail over). This is the choice for "stop it now": pausing never
+  starts the role on another machine behind your back.
+- `start <app>/<role> --node N` lifts N's hold; `start <app>/<role>` lifts every hold of the role
+  (a whole-role stop is lifted only this way).
+
+`mmux apps status` shows a held instance as `stopped (held)` (`reason: "held"` in `--json`); a
+held role with no instance left anywhere shows as `<app>/<role>@*  stopped (held)`. Held
+instances are never `missing` and do not make the app `degraded`. A re-install keeps the holds
+(plan warning `held`).
+
 Instance states: `starting → running`, `unhealthy`, `crash_loop`, `stopped`. A role that
 declares `serve` is `starting` from spawn until its service registers its handlers (its first
 `bus.serve`, any topic within the declaration), at most 5 s (`ready_wait_ms`; then `running`
@@ -468,6 +515,7 @@ mmux apps run backup.nightly [--on devbox-1]  → backup.nightly@devbox-1: start
 mmux apps jobs backup --history [--role R] [--on N] [-n 20] [--json]   stored runs per machine (§15)
 mmux apps jobs backup.nightly --log [<run-id>|last] [--on N]           one run's stored output (§15)
 mmux apps new backup --template job      → app.toml (schedule + run), job.sh, README.md
+mmux apps stop demo/worker [--node forge] · mmux apps start demo/worker [--node forge]   held in the placement (§2)
 mmux apps rollout echo --on atlas [--yes] · mmux apps rollback echo · mmux apps rm demo
 mmux apps secret set echo TOKEN < value
 mmux apps revoke echo pane.write --on atlas
@@ -570,6 +618,8 @@ mmux publish [<dir>] [--version X.Y.Z] [--dry-run]
 | a blob put would pass the app's quota / the size cap | `InvalidParams` `quota` / `too_large`; nothing is stored | `blobs.rs` `put_here_get_there_scoped_and_capped` |
 | a role's program is not on that machine's PATH (`node` from nvm on a Mac, …) | not started: `failed`, `exec: node not found on PATH` in `mmux apps status`; no crash loop. On a Mac the PATH is your login shell's (§2) | mmuxd `apps_login_path` |
 | a job's `tz` is unknown on that machine | the job is `failed` with `unknown time zone …`; nothing runs there | (manifest check catches it at install) |
+| a machine loses (or gets) the label a role needs | its instance stops (starts) without a re-install; other machines untouched; a count role moves fenced | fleetctl `role_stop.rs` `label_removed_stops_that_machine_only_and_label_back_restarts_it` |
+| a worker misbehaves on one machine | `mmux apps stop <app>/<role> --node N`: stopped there, held across restarts and re-installs; `apps start` undoes it | fleetctl `role_stop.rs` `stop_on_one_node_survives_a_restart_and_a_reinstall_and_start_brings_it_back` |
 
 All reasons: `no_instance`, `stale_placement`, `placement_frozen`, `no_route`, `loop`,
 `unsigned`, `bad_signature`, `not_in_roster`, `fleet_mismatch`, `denied`, `app_scope`,

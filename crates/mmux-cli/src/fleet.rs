@@ -231,11 +231,13 @@ async fn label(h: &Headless, a: &Args) -> i32 {
         return 1;
     }
     h.connect_roster().await;
-    if let Err(e) = h.ctl.set_labels(host, labels.clone()).await {
-        return fail(NOUN, &e);
-    }
+    let moved = match h.ctl.set_labels(host, labels.clone()).await {
+        Ok(r) => r,
+        Err(e) => return fail(NOUN, &e),
+    };
     let list = if labels.is_empty() { "none".to_owned() } else { labels.into_iter().collect::<Vec<_>>().join(", ") };
     println!("{host}: labels {list} (roster v{})", h.ctl.roster().map_or(0, |r| r.0));
+    crate::apps::print_replaced(&moved);   // GH #13: placement follows the labels
     exit::OK
 }
 

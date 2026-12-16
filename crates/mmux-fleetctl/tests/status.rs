@@ -638,8 +638,16 @@ fn format_status_snapshot() {
                 ],
                 placed_but_missing: vec![("worker".into(), "omarchy".into())],
                 health: AppHealth::Degraded,
+                ..Default::default()
             },
             AppStatus { name: "crashy".into(), instances: vec![i("crashy", "job", "forge", InstanceState::Failed, 600, 3, Some("crash_loop"))], health: AppHealth::Failed, ..Default::default() },
+            AppStatus {
+                name: "factory".into(),
+                instances: vec![i("factory", "boss", "atlas", InstanceState::Running, 60, 0, None)],
+                empty_roles: vec![("worker".into(), "0 machines match label:factory-worker".into())],
+                health: AppHealth::Running,
+                ..Default::default()
+            },
         ],
         nodes: vec![],
     };
@@ -649,8 +657,17 @@ beads-fleet/worker@devbox-7  unknown  -    restarts 2  v 3f2a91c0  unreachable
 beads-fleet/worker@forge     running  45s  restarts 1  v 3f2a91c0
 beads-fleet/worker@omarchy   missing  -    placed, not reported
 crashy/job@forge             failed   -    restarts 3  v 3f2a91c0  crash_loop
+factory/boss@atlas           running  1m   restarts 0  v 3f2a91c0
+factory/worker               none     -    0 machines match label:factory-worker
 ";
     assert_eq!(format_status_at(&s, now), want);
+    // GH #12: an empty every role is nothing missing; an app of only one is running (nothing to run)
+    let health = mmux_fleetctl::status::health;
+    assert_eq!(health(&s.apps[2]), AppHealth::Running);
+    let pool = AppStatus { name: "pool".into(), empty_roles: vec![("worker".into(), "0 machines".into())], ..Default::default() };
+    assert_eq!(health(&pool), AppHealth::Running);
+    assert_eq!(health(&AppStatus { placed_but_missing: vec![("s".into(), "atlas".into())], ..pool.clone() }), AppHealth::Failed, "a missing instance still counts");
+    assert_eq!(health(&AppStatus { name: "nothing".into(), ..Default::default() }), AppHealth::Failed, "no instance and no empty role: unchanged");
     assert_eq!(format_status_at(&FleetStatus::default(), now), "");
     assert_eq!(mmux_fleetctl::status::ago(3 * 86_400_000), "3d");
     assert_eq!(mmux_fleetctl::status::ago(59_000), "59s");

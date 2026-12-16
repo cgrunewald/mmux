@@ -422,11 +422,26 @@ pub struct AppPlacement {
     /// … except these (canary rollout overrides).
     pub bundle_by_node: BTreeMap<String, String>,
     pub roles: BTreeMap<String, RolePlacement>,
+    /// GH #13: operator holds (`mmux apps stop <app>/<role> [--node N]`): role → machines its
+    /// instance must not run on, or [`HOLD_ALL`] (the role is paused everywhere). The solver
+    /// leaves held machines out of `roles[role].nodes` and carries the holds over; `mmux apps
+    /// start` removes them. Not serialized when empty (older docs decode unchanged).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub held: BTreeMap<String, BTreeSet<String>>,
 }
+
+/// [`AppPlacement::held`] entry: the whole role is stopped, on every machine.
+pub const HOLD_ALL: &str = "*";
 
 impl AppPlacement {
     /// The bundle tree `node` runs.
     pub fn bundle_for(&self, node: &str) -> &str { self.bundle_by_node.get(node).map_or(self.bundle.as_str(), String::as_str) }
+
+    /// Is `role` held on `node` (a hold on that machine or on the whole role)?
+    pub fn held_on(&self, role: &str, node: &str) -> bool { self.held.get(role).is_some_and(|h| h.contains(HOLD_ALL) || h.contains(node)) }
+
+    /// Is the whole of `role` held ([`HOLD_ALL`])?
+    pub fn held_all(&self, role: &str) -> bool { self.held.get(role).is_some_and(|h| h.contains(HOLD_ALL)) }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

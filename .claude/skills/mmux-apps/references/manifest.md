@@ -12,7 +12,7 @@ Sources: `crates/mmux-fleet/src/{manifest,types,commands}.rs`, `harness/apps/CON
 
 | key | shape |
 | --- | --- |
-| `place` | `{count = N}` or `{every = true}`, `where = [selectors]` (filter), `prefer = [selectors]` (order) |
+| `place` | `{count = N}` or `{every = true}`, `where = [selectors]` (filter), `prefer = [selectors]` (order); solved again on every label / enroll change (no re-install); `mmux apps stop <app>/<role> [--node N]` holds it off |
 | `service` | `{exec = [argv], restart = "always"\|"on-failure"\|"never", health, env = {}, limits = {memory_mb, cpu_secs, nofile}, runtime = "process"\|"plugin"\|"wasm"}` |
 | `serve` | request topic patterns this role answers (`agent.tool.*` for agent tools) |
 | `on` | signal patterns it listens to |

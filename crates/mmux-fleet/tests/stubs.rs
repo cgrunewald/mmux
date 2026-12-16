@@ -36,7 +36,7 @@ fn placement() -> Placement {
     roles.insert("server".to_owned(), RolePlacement { nodes: vec!["atlas".into()], epoch: 1, committed: true });
     roles.insert("worker".to_owned(), RolePlacement { nodes: vec!["forge".into(), "omarchy".into(), "mac-studio".into()], epoch: 0, committed: true });
     roles.insert("fenced".to_owned(), RolePlacement { nodes: vec!["atlas".into()], epoch: 2, committed: false });
-    let app = AppPlacement { bundle: "3f2a91c0".into(), bundle_by_node: [("forge".to_owned(), "aaaa0000".to_owned())].into(), roles };
+    let app = AppPlacement { bundle: "3f2a91c0".into(), bundle_by_node: [("forge".to_owned(), "aaaa0000".to_owned())].into(), roles, ..Default::default() };
     Placement { frozen_ms: 0, apps: [("beads-fleet".to_owned(), app)].into() }
 }
 

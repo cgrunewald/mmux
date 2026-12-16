@@ -248,13 +248,86 @@ fn down_nodes_are_not_new_holders() {
     assert_eq!(nodes(&p, "a", "s"), ["forge"]);
 }
 
+/// GH #12: an `every` role nobody matches is an empty pool, not an error: the
+/// app's other roles place, the empty role is kept with no nodes.
 #[test]
-fn every_with_zero_matches_is_no_candidate_and_app_not_half_placed() {
+fn every_with_zero_matches_places_nothing_and_the_app_installs() {
     let f = Fleet::new(&[("atlas", &["always-on"])]);
-    let err = f.solve(&apps(&[(BEADS, "t")]), None, 0).unwrap_err();
-    assert_eq!(err.len(), 1);
-    assert_eq!((err[0].app.as_str(), err[0].role.as_str(), err[0].reason.as_str()), ("beads-fleet", "worker", NO_CANDIDATE));
-    assert!(err[0].detail.contains("label:agents"), "{}", err[0].detail);
+    let p = f.solve(&apps(&[(BEADS, "t")]), None, 0).unwrap();
+    assert_eq!(nodes(&p, "beads-fleet", "server"), ["atlas"]);
+    assert!(nodes(&p, "beads-fleet", "worker").is_empty(), "worker kept, on no machine");
+    let w = &p.apps["beads-fleet"].roles["worker"];
+    assert!(w.committed && w.epoch == 0);
+    assert_eq!(placement::resolve_checked(&p, "beads-fleet", "worker", "atlas"), Err(reason::NO_INSTANCE));
+    // an app of only an empty every role installs too, on no machine at all
+    let only = apps(&[(r#"name = "factory"
+[roles.worker]
+place = { every = true, where = ["label:factory-worker"] }"#, "t")]);
+    for f in [Fleet::new(&[("a1", &[])]), Fleet::new(&[])] {
+        let p = f.solve(&only, None, 0).unwrap();
+        assert!(nodes(&p, "factory", "worker").is_empty());
+    }
+    // a later solve with the label on a machine places it there (and keeps the epoch)
+    let mut g = Fleet::new(&[("a1", &[])]);
+    let v1 = g.solve(&only, None, 0).unwrap();
+    g.roster.machines.get_mut("a1").unwrap().labels.insert("factory-worker".into());
+    let v2 = g.solve(&only, Some(&v1), 1).unwrap();
+    assert_eq!(nodes(&v2, "factory", "worker"), ["a1"]);
+    assert_eq!(v2.apps["factory"].roles["worker"].epoch, 0);
+}
+
+/// A `count` role still fails (`no_candidate` / `count_unmet`) next to an empty
+/// every role, and then nothing of the app is placed (never half-install).
+#[test]
+fn count_role_still_fails_next_to_an_empty_every_role_and_app_not_half_placed() {
+    let m = apps(&[(r#"name = "a"
+[roles.boss]
+place = { count = 1, where = ["label:always-on"] }
+[roles.pair]
+place = { count = 2, where = ["label:x"] }
+[roles.w]
+place = { every = true, where = ["label:nobody"] }
+[roles.v]
+place = { every = true, where = ["label:x"] }"#, "t")]);
+    let f = Fleet::new(&[("a1", &["x"]), ("a2", &[])]);
+    let err = f.solve(&m, None, 0).unwrap_err();
+    let got: Vec<(&str, &str)> = err.iter().map(|e| (e.role.as_str(), e.reason.as_str())).collect();
+    assert_eq!(got, [("boss", NO_CANDIDATE), ("pair", COUNT_UNMET)], "{err:?}");
+    // with another app that fits: only the bad one is named, and the good one still solves alone
+    let both = apps(&[(BEADS, "t")]);
+    let mut all = m.clone();
+    all.extend(both.clone());
+    let err = design_fleet().solve(&all, None, 0).unwrap_err();
+    assert!(err.iter().all(|e| e.app == "a"), "{err:?}");
+}
+
+/// Affinity with an empty every role: `role:` matches nothing (empty again,
+/// not an error), `!role:` matches every machine; a count role that needs it
+/// is `no_candidate` (count roles are solved before every roles).
+#[test]
+fn affinity_with_an_empty_every_role() {
+    let f = Fleet::new(&[("a1", &["x"]), ("a2", &["x"])]);
+    let m = apps(&[(r#"name = "a"
+[roles.w]
+place = { every = true, where = ["label:nobody"] }
+[roles.y_beside]
+place = { every = true, where = ["role:w"] }
+[roles.z_away]
+place = { every = true, where = ["label:x", "!role:w"] }
+[roles.s]
+place = { count = 1, where = ["!role:w"] }"#, "t")]);
+    let p = f.solve(&m, None, 0).unwrap();
+    assert!(nodes(&p, "a", "w").is_empty());
+    assert!(nodes(&p, "a", "y_beside").is_empty(), "role:<empty> matches no machine");
+    assert_eq!(nodes(&p, "a", "z_away"), ["a1", "a2"], "!role:<empty> matches every machine");
+    assert_eq!(nodes(&p, "a", "s"), ["a1"]);
+    let needs = apps(&[(r#"name = "a"
+[roles.w]
+place = { every = true, where = ["label:nobody"] }
+[roles.s]
+place = { count = 1, where = ["role:w"] }"#, "t")]);
+    let err = f.solve(&needs, None, 0).unwrap_err();
+    assert_eq!((err[0].role.as_str(), err[0].reason.as_str()), ("s", NO_CANDIDATE));
 }
 
 #[test]
@@ -289,12 +362,11 @@ place = { count = 1, where = ["label:gpu-box"] }"#, "t")]);
     f.add("old", &["gpu-box"], &["fleet"]);
     let err = f.solve(&gpu, None, 0).unwrap_err();
     assert!(err[0].detail.contains("no apps cap: old") && !err[0].detail.contains("no machine in the roster has that label"), "{}", err[0].detail);
-    // the every-role path too
+    // the every-role path: an empty pool is no error (GH #12), so there is no detail to hint in
     let every = apps(&[(r#"name = "a"
 [roles.w]
 place = { every = true, where = ["label:agents"] }"#, "t")]);
-    let err = Fleet::new(&[("a1", &[])]).solve(&every, None, 0).unwrap_err();
-    assert!(err[0].detail.contains("every: no machine matches where [label:agents] (no machine in the roster has that label; enrolled: a1)"), "{}", err[0].detail);
+    assert!(nodes(&Fleet::new(&[("a1", &[])]).solve(&every, None, 0).unwrap(), "a", "w").is_empty());
 }
 
 #[test]
@@ -325,11 +397,17 @@ fn old_daemon_without_apps_cap_never_chosen() {
     let p = f.solve(&apps(&[(BEADS, "t")]), None, 0).unwrap();
     assert_eq!(nodes(&p, "beads-fleet", "server"), ["forge"], "atlas preferred but old");
     assert_eq!(nodes(&p, "beads-fleet", "worker"), ["mac-studio"], "omarchy old: no worker there");
-    // forge holds the server, atlas has no facts at all → no worker anywhere.
+    // forge holds the server, atlas has no facts at all → no worker anywhere (GH #12: an empty pool)
     let mut f2 = Fleet::new(&[("forge", &["agents"]), ("atlas", &["agents"])]);
     f2.facts.remove("atlas");
-    let err = f2.solve(&apps(&[(BEADS, "t")]), None, 0).unwrap_err();
-    assert_eq!((err[0].role.as_str(), err[0].reason.as_str()), ("worker", NO_CANDIDATE));
+    let p = f2.solve(&apps(&[(BEADS, "t")]), None, 0).unwrap();
+    assert_eq!(nodes(&p, "beads-fleet", "server"), ["forge"]);
+    assert!(nodes(&p, "beads-fleet", "worker").is_empty());
+    // a count role there still names the old daemon
+    let err = f2.solve(&apps(&[(r#"name = "a"
+[roles.s]
+place = { count = 2, where = ["label:agents"] }"#, "t")]), None, 0).unwrap_err();
+    assert_eq!(err[0].reason, COUNT_UNMET);
     assert!(err[0].detail.contains("no apps cap: atlas"), "{}", err[0].detail);
 }
 
@@ -468,4 +546,74 @@ fn holder_highest_epoch_then_lowest_name() {
     assert_eq!(placement::holder(&p, "a", "s", &ann(&[("intruder", 99), ("omarchy", 1)])).as_deref(), Some("omarchy"), "unplaced nodes ignored");
     assert_eq!(placement::holder(&p, "a", "s", &[]), None);
     assert_eq!(placement::holder(&p, "a", "zz", &ann(&[("atlas", 1)])), None);
+}
+
+// ------------------------------------------------------------------ GH #13: operator holds
+
+fn hold(p: &mut Placement, app: &str, role: &str, nodes: &[&str]) { p.apps.get_mut(app).unwrap().held.insert(role.into(), nodes.iter().map(|s| (*s).to_owned()).collect()); }
+
+/// A held machine is left out of an `every` role (the others keep theirs) and
+/// the hold carries over every later solve; a machine labelled later joins.
+#[test]
+fn every_role_hold_leaves_one_machine_out_and_carries_over() {
+    let mut f = design_fleet();
+    let m = apps(&[(BEADS, "t")]);
+    let mut v1 = f.solve(&m, None, 0).unwrap();
+    hold(&mut v1, "beads-fleet", "worker", &["forge"]);
+    let v2 = f.solve(&m, Some(&v1), 0).unwrap();
+    assert_eq!(nodes(&v2, "beads-fleet", "worker"), ["mac-studio", "omarchy"]);
+    assert_eq!(nodes(&v2, "beads-fleet", "server"), ["atlas"], "other roles untouched");
+    assert!(v2.apps["beads-fleet"].held_on("worker", "forge") && !v2.apps["beads-fleet"].held_on("worker", "omarchy"));
+    f.add("zed", &["agents"], &["fleet", "apps"]);
+    let v3 = f.solve(&m, Some(&v2), 0).unwrap();
+    assert_eq!(nodes(&v3, "beads-fleet", "worker"), ["mac-studio", "omarchy", "zed"], "a new match joins, the hold stays");
+    assert_eq!(v3.apps["beads-fleet"].held, v1.apps["beads-fleet"].held);
+    // a hold of a role the manifest no longer has is dropped
+    let mut v4 = v3.clone();
+    hold(&mut v4, "beads-fleet", "gone", &["forge"]);
+    assert!(!f.solve(&m, Some(&v4), 0).unwrap().apps["beads-fleet"].held.contains_key("gone"));
+}
+
+/// `count` role: a hold on its holder moves it (epoch + 1) to another match;
+/// with no other match it is `no_candidate` naming the hold; a whole-role hold
+/// places it nowhere without an error and failover does not move it.
+#[test]
+fn count_role_hold_moves_it_and_a_whole_role_hold_pauses_it() {
+    let mut f = Fleet::new(&[("atlas", &["always-on"]), ("zeta", &["always-on"])]);
+    let m = apps(&[(r#"name = "a"
+[roles.s]
+place = { count = 1, where = ["label:always-on"] }
+failover = "control""#, "t")]);
+    let mut v1 = f.solve(&m, None, 0).unwrap();
+    assert_eq!(nodes(&v1, "a", "s"), ["atlas"]);
+    hold(&mut v1, "a", "s", &["atlas"]);
+    let v2 = f.solve(&m, Some(&v1), 0).unwrap();
+    assert_eq!(nodes(&v2, "a", "s"), ["zeta"]);
+    assert_eq!(v2.apps["a"].roles["s"].epoch, 1, "a holder change bumps the epoch");
+
+    let mut both = v1.clone();
+    hold(&mut both, "a", "s", &["atlas", "zeta"]);
+    let e = f.solve(&m, Some(&both), 0).unwrap_err();
+    assert_eq!(e[0].reason, NO_CANDIDATE);
+    assert!(e[0].detail.contains("stopped with `mmux apps stop` on atlas, zeta"), "{}", e[0].detail);
+
+    let mut paused = v1.clone();
+    hold(&mut paused, "a", "s", &[mmux_fleet::HOLD_ALL]);
+    let v3 = f.solve(&m, Some(&paused), 0).expect("a paused count role is no error");
+    assert!(nodes(&v3, "a", "s").is_empty());
+    assert!(v3.apps["a"].held_all("s"));
+    f.take_down("atlas", 0);
+    let rp3 = &v3.apps["a"].roles["s"];
+    assert!(!placement::failover_due(rp3, Some(0), 10 * DEFAULT_FAILOVER_AFTER_MS, DEFAULT_FAILOVER_AFTER_MS, Failover::Control), "nothing to fail over");
+    assert!(nodes(&f.solve(&m, Some(&v3), 10 * DEFAULT_FAILOVER_AFTER_MS).unwrap(), "a", "s").is_empty(), "still nowhere");
+}
+
+/// Holds are not serialized when empty: a placement without holds signs the same bytes as before GH #13.
+#[test]
+fn no_holds_no_field() {
+    let p = design_fleet().solve(&apps(&[(BEADS, "t")]), None, 0).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes(&p)).contains("held"));
+    let mut h = p.clone();
+    hold(&mut h, "beads-fleet", "worker", &["forge"]);
+    assert!(String::from_utf8_lossy(&bytes(&h)).contains("held"));
 }

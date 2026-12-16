@@ -437,6 +437,11 @@ fn usage_help_and_scaffold_rules() {
     assert_eq!(home.run(&["apps", "install"]).0, 2);
     assert_eq!(home.run(&["apps", "revoke", "x", "bogus.grant", "--on", "a"]).0, 2);
     assert_eq!(home.run(&["apps", "rm", "x", "--purge"]).0, 2, "--purge is refused, not ignored");
+    // GH #13: stop / start want <app>/<role> and at most one --node
+    let (_, help, _) = home.run(&["apps", "--help"]);
+    assert!(help.contains("stop <app>/<role> [--node N] [--json]") && help.contains("start <app>/<role> [--node N] [--json]"), "{help}");
+    assert_eq!(home.run(&["apps", "stop", "x"]).0, 2);
+    assert_eq!(home.run(&["apps", "start", "x/y", "--node", "a,b"]).0, 2);
     let (c, _, err) = home.run(&["apps", "secret", "set", "app", "NAME", "value"]);
     assert_eq!(c, 2);
     assert!(err.contains("never from argv"), "{err}");

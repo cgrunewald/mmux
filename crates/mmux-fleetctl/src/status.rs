@@ -14,6 +14,16 @@
 //!  logs(app, role, node, since_seq, max_bytes) ─► app.logs     follow_logs() polls every 1 s
 //! ```
 //!
+//! GH #12: a placed role with no machine (an `every` role nobody matches) is
+//! not dropped: `AppStatus::empty_roles` says `worker: 0 machines match
+//! label:factory-worker` (the `where` comes from the controller's registered
+//! manifests, kept by [`Controller::status`] for the feed's re-syncs too).
+//!
+//! GH #13: an instance held by `mmux apps stop` (`AppPlacement::held` in the
+//! placement) has reason [`HELD`] and prints as `stopped (held)`; a held
+//! machine with no instance row gets one, a whole held role with none gets
+//! `app/role@*`. Held instances are never missing and never degrade health.
+//!
 //! Docs (placement, policy, roster) are read back from the nodes
 //! (`fleet.get`, newest version wins), so status needs no controller state
 //! and works for any `FleetLink`. Signatures are not re-checked here: status
@@ -26,7 +36,7 @@ use std::{
 };
 
 use mmux_core::conn::host::{ConnState, HostConn};
-use mmux_fleet::{signed::decode_body, DocKind, FleetPolicy, Placement, Roster};
+use mmux_fleet::{signed::decode_body, DocKind, FleetPolicy, Placement, Roster, HOLD_ALL};
 use mmux_proto::{
     fleet::{t::AppInstance, AppJobRunsParams, AppJobRunsResult, AppLogsParams, AppLogsResult, AppRunParams, AppRunResult, JobRun, AppStatusParams, AppStatusResult, Facts, FleetGetParams, FleetGetResult, InstanceState, InstanceStatus, SignedDocWire},
     ErrorCode,
@@ -46,6 +56,8 @@ pub const FOLLOW_EVERY: Duration = Duration::from_secs(1);
 pub const FACTS_TTL_MS: u64 = 60_000;
 /// `reason` on instances of an unreachable node.
 pub const UNREACHABLE: &str = "unreachable";
+/// GH #13: `reason` on an instance held by `mmux apps stop` (shown as `stopped (held)`).
+pub const HELD: &str = "held";
 /// The daemon topic the feed follows.
 pub const TOPIC: &str = "app.instance";
 
@@ -88,6 +100,8 @@ struct Cache {
     facts: BTreeMap<String, (u64, Facts)>,
     /// Nodes without `app.status` (pre-fleet daemons).
     old: BTreeSet<String>,
+    /// GH #12: (app, role) → its `place.where`, from the controller's manifests.
+    wheres: BTreeMap<(String, String), Vec<String>>,
 }
 
 /// Per-app coalescing of the feed.
@@ -265,6 +279,30 @@ fn build(c: &Cache, up: &BTreeSet<String>, now: u64) -> FleetStatus {
             a.placed_but_missing.push((role, node));
         }
     }
+    // GH #13: held instances (`mmux apps stop`) are `stopped (held)`, never missing
+    for (app, ap) in &placement.apps {
+        let Some(a) = apps.get_mut(app) else { continue };
+        for (role, held) in &ap.held {
+            let all = held.contains(HOLD_ALL);
+            let mut marked = BTreeSet::new();
+            for i in a.instances.iter_mut().filter(|i| i.role == *role && (all || held.contains(&i.node))) {
+                i.reason = Some(HELD.into());
+                marked.insert(i.node.clone());
+            }
+            let rows: Vec<&String> = if all && marked.is_empty() { vec![held.iter().find(|n| *n == HOLD_ALL).unwrap_or(role)] } else { held.iter().filter(|n| *n != HOLD_ALL && !marked.contains(*n)).collect() };
+            for node in rows {
+                let tree = ap.bundle_for(node);
+                a.instances.push(InstanceStatus { app: app.clone(), role: role.clone(), node: node.clone(), version: tree[..tree.len().min(8)].to_owned(), state: InstanceState::Stopped, reason: Some(HELD.into()), ..Default::default() });
+            }
+        }
+        for role in ap.roles.iter().filter(|(r, rp)| rp.nodes.is_empty() && !ap.held.contains_key(*r)).map(|(r, _)| r) {
+            let why = match c.wheres.get(&(app.clone(), role.clone())).filter(|w| !w.is_empty()) {
+                Some(w) => format!("0 machines match {}", w.join(", ")),
+                None => "0 machines".to_owned(),
+            };
+            a.empty_roles.push((role.clone(), why));
+        }
+    }
     let consent = c.policy.as_ref().map(|(_, p)| &p.consent);
     for a in apps.values_mut() {
         a.instances.sort_by(|x, y| (&x.role, &x.node).cmp(&(&y.role, &y.node)));
@@ -302,15 +340,20 @@ fn build(c: &Cache, up: &BTreeSet<String>, now: u64) -> FleetStatus {
 
 /// `failed` when an instance failed (crash loop) or nothing is up at all;
 /// `running` when every instance runs and none is missing; else `degraded`.
+/// An empty `every` role (GH #12) is nothing missing: an app placed on no
+/// machine at all is `running` (nothing to run, nothing wrong).
 pub fn health(a: &AppStatus) -> AppHealth {
     use InstanceState as S;
-    if a.instances.iter().any(|i| i.state == S::Failed) {
+    // GH #13: a held instance (`mmux apps stop`) is stopped on purpose: nothing wrong, like an empty role
+    let live: Vec<&InstanceStatus> = a.instances.iter().filter(|i| i.reason.as_deref() != Some(HELD)).collect();
+    let held = live.len() < a.instances.len();
+    if live.iter().any(|i| i.state == S::Failed) {
         return AppHealth::Failed;
     }
-    if !a.instances.is_empty() && a.placed_but_missing.is_empty() && a.instances.iter().all(|i| matches!(i.state, S::Running | S::Scheduled)) {
+    if (!live.is_empty() || !a.empty_roles.is_empty() || held) && a.placed_but_missing.is_empty() && live.iter().all(|i| matches!(i.state, S::Running | S::Scheduled)) {
         return AppHealth::Running;
     }
-    if a.instances.iter().any(|i| matches!(i.state, S::Running | S::Starting | S::Unhealthy | S::Backoff | S::Unknown | S::Scheduled)) {
+    if live.iter().any(|i| matches!(i.state, S::Running | S::Starting | S::Unhealthy | S::Backoff | S::Unknown | S::Scheduled)) {
         return AppHealth::Degraded;
     }
     AppHealth::Failed
@@ -318,7 +361,11 @@ pub fn health(a: &AppStatus) -> AppHealth {
 
 impl Controller {
     /// `app.status` on every reachable node (3 s each); unreachable → `unknown`.
-    pub async fn status(&self) -> Result<FleetStatus> { Ok(collect(self.link.clone(), &self.status.shared).await) }
+    pub async fn status(&self) -> Result<FleetStatus> {
+        let wheres = self.apps().into_iter().flat_map(|(app, m)| m.roles.into_iter().map(move |(role, r)| ((app.clone(), role), r.place.where_))).collect();
+        lock(&self.status.shared.cache).wheres = wheres;
+        Ok(collect(self.link.clone(), &self.status.shared).await)
+    }
 
     /// One instance's log lines after `since_seq` (`max_bytes` 0 = daemon default).
     pub async fn logs(&self, app: &str, role: &str, node: &str, since_seq: u64, max_bytes: u64) -> Result<AppLogsResult> { logs(self.link.as_ref(), app, role, node, since_seq, max_bytes).await }
@@ -559,7 +606,8 @@ pub fn ago(ms: u64) -> String {
 pub fn format_status(s: &FleetStatus) -> String { format_status_at(s, now_ms()) }
 
 /// [`format_status`] at a given wall clock (columns aligned; placed but
-/// missing instances as `missing`; a reason, when any, last).
+/// missing instances as `missing`; a role on no machine as
+/// `app/role  none  -  0 machines match <where>`; a reason, when any, last).
 pub fn format_status_at(s: &FleetStatus, now_ms: u64) -> String {
     let mut rows: Vec<[String; 4]> = Vec::new();
     for a in &s.apps {
@@ -567,14 +615,20 @@ pub fn format_status_at(s: &FleetStatus, now_ms: u64) -> String {
             let live = matches!(i.state, InstanceState::Starting | InstanceState::Running | InstanceState::Unhealthy | InstanceState::Backoff | InstanceState::Scheduled);
             let up = if live && i.since_ms > 0 { ago(now_ms.saturating_sub(i.since_ms)) } else { "-".into() };
             let mut tail = format!("restarts {}  v {}", i.restarts, if i.version.is_empty() { "-" } else { &i.version });
-            if let Some(r) = &i.reason {
+            let held = i.reason.as_deref() == Some(HELD);
+            if let Some(r) = i.reason.as_ref().filter(|_| !held) {
                 tail.push_str("  ");
                 tail.push_str(r);
             }
-            rows.push([format!("{}/{}@{}", i.app, i.role, i.node), i.state.as_str().into(), up, tail]);
+            // GH #13: `stopped (held)`; the whole role held with no instance left: `app/role@*`
+            let state = if held { format!("{} (held)", i.state.as_str()) } else { i.state.as_str().into() };
+            rows.push([format!("{}/{}@{}", i.app, i.role, i.node), state, up, tail]);
         }
         for (role, node) in &a.placed_but_missing {
             rows.push([format!("{}/{role}@{node}", a.name), "missing".into(), "-".into(), "placed, not reported".into()]);
+        }
+        for (role, why) in &a.empty_roles {
+            rows.push([format!("{}/{role}", a.name), "none".into(), "-".into(), why.clone()]);
         }
     }
     let w: Vec<usize> = (0..3).map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();

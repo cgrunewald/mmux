@@ -11,6 +11,8 @@
 //!                 apply ─► push bundles ─► sign + push docs ─► activate ─► wait running ─► report
 //!  status / logs  Controller::status / logs / follow_logs over the roster machines
 //!  rollout / rollback / rm / revoke / secret set     Controller (f28) / update_docs (f27) / FileSecrets (f26)
+//!  stop / start <app>/<role> [--node N]   GH #13: Controller::hold: an operator hold in the signed placement
+//!                 (survives daemon restarts, re-installs, failover) ─► the role placed again
 //!  new <name>     templates/ (embedded) ─► app.toml + service in an empty dir (scaffold.rs)
 //!  dev <dir>      install (auto-approve) on --on nodes, re-push on change ≤ 1/s, stream logs (dev.rs)
 //! ```
@@ -28,6 +30,7 @@ use ctx::{fail, parse_args, short, usage, Args, Headless, Mode, ERROR};
 use mmux_fleet::{consent, AppManifest, ConsentPlan, Grant, Placement};
 use mmux_fleetctl::{
     docs::DocUpdate,
+    install::{Hold, Replaced},
     stage::{InstallRecord, INSTALL_DIR, STAGE_DIR},
     status::format_status_at,
     Approval, Controller, CtlError, FleetStatus, InstallPlan, InstallReport,
@@ -36,7 +39,7 @@ use mmux_proto::fleet::{exit, InstanceState, InstanceStatus};
 use serde_json::{json, Value};
 
 /// The verbs, in usage order.
-pub const VERBS: &[&str] = &["new", "dev", "install", "status", "jobs", "run", "logs", "rollout", "rollback", "rm", "revoke", "secret"];
+pub const VERBS: &[&str] = &["new", "dev", "install", "status", "jobs", "run", "logs", "stop", "start", "rollout", "rollback", "rm", "revoke", "secret"];
 
 /// Usage text (`mmux apps --help`).
 pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed on machines, supervised services and scheduled jobs
@@ -55,6 +58,9 @@ pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed 
                                                  one run's stored stdout/stderr (secrets shown as ***); live output: apps logs
   run <app>.<role> [--on N]                      fire a scheduled job now on its machines (--on: only N; overlap applies)
   logs <app>[/<role>] [--node N] [-f]            instance logs (-f: follow; --node = --on)
+  stop <app>/<role> [--node N] [--json]          stop that role on N (else everywhere) and keep it stopped: restarts,
+                                                 re-installs and failover leave it so; status shows `stopped (held)`
+  start <app>/<role> [--node N] [--json]         undo stop: the role is placed there again
   rollout <app> --on a,b [<src>] [--yes]         canary the newest staged version (or <src>) on those machines
   rollback <app> [<tree>]                        activate an earlier version (default: the one before)
   rm <app>                                       stop it and remove its bundles everywhere
@@ -136,6 +142,8 @@ fn check_args(verb: &str, a: &Args) -> Result<(), String> {
         "run" if n != 1 || split_job(&a.pos[1]).is_none() => bad("apps run <app>.<role> [--on N]   (e.g. apps run backup.nightly)"),
         "rollout" if !(1..=2).contains(&n) || a.on.is_empty() => bad("apps rollout <app> --on a,b [<src>]"),
         "rollback" if !(1..=2).contains(&n) => bad("apps rollback <app> [<tree>]"),
+        "stop" | "start" if n != 1 || split_job(&a.pos[1]).is_none() => bad(&format!("apps {verb} <app>/<role> [--node N]   (e.g. apps {verb} demo/worker --node forge)")),
+        "stop" | "start" if a.on.len() > 1 => bad(&format!("apps {verb}: one --node at a time (or none: every machine)")),
         "rm" if n != 1 => bad("apps rm <app>"),
         "rm" if a.purge => bad("apps rm --purge: deleting app state on the machines is not supported by mmuxd yet; `apps rm <app>` keeps it"),
         "revoke" if n != 2 || a.on.len() != 1 => bad("apps revoke <app> <grant> --on <node>"),
@@ -215,6 +223,11 @@ async fn headless(verb: &str, a: &Args, h: &Headless) -> i32 {
         "revoke" => {
             h.connect_roster().await;
             revoke(&h.ctl, p(1), p(2), &a.on[0]).await
+        }
+        "stop" | "start" => {
+            h.connect_roster().await;
+            h.warn_failures(NOUN);
+            hold(&h.ctl, verb, p(1), a.on.first().map(String::as_str), a.json).await
         }
         "secret" => secret_set(&h.ctl, p(2), p(3)),
         _ => usage(NOUN, USAGE, ""),
@@ -824,6 +837,44 @@ fn canary_consent(ctl: &Controller, app: &str, nodes: &[String]) -> Result<Conse
     Ok(cp)
 }
 
+/// `apps stop|start <app>/<role> [--node N]` (GH #13): the hold, then what moved.
+async fn hold(ctl: &Controller, verb: &str, spec: &str, node: Option<&str>, json_out: bool) -> i32 {
+    let Some((app, role)) = split_job(spec) else { return usage(NOUN, USAGE, &format!("apps {verb} <app>/<role> [--node N]")) };
+    let how = if verb == "stop" { Hold::Stop } else { Hold::Start };
+    let r = match ctl.hold(app, role, node, how).await {
+        Ok(r) => r,
+        Err(e) => return fail(NOUN, &e),
+    };
+    let held: Vec<String> = ctl.placement().and_then(|p| p.1.apps.get(app).and_then(|ap| ap.held.get(role).cloned())).unwrap_or_default().into_iter().collect();
+    if json_out {
+        println!("{}", json!({"app": app, "role": role, "node": node, "verb": verb, "held": held, "placement_version": r.version, "changes": r.changes, "warnings": r.warnings}));
+        return exit::OK;
+    }
+    let on = node.map_or_else(|| "every machine".to_owned(), |n| n.to_owned());
+    match how {
+        Hold::Stop => println!("stopped {app}/{role} on {on}: it stays stopped (restarts, re-installs, failover) until `mmux apps start {spec}{}`", node.map(|n| format!(" --node {n}")).unwrap_or_default()),
+        Hold::Start => println!("started {app}/{role} on {on}{}", if held.is_empty() { String::new() } else { format!(" (still stopped on {})", held.join(", ")) }),
+    }
+    print_replaced(&r);
+    exit::OK
+}
+
+/// What a re-placement changed, one line per role (GH #13).
+pub fn print_replaced(r: &Replaced) {
+    for c in &r.changes {
+        if !c.removed.is_empty() {
+            println!("  {}/{}: stops on {}", c.app, c.role, c.removed.join(", "));
+        }
+        if !c.added.is_empty() {
+            let fenced = if c.fenced { " (moved: starts once every hub has the new placement)" } else { "" };
+            println!("  {}/{}: starts on {}{fenced}", c.app, c.role, c.added.join(", "));
+        }
+    }
+    for w in &r.warnings {
+        println!("  warning: {w}");
+    }
+}
+
 /// `apps revoke <app> <grant> --on <node>`: a new policy version without it.
 async fn revoke(ctl: &Controller, app: &str, grant: &str, node: &str) -> i32 {
     let Ok(g) = grant.parse::<Grant>() else { return usage(NOUN, USAGE, &format!("bad grant {grant:?}")) };
@@ -1020,6 +1071,7 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
         "rollout" => ctx::ctl_print(NOUN, sock, "apps.rollout", json!({"app": p(1), "on": a.on, "source": a.pos.get(2), "approve": a.yes}), a.json),
         "rollback" => ctx::ctl_print(NOUN, sock, "apps.rollback", json!({"app": p(1), "tree": a.pos.get(2)}), a.json),
         "rm" => ctx::ctl_print(NOUN, sock, "apps.rm", json!({"app": p(1)}), a.json),
+        "stop" | "start" => ctx::ctl_print(NOUN, sock, &format!("apps.{verb}"), json!({"target": p(1), "node": a.on.first()}), a.json), // GH #13
         "revoke" => ctx::ctl_print(NOUN, sock, "apps.revoke", json!({"app": p(1), "grant": p(2), "on": a.on[0]}), a.json),
         "secret" => {
             let value = match ctx::read_secret(&format!("value for {} secret {}: ", p(2), p(3))) {

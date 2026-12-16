@@ -13,7 +13,14 @@
 //!     3. bundle.activate on every node the docs reached
 //!     4. wait ≤ 60 s: every placed (role, node) `running` at the new tree8 (app.status); while the only
 //!        unmet instances are `starting` at that tree8, up to 5 min (GH #1: a slow first exec is not a failure)
+//!        GH #12: an `every` role on no machine has no (role, node) to wait for: not a failure, a plan
+//!        warning (`empty_role`)
 //!     ─► InstallReport{per node ok | error, instances, chunks_sent}
+//!  replace(only?)  GH #13, also after every roster change (labels, enroll, node up): solve again (holds
+//!                  carried) ─► the bundle (cache) to machines new to an app ─► sign placement, a moved count
+//!                  role fenced as failover fences it ─► push (commit when every hub acked) ─► activate
+//!  hold(app, role, node?, stop|start)   `mmux apps stop|start`: AppPlacement.held in the signed placement
+//!                  ─► replace(app) (a held count role with nowhere to go is refused, nothing changed)
 //!  rollback(app, tree)   one of the last 3 installed trees (cache) ─► plan ─► apply (no new grants)
 //!  rollout(app, nodes)   the newest staged tree on `nodes` only (AppPlacement.bundle_by_node)
 //!  remove(app)           docs without the app ─► instances stop ─► bundle.remove{app} everywhere
@@ -37,6 +44,7 @@ use mmux_proto::{
     handshake::caps,
     ErrorCode, RpcError,
 };
+use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::{
@@ -69,6 +77,10 @@ pub mod warn {
     pub const DRIVER: &str = "driver";
     /// A `[[secrets]]` entry has no value in the control node's store.
     pub const SECRET_MISSING: &str = "secret_missing";
+    /// GH #12: an `every` role matches no machine now (an empty pool; the install still goes ahead).
+    pub const EMPTY_ROLE: &str = "empty_role";
+    /// GH #13: a role is stopped on some machines (or everywhere) by `mmux apps stop`; the install keeps it so.
+    pub const HELD: &str = "held";
 }
 
 /// f28's controller state: installs are serialized; the running wait is tunable.
@@ -252,6 +264,18 @@ impl Controller {
             if self.secrets.get(&app, &s.name).is_none() {
                 warnings.push(PlanWarning { node: None, reason: warn::SECRET_MISSING.into(), text: format!("secret {} has no value yet: `mmux apps secret set {app} {}`", s.name, s.name) });
             }
+        }
+        for (role, held) in &ap.held {
+            let on = if held.contains(mmux_fleet::HOLD_ALL) { "every machine".to_owned() } else { held.iter().cloned().collect::<Vec<_>>().join(", ") };
+            let start = if held.contains(mmux_fleet::HOLD_ALL) { format!("mmux apps start {app}/{role}") } else { format!("mmux apps start {app}/{role} --node <machine>") };
+            warnings.push(PlanWarning { node: None, reason: warn::HELD.into(), text: format!("role {role}: stopped on {on} (`mmux apps stop`); the install keeps it stopped: `{start}`") });
+        }
+        for (role, _) in ap.roles.iter().filter(|(r, rp)| rp.nodes.is_empty() && !ap.held.contains_key(*r)) {
+            let wh = m.roles.get(role).map(|r| r.place.where_.join(", ")).unwrap_or_default();
+            // GH #13: placement follows label changes: a machine that gets the label gets an instance
+            let text = if wh.is_empty() { format!("role {role}: 0 machines can run it now; no {role} instance runs") } else { format!("role {role}: 0 machines match {wh}; a {role} instance starts on each machine that comes to match") };
+            tracing::info!(%app, %role, r#where = %wh, "fleetctl: plan: every role on no machine (GH #12: not an error)");
+            warnings.push(PlanWarning { node: None, reason: warn::EMPTY_ROLE.into(), text });
         }
         cp.warnings.extend(warnings);
         let nodes: Vec<String> = ap.roles.values().flat_map(|rp| rp.nodes.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
@@ -635,6 +659,302 @@ impl Controller {
         let app = data.get("app").and_then(|a| a.as_str()).unwrap_or_default();
         let decls = self.apps().get(app).map(|m| m.secrets.clone()).unwrap_or_default();
         crate::secrets::serve_secret_get(&*self.secrets, &SecretDocs { roster: &roster, placement: &placement, policy: &policy }, &decls, requester, data)
+    }
+}
+
+// ------------------------------------------------------------------ GH #13: re-placement, holds
+
+/// One role whose machines a re-placement changed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoleChange {
+    pub app: String,
+    pub role: String,
+    /// Machines that gained an instance.
+    pub added: Vec<String>,
+    /// Machines whose instance stops.
+    pub removed: Vec<String>,
+    /// A `count` role moved: fenced (`committed = false`) until every hub acked, like a failover.
+    pub fenced: bool,
+}
+
+/// What [`Controller::replace`] / [`Controller::hold`] changed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Replaced {
+    pub changes: Vec<RoleChange>,
+    /// What could not be applied (a machine the bundle did not reach, an app that no longer fits).
+    pub warnings: Vec<String>,
+    /// The placement version signed (0 = nothing changed).
+    pub version: u64,
+}
+
+/// How [`Controller::hold`] changes a role's holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    /// `mmux apps stop`.
+    Stop,
+    /// `mmux apps start`.
+    Start,
+}
+
+impl Controller {
+    /// Re-solve the placement of every installed app (`only`: one app) against the current
+    /// roster, facts and operator holds, and apply the difference: a machine that no longer
+    /// matches a role's `where` (or is held) loses its instance; an `every` role starts on each
+    /// machine that now matches (its bundle is pushed from the controller cache and activated
+    /// there); a `count` role that must move is fenced exactly as a control failover moves it
+    /// (`epoch + 1`, `committed = false`, committed once every hub acked). Roles with a failover
+    /// fence in flight are left alone. An unchanged bundle needs no new chunks: this is what a
+    /// re-install of the same tree does too. GH #13.
+    pub async fn replace(&self, only: Option<&str>) -> Result<Replaced> {
+        let _op = self.install.op.lock().await;
+        self.replace_locked(only, None).await
+    }
+
+    /// `mmux apps stop|start <app>/<role> [--node N]` (GH #13): an operator hold in the signed
+    /// placement ([`AppPlacement::held`]), so it survives daemon restarts, re-installs and
+    /// failover. `stop` with a node holds that machine; without one the whole role
+    /// ([`HOLD_ALL`](mmux_fleet::HOLD_ALL)): no instance anywhere, and failover does not move a
+    /// paused `count` role. A held machine is no candidate for the role: an `every` role just
+    /// stops there; a `count` role moves to another matching machine (fenced like a failover),
+    /// and when none is left the stop is refused (`no_candidate`; stop the whole role instead).
+    /// `start` removes the hold (with a node: that machine's; a whole-role hold is lifted only
+    /// by `start` without one). Then the role is placed again ([`replace`](Self::replace)).
+    pub async fn hold(&self, app: &str, role: &str, node: Option<&str>, how: Hold) -> Result<Replaced> {
+        let _op = self.install.op.lock().await;
+        let mut current = self.placement().map(|p| p.1).unwrap_or_default();
+        let manifest = self.apps().get(app).cloned();
+        let (Some(ap), Some(m)) = (current.apps.get_mut(app), manifest) else { return Err(invalid(format!("{app} is not installed ({})", reason::NO_INSTANCE))) };
+        if !m.roles.contains_key(role) {
+            return Err(invalid(format!("{app} has no role {role} (roles: {})", m.roles.keys().cloned().collect::<Vec<_>>().join(", "))));
+        }
+        if let Some(n) = node {
+            if !self.roster().is_some_and(|r| r.1.machines.contains_key(n)) {
+                return Err(invalid(format!("{n} is not enrolled (machines: {})", self.roster().map(|r| r.1.machines.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default())));
+            }
+        }
+        let all = mmux_fleet::HOLD_ALL.to_owned();
+        let held = ap.held.entry(role.to_owned()).or_default();
+        match (how, node) {
+            (Hold::Stop, None) => *held = BTreeSet::from([all]),
+            (Hold::Stop, Some(n)) => {
+                if !held.contains(&all) {
+                    held.insert(n.to_owned());
+                }
+            }
+            (Hold::Start, None) => held.clear(),
+            (Hold::Start, Some(n)) => {
+                if held.contains(&all) {
+                    return Err(invalid(format!("{app}/{role} is stopped on every machine: `mmux apps start {app}/{role}` starts it everywhere")));
+                }
+                held.remove(n);
+            }
+        }
+        if held.is_empty() {
+            ap.held.remove(role);
+        }
+        tracing::info!(%app, %role, node = node.unwrap_or("*"), how = ?how, held = ?current.apps.get(app).map(|a| &a.held), "fleetctl: hold");
+        self.replace_locked(Some(app), Some(current)).await
+    }
+
+    /// GH #13: re-place after a roster change (`why`: labels, enroll, node up); failures are
+    /// logged and returned as warnings, never an error of the roster change itself.
+    pub(crate) async fn follow_roster(&self, why: &str) -> Replaced {
+        match self.replace(None).await {
+            Ok(r) => {
+                for c in &r.changes {
+                    tracing::info!(app = %c.app, role = %c.role, added = ?c.added, removed = ?c.removed, fenced = c.fenced, %why, "fleetctl: placement follows the roster");
+                }
+                r
+            }
+            Err(e) => {
+                tracing::warn!(%why, err = %e, "fleetctl: re-placement after a roster change failed");
+                Replaced { warnings: vec![e.to_string()], ..Default::default() }
+            }
+        }
+    }
+
+    /// [`replace`](Self::replace) under `install.op`; `base` = the placement to start from
+    /// (holds edited) instead of the signed one. An error in `only`'s app → `Invalid`, nothing changed.
+    async fn replace_locked(&self, only: Option<&str>, base: Option<mmux_fleet::Placement>) -> Result<Replaced> {
+        let edited = base.is_some();
+        let Some(current) = base.or_else(|| self.placement().map(|p| p.1)) else { return Ok(Replaced::default()) };
+        let registered = self.apps();
+        let scope: BTreeMap<String, (AppManifest, String)> = current
+            .apps
+            .iter()
+            .filter(|(a, _)| only.is_none_or(|o| o == a.as_str()))
+            .filter_map(|(a, ap)| registered.get(a).map(|m| (a.clone(), (m.clone(), ap.bundle.clone()))))
+            .collect();
+        if scope.is_empty() {
+            return match only {
+                Some(a) => Err(invalid(format!("{a} is not installed ({})", reason::NO_INSTANCE))),
+                None => Ok(Replaced::default()),
+            };
+        }
+        let roster = self.roster().map(|r| r.1).unwrap_or_default();
+        let roster_nodes: BTreeSet<String> = roster.machines.keys().cloned().collect();
+        let (facts, _old, _down) = self.gather_facts(&roster_nodes).await;
+        let topo = self.topology();
+        let reach = self.link.reachable();
+        let down_since = self.down_since();
+        let now_ms = wall_ms();
+        let solve = |manifests: &BTreeMap<String, (AppManifest, String)>| {
+            placement::solve(&placement::SolveInput { manifests, roster: &roster, facts: &facts, topology: &topo, current: Some(&current), reachable: &reach, down_since: &down_since, now_ms })
+        };
+        let mut out = Replaced::default();
+        let solved = match solve(&scope) {
+            Ok(p) => p,
+            Err(errs) => {
+                let bad: BTreeSet<String> = errs.iter().map(|e| e.app.clone()).collect();
+                if let Some(a) = only.filter(|a| bad.contains(*a)) {
+                    return Err(CtlError::Invalid(errs.into_iter().filter(|e| e.app == a).map(|e| Diag::whole(format!("role {}: {} ({})", e.role, e.reason, e.detail))).collect()));
+                }
+                for e in &errs {
+                    tracing::warn!(app = %e.app, role = %e.role, reason = %e.reason, detail = %e.detail, "fleetctl: re-place: the app no longer fits; its placement is kept");
+                    out.warnings.push(format!("{}/{}: {} ({}); placement kept", e.app, e.role, e.reason, e.detail));
+                }
+                let rest: BTreeMap<String, (AppManifest, String)> = scope.iter().filter(|(a, _)| !bad.contains(*a)).map(|(a, v)| (a.clone(), v.clone())).collect();
+                if rest.is_empty() {
+                    return Ok(out);
+                }
+                solve(&rest).map_err(|errs| CtlError::Other(errs.iter().map(|e| format!("{}/{}: {}", e.app, e.role, e.reason)).collect::<Vec<_>>().join("; ")))?
+            }
+        };
+        let fences = self.fences();
+        let mut next = current.clone();
+        let mut moves = Vec::new();
+        // (app, node) → the tree it must get: machines new to the app
+        let mut gained: BTreeMap<(String, String), String> = BTreeMap::new();
+        for (app, sap) in &solved.apps {
+            let Some(cap) = current.apps.get(app) else { continue };
+            let m = &scope[app].0;
+            let had: BTreeSet<&String> = cap.roles.values().flat_map(|rp| &rp.nodes).collect();
+            let mut nap = cap.clone();
+            nap.held = sap.held.clone();
+            nap.bundle_by_node = sap.bundle_by_node.clone();
+            for (role, srp) in &sap.roles {
+                let Some(crp) = cap.roles.get(role) else { continue };
+                let Some(r) = m.roles.get(role) else { continue };
+                if fences.iter().any(|f| f.app == *app && f.role == *role) {
+                    continue; // a failover is moving it: leave it to the fence
+                }
+                let mut nodes = srp.nodes.clone();
+                // a machine we know nothing about now (no facts: unreachable since this controller
+                // started) keeps what it runs until it is seen again (tick: node up → re-place); a hold still applies
+                let unknown = |n: &String| !facts.contains_key(n) && roster.machine(n).is_some() && !sap.held_on(role, n);
+                if r.place.every {
+                    let keep: Vec<String> = crp.nodes.iter().filter(|n| !nodes.contains(n) && unknown(n)).cloned().collect();
+                    nodes.extend(keep);
+                } else if crp.nodes.iter().any(|n| !nodes.contains(n) && unknown(n)) {
+                    tracing::info!(%app, %role, holders = ?crp.nodes, "fleetctl: re-place: a holder is unknown now (no facts); the count role stays");
+                    continue;
+                }
+                if nodes == crp.nodes {
+                    continue;
+                }
+                let added: Vec<String> = nodes.iter().filter(|n| !crp.nodes.contains(n)).cloned().collect();
+                let removed: Vec<String> = crp.nodes.iter().filter(|n| !nodes.contains(n)).cloned().collect();
+                for n in added.iter().filter(|n| !had.contains(n)) {
+                    gained.insert((app.clone(), n.clone()), cap.bundle_for(n).to_owned());
+                }
+                let fenced = !r.place.every && !nodes.is_empty();
+                let rp = nap.roles.get_mut(role).expect("role in the current placement");
+                rp.nodes = nodes.clone();
+                if fenced {
+                    rp.epoch = crp.epoch + 1;
+                    rp.committed = false;
+                    moves.push(crate::docs::Move { app: app.clone(), role: role.clone(), holder: nodes[0].clone(), from: removed.clone() });
+                } else if !r.place.every {
+                    rp.epoch = crp.epoch + 1;
+                }
+                out.changes.push(RoleChange { app: app.clone(), role: role.clone(), added, removed, fenced });
+            }
+            next.apps.insert(app.clone(), nap);
+        }
+
+        // the bundle on every machine new to an app, before the docs place anything there
+        let mut staged: BTreeMap<String, Result<Arc<Staged>, String>> = BTreeMap::new();
+        let mut pushed: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut failed: BTreeMap<(String, String), String> = BTreeMap::new();
+        for ((app, node), tree) in &gained {
+            let s = match staged.get(tree) {
+                Some(s) => s.clone(),
+                None => {
+                    let dir = stage::stage_dir(&self.state_dir, app, tree);
+                    let source = format!("{app} {}", tree8(tree));
+                    let s = match tokio::task::spawn_blocking(move || stage::scan(&dir, &source)).await {
+                        Ok(Ok(s)) if s.tree == *tree => Ok(Arc::new(s)),
+                        Ok(Ok(s)) => Err(format!("{app} {}: the cached copy changed (tree {}): install it again", tree8(tree), tree8(&s.tree))),
+                        Ok(Err(e)) => Err(format!("{app} {} is not in the controller cache ({e}): install it again", tree8(tree))),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    staged.insert(tree.clone(), s.clone());
+                    s
+                }
+            };
+            let r = match s {
+                Ok(s) => push_bundle(&*self.link, node, &s).await.map(|_| ()).map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            };
+            match r {
+                Ok(()) => {
+                    pushed.insert((app.clone(), node.clone()));
+                }
+                Err(e) => {
+                    tracing::warn!(%app, %node, err = %e, "fleetctl: re-place: bundle push failed; not placed there");
+                    failed.insert((app.clone(), node.clone()), e);
+                }
+            }
+        }
+        if !failed.is_empty() {
+            // not placed where the bundle did not arrive: an every role leaves the machine out, a count role stays
+            for ((app, node), e) in &failed {
+                out.warnings.push(format!("{app}: not placed on {node}: {e}; it is placed when it is reachable again or {app} is installed again"));
+                let (Some(nap), Some(cap)) = (next.apps.get_mut(app), current.apps.get(app)) else { continue };
+                for (role, rp) in nap.roles.iter_mut() {
+                    if !rp.nodes.contains(node) {
+                        continue;
+                    }
+                    let every = scope[app].0.roles.get(role).is_some_and(|r| r.place.every);
+                    let crp = &cap.roles[role];
+                    if every {
+                        rp.nodes.retain(|n| n != node);
+                    } else {
+                        *rp = crp.clone();
+                        moves.retain(|mv| !(mv.app == *app && mv.role == *role));
+                    }
+                    if let Some(c) = out.changes.iter_mut().find(|c| c.app == *app && c.role == *role) {
+                        c.added.retain(|n| n != node);
+                        if !every {
+                            c.removed.clear();
+                            c.fenced = false;
+                        }
+                    }
+                }
+            }
+            out.changes.retain(|c| !c.added.is_empty() || !c.removed.is_empty());
+        }
+        if next == current && !edited {
+            return Ok(out);
+        }
+        let (push, _events) = self.sign_placement(&next, moves).await?;
+        out.version = self.placement().map_or(0, |p| p.0);
+        // activate where the bundle went and the docs arrived (the placement starts it)
+        for (app, node) in pushed {
+            if let Some(e) = push.nodes.get(&node).and_then(|np| np.error.clone()) {
+                out.warnings.push(format!("{app}: {node} did not take the docs yet ({e})"));
+                continue;
+            }
+            let tree = gained[&(app.clone(), node.clone())].clone();
+            let r: Result<BundleInfo> = call(&*self.link, &node, "bundle.activate", &BundleActivateParams { app: app.clone(), tree }).await;
+            if let Err(e) = r {
+                tracing::warn!(%app, %node, err = %e, "fleetctl: re-place: bundle.activate failed");
+                out.warnings.push(format!("{app}: activate on {node}: {e}"));
+            }
+        }
+        Ok(out)
     }
 }
 

@@ -627,3 +627,64 @@ async fn rollout_puts_the_staged_tree_on_the_canary_only() {
     }
     f.shutdown().await;
 }
+
+/// GH #12: an `every` role on a label nobody has is an empty pool, not an
+/// install failure. The app's other role installs and runs, the plan warns
+/// (`empty_role`), apply does not wait for the missing role, and status shows
+/// `factory/worker  none  -  0 machines match label:factory-worker`. An app of
+/// only such a role installs on no machine at all and is not waited for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_every_role_nobody_matches_installs_with_no_instances_and_status_says_so() {
+    let f = Fleet::start().await;
+    let (_t, dir) = source("demo-v1", 12);
+    let toml = std::fs::read_to_string(dir.join("app.toml")).unwrap();
+    let toml = toml.replace("name = \"demo\"", "name = \"factory\"").replace("place = { every = true, where = [\"label:worker\"] }", "place = { every = true, where = [\"label:factory-worker\"] }");
+    assert!(toml.contains("label:factory-worker"), "{toml}");
+    std::fs::write(dir.join("app.toml"), toml).unwrap();
+    f.ctl.secrets().set("factory", "TOKEN", "tok").unwrap();
+
+    let staged = f.ctl.stage(dir.to_str().unwrap()).await.unwrap();
+    let plan = f.ctl.plan(&staged).await.expect("an empty every role is no plan error");
+    let ap = &plan.placement.apps["factory"];
+    assert!(ap.roles["worker"].nodes.is_empty(), "{ap:?}");
+    assert_eq!(ap.roles["server"].nodes.len(), 1);
+    assert_eq!(plan.nodes, ap.roles["server"].nodes, "only the server's machine gets the bundle");
+    let w = plan.warnings.iter().find(|w| w.reason == warn::EMPTY_ROLE).unwrap_or_else(|| panic!("{:?}", plan.warnings));
+    assert!(w.text.contains("role worker: 0 machines match label:factory-worker"), "{}", w.text);
+
+    let r = f.ctl.apply(&plan, yes()).await.unwrap();
+    assert!(all_ok(&r), "{r:#?}");
+    assert_eq!(r.nodes.keys().cloned().collect::<Vec<_>>(), ap.roles["server"].nodes);
+    let srv = f.ctl.placement().unwrap().1.apps["factory"].roles["server"].nodes[0].clone();
+    assert!(f.runs(&srv, "factory", "server", &staged.tree), "the other role runs");
+    for n in WORKERS {
+        assert!(f.instance(n, "factory", "worker").is_none(), "no worker on {n}");
+    }
+    assert!(f.ctl.placement().unwrap().1.apps["factory"].roles["worker"].nodes.is_empty(), "the empty role is in the signed placement");
+
+    let s = f.ctl.status().await.unwrap();
+    let a = s.apps.iter().find(|a| a.name == "factory").unwrap_or_else(|| panic!("{s:#?}"));
+    assert_eq!(a.empty_roles, vec![("worker".to_owned(), "0 machines match label:factory-worker".to_owned())], "{a:#?}");
+    assert!(a.placed_but_missing.is_empty(), "{a:#?}");
+    assert_eq!(a.health, mmux_fleetctl::AppHealth::Running, "{a:#?}");
+    let text = mmux_fleetctl::status::format_status_at(&s, 0);
+    assert!(text.lines().any(|l| l.starts_with("factory/worker ") && l.contains(" none ") && l.ends_with("0 machines match label:factory-worker")), "{text}");
+    assert!(text.lines().any(|l| l.starts_with(&format!("factory/server@{srv} ")) && l.contains("running")), "{text}");
+
+    // an app whose only role is an empty every role: installed on no machine, nothing waited for
+    let t2 = tmpdir();
+    let only = t2.path().join("pool");
+    std::fs::create_dir_all(&only).unwrap();
+    std::fs::write(only.join("app.toml"), "name = \"pool\"\nversion = \"0.1.0\"\n\n[roles.worker]\nplace = { every = true, where = [\"label:factory-worker\"] }\nservice = { exec = [\"/bin/sh\", \"-c\", \"sleep 600\"] }\n").unwrap();
+    let staged = f.ctl.stage(only.to_str().unwrap()).await.unwrap();
+    let plan = f.ctl.plan(&staged).await.unwrap();
+    assert!(plan.nodes.is_empty(), "{:?}", plan.nodes);
+    let t0 = std::time::Instant::now();
+    let r = f.ctl.apply(&plan, yes()).await.unwrap();
+    assert!(r.nodes.values().all(|o| o.ok) && r.instances.is_empty(), "{r:#?}");
+    assert!(t0.elapsed() < mmux_fleetctl::install::WAIT_RUNNING, "apply never waited out the running wait for a role on no machine");
+    let s = f.ctl.status().await.unwrap();
+    let a = s.apps.iter().find(|a| a.name == "pool").unwrap_or_else(|| panic!("{s:#?}"));
+    assert_eq!((a.empty_roles.clone(), a.health), (vec![("worker".to_owned(), "0 machines match label:factory-worker".to_owned())], mmux_fleetctl::AppHealth::Running));
+    f.shutdown().await;
+}
