@@ -270,12 +270,47 @@ pub struct SessionRow {
     /// Agents badge (`sidebar.agents:<host>/<session>`, `◆1 ●2`); None = no agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<crate::agents::AgentBadge>,
+    /// GH #3: what the row is. `web` rows are app panels open as web panes: `name` = the
+    /// panel title, `detail` = the app's live `[ui] status` text, `attention` = the app's
+    /// health word when it isn't running well (as the status bar item shows it). Their id is
+    /// `sidebar.session:web/<pane-id>` (click = focus that pane).
+    #[serde(default, skip_serializing_if = "SidebarRowKind::is_session")]
+    pub kind: SidebarRowKind,
+    /// `web` rows: the app that serves the panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// `web` rows: the pane ref (`web/<pane-id>`, for `focus pane`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
 }
+
+/// GH #3: the kind of a sidebar row ([`SessionRow::kind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarRowKind {
+    /// A terminal session (the default; not serialized, so older JSON is unchanged).
+    #[default]
+    Session,
+    /// An app panel open as a web pane.
+    Web,
+}
+
+impl SidebarRowKind {
+    pub fn is_session(&self) -> bool {
+        *self == SidebarRowKind::Session
+    }
+}
+
+/// Element-id prefix of a web pane's sidebar row (the session route; `session open web/<id>`
+/// focuses the web pane).
+pub const SIDEBAR_WEB_ROW: &str = "sidebar.session:web/";
 
 /// One sidebar section: a workspace and its sessions (mock: mmux / ledger-api / dotfiles).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SidebarGroup {
     /// Same id as the workspace row (`sidebar.ws:<index>`).
+    /// `sessions` lists the workspace's session rows, then its web pane rows (GH #3) in tab
+    /// and layout order.
     pub id: String,
     pub index: String,
     pub name: String,

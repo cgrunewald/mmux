@@ -393,10 +393,8 @@ impl FocusArea {
             s => {
                 if let Some(k) = s.strip_prefix("inspector:") {
                     FocusArea::Inspector(k.into())
-                } else if let Some(p) = s.strip_prefix("plugin:") {
-                    FocusArea::Plugin(p.into())
                 } else {
-                    return None;
+                    FocusArea::Plugin(s.strip_prefix("plugin:")?.into())
                 }
             }
         })
@@ -1319,6 +1317,9 @@ impl AppState {
             let vm = self.view();
             let t = vm.inspector.tabs.iter().find(|t| t.id == el)?;
             return Some(format!("opening {} from {}", t.title, t.host));
+        }
+        if let Some(p) = el.strip_prefix("sidebar.session:").and_then(|n| self.web_row_pane(n)) {
+            return Some(format!("focusing {}", self.web_pane_title(self.web_panes.get(&p.pane_id).map(String::as_str).unwrap_or_default())));
         }
         if let Some(n) = el.strip_prefix("sidebar.session:") {
             return Some(format!("opening {n}"));
@@ -3265,6 +3266,57 @@ impl AppState {
         self.apps.app(&app).and_then(|a| a.panels.iter().find(|p| p.name == panel)).map(|p| p.title.clone()).filter(|t| !t.is_empty()).unwrap_or(panel)
     }
 
+    /// GH #3: a web pane's sidebar row (under workspace `ws`): the panel title, the app's live
+    /// `[ui] status` text as the second line, and its status item's health as the glyph colour;
+    /// an app that isn't running well (failed / degraded / needs consent) is marked like a
+    /// waiting session (◆, the health word first in the meaning colour).
+    fn web_pane_row(&self, p: PaneRef, ws: &str, active: bool) -> SessionRow {
+        let uri = self.web_panes.get(&p.pane_id).cloned().unwrap_or_default();
+        let (app, _) = crate::apps::parse_panel_uri(&uri).unwrap_or_default();
+        let (text, state) = match self.apps.app_status(&app) {
+            Some((text, state)) => (text, state),
+            // not installed (yet): no health to show; the pane itself says so
+            None => (None, ""),
+        };
+        let attention = crate::apps::AppsModel::health_word(state).map(str::to_owned);
+        let status = match (&attention, state) {
+            (Some(_), _) => Status::Waiting,
+            (None, "running") => Status::Running,
+            _ => Status::Idle,
+        };
+        let status_color = self.active.theme.token(crate::apps::AppsModel::health_token(state));
+        let line = text.unwrap_or_else(|| app.clone());
+        let detail = match &attention {
+            Some(a) if !line.is_empty() => format!("{a} · {line}"),
+            Some(a) => a.clone(),
+            None => line,
+        };
+        SessionRow {
+            id: format!("{SIDEBAR_WEB_ROW}{}", p.pane_id),
+            glyph: if attention.is_some() { Status::Waiting.glyph().into() } else { "●".into() },
+            status,
+            status_color,
+            pulse: false,
+            name: self.web_pane_title(&uri),
+            branch: None,
+            host_dots: vec![],
+            active,
+            detail,
+            attention,
+            workspace: Some(ws.to_owned()),
+            agents: None,
+            kind: SidebarRowKind::Web,
+            app: (!app.is_empty()).then_some(app),
+            pane: Some(format!("{WEB_HOST_NAME}/{}", p.pane_id)),
+        }
+    }
+
+    /// GH #3: the web pane a sidebar row's session name names (`web/<pane-id>`), if it is open.
+    fn web_row_pane(&self, name: &str) -> Option<PaneRef> {
+        let id = name.strip_prefix(&SIDEBAR_WEB_ROW["sidebar.session:".len()..])?;
+        self.all_panes().into_iter().find(|p| p.is_web() && p.pane_id.to_string() == id)
+    }
+
     /// Remove a pane from whatever tab holds it; empty tabs close.
     fn remove_pane_from_layout(&mut self, p: PaneRef) {
         for ws in self.workspaces.values_mut() {
@@ -3627,7 +3679,8 @@ impl AppState {
             .groups
             .into_iter()
             .find(|g| g.index == ws)
-            .map(|g| g.sessions.into_iter().map(|r| (r.name, r.active)).collect())
+            // GH #3: by row id (`sidebar.session:<name>`, web panes `sidebar.session:web/<id>`)
+            .map(|g| g.sessions.into_iter().map(|r| (r.id.strip_prefix("sidebar.session:").map(str::to_owned).unwrap_or(r.name), r.active)).collect())
             .unwrap_or_default();
         if rows.len() < 2 {
             return false;
@@ -3635,6 +3688,10 @@ impl AppState {
         let n = rows.len() as i32;
         let cur = rows.iter().position(|r| r.1).map(|i| i as i32).unwrap_or(if delta > 0 { -1 } else { 0 });
         let name = rows[(cur + delta).rem_euclid(n) as usize].0.clone();
+        if let Some(p) = self.web_row_pane(&name) {
+            self.set_focus_pane(p, fx);
+            return true;
+        }
         let pane = self.all_panes().into_iter().find(|p| self.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name.as_str()));
         if let Some(p) = pane {
             self.set_focus_pane(p, fx);
@@ -3667,6 +3724,8 @@ impl AppState {
         let cur = self.focused_info().and_then(|i| i.session_name.clone());
         match cur {
             Some(n) => self.open_prompt("Rename session", command, &format!("New name for {n}")),
+            // GH #3: a web pane (its sidebar row's double click lands here) has no session
+            None if self.focused_pane().is_some_and(|p| p.is_web()) => self.toast("a web pane has no session to rename", "info"),
             None if self.focused_pane().is_some() => self.open_prompt("Rename session", command, "New session name"),
             None => self.toast("no session to rename", "info"),
         }
@@ -4115,7 +4174,7 @@ impl AppState {
         let focused_session = self.focused_info().and_then(|i| i.session_name.clone());
         let theme = &self.active.theme;
         let host_rank: Vec<HostId> = self.hosts_in_order().into_iter().map(|h| h.id).collect();
-        let sessions: Vec<SessionRow> = groups
+        let mut sessions: Vec<SessionRow> = groups
             .into_iter()
             .map(|(name, ss)| {
                 let status = ss.iter().map(|s| s.status).max_by_key(|s| status_rank(*s)).unwrap_or_default();
@@ -4168,9 +4227,19 @@ impl AppState {
                     detail,
                     attention,
                     workspace,
+                    kind: SidebarRowKind::Session,
+                    app: None,
+                    pane: None,
                 }
             })
             .collect();
+        // GH #3: web panes (app panels), after the sessions, in workspace / tab / layout order
+        let focused = self.focused_pane();
+        for w in &wss {
+            for p in w.tabs.iter().flat_map(|t| t.layout.leaves()).filter(|p| p.is_web()) {
+                sessions.push(self.web_pane_row(p, &w.index, focused == Some(p)));
+            }
+        }
         let hosts = self
             .hosts_in_order()
             .into_iter()
@@ -5434,6 +5503,13 @@ impl AppState {
     /// switch to its workspace and attach (its layout, or a fresh shell in the session).
     fn session_open(&mut self, name: &str, fx: &mut Vec<Effect>) {
         let mine: Vec<PaneRef> = self.all_panes().into_iter().filter(|p| self.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name)).collect();
+        if mine.is_empty() {
+            // GH #3: a web pane's sidebar row (`sidebar.session:web/<id>`)
+            if let Some(p) = self.web_row_pane(name) {
+                self.set_focus_pane(p, fx);
+                return;
+            }
+        }
         let here = self.focused_pane().filter(|f| mine.contains(f));
         let pick = match (here, self.tab()) {
             (Some(f), Some(t)) => {

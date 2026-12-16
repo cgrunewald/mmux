@@ -7,6 +7,11 @@ extension SessionRowModel {
         [branch, detail, attention, AgentBadges.text(agents)].contains { !($0 ?? "").isEmpty }
     }
 
+    /// GH #3: an app panel open as a web pane (core's `kind: web` row; id `sidebar.session:web/<pane>`).
+    /// Drawn like a session: the panel title, the app's `[ui] status` text as the second line, the health dot
+    /// (◆ + the health word in the meaning colour when the app needs the user). Click = focus the pane (core).
+    var isWebPane: Bool { id.hasPrefix("sidebar.session:web/") }
+
     func sidebarTitle(soleSessionOf workspace: String?) -> String {
         guard name == workspace, let host = host_dots.first?.name, !host.isEmpty else { return name }
         return host == name ? "@\(host)" : host
@@ -97,7 +102,9 @@ public final class SidebarView: ChromeView {
                 let rows = m.sessions.filter { $0.workspace == ws.id || ($0.workspace == nil && ws.active) }
                 for r in rows {
                     let rr = CGRect(x: 8, y: y, width: bounds.width - 16, height: r.hasSecondLine ? SidebarView.rowH : 24)
-                    drawSession(r, in: rr, title: r.sidebarTitle(soleSessionOf: rows.count == 1 ? ws.name : nil))
+                    // a web pane row doesn't count: a workspace's one session still reads as its machine
+                    let sole = rows.filter { !$0.isWebPane }.count == 1 ? ws.name : nil
+                    drawSession(r, in: rr, title: r.sidebarTitle(soleSessionOf: sole))
                     els.append((r.id, rr))
                     els += agentEls; agentEls = []
                     y += rr.height

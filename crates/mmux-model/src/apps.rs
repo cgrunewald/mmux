@@ -963,6 +963,33 @@ impl AppsModel {
             .collect()
     }
 
+    /// GH #3: an installed app's `[ui] status` text and health (`running|degraded|failed|consent`),
+    /// the same two fields its status item ([`Self::status_items`]) carries. None = not installed.
+    pub fn app_status(&self, app: &str) -> Option<(Option<String>, &'static str)> {
+        self.app(app).map(|a| (a.status_text.clone().filter(|t| !t.is_empty()), Self::health(a)))
+    }
+
+    /// The word the status bar draws next to an app's health dot when it isn't running well
+    /// (`AppContrib.healthWord`): this is how a status item says the app needs the user.
+    pub fn health_word(state: &str) -> Option<&'static str> {
+        match state {
+            "failed" => Some("failed"),
+            "degraded" => Some("degraded"),
+            "consent" => Some("needs consent"),
+            _ => None,
+        }
+    }
+
+    /// The theme token of an app's health dot (`AppContrib.token`).
+    pub fn health_token(state: &str) -> &'static str {
+        match state {
+            "running" => "ok",
+            "degraded" | "consent" => "warn",
+            "failed" => "err",
+            _ => "muted",
+        }
+    }
+
     /// `[ui] status` requests the ffi polls (every ≥ 5 s).
     pub fn status_polls(&self) -> Vec<StatusPoll> {
         self.apps
