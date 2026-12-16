@@ -342,6 +342,19 @@ pub enum ResolvedBy {
     Human,
 }
 
+/// #23: `prompt.delivery` of the start prompt `agents.start` types for a harness that reports
+/// readiness through hooks (Claude: SessionStart).
+pub mod delivery {
+    /// Typed after the harness's hook said it is up (`started` / `idle` from a hook).
+    pub const HOOK: &str = "hook";
+    /// No hook came within the wait (`[agents] start_ready_ms`): typed anyway.
+    pub const TIMEOUT: &str = "timeout";
+    /// No `prompt` from a hook followed the first typing: typed again, once.
+    pub const RETRY: &str = "retry";
+    /// An `agents.send` came while the start prompt still waited: typed first, at once.
+    pub const BEFORE_SEND: &str = "before_send";
+}
+
 /// What happened (§17.3). Lengths, never text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -353,6 +366,9 @@ pub enum EventKind {
     Prompt {
         #[serde(default)]
         text_len: u64,
+        /// #23: how a daemon-typed start prompt was delivered ([`delivery`]); absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery: Option<String>,
     },
     Tool {
         #[serde(default)]
@@ -642,7 +658,8 @@ mod tests {
     fn events_are_flat_and_round_trip() {
         let all = [
             EventKind::Started { harness_session: Some("h1".into()) },
-            EventKind::Prompt { text_len: 12 },
+            EventKind::Prompt { text_len: 12, delivery: None },
+            EventKind::Prompt { text_len: 12, delivery: Some(delivery::RETRY.into()) },
             EventKind::Tool { name: "Bash".into(), phase: ToolPhase::Post, ok: Some(true), ms: Some(5) },
             EventKind::Permission { id: "p1".into(), tool: "Bash".into(), detail: "rm".into() },
             EventKind::PermissionResolved { id: "p1".into(), decision: "allow".into(), by: ResolvedBy::Human },

@@ -458,7 +458,7 @@ async fn one(a: &Args, verb: &str, id: &str, method: &str, params: Value) -> i32
 fn event_line(e: &AgentEvent) -> String {
     let detail = match &e.kind {
         EventKind::Started { harness_session } => harness_session.clone().map(|h| format!("harness session {h}")).unwrap_or_default(),
-        EventKind::Prompt { text_len } => format!("{text_len} bytes"),
+        EventKind::Prompt { text_len, delivery } => format!("{text_len} bytes{}", delivery.as_ref().map(|d| format!(" ({d})")).unwrap_or_default()), // #23
         EventKind::Tool { name, phase, ok, ms } => {
             format!("{name} {}{}{}", serde_json::to_value(phase).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(), ok.map(|o| if o { " ok" } else { " failed" }).unwrap_or(""), ms.map(|m| format!(" {m}ms")).unwrap_or_default())
         }

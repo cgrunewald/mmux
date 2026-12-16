@@ -572,7 +572,7 @@ async fn no_prompt_or_tool_text_in_logs() {
         (e.iter().filter(|e| matches!(e.kind, mmux_proto::agent_session::EventKind::Prompt { .. })).count() == 3 && t.contains("got:SECRET-SEND-4")).then_some(e)
     })
     .await;
-    let lens: Vec<u64> = evs.iter().filter_map(|e| if let mmux_proto::agent_session::EventKind::Prompt { text_len } = e.kind { Some(text_len) } else { None }).collect();
+    let lens: Vec<u64> = evs.iter().filter_map(|e| if let mmux_proto::agent_session::EventKind::Prompt { text_len, .. } = e.kind { Some(text_len) } else { None }).collect();
     assert_eq!(lens, [15, 13, 13], "lengths only");
     assert!(!serde_json::to_string(&evs).unwrap().contains("SECRET-PROMPT") && !serde_json::to_string(&evs).unwrap().contains("SECRET-SEND"));
     let logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();

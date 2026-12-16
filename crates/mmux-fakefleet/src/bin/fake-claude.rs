@@ -16,6 +16,8 @@
 //!       FAKE_MCP_CALL=<tool>:<json args>   after tools/list, call one tool
 //!       FAKE_VERSION=<text>   what --version prints
 //!       FAKE_START_DELAY_MS=<ms>  f43: wait this long before SessionStart and drop what was typed meanwhile
+//!       FAKE_DROP_PROMPTS=<n>  #23: ignore the first n submitted prompts (no turn, no hook; logs `dropped-prompt len=N`)
+//!       FAKE_NO_HOOKS=1       #23: run no hooks at all (as if they were not installed)
 //!  log  fu-agents: `settings-reload` + its `allow <rule>` lines when the --settings file changes
 //!
 //!  keys (raw tty): bracketed paste / typing + Enter = a prompt; in a permission prompt
@@ -450,7 +452,7 @@ enum Turn {
 impl Fake {
     /// Run the settings' command hooks for `event` with the common fields + `extra` on stdin.
     fn hook(&self, event: &str, extra: Json) {
-        if self.kind != Kind::Claude {
+        if self.kind != Kind::Claude || std::env::var("FAKE_NO_HOOKS").is_ok_and(|v| v == "1") { // #23: FAKE_NO_HOOKS
             return;
         }
         let mut p = json!({
@@ -492,6 +494,7 @@ impl Fake {
 
     fn idle(&mut self, keys: &mut Keys) {
         let mut line = String::new();
+        let mut drop = std::env::var("FAKE_DROP_PROMPTS").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0); // #23
         out("> ");
         loop {
             let Some(k) = keys.next(Duration::from_secs(3600)) else { continue };
@@ -517,6 +520,12 @@ impl Fake {
                         return;
                     }
                     if text.is_empty() {
+                        out("> ");
+                        continue;
+                    }
+                    if drop > 0 { // #23: a TUI that lost the submit
+                        drop -= 1;
+                        log_line(&format!("dropped-prompt len={}", text.len()));
                         out("> ");
                         continue;
                     }

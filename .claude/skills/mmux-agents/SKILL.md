@@ -70,6 +70,7 @@ An app's agent panes live in the daemon session `app:<app>` on that machine, or 
 2. With `yield = "pause"` (default) app control verbs (`send`, `approve`, `interrupt`, …) fail `human_has_control` until `mmux agents release <id>` (or the UI button), or no human input for `human_idle_ms` (30 s).
 3. `yield = "continue"`: mode is reported but the app keeps control.
 4. Tunables live in the host's `~/.config/mmux/daemon.toml`: `[agents] human_idle_ms`, `keep_exited_ms` (exited records kept 24 h).
+   Claude start prompts: `start_ready_ms` (30 s: how long `agents.start`'s prompt waits for the SessionStart hook before it is typed anyway) and `start_confirm_ms` (5 s: no UserPromptSubmit hook by then → typed again, once). The `prompt` event's `delivery` says which: `hook`, `timeout`, `retry` or `before_send`.
 
 ## E. Give the agent tools (apps → MCP)
 

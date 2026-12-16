@@ -4,7 +4,7 @@
 //! TUI would), then runs SessionStart.
 //!
 //! ```text
-//!  agents.start{claude, prompt} ─► spawn ─► wait (≤ READY_WAIT) for event started{source: hook} ─► paste + Enter
+//!  agents.start{claude, prompt} ─► spawn ─► wait (≤ start_ready_ms; answers after ≤ READY_WAIT) for started/idle{source: hook} ─► paste + Enter
 //!  fake-claude: sleep 1.5 s, drop typed bytes (logs dropped-early bytes=N), SessionStart hook, read prompts
 //! ```
 
@@ -12,7 +12,7 @@ mod common;
 
 use std::{path::Path, time::Duration};
 
-use common::{fakes::fakes, start, T};
+use common::{fakes::fakes, logcap, start, start_with, Env, T};
 use mmux_plugin_host::convert::{json_to_mp, mp_to_json};
 use serde_json::{json, Value as Json};
 
@@ -55,4 +55,121 @@ async fn claude_start_prompt_waits_for_session_start() {
     assert!(took < Duration::from_secs(15), "{took:?}");
     let _: Json = c.call_raw("agents.stop", json_to_mp(&json!({"session": id}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
     wait_log(&log, "exit").await;
+}
+
+// ------------------------------------------------------------------ GH #23: wait, confirm, retry
+//
+//  agents.start{claude, prompt} ─► spawn ─► (≤ READY_WAIT: answer) ─► wait ≤ start_ready_ms for
+//  started/idle from a hook ─► type (delivery hook | timeout) ─► no `prompt` from a hook within
+//  start_confirm_ms of ready ─► type again (delivery retry), once
+
+/// The fake's env for one test (passed with the start, so tests in one process do not share it).
+fn fake_env(log: &Path, extra: &[(&str, &str)]) -> Json {
+    let mut e = json!({"FAKE_LOG": log, "FAKE_SCRIPT": "msg:ok", "FAKE_START_DELAY_MS": "0", "FAKE_DROP_PROMPTS": "0", "FAKE_NO_HOOKS": "0"});
+    for (k, v) in extra {
+        e[*k] = json!(v);
+    }
+    e
+}
+
+async fn claude_env(cfg: impl FnOnce(&mut mmuxd::Config)) -> Env {
+    let (claude, _) = fakes().clone();
+    let env = start_with(cfg).await;
+    let home = env.dir.path().join("home");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::env::set_var("MMUX_CLAUDE_BIN", &claude);
+    std::env::set_var("MMUX_HANDOFF_EXE", env!("CARGO_BIN_EXE_mmuxd"));
+    std::env::set_var("CLAUDE_CONFIG_DIR", home.join(".claude"));
+    std::env::remove_var("FAKE_VERSION");
+    env
+}
+
+/// (source, delivery) of each `prompt` event of `id`.
+async fn prompts(c: &mut mmuxd::testclient::TestClient, id: &str) -> Vec<(String, Option<String>)> {
+    let r = c.call_raw("agents.events", json_to_mp(&json!({"session": id}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+    r["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "prompt").map(|e| (e["source"].as_str().unwrap_or_default().to_owned(), e["delivery"].as_str().map(str::to_owned))).collect()
+}
+
+async fn wait_prompts(c: &mut mmuxd::testclient::TestClient, id: &str, what: &str, f: impl Fn(&[(String, Option<String>)]) -> bool) -> Vec<(String, Option<String>)> {
+    let end = tokio::time::Instant::now() + T;
+    loop {
+        let p = prompts(c, id).await;
+        if f(&p) {
+            return p;
+        }
+        assert!(tokio::time::Instant::now() < end, "never {what}: prompt events {p:?}");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+fn daemon(p: &[(String, Option<String>)]) -> Vec<&str> { p.iter().filter(|(s, _)| s == "daemon").map(|(_, d)| d.as_deref().unwrap_or("-")).collect() }
+fn hook(p: &[(String, Option<String>)]) -> usize { p.iter().filter(|(s, _)| s == "hook").count() }
+
+/// The deliverer's last word on session `id` (`start prompt done`, its `outcome`).
+async fn outcome(id: &str) -> String {
+    let e = logcap::wait_for(T.as_secs(), "start prompt done", |e| e.message == "start prompt done" && e.field("session") == Some(id)).await;
+    e.field("outcome").unwrap_or_default().to_owned()
+}
+
+/// The issue's case: SessionStart comes later than `agents.start` waits (READY_WAIT, 5 s), and the
+/// TUI drops what was typed before it. The prompt is typed once, after SessionStart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn claude_start_prompt_waits_for_a_late_session_start() {
+    logcap::install();
+    let env = claude_env(|_| {}).await;
+    let log = env.dir.path().join("fake.log");
+    let mut c = env.client().await;
+    let r = c.call_raw("agents.start", json_to_mp(&json!({"harness": "claude", "prompt": "fix the bug", "env": fake_env(&log, &[("FAKE_START_DELAY_MS", "6500")])}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+    let id = r["id"].as_str().unwrap().to_owned();
+    let l = wait_log(&log, "prompt len=").await;
+    assert!(l.contains("dropped-early bytes=0"), "the prompt was typed before SessionStart: {l}");
+    assert!(l.contains("prompt len=11 text=fix the bug"), "{l}");
+    assert_eq!(outcome(&id).await, "confirmed");
+    let p = wait_prompts(&mut c, &id, "a prompt from the hook", |p| hook(p) >= 1).await;
+    assert_eq!(daemon(&p), ["hook"], "typed once, after the hook: {p:?}");
+    assert_eq!(l.matches("prompt len=").count(), 1, "{l}");
+    let _: Json = c.call_raw("agents.stop", json_to_mp(&json!({"session": id}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+}
+
+/// The TUI is up (SessionStart) but loses the first submit: no UserPromptSubmit follows, so the
+/// prompt is typed again, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn claude_start_prompt_is_retried_once_when_no_prompt_hook_follows() {
+    logcap::install();
+    let env = claude_env(|c| c.daemon.agent_sessions.start_confirm_ms = 1_500).await;
+    let log = env.dir.path().join("fake.log");
+    let mut c = env.client().await;
+    let r = c.call_raw("agents.start", json_to_mp(&json!({"harness": "claude", "prompt": "fix the bug", "env": fake_env(&log, &[("FAKE_DROP_PROMPTS", "1")])}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+    let id = r["id"].as_str().unwrap().to_owned();
+    let l = wait_log(&log, "prompt len=11 text=fix the bug").await;
+    assert!(l.contains("dropped-prompt len=11"), "{l}");
+    assert_eq!(outcome(&id).await, "retried");
+    let p = wait_prompts(&mut c, &id, "a prompt from the hook", |p| hook(p) >= 1).await;
+    assert_eq!(daemon(&p), ["hook", "retry"], "{p:?}");
+    assert_eq!(hook(&p), 1, "{p:?}");
+    let _: Json = c.call_raw("agents.stop", json_to_mp(&json!({"session": id}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+}
+
+/// No hooks at all (not installed): after `start_ready_ms` the prompt is typed anyway (the old
+/// behaviour), recorded as `timeout`, and not retried (nothing could confirm it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn claude_start_prompt_without_hooks_falls_back_after_the_wait() {
+    logcap::install();
+    let env = claude_env(|c| {
+        c.daemon.agent_sessions.start_ready_ms = 2_000;
+        c.daemon.agent_sessions.start_confirm_ms = 1_000;
+    })
+    .await;
+    let log = env.dir.path().join("fake.log");
+    let mut c = env.client().await;
+    let r = c.call_raw("agents.start", json_to_mp(&json!({"harness": "claude", "prompt": "fix the bug", "env": fake_env(&log, &[("FAKE_NO_HOOKS", "1")])}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+    let id = r["id"].as_str().unwrap().to_owned();
+    let l = wait_log(&log, "prompt len=11 text=fix the bug").await;
+    assert!(!l.contains("hook "), "no hooks ran: {l}");
+    assert_eq!(outcome(&id).await, "unconfirmed");
+    let p = prompts(&mut c, &id).await;
+    assert_eq!(daemon(&p), ["timeout"], "{p:?}");
+    assert_eq!(hook(&p), 0, "{p:?}");
+    assert_eq!(std::fs::read_to_string(&log).unwrap().matches("prompt len=").count(), 1);
+    let _: Json = c.call_raw("agents.stop", json_to_mp(&json!({"session": id}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
 }

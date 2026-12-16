@@ -88,10 +88,20 @@ fn bad(m: impl Into<String>) -> RpcError { rpc(ErrorCode::InvalidParams, m) }
 pub struct SessionsConfig {
     pub keep_exited_ms: u64,
     pub human_idle_ms: u64,
+    /// #23: `[agents] start_ready_ms`: the longest a start prompt waits for its harness's ready
+    /// hook ([`harness::Harness::waits_for_started_hook`]) before it is typed anyway.
+    pub start_ready_ms: u64,
+    /// #23: `[agents] start_confirm_ms`: after a typed start prompt (and the ready hook), how long
+    /// until no `prompt` from a hook means it was lost and it is typed again (once).
+    pub start_confirm_ms: u64,
 }
 
+/// #23: defaults of [`SessionsConfig::start_ready_ms`] / [`SessionsConfig::start_confirm_ms`].
+pub const START_READY_MS: u64 = 30_000;
+pub const START_CONFIRM_MS: u64 = 5_000;
+
 impl Default for SessionsConfig {
-    fn default() -> Self { Self { keep_exited_ms: asn::KEEP_EXITED_MS, human_idle_ms: asn::HUMAN_IDLE_MS } }
+    fn default() -> Self { Self { keep_exited_ms: asn::KEEP_EXITED_MS, human_idle_ms: asn::HUMAN_IDLE_MS, start_ready_ms: START_READY_MS, start_confirm_ms: START_CONFIRM_MS } } // #23: start_*
 }
 
 impl SessionsConfig {
@@ -107,6 +117,8 @@ impl SessionsConfig {
         if let Some(v) = ms("human_idle_ms") {
             c.human_idle_ms = v;
         }
+        if let Some(v) = ms("start_ready_ms") { c.start_ready_ms = v; } // #23
+        if let Some(v) = ms("start_confirm_ms") { c.start_confirm_ms = v; } // #23
         c
     }
 }
@@ -265,10 +277,14 @@ struct Rec {
     /// change) and the tools (exposed names) it allows now.
     settings: Option<PathBuf>,
     allow: Vec<String>,
+    /// #23: the start prompt, until it is typed (it waits for the harness's ready hook).
+    start_prompt: Option<String>,
+    /// #23: when the first hook-sourced `started` or `idle` came (ms): the harness is up.
+    hook_ready_ms: Option<u64>,
 }
 
 impl Rec {
-    fn new(s: AgentSession) -> Rec { Rec { s, ring: VecDeque::new(), state_src: None, human_ms: 0, human_ev_ms: 0, spawned: false, runtime_dir: None, settings: None, allow: Vec::new() } } // fu-agents: settings, allow
+    fn new(s: AgentSession) -> Rec { Rec { s, ring: VecDeque::new(), state_src: None, human_ms: 0, human_ev_ms: 0, spawned: false, runtime_dir: None, settings: None, allow: Vec::new(), start_prompt: None, hook_ready_ms: None } } // fu-agents: settings, allow; #23: start_prompt, hook_ready_ms
 }
 
 #[derive(Default)]
@@ -596,6 +612,9 @@ impl Daemon {
         let ss = &self.agents.sessions;
         let mut g = ss.lock(self);
         let sid = g.by_pane.get(&pane).cloned()?;
+        if source == EventSource::Hook && matches!(kind, EventKind::Started { .. } | EventKind::State { state: AgentState::Idle, .. }) { // #23: SessionStart (or a hook's idle): the harness is up
+            if let Some(r) = g.recs.get_mut(&sid) { r.hook_ready_ms.get_or_insert_with(crate::now_ms); }
+        }
         if let EventKind::State { state, .. } = &kind {
             let now = crate::now_ms();
             let r = g.recs.get_mut(&sid)?;
@@ -755,24 +774,102 @@ impl Sessions {
         Ok(pane)
     }
 
-    /// f43: until session `id` has a hook-sourced `started` event, it exited, or `within` passed // f43
-    /// (true = it started). // f43
-    async fn wait_started_hook(&self, d: &Daemon, id: &AgentSessionId, within: std::time::Duration) -> bool { // f43
-        let end = tokio::time::Instant::now() + within; // f43
-        loop { // f43
-            let (started, gone) = { // f43
-                let g = self.lock(d); // f43
-                match g.recs.get(id) { // f43
-                    Some(r) => (r.ring.iter().any(|e| e.source == EventSource::Hook && matches!(e.kind, EventKind::Started { .. })), r.s.exited.is_some()), // f43
-                    None => (false, true), // f43
-                } // f43
-            }; // f43
-            if started || gone || tokio::time::Instant::now() >= end { // f43
-                return started; // f43
-            } // f43
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // f43
-        } // f43
-    } // f43
+    /// #23: until `f` holds for session `id` (Some(true)), `within` passed (Some(false)), or the
+    /// session exited or is gone (None).
+    async fn until(&self, d: &Daemon, id: &AgentSessionId, within: std::time::Duration, f: impl Fn(&Rec) -> bool) -> Option<bool> {
+        let end = tokio::time::Instant::now() + within;
+        loop {
+            {
+                let g = self.lock(d);
+                let r = g.recs.get(id).filter(|r| r.s.exited.is_none())?;
+                if f(r) {
+                    return Some(true);
+                }
+            }
+            if tokio::time::Instant::now() >= end {
+                return Some(false);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// #23: type `text` as a prompt into session `id`'s pane and emit its `prompt` (daemon,
+    /// `delivery`) → its seq (None: the pane is gone or its input queue is full). Under the lock.
+    fn type_prompt(&self, d: &Daemon, g: &mut Inner, id: &AgentSessionId, adapter: &dyn Harness, text: &str, delivery: &str) -> Option<u64> {
+        let pane = g.recs.get(id)?.s.pane;
+        if !d.pane(pane)?.try_input(adapter.send_prompt(text).into()) {
+            return None;
+        }
+        let ev = self.emit(d, g, id, EventSource::Daemon, EventKind::Prompt { text_len: text.len() as u64, delivery: Some(delivery.to_owned()) });
+        self.changed(d, g, id);
+        ev.map(|e| e.seq)
+    }
+
+    /// #23: an `agents.send` to `id` while its start prompt still waits: type that first.
+    fn flush_start_prompt(&self, d: &Daemon, id: &AgentSessionId, caller: &Caller) {
+        let mut g = self.lock(d);
+        let Some(r) = g.recs.get_mut(id) else { return };
+        if may_control(r, caller).is_err() {
+            return;
+        }
+        let Some(text) = r.start_prompt.take() else { return };
+        let adapter = adapter_of(r);
+        let seq = self.type_prompt(d, &mut g, id, &*adapter, &text, mmux_proto::agent_session::delivery::BEFORE_SEND);
+        tracing::debug!(session = %id, typed = seq.is_some(), "start prompt: typed before a send");
+    }
+
+    /// #23: deliver the start prompt of a harness with a ready hook (Claude: SessionStart):
+    ///
+    /// ```text
+    ///  wait ≤ start_ready_ms for started/idle from a hook ─┬─ came   → type (delivery hook)
+    ///                                                      └─ didn't → type (delivery timeout)
+    ///  then until a hook's `prompt` (or a hook/osc/mcp `working`) follows it:
+    ///   ready hook seen (before or after the typing) + start_confirm_ms without one → type again
+    ///   (delivery retry), once; a send / human input / exit in between, or no hook within
+    ///   start_ready_ms + start_confirm_ms (hooks not installed) → leave it.
+    /// ```
+    async fn deliver_start_prompt(d: Arc<Daemon>, id: AgentSessionId, adapter: Arc<dyn Harness>) {
+        use mmux_proto::agent_session::delivery;
+        let ss = &d.agents.sessions;
+        let cfg = d.cfg.daemon.agent_sessions;
+        let ms = std::time::Duration::from_millis;
+        let Some(ready) = ss.until(&d, &id, ms(cfg.start_ready_ms), |r| r.hook_ready_ms.is_some() || r.start_prompt.is_none()).await else { return };
+        let how = if ready { delivery::HOOK } else { delivery::TIMEOUT };
+        let (text, seq) = {
+            let mut g = ss.lock(&d);
+            let Some(text) = g.recs.get_mut(&id).and_then(|r| r.start_prompt.take()) else { return }; // typed before a send already
+            let seq = ss.type_prompt(&d, &mut g, &id, &*adapter, &text, how);
+            (text, seq)
+        };
+        tracing::debug!(session = %id, delivery = how, typed = seq.is_some(), "start prompt typed");
+        let Some(seq) = seq else { return };
+        let typed_ms = crate::now_ms();
+        let deadline = tokio::time::Instant::now() + ms(cfg.start_ready_ms.saturating_add(cfg.start_confirm_ms));
+        loop {
+            {
+                let mut g = ss.lock(&d);
+                let Some(r) = g.recs.get(&id).filter(|r| r.s.exited.is_none()) else { return };
+                let mut later = r.ring.iter().filter(|e| e.seq > seq);
+                let took = |e: &AgentEvent| (e.source == EventSource::Hook && matches!(e.kind, EventKind::Prompt { .. })) || (e.source != EventSource::Heuristic && e.source != EventSource::Daemon && matches!(e.kind, EventKind::State { state: AgentState::Working, .. }));
+                let other = |e: &AgentEvent| e.source == EventSource::Daemon && matches!(e.kind, EventKind::Prompt { .. } | EventKind::HumanInput {});
+                if let Some(e) = later.find(|e| took(e) || other(e)) {
+                    let outcome = if took(e) { "confirmed" } else { "other input" };
+                    tracing::debug!(session = %id, delivery = how, outcome, by = e.kind.name(), "start prompt done");
+                    return;
+                }
+                if r.hook_ready_ms.is_some_and(|t| crate::now_ms().saturating_sub(t.max(typed_ms)) >= cfg.start_confirm_ms) {
+                    let seq = ss.type_prompt(&d, &mut g, &id, &*adapter, &text, delivery::RETRY);
+                    tracing::info!(session = %id, delivery = how, outcome = "retried", typed = seq.is_some(), "start prompt done"); // no prompt hook followed it
+                    return;
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::info!(session = %id, delivery = how, outcome = "unconfirmed", "start prompt done"); // no hook from the harness at all (not installed?)
+                return;
+            }
+            tokio::time::sleep(ms(25)).await;
+        }
+    }
 
     /// Spawn a pane running `adapter`'s launch and register its session.
     #[allow(clippy::too_many_arguments)]
@@ -862,17 +959,18 @@ impl Sessions {
         super::tools::session_started(d, &out); // f54: the session's MCP socket (bridges connect to it)
         super::tools::register_start(d, caller, &out, &p.tools); // f54 (f43: moved here from agents.start): the start's tools exist before the harness lists them and before the prompt waits for it
         tracing::debug!(session = %id, %pane, harness = adapter.name(), by = out.started_by.kind.as_str(), "agent session started");
-        if let Some(text) = p.prompt.as_deref().filter(|t| !t.is_empty()) {
-            if adapter.waits_for_started_hook() { // f43: not before the TUI is up (its SessionStart hook)
-                let ready = self.wait_started_hook(d, &id, harness::READY_WAIT).await; // f43
-                tracing::debug!(session = %id, ready, "start prompt: harness ready"); // f43
-            } // f43
+        if let Some(text) = p.prompt.as_deref().filter(|t| !t.is_empty()).filter(|_| adapter.waits_for_started_hook()) { // #23 (f43): not before the TUI is up (its SessionStart hook), confirmed by its UserPromptSubmit hook
+            if let Some(r) = self.lock(d).recs.get_mut(&id) { r.start_prompt = Some(text.to_owned()); }
+            tokio::spawn(Self::deliver_start_prompt(d.clone(), id.clone(), adapter.clone()));
+            let typed = self.until(d, &id, harness::READY_WAIT, |r| r.start_prompt.is_none()).await; // agents.start answers once it is typed, or after READY_WAIT (then it is typed later)
+            tracing::debug!(session = %id, ?typed, "start prompt: agents.start answers");
+        } else if let Some(text) = p.prompt.as_deref().filter(|t| !t.is_empty()) {
             let bytes = adapter.send_prompt(text);
             let n = text.len() as u64;
             if let Some(h) = d.pane(pane) {
                 if h.try_input(bytes.into()) {
                     let mut g = self.lock(d);
-                    self.emit(d, &mut g, &id, EventSource::Daemon, EventKind::Prompt { text_len: n });
+                    self.emit(d, &mut g, &id, EventSource::Daemon, EventKind::Prompt { text_len: n, delivery: None });
                     self.changed(d, &mut g, &id);
                 }
             }
@@ -1069,7 +1167,8 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
                 return Err(fleet_error(ErrorCode::InvalidParams, reason::TOO_LARGE, format!("text is {} bytes (max {})", p.text.len(), asn::MAX_SEND)));
             }
             let n = p.text.len() as u64;
-            let pane = ss.write(d, &p.session, caller, |r| Ok(adapter_of(r).send_prompt(&p.text)), Some(EventKind::Prompt { text_len: n }))?;
+            ss.flush_start_prompt(d, &p.session, caller); // #23: the start prompt goes first
+            let pane = ss.write(d, &p.session, caller, |r| Ok(adapter_of(r).send_prompt(&p.text)), Some(EventKind::Prompt { text_len: n, delivery: None }))?;
             d.agents_on_input(pane, &[]); // typed: done → idle, as pane.write
             Ok(json!({}))
         }
@@ -1335,6 +1434,8 @@ mod tests {
         let c = SessionsConfig::from_toml("[agents]\nheuristics = false\nkeep_exited_ms = 5\nhuman_idle_ms = 7\n");
         assert_eq!((c.keep_exited_ms, c.human_idle_ms), (5, 7));
         assert_eq!(SessionsConfig::from_toml("[agents]\nkeep_exited_ms = -1\n"), SessionsConfig::default());
+        let c = SessionsConfig::from_toml("[agents]\nstart_ready_ms = 9\nstart_confirm_ms = 4\n"); // #23
+        assert_eq!((c.start_ready_ms, c.start_confirm_ms), (9, 4));
     }
 
     #[test]

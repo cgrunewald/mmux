@@ -160,7 +160,7 @@ pub fn kinds(note: &HookNote, current: Option<&str>) -> Vec<EventKind> {
         ("codex", _) => {}
         (_, "SessionStart") => v.push(state(AgentState::Idle, None)),
         (_, "UserPromptSubmit") => {
-            v.push(EventKind::Prompt { text_len: note.len.unwrap_or(0) });
+            v.push(EventKind::Prompt { text_len: note.len.unwrap_or(0), delivery: None });
             v.push(state(AgentState::Working, None));
         }
         (_, "PreToolUse") => {
