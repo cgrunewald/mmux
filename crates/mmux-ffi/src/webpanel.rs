@@ -22,9 +22,22 @@
 //! The page never names the app: whatever `app` the message carries is ignored and the
 //! panel's own app (from the tab `app:<app>/<panel>`) is used for every check and request.
 //! Panel files: [`safe_path`] (relative, no `..`, no absolute, ≤ 16 levels).
+//!
+//! `ctl apps panel <app>/<panel> eval '<js>'` (GH #8; gated in ctl.rs like every ctl driving group):
+//!
+//! ```text
+//!  ctl.rs panel_eval ─► eval_begin(panel) = (id "ctl-eval:<n>:<nonce>", rx) ─► Out::AppPanelReply
+//!     {"panel", "eval": {id, js}} ─► WebPanel.swift: the panel's visible page, callAsyncJavaScript
+//!     (page world; an expression or a function body, awaited, JSON.stringify'd)
+//!  ◄─ mmux_app_panel_call(panel, {op: "ctl.evalResult", args: {eval: id, ok, json | error}})
+//!     ─► PanelBridge::call ─► eval_finish: only the panel the eval was sent to resolves it
+//!     (Swift refuses the op from the page; the id carries a per-process random nonce)
+//! ```
 
 use std::collections::{BTreeMap, VecDeque};
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -44,6 +57,77 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 pub const MAX_TIMEOUT_MS: u64 = 60_000;
 /// Panel file path depth.
 pub const MAX_PATH_DEPTH: usize = 16;
+/// The bridge op Swift answers a ctl eval with (never accepted from a page: WebPanel.swift).
+pub const EVAL_OP: &str = "ctl.evalResult";
+/// Max eval source (bytes).
+pub const MAX_EVAL_SOURCE: usize = 64 * 1024;
+/// Max eval result (bytes of JSON; under [`MAX_MESSAGE`] with the envelope).
+pub const MAX_EVAL_RESULT: usize = 200 * 1024;
+/// Default and max time an eval may take (ms).
+pub const EVAL_TIMEOUT_MS: u64 = 10_000;
+pub const MAX_EVAL_TIMEOUT_MS: u64 = 60_000;
+
+/// What an eval resolves to: the page's value, or the error text.
+pub type EvalResult = Result<Value, String>;
+
+struct PendingEval {
+    panel: String,
+    tx: tokio::sync::oneshot::Sender<EvalResult>,
+}
+
+static EVALS: Mutex<BTreeMap<String, PendingEval>> = Mutex::new(BTreeMap::new());
+static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Starts an eval on `panel`: its id (sequence + a random nonce, so a page can't guess another
+/// eval's id) and the receiver [`eval_finish`] resolves.
+pub fn eval_begin(panel: &Panel) -> (String, tokio::sync::oneshot::Receiver<EvalResult>) {
+    let nonce = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let id = format!("ctl-eval:{}:{nonce:016x}", EVAL_SEQ.fetch_add(1, Ordering::SeqCst));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    EVALS.lock().unwrap().insert(id.clone(), PendingEval { panel: panel.id(), tx });
+    (id, rx)
+}
+
+/// Drops a pending eval (timed out / caller gone).
+pub fn eval_cancel(id: &str) {
+    EVALS.lock().unwrap().remove(id);
+}
+
+/// Evals still waiting for their page.
+pub fn evals_pending() -> usize {
+    EVALS.lock().unwrap().len()
+}
+
+/// The `app_panel_reply` JSON that asks Swift to run `js` in `panel`'s page.
+pub fn eval_request(panel: &Panel, id: &str, js: &str) -> String {
+    json!({"panel": panel.id(), "eval": {"id": id, "js": js}}).to_string()
+}
+
+/// Swift's answer `{eval: id, ok, json | error}` from `panel`. Only the panel the eval was sent to
+/// may resolve it; anything else is `not_found` and the eval keeps waiting.
+pub fn eval_finish(panel: &Panel, args: &Value) -> Result<Value, PanelErr> {
+    let id = args.get("eval").and_then(Value::as_str).ok_or_else(|| PanelErr::new(panel_err::INVALID, "evalResult({eval, ok, json | error})"))?;
+    let p = {
+        let mut evals = EVALS.lock().unwrap();
+        match evals.get(id) {
+            Some(p) if p.panel == panel.id() => evals.remove(id),
+            _ => None,
+        }
+    };
+    let p = p.ok_or_else(|| PanelErr::new(panel_err::NOT_FOUND, "no such eval for this panel"))?;
+    let r = if args.get("ok").and_then(Value::as_bool) == Some(true) {
+        match args.get("json") {
+            Some(Value::String(s)) if s.len() > MAX_EVAL_RESULT => Err(format!("result is {} bytes (max {MAX_EVAL_RESULT})", s.len())),
+            Some(Value::String(s)) => serde_json::from_str(s).map_err(|e| format!("result is not JSON: {e}")),
+            None | Some(Value::Null) => Ok(Value::Null),
+            Some(v) => Ok(v.clone()),
+        }
+    } else {
+        Err(args.get("error").and_then(Value::as_str).unwrap_or("the page did not run it").to_owned())
+    };
+    let _ = p.tx.send(r);
+    Ok(Value::Null)
+}
 
 /// A panel the Mac opened: `app` from the tab (`app:<app>/<panel>`), never from the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,7 +343,10 @@ impl PanelBridge {
         let app = panel.app.as_str();
         let op = msg.get("op").and_then(Value::as_str).unwrap_or_default();
         let args = msg.get("args").cloned().unwrap_or(Value::Array(Vec::new()));
-        let decl = host.decl(app).ok_or_else(|| PanelErr::new(panel_err::NOT_FOUND, format!("app {app} is not installed")))?;
+        if op == EVAL_OP {
+            return eval_finish(panel, &args); // GH #8: Swift's answer to a ctl eval (module doc)
+        }
+        let decl =host.decl(app).ok_or_else(|| PanelErr::new(panel_err::NOT_FOUND, format!("app {app} is not installed")))?;
         match op {
             "request" => {
                 let role = str_arg(&args, 0, "role").ok_or_else(|| PanelErr::new(panel_err::INVALID, "request(role, topic, data, opts)"))?;

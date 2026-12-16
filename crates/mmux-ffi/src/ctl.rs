@@ -359,6 +359,71 @@ async fn approve(i: &Arc<Inner>, group: &str, agent: &str) -> Result<(), String>
     }
 }
 
+/// GH #8: the approval groups `apps panel … eval` needs, every one of them. Eval reads the page and
+/// does anything a click, a key, typed text or the page's own bridge (`commands.run`) could, so it is
+/// never weaker than any driving command: with `[ctl] require_approval = ["pointer"]` (or keys, type,
+/// run, read, act) it asks exactly as `click` (…) would, and a refusal of any of them refuses it.
+pub const EVAL_GROUPS: [&str; 5] = ["read", "pointer", "keys", "type", "run"];
+
+/// The focused pane is a web pane and the pane area has the keyboard (no native field).
+fn web_pane_focused(i: &Inner) -> bool {
+    let s = i.st.lock().unwrap();
+    matches!(s.app.focus, FocusArea::Pane) && s.app.text_field.is_none() && s.app.focused_pane().is_some_and(|p| p.is_web())
+}
+
+/// `apps panel <app>/<panel> eval <js…>` (words from the CLI) or `{"panel", "eval"}` (`ctl call`)
+/// → (panel, js).
+pub fn eval_args(a: &Value) -> Option<(String, String)> {
+    if let Some(w) = a.get("words").and_then(Value::as_array) {
+        let w: Vec<&str> = w.iter().filter_map(Value::as_str).collect();
+        return match w.as_slice() {
+            ["panel", p, "eval", js @ ..] => Some(((*p).to_owned(), js.join(" "))),
+            _ => None,
+        };
+    }
+    match (a.get("panel").and_then(Value::as_str), a.get("eval").and_then(Value::as_str)) {
+        (Some(p), Some(js)) => Some((p.to_owned(), js.to_owned())),
+        _ => None,
+    }
+}
+
+/// GH #8: run `js` in an open panel's page → its JSON value. Logged to ctl.log like every input
+/// command, then approved for every group in [`EVAL_GROUPS`] before anything reaches the page.
+async fn panel_eval(i: &Arc<Inner>, a: &Value, agent: &str, pid: Option<i32>) -> Result<Value, String> {
+    let (panel, js) = eval_args(a).ok_or("apps panel <app>/<panel> eval '<js>'")?;
+    log_action(i, agent, pid, "apps.panel.eval", &json!({"panel": panel, "js": js}));
+    for g in EVAL_GROUPS {
+        approve(i, g, agent).await?;
+    }
+    let p = crate::webpanel::Panel::parse(&panel).ok_or_else(|| format!("panel `{panel}`: <app>/<panel>"))?;
+    if js.trim().is_empty() {
+        return Err("apps panel <app>/<panel> eval '<js>': no script".into());
+    }
+    if js.len() > crate::webpanel::MAX_EVAL_SOURCE {
+        return Err(format!("script is {} bytes (max {})", js.len(), crate::webpanel::MAX_EVAL_SOURCE));
+    }
+    let ms = a
+        .get("timeout_ms")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(crate::webpanel::EVAL_TIMEOUT_MS)
+        .clamp(1, crate::webpanel::MAX_EVAL_TIMEOUT_MS);
+    let epoch = i.drive_epoch.load(Ordering::SeqCst);
+    let (id, rx) = crate::webpanel::eval_begin(&p);
+    i.send(Out::AppPanelReply(crate::webpanel::eval_request(&p, &id, &js)));
+    let r = match tokio::time::timeout(Duration::from_millis(ms), rx).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(_)) => Err("the eval was dropped".into()),
+        Err(_) => {
+            crate::webpanel::eval_cancel(&id);
+            Err(format!("{panel}: no answer in {ms} ms (is the panel open in a window?)"))
+        }
+    };
+    if i.drive_epoch.load(Ordering::SeqCst) != epoch {
+        return Err("stopped by the user".into());
+    }
+    r.map_err(|e| format!("{panel}: {e}"))
+}
+
 /// Point for a pointer command: X Y or --el (center from core).
 fn point(
     i: &Inner,
@@ -463,6 +528,8 @@ async fn run(
             .collect::<Vec<_>>())),
         "state" => i.readstate(s(a, "path")),
         "agents" => Ok(crate::agents::ctl_agents(i, a)),
+        // GH #8: `apps panel <app>/<panel> eval '<js>'` runs in the panel's page: gated like driving
+        "apps" if eval_args(a).is_some() => panel_eval(i, a, agent, pid).await,
         // harness/apps/CONTRACTS.md §12: `apps [--json]`, `apps {"consent": "approve"|"cancel"}`
         "apps" => crate::apps::ctl_apps(i, a).await, // f34: async (install / consent / panel calls)
         c if c.starts_with("apps.") => crate::apps::ctl_verb(i, c, a).await, // f34: f30's `mmux apps|net|fleet` ctl verbs
@@ -671,6 +738,14 @@ async fn run(
                     results.push(json!({"key": c.notation(), "result": "herdr"}));
                     continue;
                 }
+                // GH #8: a focused web pane's keys go the way a real key does (Swift: the page's web view
+                // asks core first, bindings win; what core passes through is a real keydown in the page).
+                // Checked per chord: a binding (⌃S k) can move focus out of the web pane mid-sequence.
+                if web_pane_focused(i) {
+                    ui(i, CtlUiRequest::Keys { window: w, events: vec![k] }).await?;
+                    results.push(json!({"key": c.notation(), "result": "web_pane"}));
+                    continue;
+                }
                 let r = i_key(i, &k);
                 results.push(json!({"key": c.notation(), "result": r}));
             }
@@ -733,6 +808,20 @@ async fn run(
                     i.apply(Intent::PickerQuery {
                         query: format!("{q}{t}"),
                     });
+                }
+                // GH #8: a focused web pane: the text as key events into its page (as `keys`)
+                FocusArea::Pane if web_pane_focused(i) => {
+                    let events: Vec<KeyInput> = t
+                        .chars()
+                        .map(|c| KeyInput {
+                            keycode: 0xFFFF,
+                            chars: c.to_string(),
+                            text: Some(c.to_string()),
+                            synthetic: true,
+                            ..Default::default()
+                        })
+                        .collect();
+                    ui(i, CtlUiRequest::Keys { window: w, events }).await?;
                 }
                 FocusArea::Pane => {
                     let p = i.focused_pane().ok_or("no focused pane")?;

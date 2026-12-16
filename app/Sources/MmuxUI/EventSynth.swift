@@ -74,6 +74,7 @@ public indirect enum CtlUIRequest: Equatable {
 
 public enum EventSynth {
     static var eventNumber = 1000
+    static func nextEventNumber() -> Int { eventNumber += 1; return eventNumber }
 
     static func flags(_ mods: [String]) -> NSEvent.ModifierFlags {
         var f: NSEvent.ModifierFlags = []
@@ -144,10 +145,24 @@ public enum EventSynth {
             let p = base(w, x, y)
             let (down, up): (NSEvent.EventType, NSEvent.EventType) =
                 button == "right" ? (.rightMouseDown, .rightMouseUp) : button == "middle" ? (.otherMouseDown, .otherMouseUp) : (.leftMouseDown, .leftMouseUp)
-            send(w, mouse(w, .mouseMoved, p, f, count: 0))
-            for c in 1...max(1, count) {
-                send(w, mouse(w, down, p, f, count: c))
-                send(w, mouse(w, up, p, f, count: c))
+            // GH #8: a left click on a web pane's page reaches the page itself (WebPane.swift); an unfocused pane is
+            // focused by core first, exactly as before. A focused page gets it only once (not through the window too).
+            let page = button == "left" ? (w.contentView as? RootView)?.webPage(at: CGPoint(x: x, y: y)) : nil
+            if page?.focused != true {
+                send(w, mouse(w, .mouseMoved, p, f, count: 0))
+                for c in 1...max(1, count) {
+                    send(w, mouse(w, down, p, f, count: c))
+                    send(w, mouse(w, up, p, f, count: c))
+                }
+            }
+            if let pg = page {
+                RootView.synthesizing = true
+                defer { RootView.synthesizing = false }
+                pg.view.pageMouse(.mouseMoved, at: pg.local, flags: f, count: 0)
+                for c in 1...max(1, count) {
+                    pg.view.pageMouse(.leftMouseDown, at: pg.local, flags: f, count: c)
+                    pg.view.pageMouse(.leftMouseUp, at: pg.local, flags: f, count: c)
+                }
             }
         case .move(_, let x, let y):
             send(w, mouse(w, .mouseMoved, base(w, x, y), [], count: 0))
@@ -187,7 +202,20 @@ public enum EventSynth {
                                                charactersIgnoringModifiers: k.chars ?? k.text ?? "", isARepeat: k.is_repeat ?? false,
                                                keyCode: k.keycode)
                 else { continue }
-                if let root = w.contentView as? RootView, w.firstResponder !== root { w.makeFirstResponder(root) }
+                let root = w.contentView as? RootView
+                // GH #8: a focused web pane: the key goes in like a real one (its web view: core first, then the
+                // page), built for the web view's own window (offscreen: the shared host window)
+                if let r = root, !r.webKeysBlocked, let v = r.focusedWebView, let vw = v.window {
+                    guard let ve = NSEvent.keyEvent(with: e.type, location: .zero, modifierFlags: e.modifierFlags, timestamp: e.timestamp,
+                                                    windowNumber: vw.windowNumber, context: nil, characters: e.characters ?? "",
+                                                    charactersIgnoringModifiers: e.charactersIgnoringModifiers ?? "", isARepeat: e.isARepeat,
+                                                    keyCode: e.keyCode) else { continue }
+                    RootView.synthesizing = true
+                    defer { RootView.synthesizing = false }
+                    v.ctlKey(ve)
+                    continue
+                }
+                if let root, w.firstResponder !== root { w.makeFirstResponder(root) }
                 send(w, e)
             }
         case .shot, .approve, .os:

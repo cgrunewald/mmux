@@ -16,6 +16,17 @@
 //      (workspace / focused pane / worktree, computed + coalesced in mmux-ffi apps.rs; Swift only forwards)
 //   theme change ─► window.__mmuxAppTheme(vars, scheme) ("mmux:theme" event) · tab closed ─► __mmuxAppClosed()
 //   offscreen shots: prepareSnapshot() → takeSnapshot, drawn by draw() (cacheDisplay can't see a WKWebView)
+//   GH #8 ctl eval: core `app_panel_reply` {panel, eval: {id, js}} ─► evaluate(): the panel's shown page
+//      (callAsyncJavaScript, page world: an expression or a function body, awaited, JSON.stringify'd)
+//      ─► call(panel, {op: "ctl.evalResult", args: {eval: id, ok, json | error}}) (webpanel.rs eval_finish;
+//      a page posting that op itself is refused in received())
+//   GH #7 frames: requestAnimationFrame never ran in a pane while WebKit counted the page as hidden. WebKit's
+//      own signal is the window's occlusion state, which macOS reports as "not visible" with the display
+//      asleep, the screen locked or a headless/VM session, while mmux is showing the pane: occlusion
+//      detection is off for every panel (as it was for offscreen ones), and frameScript backs rAF with a
+//      50 ms timer while mmux shows the panel (pageVisible: in a window, not hidden, not minimized) — a
+//      pane that isn't shown (another workspace or tab, docked/collapsed, herdr layout, minimized) has
+//      neither, and WebKit throttles it as before.
 //
 // MmuxUI has no FFI: the app target installs `call` / `file` (app/Sources/mmux/CoreBridge.swift, `// f36`).
 // MMUX_WEBPANEL_LOG=1: one stderr line per bridge call / reply / blocked load / title change (no data, no bodies).
@@ -101,6 +112,7 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         super.setFrameSize(s)
         web?.frame = CGRect(origin: .zero, size: bounds.size)
         if let h = offscreenHost { h.setContentSize(bounds.size) }
+        syncVisibility()   // GH #7: an empty frame is not shown
     }
 
     // MARK: inspector glue (InspectorView / InspectorBodies call these)
@@ -224,6 +236,9 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         let initJSON = Self.json(["name": p.app, "panel": p.panel, "theme": Self.vars(theme), "scheme": theme.isLight ? "light" : "dark"])
         ucc.addUserScript(WKUserScript(source: js.replacingOccurrences(of: "/*@MMUX_INIT@*/null", with: initJSON),
                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // GH #7: rAF keeps running while mmux shows the panel (file header)
+        ucc.addUserScript(WKUserScript(source: Self.frameScript.replacingOccurrences(of: "/*@MMUX_VISIBLE@*/false", with: pageVisible ? "true" : "false"),
+                                       injectionTime: .atDocumentStart, forMainFrameOnly: true))
         ucc.add(WeakHandler(self), name: "mmuxApp")
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
         cfg.preferences.isFraudulentWebsiteWarningEnabled = false   // Safe Browsing lookups are network
@@ -249,11 +264,15 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
             }
         }
         web = w
+        // GH #7: WebKit's "page hidden" comes from the window's occlusion state, which is wrong for a pane mmux
+        // shows (display asleep, locked screen, headless / VM session; offscreen: an alpha-0 host). mmux knows
+        // when the panel is shown (pageVisible); a hidden / removed view or a minimized window still hides it.
+        if w.responds(to: NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")) { w.setValue(false, forKey: "windowOcclusionDetectionEnabled") }
+        sentVisible = nil
         if Self.offscreen(self) {
             let h = Self.sharedOffscreenHost(size: bounds.size)
             h.contentView?.addSubview(w)
             w.frame = CGRect(origin: .zero, size: bounds.size)
-            if w.responds(to: NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")) { w.setValue(false, forKey: "windowOcclusionDetectionEnabled") }
             offscreenHost = h
         } else {
             addSubview(w)
@@ -333,6 +352,12 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
         var body = m.body as? [String: Any] ?? [:]
         let id = body["id"]
+        // GH #8: only Swift answers a ctl eval (evaluate()); a page can't post that op
+        if body["op"] as? String == Self.evalOp {
+            Self.log("\(p.key) refused a page message with op \(Self.evalOp)")
+            deliver(id: id ?? NSNull(), ok: false, value: ["code": "invalid", "message": "unknown op \"\(Self.evalOp)\""])
+            return
+        }
         let wire = (body["op"] as? String == "subscribe" ? "sub:" : "") + UUID().uuidString
         body["id"] = wire
         guard JSONSerialization.isValidJSONObject(body), let d = try? JSONSerialization.data(withJSONObject: body),
@@ -400,6 +425,15 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
             guard let o = (try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])) as? [String: Any],
                   let key = o["panel"] as? String else { return }
             let views = live.allObjects.filter { $0.panel?.key == key && $0.web != nil }
+            if let ev = o["eval"] as? [String: Any], let id = ev["id"] as? String {
+                // GH #8: the page the user sees (a pane or the active tab), else any live one
+                guard let v = views.first(where: { $0.pageVisible }) ?? views.first else {
+                    evalResult(key, id, ["ok": false, "error": "panel \(key) is not open"])
+                    return
+                }
+                v.evaluate(id: id, js: ev["js"] as? String ?? "")
+                return
+            }
             if let ev = o["event"] as? [String: Any], let ctx = ev["context"] {
                 for v in views where v.routes.watchesContext { v.contextEvent(ctx) }
                 return
@@ -426,6 +460,145 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
         if Thread.isMainThread { MainActor.assumeIsolated { route() } } else { DispatchQueue.main.async { route() } }
     }
+
+    // MARK: GH #8: ctl eval
+
+    /// The bridge op of an eval answer (webpanel.rs EVAL_OP).
+    static let evalOp = "ctl.evalResult"
+    /// webpanel.rs MAX_EVAL_RESULT.
+    static let maxEvalResult = 200 * 1024
+
+    /// Answers eval `id` of `panel` to core.
+    static func evalResult(_ panel: String, _ id: String, _ args: [String: Any]) {
+        var a = args
+        a["eval"] = id
+        log("\(panel) eval \((args["ok"] as? Bool) == true ? "ok" : "err")")
+        call?(panel, json(["id": "ctl-eval-reply", "op": evalOp, "args": a] as [String: Any]))
+    }
+
+    /// The function body callAsyncJavaScript runs: `js` as an expression (`document.title`) or as statements
+    /// (`const n = 1; return n`), awaited; the value as JSON text (undefined / functions → null).
+    static func evalBody(_ js: String, expression: Bool, marker: String) -> String {
+        var e = js.trimmingCharacters(in: .whitespacesAndNewlines)
+        while e.hasSuffix(";") { e = String(e.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let m = json(marker)
+        // expression: a marker on window says the body compiled and started (removed when it finishes)
+        let inner = expression ? "return (\n\(e)\n);" : js
+        return (expression ? "window[\(m)] = true;\n" : "")
+            + "const __mmuxEvalValue = await (async () => {\n\(inner)\n})();\n"
+            + (expression ? "delete window[\(m)];\n" : "")
+            + "const __mmuxEvalJSON = JSON.stringify(__mmuxEvalValue);\nreturn __mmuxEvalJSON === undefined ? \"null\" : __mmuxEvalJSON;"
+    }
+
+    static func jsError(_ e: Error) -> String {
+        let ns = e as NSError
+        return ns.userInfo["WKJavaScriptExceptionMessage"] as? String ?? ns.localizedDescription
+    }
+
+    /// Runs a ctl eval in this page (main thread) and answers core. An expression first; if that does not
+    /// even compile (the marker never ran), the same text as a function body.
+    func evaluate(id: String, js: String) {
+        guard let p = panel, let w = web, failure == nil else {
+            Self.evalResult(panel?.key ?? "-", id, ["ok": false, "error": "the panel has no page (\(failure ?? "not loaded"))"])
+            return
+        }
+        let key = p.key
+        let marker = "__mmuxEvalRan_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let done: (Result<Any, Error>) -> Void = { r in
+            switch r {
+            case .success(let v):
+                let s = v as? String ?? "null"
+                if s.utf8.count > Self.maxEvalResult {
+                    Self.evalResult(key, id, ["ok": false, "error": "result is \(s.utf8.count) bytes of JSON (max \(Self.maxEvalResult))"])
+                } else {
+                    Self.evalResult(key, id, ["ok": true, "json": s])
+                }
+            case .failure(let e): Self.evalResult(key, id, ["ok": false, "error": Self.jsError(e)])
+            }
+        }
+        Self.log("\(key) eval id=\(id)")
+        w.callAsyncJavaScript(Self.evalBody(js, expression: true, marker: marker), arguments: [:], in: nil, in: .page) { [weak self, weak w] r in
+            guard case .failure(let e) = r, let w else { done(r); return }
+            // failed: did the expression start? (reads and clears the marker) A SyntaxError before it started means
+            // the text is statements: run it as a function body (never twice: nothing of it ran)
+            w.callAsyncJavaScript("const r = window[m] === true; delete window[m]; return r;", arguments: ["m": marker], in: nil, in: .page) { ran in
+                let started = (try? ran.get()) as? Bool ?? true
+                guard !started, Self.jsError(e).contains("SyntaxError"), self?.web === w else { done(r); return }
+                w.callAsyncJavaScript(Self.evalBody(js, expression: false, marker: marker), arguments: [:], in: nil, in: .page, completionHandler: done)
+            }
+        }
+    }
+
+    // MARK: GH #7: frames while shown
+
+    /// Document start, page world: `requestAnimationFrame` callbacks also get a 50 ms timer while mmux shows the
+    /// panel (`__mmuxAppVisible(true)`), so a page that draws in rAF works even when WebKit's own frames stop;
+    /// when WebKit's frames run (the normal case) they come first and the timer does nothing. Hidden: native only.
+    static let frameScript = """
+    (function () {
+      "use strict";
+      var raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window);
+      var setT = window.setTimeout.bind(window), clearT = window.clearTimeout.bind(window);
+      var now = performance.now.bind(performance);
+      var visible = /*@MMUX_VISIBLE@*/false, next = 1, cbs = new Map();
+      function run(id, t) {
+        var c = cbs.get(id); if (!c) return;
+        cbs.delete(id); caf(c.n); if (c.t) clearT(c.t);
+        c.f(t);
+      }
+      function arm(id, c) { if (visible && !c.t) c.t = setT(function () { run(id, now()); }, 50); }
+      Object.defineProperty(window, "requestAnimationFrame", { configurable: true, writable: true, value: function requestAnimationFrame(f) {
+        if (typeof f !== "function") return raf(f);
+        var id = next++, c = { f: f, n: 0, t: 0 };
+        c.n = raf(function (t) { run(id, t); });
+        cbs.set(id, c); arm(id, c);
+        return id;
+      } });
+      Object.defineProperty(window, "cancelAnimationFrame", { configurable: true, writable: true, value: function cancelAnimationFrame(id) {
+        var c = cbs.get(id); if (!c) return;
+        cbs.delete(id); caf(c.n); if (c.t) clearT(c.t);
+      } });
+      Object.defineProperty(window, "__mmuxAppVisible", { value: function (v) {
+        visible = v === true;
+        cbs.forEach(function (c, id) { if (visible) arm(id, c); else if (c.t) { clearT(c.t); c.t = 0; } });
+      } });
+    })();
+    """
+
+    /// mmux shows this panel: in a window, not hidden (itself or an ancestor: another tab, collapsed, herdr), the
+    /// page's window ordered in and not minimized (offscreen runs: the shared host window).
+    var pageVisible: Bool {
+        guard let w = web, let pw = w.window, window != nil, pw.isVisible, !pw.isMiniaturized else { return false }
+        return !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0
+    }
+    private var sentVisible: Bool?
+    private var windowObservers: [NSObjectProtocol] = []
+
+    /// Tells the page when it starts / stops being shown (frameScript).
+    func syncVisibility(force: Bool = false) {
+        guard let w = web else { return }
+        let v = pageVisible
+        guard force || v != sentVisible else { return }
+        sentVisible = v
+        Self.log("\(panel?.key ?? "-") visible \(v)")
+        w.evaluateJavaScript("window.__mmuxAppVisible && window.__mmuxAppVisible(\(v))")
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        for o in windowObservers { NotificationCenter.default.removeObserver(o) }
+        windowObservers = []
+        if let win = window {
+            for n in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+                windowObservers.append(NotificationCenter.default.addObserver(forName: n, object: win, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.syncVisibility() }
+                })
+            }
+        }
+        syncVisibility()
+    }
+    public override func viewDidHide() { super.viewDidHide(); syncVisibility() }
+    public override func viewDidUnhide() { super.viewDidUnhide(); syncVisibility() }
 
     // MARK: navigation (no other origin, no new windows, no downloads)
 
@@ -458,6 +631,7 @@ public final class WebPanelView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard webView === web else { return }
         snapshot = nil
         needsDisplay = true
+        syncVisibility(force: true)   // GH #7: the new document's frameScript starts from the load-time value
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

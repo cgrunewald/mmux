@@ -11,6 +11,12 @@
 //      unfocused web pane goes to core first (focuses it), like a terminal pane
 //   close: the pane leaves the layout ─► RootView.syncPanes ─► WebPanelView.close() (pending promises reject)
 //   offscreen shots: prepareWebPaneSnapshots ─► WebPanelView.prepareSnapshot for each web pane
+//   GH #8 ctl (EventSynth): `ctl click` at a web pane's page: an unfocused pane's click goes to the root view first
+//      (core focuses it, as before), then the page gets the click itself (KeyedWebView.pageMouse: real NSEvents for
+//      the web view's own window, so offscreen hosts work too; left button only, a right click would open
+//      WebKit's modal context menu). `ctl keys` / `ctl type` on a focused web pane: core sends each key here
+//      (ctl.rs) and KeyedWebView.keyDown runs it like a real key (core first, bindings win; passthrough → page)
+//   GH #7 frames: WebPanel.swift (occlusion detection off, frameScript, pageVisible / syncVisibility)
 //
 // Several live web views at once are fine (inspector + panes, several windows): each is its own sandboxed
 // WKWebView; bridge replies go to the view that sent the call id, events to every view of that panel.
@@ -113,6 +119,31 @@ final class KeyedWebView: WKWebView {
         if e.type == .keyDown, edit(e) { return }
         toWebKit(e)
     }
+
+    /// GH #8: a ctl key for the focused web pane, run as a real key typed into this view (first responder of
+    /// its own window, core first through keyDown / keyUp). `e` is built for this view's window.
+    func ctlKey(_ e: NSEvent) {
+        if let w = window, w.firstResponder !== self { w.makeFirstResponder(self) }
+        if e.type == .keyUp { keyUp(with: e) } else { keyDown(with: e) }
+    }
+
+    /// GH #8: a ctl mouse event for the page at `local` (the owning WebPanelView's flipped coordinates), as an
+    /// NSEvent of this view's own window (the shared host window offscreen). Core is not asked: the caller sent
+    /// the click to the root view first when the pane needed focusing.
+    func pageMouse(_ type: NSEvent.EventType, at local: CGPoint, flags: NSEvent.ModifierFlags, count: Int) {
+        guard let w = window else { return }
+        let inView = NSPoint(x: local.x, y: isFlipped ? local.y : bounds.height - local.y)
+        let p = convert(inView, to: nil)
+        guard let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: w.windowNumber, context: nil, eventNumber: EventSynth.nextEventNumber(), clickCount: count,
+                                         pressure: type == .leftMouseDown ? 1 : 0) else { return }
+        switch type {
+        case .mouseMoved: super.mouseMoved(with: e)
+        case .leftMouseDown: super.mouseDown(with: e)
+        case .leftMouseUp: super.mouseUp(with: e)
+        default: break
+        }
+    }
 }
 
 extension PaneView {
@@ -133,6 +164,7 @@ extension PaneView {
         v.theme = theme
         layoutWeb()
         v.show(p)
+        v.syncVisibility()   // GH #7
         // unfocused panes are dimmed like terminals (a bit less: a page is mostly text)
         v.alphaValue = model.dimmed ? 0.72 : 1
     }
@@ -198,6 +230,19 @@ extension RootView {
     func webKeyCameBack(_ e: NSEvent) -> Bool {
         if let v = window?.firstResponder as? KeyedWebView, v.cameBack(e) { return true }
         return focusedWebView?.cameBack(e) == true
+    }
+
+    /// GH #8: the web pane page under `p` (root view coordinates), focused or not: its web view, the point in its
+    /// panel's coordinates, and whether that pane already has the focus. Nil when something modal owns input.
+    func webPage(at p: CGPoint) -> (view: KeyedWebView, local: CGPoint, focused: Bool)? {
+        guard !webKeysBlocked, let w = win else { return nil }
+        for pm in w.panes where pm.web != nil {
+            guard let panel = panes[pm.id]?.webPanel, panel.pageVisible, let v = panel.web as? KeyedWebView else { continue }
+            let local = panel.convert(p, from: self)
+            guard panel.bounds.contains(local) else { continue }
+            return (v, local, pm.focused && model?.focus == "pane")
+        }
+        return nil
     }
 
     /// Mouse: inside the focused web pane's web view, the page gets the event; anywhere else the root view.

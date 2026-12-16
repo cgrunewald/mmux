@@ -59,7 +59,14 @@ fn parse(cmd: &str, rest: &[String]) -> Result<Value, String> {
         "find" => {
             a.insert("query".into(), json!(pos.join(" ")));
         }
-        "apps" => _ = a.insert("words".into(), json!(pos)), // f34: `apps install <src>`, `apps consent approve`, `apps panel <a>/<p> call <json>`
+        "apps" => {
+            // f34: `apps install <src>`, `apps consent approve`, `apps panel <a>/<p> call <json>`
+            // GH #8: `apps panel <a>/<p> eval '<js>' [--timeout 10s]`
+            a.insert("words".into(), json!(pos));
+            if let Some(t) = a.remove("timeout") {
+                a.insert("timeout_ms".into(), json!(dur_ms(t.as_str().unwrap_or("10s")).ok_or("bad --timeout")?));
+            }
+        }
         "read-pane" => {
             a.insert("pane".into(), json!(pos.first().ok_or("read-pane <ref>")?));
             if let Some(v) = a.get("scrollback").cloned() {

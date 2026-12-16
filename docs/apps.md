@@ -406,6 +406,15 @@ The palette has an `Open <title> as a pane` row for every installed panel.
    pane focuses it; once focused, clicks and scrolling go to the page.
 5. **Mac only.** Web panes are never sent to a machine: a session's saved layout has the tab's
    terminals only, herdr layouts skip them, and the phone client never sees them.
+6. **Frames.** `requestAnimationFrame` runs while mmux shows the panel, also with the display asleep or
+   in a headless session. A panel that isn't shown (another workspace or tab, docked, minimized) is
+   throttled like any hidden page.
+7. **Testing a panel.** `mmux ctl click X Y` on a web pane clicks the page (an unfocused pane is focused
+   first); `mmux ctl keys` / `ctl type` on a focused web pane type into the page (bindings like `⌃S`
+   still win). `mmux ctl apps panel <app>/<panel> eval '<js>' [--timeout 10s]` runs JS in the panel's
+   shown page (an expression, or statements with `return`; promises are awaited) and prints the JSON
+   result. eval needs every `[ctl] require_approval` group a driving command would (read, pointer,
+   keys, type, run) and is logged to `ctl.log`.
 
 ## 9. CLI
 
