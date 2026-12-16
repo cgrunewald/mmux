@@ -55,6 +55,17 @@ drops, sleeps, daemon upgrades and reboots.
 **Remote machines** need no manual mmux installation when the app bundles their platform. The app installs the same binary on them the first time you connect, for
 Linux (x86_64, aarch64; static) and macOS (Apple Silicon, Intel).
 
+### Uninstall
+
+mmux keeps state in three places. Remove all three for a clean uninstall:
+`~/Library/Application Support/mmux` (the app), `~/.local/share/mmux` (data), and
+`~/.local/state/mmux`, on the Mac and on every Linux host. The last one is easy to miss:
+`~/.local/state/mmux/fleet` holds the machine's fleet pin (`fleet.pub`), its machine key and the
+signed fleet docs, and `~/.local/state/mmux/apps` holds installed app bundles and app state.
+If you reinstall and set up a new fleet key, machines that still have the old pin refuse
+enrollment (`fleet_mismatch`): use `mmux fleet enroll <host> --replace-key` rather than deleting
+files by hand.
+
 ## Quick start
 
 For source builds, [build the remote binaries first](#building-from-source). The app embeds their SHA256SUMS at compile time. Rebuild the core after changing them, before adding hosts.

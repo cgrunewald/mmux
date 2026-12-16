@@ -120,7 +120,7 @@ blocks = "connect"
 
 ## E. Fleet: labels and placement (for apps)
 
-1. Enroll (pins the fleet key, signs the roster): `mmux fleet enroll atlas forge`.
+1. Enroll (pins the fleet key, signs the roster): `mmux fleet enroll atlas forge`. A host answers `fleet_mismatch` (exit 8; the old fleet key was lost) → `mmux fleet enroll <host> --replace-key [--yes]` (references/fleet-relay.md, "Recovering from fleet_mismatch").
 2. Label: `mmux fleet label forge gh` (`--rm` removes). Apps place roles with `where`/`prefer = ["label:gh"]`.
 3. Inspect: `mmux fleet docs [--json]` (roster, policy, placement, network).
 4. Network (optional; default = every machine reaches the Mac relay): write `network.toml`, then `mmux fleet network network.toml` (validates with file:line:col, signs, pushes).

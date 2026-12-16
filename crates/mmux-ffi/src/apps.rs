@@ -498,6 +498,18 @@ impl Live {
         self.listen().await;
     }
 
+    /// GH #6, after [`Controller::enroll_replacing_key`] succeeded: the relay drops every fleet
+    /// doc it holds and takes the controller's, under the controller's own current key. Only
+    /// `apps.fleet.enroll` with `replace_key` calls this; every other path is `set_fleet`,
+    /// which still refuses another fleet's docs and older versions.
+    fn reset_relay(&self, i: &Arc<Inner>) {
+        let Some(relay) = crate::relay::live_relay(i) else { return };
+        let Ok(key) = self.ctl.keys().fleet_key() else { return };
+        let fp = key.public().as_b64().to_owned();
+        *self.fleet_pub.lock().unwrap() = Some(fp.clone());
+        relay.reset_fleet(mmux_relay::FleetDocs { fleet_pub: fp, roster: self.ctl.roster(), policy: self.ctl.policy(), placement: self.ctl.placement(), network: self.ctl.network() });
+    }
+
     /// `bus.listen` on the Mac's daemon: every installed app's `x -> mac` talk topics and
     /// `[ui]` badges / notifications.
     async fn listen(&self) {
@@ -1711,6 +1723,17 @@ fn log_targets(ctl: &Controller, spec: &str, on: &[String]) -> Result<(String, V
 /// answers (f30, `{cmd, args}`). Errors carry a §13 reason when one applies.
 /// `apps.install` installs only with `approve: true` (the CLI showed `apps.plan` and got
 /// `--yes` or a tty `y`); the app never approves consent for it.
+/// `apps.fleet.enroll`: the Mac (the control node) joins the fleet unless it is named in
+/// `hosts` or already in the roster.
+async fn join_mac(live: &Live, hosts: &[String], failed: &mut Vec<String>) {
+    let mac = crate::hosts::local_name();
+    if !hosts.contains(&mac) && !live.ctl.roster().is_some_and(|r| r.1.machines.contains_key(&mac)) && live.direct.conn(&mac).is_some() {
+        if let Err(e) = live.ctl.enroll(&mac).await {
+            failed.push(format!("{mac} (this Mac): {}", cerr(e)));
+        }
+    }
+}
+
 pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, String> {
     use mmux_proto::fleet::reason as rs;
     let live = rt(i).live(i).ok_or_else(|| format!("{cmd} needs the live fleet controller (this app runs in fixture mode)"))?;
@@ -1903,18 +1926,32 @@ pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, Str
                 return Err(format!("{cmd}: `hosts` is empty"));
             }
             let (mut ok, mut failed) = (Vec::new(), Vec::new());
-            // the Mac is the control node: it joins first (an enroll of a member is a refresh)
-            let mac = crate::hosts::local_name();
-            if !hosts.contains(&mac) && !ctl.roster().is_some_and(|r| r.1.machines.contains_key(&mac)) && live.direct.conn(&mac).is_some() {
-                if let Err(e) = ctl.enroll(&mac).await {
-                    failed.push(format!("{mac} (this Mac): {}", cerr(e)));
-                }
+            // GH #6: `mmux fleet enroll --replace-key` (the CLI confirmed on a tty or with --yes)
+            let replace_key = truthy(a.get("replace_key"));
+            // the Mac is the control node: it joins first (an enroll of a member is a refresh).
+            // With --replace-key it joins after the replace, under the new key: before it, the
+            // controller's docs may still be the lost key's (a plain enroll is refused). The
+            // Mac's daemon itself is replaced only when it is named in `hosts`.
+            if !replace_key {
+                join_mac(&live, &hosts, &mut failed).await;
             }
+            let mut replaced = false;
             for h in &hosts {
-                match ctl.enroll(h).await {
-                    Ok(id) => ok.push(json!({"host": h, "fingerprint": id.fingerprint, "version": id.version, "caps": id.caps})),
+                let r = if replace_key { ctl.enroll_replacing_key(h).await } else { ctl.enroll(h).await };
+                match r {
+                    Ok(id) => {
+                        replaced |= replace_key;
+                        ok.push(json!({"host": h, "fingerprint": id.fingerprint, "version": id.version, "caps": id.caps}));
+                    }
                     Err(e) => failed.push(format!("{h}: {}", cerr(e))),
                 }
+            }
+            if replace_key {
+                join_mac(&live, &hosts, &mut failed).await;
+            }
+            if replaced {
+                // the relay's docs were signed by the lost key: only now may they go
+                live.reset_relay(i);
             }
             live.sync(i).await;
             live.refresh().await;
@@ -1946,6 +1983,11 @@ pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, Str
                 "policy": {"rules": policy.rules.iter().map(|r| r.text.clone()).collect::<Vec<_>>(), "consent": policy.consent},
                 "placement": ctl.placement().map(|p| p.1).unwrap_or_default(),
                 "network": ctl.network().map(|n| n.1),
+                // what the Mac relay routes by (GH #6: after --replace-key it follows the new key)
+                "relay": crate::relay::live_relay(i).map(|r| {
+                    let d = r.fleet();
+                    json!({"fleet_pub": d.fleet_pub, "versions": r.fleet_versions(), "roster": d.roster.map(|x| x.1)})
+                }),
             }));
         }
         other => return Err(format!("unknown command `{other}` (apps.plan|install|status|logs|rollout|rollback|rm|revoke|secret.set|net.status|net.path|fleet.enroll|fleet.label|fleet.network|fleet.docs)")),

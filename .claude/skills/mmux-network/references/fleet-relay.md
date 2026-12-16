@@ -7,6 +7,7 @@ Sources: `docs/apps.md` §2, §4, §9–11; `docs/relay.md`; `harness/apps/CONTR
 
 ```text
 mmux fleet enroll <host>…              pin the fleet key on each host (config.toml names), signed roster v+1
+mmux fleet enroll <host>… --replace-key [--yes]   a host answers fleet_mismatch: see below
 mmux fleet label <host> <label>… [--rm]
 mmux fleet network <network.toml>      validate (file:line:col), sign, push
 mmux fleet docs [--json]               roster, policy, placement, network held by this controller
@@ -18,6 +19,25 @@ mmux hub run --fabric F --listen wss://HOST:PORT/bus [--tls-cert F --tls-key F |
 
 Exit: 0 ok · 1 error · 2 usage/invalid · 3 denied · 4 unreachable · 8 verification failed (another fleet's key).
 The CLI uses the running app's controller when its ctl socket answers; `--headless` makes the CLI the controller.
+
+### Recovering from fleet_mismatch: `--replace-key`
+
+`mmux fleet enroll <host>… --replace-key [--yes]`. Use it when a machine answers
+fleet_mismatch: it trusts a fleet key this controller doesn't have, usually because the old
+key was lost (app reinstalled, `~/.config/mmux/fleet/fleet.key` deleted). Each host drops the
+fleet key it has pinned, every doc signed by it (roster, policy, placement, network), its
+machine key and the app instances those docs placed there. It then enrolls under this
+controller's key, without restarting mmuxd. If this controller's own docs were signed by the
+lost key, they are dropped too (installed apps must be reinstalled; `labels.toml` stays). It
+asks for confirmation on a terminal; without one, pass `--yes`. Only the app, tools outside
+mmux panes, and the Mac's own connection may do this; panes, plugins and bus messages cannot.
+Replace every machine of the old fleet, then reinstall your apps.
+
+With the app running, the CLI sends this to the app's controller; the app's relay then drops
+the docs it held for the old key and routes by the new fleet at once (no app restart). The
+Mac's own daemon is replaced only when you name it (`mmux fleet enroll <this-mac> atlas
+--replace-key`); otherwise it joins with a plain enroll, which fails with fleet_mismatch
+while it still pins the old key.
 
 Placement selectors (app.toml `where` / `prefer`): `label:x`, `os:linux|macos`, `arch:arm64|x86_64`,
 `fabric:<name>`, `node:<name>`, `role:<r>`, `gpu`, `power:ac`, `mem>=<GiB>`; `!` negates.

@@ -350,6 +350,34 @@ impl Relay {
                 }
             }
         }
+        self.fleet_changed();
+    }
+
+    /// Drop every held fleet doc and take `docs` as they are: no version or
+    /// fleet-key comparison with what was held. Only for the controller that
+    /// replaced its own fleet key (`mmux fleet enroll --replace-key`, GH #6):
+    /// the docs it held were signed by the lost key and can never be
+    /// superseded through [`set_fleet`](Self::set_fleet), which still refuses
+    /// another fleet's docs. The caller must hand over docs it verified under
+    /// its own current key; `docs.fleet_pub` must name it (empty → ignored,
+    /// nothing changes).
+    pub fn reset_fleet(&self, docs: FleetDocs) {
+        if docs.fleet_pub.is_empty() {
+            tracing::warn!("reset_fleet ignored: no fleet key");
+            return;
+        }
+        let i = &self.inner;
+        {
+            let mut f = i.fleet.write().unwrap();
+            tracing::warn!(old = %f.docs.fleet_pub, new = %docs.fleet_pub, "reset_fleet: held fleet docs dropped (controller replaced its key)");
+            *f = Arc::new(FleetState::new(docs));
+        }
+        self.fleet_changed();
+    }
+
+    /// After the held fleet docs changed: topology, waiters, exposes, parked messages.
+    fn fleet_changed(&self) {
+        let i = &self.inner;
         i.rebuild_topology();
         i.fleet_gen.send_modify(|g| *g += 1);
         i.exposes.on_fleet(&i.fleet());
