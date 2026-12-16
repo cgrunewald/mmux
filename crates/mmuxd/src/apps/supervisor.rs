@@ -31,6 +31,13 @@
 //! `shutdown_all()` before it execs, and the new daemon's boot reconcile
 //! starts them again (fresh logs, restart count 0).
 //!
+//! **PATH** (GitHub #10): on macOS a child's PATH is mmuxd's own dir, then the
+//! user's login-shell PATH ([`super::loginpath`], captured once), then the
+//! daemon's PATH entries not already in it; elsewhere mmuxd's dir + the
+//! daemon's PATH. A bare `exec[0]` not found on that PATH is not spawned: the
+//! instance goes `failed` with reason `exec: <prog> not found on PATH` (no
+//! crash loop; `app.restart` or a new version tries again).
+//!
 //! Wiring for the glue (f02): [`Supervisor::set_emit`] with
 //! [`event_emitter`] on the daemon's events, [`Supervisor::set_probe`] for
 //! `req:` health, [`Supervisor::health_ok`] for the app socket's `health.ok`.
@@ -45,6 +52,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use super::loginpath::{self, LoginPath};
 use mmux_fleet::{Health, Limits, Restart, Runtime, Service};
 use mmux_proto::{
     error::{ErrorCode, RpcError},
@@ -187,19 +195,19 @@ fn reserved_env(k: &str) -> bool { k.starts_with("MMUX_APP") || k == "MMUX_ROLE"
 /// `service.env`, `spec.env`, then the identity vars and `PATH` (the
 /// daemon's dir first), which neither env can override. The child's env is
 /// cleared first, so nothing else of the daemon's env leaks.
-pub fn instance_env(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path) -> Vec<(String, String)> {
+pub fn instance_env(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path) -> Vec<(String, String)> { instance_env_with(spec, node, mmuxd_socket, &loginpath::global()) }
+
+/// [`instance_env`] with the PATH from `login` ([`LoginPath::child_path`]).
+pub fn instance_env_with(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path, login: &LoginPath) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = INHERITED_ENV.iter().filter_map(|k| std::env::var(k).ok().map(|v| ((*k).to_owned(), v))).collect();
     for (k, v) in spec.service.env.iter().chain(&spec.env) {
         if !reserved_env(k) {
             env.push((k.clone(), v.clone()));
         }
     }
-    let path = std::env::var("PATH").unwrap_or_default();
-    let path = match std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_string_lossy().into_owned())) {
-        Some(d) if path.is_empty() => d,
-        Some(d) => format!("{d}:{path}"),
-        None => path,
-    };
+    let own = std::env::var("PATH").unwrap_or_default();
+    let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_string_lossy().into_owned()));
+    let path = login.child_path(dir.as_deref(), &own);
     env.extend([
         ("MMUX_APP".to_owned(), spec.app.clone()),
         ("MMUX_ROLE".to_owned(), spec.role.clone()),
@@ -277,6 +285,12 @@ struct Hub {
     opts: SupervisorOpts,
     emit: Mutex<Option<EmitFn>>,
     probe: Mutex<Option<Arc<dyn HealthProbe>>>,
+    /// Where a child's PATH comes from (default: [`loginpath::global`]).
+    login: Mutex<Arc<LoginPath>>,
+}
+
+impl Hub {
+    fn login(&self) -> Arc<LoginPath> { self.login.lock().unwrap().clone() }
 }
 
 #[derive(Default)]
@@ -560,6 +574,19 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
         };
         let out = match child {
             Ok(child) => supervise(&inst, &spec, child, &mut stop).await,
+            Err(e) if not_on_path(&e) => {
+                // a missing program is not a crash: no restart until app.restart / a new version
+                let why = e.to_string();
+                tracing::error!(err = %why, "service program not found on PATH; failed until app.restart or a new version");
+                inst.log(LogStream::Sup, &why);
+                inst.push_run(RunRecord { version: spec.version.clone(), started_ms, exited_ms: Some(crate::now_ms()), cause: Some(why.clone()), ..Default::default() });
+                inst.set(|s| {
+                    s.state = InstanceState::Failed;
+                    s.pid = None;
+                    s.reason = Some(why);
+                });
+                return;
+            }
             Err(e) => {
                 let argv0 = spec.service.exec.first().map_or("", |s| s.as_str());
                 tracing::error!(argv0, args = spec.service.exec.len().saturating_sub(1), err = %e, "service spawn failed");
@@ -656,17 +683,39 @@ async fn run(inst: Arc<Instance>, spec: InstanceSpec, mut stop: watch::Receiver<
 }
 
 /// Spawn the service contained (ported from `mmux_plugin_host::process::spawn`).
-fn spawn_instance(inst: &Instance, spec: &InstanceSpec) -> std::io::Result<Child> { spawn_contained(spec, &(inst.hub.node)(), &inst.hub.mmuxd_socket, &[]) }
+fn spawn_instance(inst: &Instance, spec: &InstanceSpec) -> std::io::Result<Child> { spawn_contained_with(spec, &(inst.hub.node)(), &inst.hub.mmuxd_socket, &[], &inst.hub.login()) }
+
+/// `exec[0]` was not found on the child's PATH (the error [`spawn_contained`] returns for it).
+#[derive(Debug)]
+pub struct NotOnPath(pub String);
+
+impl std::fmt::Display for NotOnPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "exec: {} not found on PATH", self.0) }
+}
+
+impl std::error::Error for NotOnPath {}
+
+/// `e` is a [`NotOnPath`].
+pub fn not_on_path(e: &std::io::Error) -> bool { e.get_ref().is_some_and(|i| i.is::<NotOnPath>()) }
 
 /// Spawn `spec.service.exec` contained: [`instance_env`] (+ `extra`), cwd = the bundle, its own
 /// process group, rlimits; stdout/stderr piped. Also the job runner's spawn (jobs.rs).
-pub(crate) fn spawn_contained(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path, extra: &[(String, String)]) -> std::io::Result<Child> {
+/// The PATH is [`loginpath::global`]'s; a bare `exec[0]` not on it fails with [`NotOnPath`].
+pub(crate) fn spawn_contained(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path, extra: &[(String, String)]) -> std::io::Result<Child> { spawn_contained_with(spec, node, mmuxd_socket, extra, &loginpath::global()) }
+
+fn spawn_contained_with(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path, extra: &[(String, String)], login: &LoginPath) -> std::io::Result<Child> {
     if let Err(e) = crate::paths::ensure_private_dir(&spec.state_dir) {
         tracing::warn!(app = %spec.app, role = %spec.role, dir = %spec.state_dir.display(), err = %e, "app state dir");
     }
     let Some((prog, args)) = spec.service.exec.split_first() else { return Err(std::io::Error::other("service.exec is empty")) };
-    let mut env = instance_env(spec, node, mmuxd_socket);
+    let mut env = instance_env_with(spec, node, mmuxd_socket, login);
     env.extend(extra.iter().cloned());
+    if !prog.contains('/') {
+        let path = env.iter().rev().find(|(k, _)| k == "PATH").map_or("", |(_, v)| v.as_str());
+        if loginpath::find_on_path(prog, path).is_none() {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, NotOnPath(prog.clone())));
+        }
+    }
     let mut cmd = Command::new(prog);
     cmd.args(args).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
     if !spec.dir.as_os_str().is_empty() {
@@ -917,7 +966,7 @@ async fn check(inst: &Instance, spec: &InstanceSpec, warned: &mut bool) -> Resul
             let mut cmd = Command::new(prog);
             cmd.args(args)
                 .env_clear()
-                .envs(instance_env(spec, &(inst.hub.node)(), &inst.hub.mmuxd_socket))
+                .envs(instance_env_with(spec, &(inst.hub.node)(), &inst.hub.mmuxd_socket, &inst.hub.login()))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -975,7 +1024,7 @@ impl Supervisor {
     pub fn new(mmuxd_socket: PathBuf, node: NodeFn) -> Arc<Supervisor> { Self::with_opts(mmuxd_socket, node, SupervisorOpts::default()) }
 
     pub fn with_opts(mmuxd_socket: PathBuf, node: NodeFn, opts: SupervisorOpts) -> Arc<Supervisor> {
-        let hub = Arc::new(Hub { mmuxd_socket, node, opts, emit: Mutex::new(None), probe: Mutex::new(None) });
+        let hub = Arc::new(Hub { mmuxd_socket, node, opts, emit: Mutex::new(None), probe: Mutex::new(None), login: Mutex::new(loginpath::global()) });
         Arc::new(Supervisor { hub, instances: Mutex::new(BTreeMap::new()), locks: Mutex::new(HashMap::new()) })
     }
 
@@ -983,6 +1032,9 @@ impl Supervisor {
 
     /// Where `app.instance` statuses go (the glue: [`event_emitter`]).
     pub fn set_emit(&self, f: EmitFn) { *self.hub.emit.lock().unwrap() = Some(f); }
+
+    /// Where children's PATH comes from (default: the daemon's [`loginpath::global`]; tests pass their own).
+    pub fn set_login_path(&self, lp: Arc<LoginPath>) { *self.hub.login.lock().unwrap() = lp; }
 
     /// The `req:` health prober (the glue: a bus request to the instance).
     pub fn set_probe(&self, p: Arc<dyn HealthProbe>) { *self.hub.probe.lock().unwrap() = Some(p); }
@@ -1045,6 +1097,7 @@ impl Supervisor {
         if spec.service.runtime != Runtime::Process {
             return Err(RpcError::new(ErrorCode::InvalidParams, format!("{}/{}: runtime {:?} runs in the plugin host", spec.app, spec.role, spec.service.runtime)));
         }
+        loginpath::warm_path(self.hub.login()).await; // GH #10: the login shell runs once, off the runtime threads
         let inst = self.instances.lock().unwrap().entry(key).or_insert_with(|| Instance::new(self.hub.clone(), spec.clone())).clone();
         let (same, state) = (inst.spec.lock().unwrap().version == spec.version, inst.status.lock().unwrap().state);
         let alive = inst.runner_alive();

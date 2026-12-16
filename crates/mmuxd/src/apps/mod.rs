@@ -37,6 +37,7 @@ pub mod fleetdocs;
 pub mod jobruns; // scheduled jobs: durable run history + stored run output (retention, redaction)
 pub mod jobs; // scheduled job roles (schedule + run): the scheduler, durable state, runs
 pub mod localpolicy; // f44
+pub mod loginpath; // GH #10: Mac services and jobs get the user's login-shell PATH
 pub mod remotecall; // f55
 pub mod secrets;
 pub mod secretserve; // f46
@@ -317,6 +318,9 @@ impl Apps {
                 tracing::debug!(app = %key.0, role = %key.1, err = %e, "apps: stop");
             }
             placed.remove(&key); // drops the socket + bus sink
+        }
+        if !want.is_empty() {
+            loginpath::warm().await; // GH #10: capture the login-shell PATH off the runtime threads before a job or service spawns
         }
         let running: BTreeMap<InstanceKey, InstanceState> = self.supervisor.status().into_iter().map(|s| ((s.app, s.role), s.state)).collect();
         for (key, plan) in want {

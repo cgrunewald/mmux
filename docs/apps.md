@@ -136,6 +136,32 @@ fire; counts as up, so `install` returns and the app is healthy), `running` (a r
 `failed` (the last run failed: exit ≠ 0, timeout, killed, over memory; the next fire still
 happens). `stopped` once the job leaves the machine.
 
+### Which PATH a role gets
+
+A service, job run or `exec:` health check starts in the bundle dir with a cleared env (`HOME`,
+`USER`, locale, `TMPDIR`, …, the manifest `env`, `MMUX_*`), and this `PATH`:
+
+- **macOS:** mmuxd's own dir, then **your login shell's PATH**, then the daemon's own PATH
+  entries not already in it. mmuxd runs `$SHELL -l -i -c 'printf … "$PATH"'` once per daemon
+  (the first time a role starts there), in a clean env with no terminal, so `node`, `python`,
+  `bun`… from mise, nvm, fnm, asdf or Homebrew resolve as in a terminal (zsh, bash and fish
+  work). Only the marked PATH line is used (rc noise around it is ignored, relative entries
+  dropped). A shell that fails, prints no PATH, or takes over 3 s is killed with everything it
+  started, and roles get the daemon's PATH; `mmux logs` says why (`login-shell PATH capture
+  failed`). The PATH is read once: after changing your rc, restart mmuxd (quit and reopen the app).
+- **Linux:** mmuxd's dir, then the daemon's PATH (unchanged).
+
+Overrides: set `MMUX_APPS_PATH=/a/bin:/b/bin` in mmuxd's environment to use that instead of the
+login shell (any OS; empty = no login PATH at all). `PATH` in the manifest `env` is ignored (it is
+reserved), so for one role name the program by absolute path (`exec = ["/opt/homebrew/bin/node",
+"x.mjs"]`) or ship a wrapper script that sets `PATH` and `exec`s the real program.
+
+A bare `exec[0]` that is on none of those entries is not started: the instance goes `failed` and
+`mmux apps status` shows `exec: node not found on PATH` (no restarts, no `crash_loop`). Install
+the program, then restart mmuxd (which also reads the login PATH again), the role's Restart
+(`app.restart`), or `mmux apps rollout` a new version. A job run fails the same
+way (`spawn node: exec: node not found on PATH`).
+
 ## 3. Who may talk: `[talk]`
 
 Each line `"<role> -> <role|mac>" = ["topic:<pattern>", …]` allows requests and signals from the
@@ -496,6 +522,7 @@ mmux publish [<dir>] [--version X.Y.Z] [--dry-run]
 | a job failed hours ago | `mmux apps jobs <app> --history`, then `--log <run-id>`: the stored output survives restarts (newest 50 runs) | `stored_output_is_redacted_capped_and_rotated`, `scheduled_job_run_jobs_history_and_log` |
 | a blob holder's copy is corrupt or truncated | the reader's hash check fails; the next holder is tried; the bad holder re-hashes and drops its copy; none good: `verify_failed` (exit 8) | `blobs.rs` `corrupt_holder_is_detected` |
 | a blob put would pass the app's quota / the size cap | `InvalidParams` `quota` / `too_large`; nothing is stored | `blobs.rs` `put_here_get_there_scoped_and_capped` |
+| a role's program is not on that machine's PATH (`node` from nvm on a Mac, …) | not started: `failed`, `exec: node not found on PATH` in `mmux apps status`; no crash loop. On a Mac the PATH is your login shell's (§2) | mmuxd `apps_login_path` |
 | a job's `tz` is unknown on that machine | the job is `failed` with `unknown time zone …`; nothing runs there | (manifest check catches it at install) |
 
 All reasons: `no_instance`, `stale_placement`, `placement_frozen`, `no_route`, `loop`,
