@@ -442,7 +442,10 @@ async fn two_missed_heartbeats_go_down_then_up_after_redial() {
     let mem = MemDriver::new();
     let tap = Tap::new(mem.clone());
     let opts = SessionOpts { heartbeat: Duration::from_millis(100), backoff_min: Duration::from_millis(150), ..fast() };
-    let mut r = rig_with(Arc::new(tap.clone()), mem, opts.clone(), opts, "k-devbox-7");
+    // GH #14: the hub's own silence timer is longer, so the dialer's heartbeat is what notices the frozen link.
+    // With equal timers the hub could time out first and its close reached the dialer as `peer closed`.
+    let hub = SessionOpts { heartbeat: Duration::from_secs(1), ..opts.clone() };
+    let mut r = rig_with(Arc::new(tap.clone()), mem, opts, hub, "k-devbox-7");
     let (mut c, s) = up(&mut r).await;
     echo(s);
     let mut st = r.handle.state();

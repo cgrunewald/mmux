@@ -168,9 +168,19 @@ pub fn start(i: &Arc<Inner>) {
             let file_meta: Vec<Meta> = files.iter().map(|p| meta_of(p)).collect();
             if meta != last || file_meta != last_files {
                 last = meta;
+                // GH #14: the stamps are the ones taken *before* reading. Stamping after load_now missed an edit
+                // made between the read and the stamp (a test saw the new theme, wrote the file again at once,
+                // and that write was stamped as already seen). So: stamp the files watched so far and the ones
+                // the config on disk names now, then load. A later edit differs from its stamp.
+                let named = std::fs::read_to_string(&i.config_path).map(|t| theme_sources(&i.config_path, &t).1).unwrap_or_default();
+                let mut before: BTreeMap<PathBuf, Meta> = files.iter().cloned().zip(file_meta).collect();
+                for p in named {
+                    let m = meta_of(&p);
+                    before.entry(p).or_insert(m);
+                }
                 load_now(&i);
                 files = current_theme_files(&i);
-                last_files = files.iter().map(|p| meta_of(p)).collect();
+                last_files = files.iter().map(|p| before.get(p).cloned().unwrap_or_else(|| meta_of(p))).collect();
             }
         }
     });

@@ -259,11 +259,13 @@ async fn crash_loop_fails_then_restart_revives() {
         // stamp is taken in the emit callback, a scheduling delay after the supervisor's own decision.
         // That delay hits one event, never accumulates: assert the ≥ 250 ms spacing between every pair
         // of non-terminal events as span ≥ 250·k − JITTER (k = events apart), not adjacent ≥ 245 ms.
-        const JITTER: Duration = Duration::from_millis(100);
+        // GH #14: a loaded CI runner delayed one callback by ~240 ms, so JITTER is one full interval
+        // (scaled): far from the 30 uncoalesced transitions this guards against, which come in a few ms.
+        let jitter = mmux_testkit::scaled(Duration::from_millis(250));
         let nt: Vec<_> = ev.iter().filter(|e| !matches!(e.1.state, InstanceState::Stopped | InstanceState::Failed)).collect();
         for i in 0..nt.len() {
             for j in i + 1..nt.len() {
-                let want = Duration::from_millis(250 * (j - i) as u64).saturating_sub(JITTER);
+                let want = Duration::from_millis(250 * (j - i) as u64).saturating_sub(jitter);
                 let span = nt[j].0.duration_since(nt[i].0);
                 assert!(span >= want, "events too close: {span:?} for {} gaps (want ≥ {want:?}): {:?} → {:?}", j - i, nt[i].1, nt[j].1);
             }
