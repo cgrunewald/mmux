@@ -87,7 +87,9 @@ pub fn check(app: &str, grants: &BTreeSet<Grant>, commands: &[String]) -> Result
         let parsed = command::parse_chain(text).map_err(|e| Refusal { reason: "invalid".into(), message: e.message })?;
         for c in parsed {
             let verb = verb_of(&c);
-            if let Some(r) = fc::verb_refusal(app, &verb) {
+            // GH #22: `agents attach` is allowed under the forbidden `agents` verb (fc::ALLOWED_SUBCOMMANDS)
+            let sub_ok = matches!(&c, Command::Agents(mmux_model::command::AgentsCmd::Attach { .. })) && fc::subcommand_allowed(&verb, Some("attach"));
+            if let Some(r) = fc::verb_refusal(app, &verb).filter(|_| !sub_ok) {
                 return Err(Refusal::denied(r));
             }
             if matches!(&c, Command::Split { cmd: Some(_), .. }) {
@@ -281,6 +283,11 @@ mod tests {
     #[test]
     fn the_ui_checks_the_parsed_commands_again() {
         let all = g(&["ui.commands"]);
+        // GH #22: the UI's parsed check lets `agents attach` through too, and nothing else under `agents`
+        assert!(check("uc", &all, &cmds(&["agents attach as-01JFXA0000000000000000FAC1 --background"])).is_ok());
+        assert!(check("uc", &g(&["ui.commands:agents"]), &cmds(&["agents attach as-01JFXA0000000000000000FAC1"])).is_ok());
+        assert_eq!(check("uc", &all, &cmds(&["agents release as-01JFXA0000000000000000FAC1"])).unwrap_err().reason, "denied");
+        assert_eq!(check("uc", &all, &cmds(&["agents open"])).unwrap_err().reason, "denied");
         let ok = check("uc", &all, &cmds(&["split right; focus left", "uc.ping 3", "open-url https://github.com/o/r/pull/1"])).unwrap();
         assert_eq!(ok.len(), 4);
         assert!(matches!(&ok[3], Command::OpenUrl(u) if u == "https://github.com/o/r/pull/1"));

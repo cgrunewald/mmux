@@ -70,6 +70,16 @@ pub const FORBIDDEN: &[(&str, &str)] = &[
     ("quit", "quits the app"),
 ];
 
+/// Subcommands of a FORBIDDEN verb an app may run all the same (with `ui.commands` or `ui.commands:<verb>`),
+/// with why. GH #22: `agents attach` only shows a managed session's pane in a tab; it never types into the
+/// session, changes its mode or takes control (`agents release|tag|untag|alerts|…` stay refused).
+pub const ALLOWED_SUBCOMMANDS: &[(&str, &str, &str)] = &[("agents", "attach", "shows a managed agent session's pane")];
+
+/// `verb sub` is in [`ALLOWED_SUBCOMMANDS`].
+pub fn subcommand_allowed(verb: &str, sub: Option<&str>) -> bool {
+    sub.is_some_and(|sub| ALLOWED_SUBCOMMANDS.iter().any(|(v, s, _)| *v == verb && *s == sub))
+}
+
 /// Flags that make an otherwise allowed command spawn a program.
 pub const FORBIDDEN_FLAGS: &[&str] = &["--cmd"];
 
@@ -402,7 +412,7 @@ pub fn verb_refusal(app: &str, verb: &str) -> Option<String> {
 /// in [`FORBIDDEN_FLAGS`].
 pub fn words_refusal(app: &str, w: &[String]) -> Option<String> {
     let verb = w.first()?;
-    if let Some(r) = verb_refusal(app, verb) {
+    if let Some(r) = verb_refusal(app, verb).filter(|_| !subcommand_allowed(verb, w.get(1).map(String::as_str))) {
         return Some(r);
     }
     w.iter().find(|x| FORBIDDEN_FLAGS.iter().any(|f| *x == f || x.starts_with(&format!("{f}=")))).map(|f| format!("`{verb} {f}` spawns a program: apps can never run it, even with ui.commands"))
@@ -444,6 +454,21 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn agents_attach_is_the_one_agents_verb_apps_may_run() {
+        // GH #22: with ui.commands or ui.commands:agents, `agents attach` runs; every other agents verb is refused
+        for grants in [g(&["ui.commands"]), g(&["ui.commands:agents"])] {
+            assert!(check("f", &grants, &s(&["agents attach as-01MA0 --background"])).is_ok());
+            assert!(check("f", &grants, &s(&["agents attach as-01MA0 --workspace 2"])).is_ok());
+            for bad in ["agents release as-01MA0", "agents tag as-01MA0 k=v", "agents untag as-01MA0 k", "agents alerts off", "agents", "agents attachx as-1"] {
+                assert_eq!(check("f", &grants, &s(&[bad])).unwrap_err().reason, "denied", "{bad}");
+            }
+        }
+        // the grant is still needed, and an allowlist without `agents` still refuses it
+        assert!(check("f", &g(&[]), &s(&["agents attach as-1"])).is_err());
+        assert_eq!(check("f", &g(&["ui.commands:split"]), &s(&["agents attach as-1"])).unwrap_err().reason, "denied");
     }
 
     #[test]
