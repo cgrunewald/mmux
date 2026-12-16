@@ -77,6 +77,9 @@ struct Counting {
     inner: Arc<DirectLink>,
     calls: Mutex<BTreeMap<(String, String), u64>>,
     cut_after: Mutex<Option<(String, u64)>>,
+    /// GH #1: `(node, tree8)`: that node's `app.status` reports role `worker` `starting` at `tree8` with no
+    /// pid, whatever it really is: the state of a spawn whose first exec the OS holds (seen on loaded CI).
+    hold_starting: Mutex<Option<(String, String)>>,
 }
 
 impl Counting {
@@ -90,7 +93,14 @@ impl Counting {
 #[async_trait]
 impl FleetLink for Counting {
     async fn call(&self, node: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, CtlError> {
-        let r = self.inner.call(node, method, params).await;
+        let mut r = self.inner.call(node, method, params).await;
+        if let (Ok(v), Some((_, tree8))) = (&mut r, self.hold_starting.lock().unwrap().as_ref().filter(|(n, _)| method == "app.status" && n == node)) {
+            for i in v["instances"].as_array_mut().into_iter().flatten().filter(|i| i["role"] == "worker") {
+                i["state"] = "starting".into();
+                i["version"] = tree8.as_str().into();
+                i["pid"] = serde_json::Value::Null;
+            }
+        }
         if r.is_ok() {
             *self.calls.lock().unwrap().entry((node.to_owned(), method.to_owned())).or_default() += 1;
             if method == "bundle.put" {
@@ -165,7 +175,7 @@ impl Fleet {
             let d = &nodes[n].daemon;
             assert!(wait_for(T, || d.bus.node() == n).await, "{n} never attached to the Mac relay");
         }
-        let link = Arc::new(Counting { inner: direct.clone(), calls: Mutex::default(), cut_after: Mutex::default() });
+        let link = Arc::new(Counting { inner: direct.clone(), calls: Mutex::default(), cut_after: Mutex::default(), hold_starting: Mutex::default() });
         let state = tmpdir();
         let keys = Arc::new(FileKeyProvider::new(state.path().join("keys")));
         let secrets = Arc::new(FileSecrets::new(state.path().join("secrets")));
@@ -452,6 +462,61 @@ async fn a_link_cut_mid_push_activates_nothing_and_the_retry_resumes() {
     for n in WORKERS {
         assert!(f.runs(n, "demo", "worker", &s3.tree), "{n}: {:?}", f.instance(n, "demo", "worker"));
     }
+    f.shutdown().await;
+}
+
+/// GH #1: an instance still `starting` when the running wait ends (macOS held the first exec of the binary the
+/// node just received, on a loaded CI runner) is a slow start, not a failed install: `apply` keeps waiting while
+/// every unmet instance is `starting`, and reports one that never leaves `starting` after
+/// [`STARTING_WAITS`](mmux_fleetctl::install::STARTING_WAITS) running waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_instance_still_starting_after_the_running_wait_is_waited_for() {
+    use mmux_fleetctl::install::STARTING_WAITS;
+    let f = Arc::new(Fleet::start().await);
+    let (_t1, v1) = source("demo-v1", 1);
+    install(&f, &v1).await;
+
+    // beta's worker stays `starting` past the running wait (until it really runs the new tree and 1.5 waits
+    // have passed); the extended wait is STARTING_WAITS × the running wait = T, the shipped 5 min / 60 s ratio
+    let wait = T / STARTING_WAITS;
+    f.ctl.set_wait_running(wait);
+    let (_t3, v3) = source("demo-v1", 3);
+    let s3 = f.ctl.stage(v3.to_str().unwrap()).await.unwrap();
+    let plan = f.ctl.plan(&s3).await.unwrap();
+    *f.link.hold_starting.lock().unwrap() = Some(("beta".into(), s3.tree[..8].to_owned()));
+    let t0 = tokio::time::Instant::now();
+    let release = {
+        let (f, tree) = (f.clone(), s3.tree.clone());
+        tokio::spawn(async move {
+            assert!(wait_for(T, || f.runs("beta", "demo", "worker", &tree)).await, "beta never ran the new tree");
+            tokio::time::sleep_until(t0 + wait * 3 / 2).await;
+            *f.link.hold_starting.lock().unwrap() = None;
+        })
+    };
+    let r = f.ctl.apply(&plan, yes()).await.unwrap();
+    let took = t0.elapsed();
+    release.await.unwrap();
+    assert!(all_ok(&r), "a start slower than the running wait is not a failure: {r:#?}");
+    assert!(took >= wait * 3 / 2, "apply returned before beta left `starting` ({took:?})");
+    for n in WORKERS {
+        assert!(f.runs(n, "demo", "worker", &s3.tree), "{n}: {:?}", f.instance(n, "demo", "worker"));
+    }
+
+    // a start that never ends is reported once the extended wait runs out, as `starting at <tree8>`
+    let wait = Duration::from_millis(400);
+    f.ctl.set_wait_running(wait);
+    let (_t4, v4) = source("demo-v1", 4);
+    let s4 = f.ctl.stage(v4.to_str().unwrap()).await.unwrap();
+    let plan = f.ctl.plan(&s4).await.unwrap();
+    *f.link.hold_starting.lock().unwrap() = Some(("beta".into(), s4.tree[..8].to_owned()));
+    let t0 = tokio::time::Instant::now();
+    let r = f.ctl.apply(&plan, yes()).await.unwrap();
+    let took = t0.elapsed();
+    *f.link.hold_starting.lock().unwrap() = None;
+    let err = r.nodes["beta"].error.as_deref().unwrap_or_else(|| panic!("beta never left `starting`: {r:#?}"));
+    assert!(err.contains(&format!("worker: starting at {}", &s4.tree[..8])), "{err}");
+    assert!(took >= wait * STARTING_WAITS, "reported after {took:?}, before the extended wait ran out");
+    f.ctl.set_wait_running(mmux_fleetctl::install::WAIT_RUNNING);
     f.shutdown().await;
 }
 

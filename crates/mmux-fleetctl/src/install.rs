@@ -11,7 +11,8 @@
 //!        any node fails ─► report, STOP: no docs, nothing activated anywhere
 //!     2. update_docs{apps, consent, placement} (f27: sign policy + placement, push)
 //!     3. bundle.activate on every node the docs reached
-//!     4. wait ≤ 60 s: every placed (role, node) `running` at the new tree8 (app.status)
+//!     4. wait ≤ 60 s: every placed (role, node) `running` at the new tree8 (app.status); while the only
+//!        unmet instances are `starting` at that tree8, up to 5 min (GH #1: a slow first exec is not a failure)
 //!     ─► InstallReport{per node ok | error, instances, chunks_sent}
 //!  rollback(app, tree)   one of the last 3 installed trees (cache) ─► plan ─► apply (no new grants)
 //!  rollout(app, nodes)   the newest staged tree on `nodes` only (AppPlacement.bundle_by_node)
@@ -47,6 +48,13 @@ use crate::{
 
 /// How long `apply` waits for every instance to run.
 pub const WAIT_RUNNING: Duration = Duration::from_secs(60);
+/// GH #1: how many [`WAIT_RUNNING`]s (the controller's running wait) `apply` keeps waiting while every unmet
+/// instance is `starting` at the wanted version. `starting` is a state the supervisor leaves on its own (spawn →
+/// `running`, or `running` at most `ready_wait` after the spawn), but the spawn itself is the OS exec of a
+/// binary the node just received, and macOS holds the first exec of a new file while it assesses it: tens of
+/// seconds, more on a loaded machine. That is a slow start, not a failed one; a crash (`backoff`, `failed`), a
+/// missing instance or an unreachable node is still reported when the running wait ends.
+pub const STARTING_WAITS: u32 = 5;
 /// `fleet.facts` per node during `plan`.
 pub const FACTS_TIMEOUT: Duration = Duration::from_secs(5);
 /// `app.status` poll interval while waiting.
@@ -119,7 +127,8 @@ struct Deploy {
 }
 
 impl Controller {
-    /// How long `apply` / `rollback` / `rollout` wait for instances to run (default 60 s).
+    /// How long `apply` / `rollback` / `rollout` wait for instances to run (default 60 s); [`STARTING_WAITS`] times
+    /// that while the only unmet instances are still `starting`.
     pub fn set_wait_running(&self, d: Duration) { self.install.wait_ms.store(d.as_millis() as u64, Ordering::SeqCst); }
 
     fn wait_running_for(&self) -> Duration { Duration::from_millis(self.install.wait_ms.load(Ordering::SeqCst)) }
@@ -408,8 +417,10 @@ impl Controller {
             }
         }
         let nodes: BTreeSet<String> = ap.roles.values().flat_map(|rp| rp.nodes.iter().cloned()).collect();
-        let deadline = tokio::time::Instant::now() + self.wait_running_for();
+        let (t0, wait) = (tokio::time::Instant::now(), self.wait_running_for());
+        let (deadline, starting_deadline) = (t0 + wait, t0 + wait * STARTING_WAITS); // GH #1
         let mut last: BTreeMap<String, Result<Vec<InstanceStatus>, String>> = BTreeMap::new();
+        let mut extended = false;
         loop {
             for n in &nodes {
                 if last.get(n).is_some_and(|r| r.as_ref().is_ok_and(|is| satisfied(want.get(n), is))) {
@@ -418,8 +429,20 @@ impl Controller {
                 last.insert(n.clone(), self.instances_on(&m.name, n).await.map_err(|e| e.to_string()));
             }
             let done = nodes.iter().all(|n| last.get(n).is_some_and(|r| r.as_ref().is_ok_and(|is| satisfied(want.get(n), is))));
-            if done || tokio::time::Instant::now() >= deadline {
+            let now = tokio::time::Instant::now();
+            if done || now >= starting_deadline {
                 break;
+            }
+            if now >= deadline {
+                // GH #1: past the running wait, only a start still in progress everywhere keeps us waiting
+                let starting = nodes.iter().all(|n| last.get(n).is_some_and(|r| r.as_ref().is_ok_and(|is| only_starting(want.get(n), is))));
+                if !starting {
+                    break;
+                }
+                if !extended {
+                    extended = true;
+                    tracing::info!(app = %m.name, waited_ms = wait.as_millis() as u64, "fleetctl: deploy: instances still starting after the running wait; waiting longer");
+                }
             }
             tokio::time::sleep(POLL).await;
         }
@@ -618,4 +641,9 @@ impl Controller {
 /// Every wanted `(role, tree8)` runs.
 fn satisfied(want: Option<&Vec<(String, String)>>, is: &[InstanceStatus]) -> bool {
     want.is_none_or(|w| w.iter().all(|(r, v)| is.iter().any(|i| i.role == *r && i.version == *v && up(i.state))))
+}
+
+/// GH #1: every wanted `(role, tree8)` that is not up is `starting` at that tree8 (a start in progress).
+fn only_starting(want: Option<&Vec<(String, String)>>, is: &[InstanceStatus]) -> bool {
+    want.is_none_or(|w| w.iter().all(|(r, v)| is.iter().any(|i| i.role == *r && i.version == *v && (up(i.state) || i.state == InstanceState::Starting))))
 }
