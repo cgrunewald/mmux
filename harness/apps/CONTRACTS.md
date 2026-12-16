@@ -324,7 +324,9 @@ legacy single relay, fabric `"default"`). `MAX_HOPS` stays 4 (a gateway hop coun
 
 ### 6.2 Targets
 
-`to` = node name | `mac` | `role:<app>/<role>` | `None` (broadcast, signals only).
+`to` = node name | `mac` | `role:<app>/<role>` | `None` (broadcast, signals only). A hub resolves
+`mac` to its local node for routing, policy and its feed only; the copy it delivers keeps `to: "mac"`
+as signed (`to` is in the signing bytes, §6.3.1), and the receiving daemon takes `mac` as itself (#19).
 1. Resolution uses the newest **verified** placement the resolver holds (§9): `resolve(placement,
    app, role, from) -> Vec<node>`: placement order, the sender's own node first if it hosts one.
 2. Requests go to the **first reachable** instance; signals go to **every** instance.

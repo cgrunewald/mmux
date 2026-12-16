@@ -333,7 +333,8 @@ async fn mmux_signal_to_mac_on_the_macs_own_daemon_arrives_once() {
     on_studio.wait_until(Duration::from_millis(500), |_| false).await;
     let x = topics(&on_studio, "demo.x");
     assert_eq!(x.len(), 1, "demo.x exactly once: {x:?}");
-    assert_eq!((x[0].from.as_str(), x[0].to.as_deref(), x[0].local_done), ("studio", Some("studio"), false), "{:?}", x[0]);
+    // `to` as signed: the relay resolves `mac` for routing only (#19)
+    assert_eq!((x[0].from.as_str(), x[0].to.as_deref(), x[0].local_done), ("studio", Some("mac"), false), "{:?}", x[0]);
     assert_eq!(topics(&on_studio, "notify.agent").len(), 1, "notify.agent exactly once");
     assert_eq!(agent_msgs(&on_studio).len(), 1, "own agent.state exactly once: {:?}", agent_msgs(&on_studio));
     relay.stop().await;

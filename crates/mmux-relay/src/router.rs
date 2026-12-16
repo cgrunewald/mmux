@@ -673,11 +673,15 @@ fn ms_since(t: Instant) -> u32 { t.elapsed().as_millis().min(u32::MAX as u128) a
 
 fn rpc(code: ErrorCode, message: impl Into<String>) -> RpcError { RpcError::new(code, message) }
 
-/// `bus.deliver` on `client`, bounded by `limit`; transport failures as RPC errors.
-async fn deliver(client: &Client, msg: &BusMsg, limit: Duration) -> Result<BusDeliverResult, RpcError> {
-    let to = msg.to.as_deref().unwrap_or("target");
-    bounded(to, limit, client.call::<m::BusDeliver>(&BusDeliverParams { msg: msg.clone() })).await
-}
+/// `bus.deliver` of `msg` on `client` (node `to`), bounded by `limit`;
+/// transport failures as RPC errors.
+async fn deliver(client: &Client, to: &str, msg: &BusMsg, limit: Duration) -> Result<BusDeliverResult, RpcError> { bounded(to, limit, client.call::<m::BusDeliver>(&BusDeliverParams { msg: msg.clone() })).await }
+
+/// The copy a node is handed: `routed` (hops, route, the verified `from`)
+/// with `to` exactly as `received`. `to` is signed (CONTRACTS §6.3.1): a
+/// resolved `mac` would fail the receiving daemon's own check (#19), so
+/// `mac` is resolved for routing only and the target takes it as itself.
+fn as_signed(routed: &BusMsg, received: &BusMsg) -> BusMsg { BusMsg { to: received.to.clone(), ..routed.clone() } }
 
 /// `bus.forward{msg, hop.fabric}` on the gateway (CONTRACTS §6.6.1), bounded by `limit`.
 async fn gateway_forward(inner: &Inner, hop: &GatewayHop, msg: &BusMsg, limit: Duration) -> Result<BusDeliverResult, RpcError> {
@@ -797,7 +801,9 @@ async fn route_msg(inner: &Arc<Inner>, arrival: &str, received: BusMsg, only: Op
             return refuse(inner, arrival, &msg, request, durable, denied_error(message, &d, "")).await;
         }
     }
-    // `to: "mac"` = the local node (parked copies keep the message as received).
+    // `to: "mac"` = the local node: resolved here for routing, policy and the
+    // feed only. Every copy that leaves carries `to` exactly as signed
+    // ([`as_signed`]): the receiving daemon verifies again (#19).
     msg.to = msg.to.map(|t| inner.resolve(&t));
     if msg.route.last() != Some(&inner.name) {
         msg.route.push(inner.name.clone()); // (already last: its own gateway hop, one machine)
@@ -830,6 +836,7 @@ async fn route_msg(inner: &Arc<Inner>, arrival: &str, received: BusMsg, only: Op
         targets = vec![o];
     }
     let msg = Arc::new(msg);
+    let wire = Arc::new(as_signed(&msg, &received));
     let mut all_done = true;
     let mut set = tokio::task::JoinSet::new();
     // f23: targets behind a gateway, one bus.forward per hop (the far hub fans out itself).
@@ -879,10 +886,10 @@ async fn route_msg(inner: &Arc<Inner>, arrival: &str, received: BusMsg, only: Op
             }
             continue;
         };
-        let (inner, msg) = (inner.clone(), msg.clone());
+        let (inner, msg, wire) = (inner.clone(), msg.clone(), wire.clone());
         set.spawn(async move {
             let started = Instant::now();
-            let r = deliver(&client, &msg, Duration::from_millis(msg.effective_ttl_ms().min(SIGNAL_TTL_MS))).await;
+            let r = deliver(&client, &to, &wire, Duration::from_millis(msg.effective_ttl_ms().min(SIGNAL_TTL_MS))).await;
             let ms = ms_since(started);
             let done = match &r {
                 Ok(_) => true,
@@ -1002,7 +1009,7 @@ async fn route_request(inner: &Arc<Inner>, arrival: &str, msg: BusMsg, received:
         return reply(inner, arrival, &msg.id, Err(rpc(ErrorCode::RelayDown, why))).await;
     };
     let started = Instant::now();
-    let r = deliver(&client, &msg, Duration::from_millis(msg.effective_ttl_ms()) + REQUEST_MARGIN).await;
+    let r = deliver(&client, &to, &as_signed(&msg, received), Duration::from_millis(msg.effective_ttl_ms()) + REQUEST_MARGIN).await;
     let ms = ms_since(started);
     match r {
         Ok(res) if res.duplicate => {

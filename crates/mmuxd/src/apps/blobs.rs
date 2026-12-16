@@ -736,8 +736,7 @@ impl BusSink for BlobSink {
 
     /// Only requests addressed to this node by name.
     fn accepts(&self, msg: &BusMsg) -> bool {
-        let node = self.daemon.upgrade().map(|d| d.bus.node()).unwrap_or_default();
-        !node.is_empty() && msg.to.as_deref() == Some(node.as_str())
+        self.daemon.upgrade().is_some_and(|d| d.bus.addressed_here(msg.to.as_deref()))
     }
 
     async fn signal(&self, _msg: &BusMsg) {}

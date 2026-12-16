@@ -855,6 +855,15 @@ impl Bus {
     /// This daemon's node name (`""` before `relay.attach`).
     pub fn node(&self) -> String { self.node.lock().unwrap().clone() }
 
+    /// Is a message with this `to` addressed to this node by name? Its own
+    /// node name, or `mac`: a relay resolves `mac` to its local node (the
+    /// Mac's daemon) for routing only and delivers `to` as signed (#19), so a
+    /// delivered `to: "mac"` names the node it was delivered to.
+    pub fn addressed_here(&self, to: Option<&str>) -> bool {
+        let node = self.node();
+        !node.is_empty() && to.is_some_and(|t| t == node || t == mmux_fleet::network::MAC)
+    }
+
     /// The legacy (`default` fabric) relay connection's id.
     pub fn relay_conn(&self) -> Option<u64> { self.relay_of(DEFAULT_FABRIC) }
 
