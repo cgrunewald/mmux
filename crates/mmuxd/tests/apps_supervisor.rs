@@ -687,3 +687,59 @@ async fn new_version_stops_the_old_one() {
     assert_eq!(pids_in(&t.path("v1.pids")).len(), 1, "the old version was not restarted");
     t.finish(&[old, new]).await;
 }
+
+/// The fds ≥ 3 open in `pid` (a service has only stdin / stdout / stderr of its own).
+#[cfg(target_os = "macos")]
+fn extra_fds(pid: u32) -> Vec<i32> {
+    let mut buf = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; 256];
+    let size = (buf.len() * std::mem::size_of::<libc::proc_fdinfo>()) as libc::c_int;
+    let n = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDLISTFDS, 0, buf.as_mut_ptr() as *mut libc::c_void, size) };
+    assert!(n > 0, "proc_pidinfo({pid}): {}", std::io::Error::last_os_error());
+    buf.truncate(n as usize / std::mem::size_of::<libc::proc_fdinfo>());
+    buf.iter().map(|f| f.proc_fd).filter(|fd| *fd > 2).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn extra_fds(pid: u32) -> Vec<i32> {
+    std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).filter(|fd| *fd > 2).collect()
+}
+
+/// GH #1 / #15: services started at the same moment (one reconcile per node, each on its own runtime
+/// thread) must not inherit each other's pipes. On macOS std makes a spawn's pipes (stdout, stderr and the
+/// exec-error pipe whose EOF tells `spawn()` the exec happened) with `pipe()` and only then marks them
+/// close-on-exec: a fork on another thread in between gives that other child the write end, it survives
+/// its exec, and the first `spawn()` waits on the exec-error pipe for as long as the other service lives,
+/// leaving its instance `starting` with no pid and no restart. Every service starts with fds 0-2 only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_starts_never_share_pipes() {
+    const ROLES: usize = 12;
+    const ROUNDS: usize = 25;
+    for round in 0..ROUNDS {
+        let t = setup(fast());
+        let specs: Vec<InstanceSpec> = (0..ROLES)
+            .map(|i| {
+                let mut s = t.spec(&format!("r{i}"), "pidfile.sh", &[], Restart::Never);
+                s.service.exec = vec!["/bin/sleep".into(), "120".into()];
+                s
+            })
+            .collect();
+        let tasks: Vec<_> = specs.into_iter().map(|s| { let sup = t.sup.clone(); tokio::spawn(async move { sup.ensure(s).await }) }).collect();
+        // a spawn held by another service's copy of its exec-error pipe never returns: ensure hangs
+        for h in tasks {
+            let Ok(r) = tokio::time::timeout(WAIT, h).await else {
+                let held: Vec<String> = t.sup.status().iter().map(|s| format!("{} {:?} pid {:?} fds {:?}", s.role, s.state, s.pid, s.pid.map(extra_fds).unwrap_or_default())).collect();
+                panic!("round {round}: an ensure never returned (its spawn waits on its exec-error pipe):\n{}", held.join("\n"));
+            };
+            r.unwrap().unwrap();
+        }
+        let pids: Vec<u32> = t.sup.status().iter().map(|s| s.pid.unwrap_or_else(|| panic!("round {round}: {s:?}"))).collect();
+        assert_eq!(pids.len(), ROLES);
+        // dyld may hold a file open for a moment after the exec; a pipe inherited from another spawn stays
+        for (st, pid) in t.sup.status().iter().zip(&pids) {
+            if let Err(fds) = wait_for(WAIT, || { let fds = extra_fds(*pid); fds.is_empty().then_some(()).ok_or(fds) }).await {
+                panic!("round {round}: {}/{} (pid {pid}) holds fds {fds:?} of another spawn", st.app, st.role);
+            }
+        }
+        t.finish(&pids).await;
+    }
+}

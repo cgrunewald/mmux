@@ -297,7 +297,12 @@ async fn app_commands_register_run_and_go_with_the_app() {
             let v: serde_json::Value = from_value(&reply.reply).unwrap();
             assert_eq!((v["node"].as_str(), v["role"].as_str()), (Some("devbox-7"), Some("w")), "the worker answered: {v}");
             assert_eq!(v["data"]["args"]["n"], 3, "{v}");
-            assert!(f.out_lines("devbox-7", APP, "w").await.iter().any(|l| l.contains("request echo.ping")), "w ran it");
+            // GH #15: the reply can arrive before the worker's stdout line is pumped into its log: wait for it (cap T)
+            let end = tokio::time::Instant::now() + T;
+            while !f.out_lines("devbox-7", APP, "w").await.iter().any(|l| l.contains("request echo.ping")) {
+                assert!(tokio::time::Instant::now() < end, "w ran it");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             // apps rm: no manifest, no commands
             f.ctl().remove(APP).await.expect("rm");
             assert!(!f.ctl().apps().contains_key(APP), "uc still registered after rm");

@@ -727,6 +727,7 @@ fn spawn_contained_with(spec: &InstanceSpec, node: &str, mmuxd_socket: &Path, ex
     // SAFETY: only async-signal-safe libc calls between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
+            mmux_plugin_host::process::cloexec_inherited_fds(); // GH #1 / #15: no other spawn's pipe outlives this exec
             let set = |res, cur: u64, max: u64| {
                 let rl = libc::rlimit { rlim_cur: cur as libc::rlim_t, rlim_max: max as libc::rlim_t };
                 if libc::setrlimit(res, &rl) != 0 {

@@ -157,6 +157,7 @@ fn spawn_once(spec: &SpawnSpec) -> io::Result<PtyChild> {
     cmd.stderr(Stdio::from(slave.try_clone()?));
     unsafe {
         cmd.pre_exec(|| {
+            mmux_plugin_host::process::cloexec_inherited_fds(); // GH #1 / #15: no other spawn's pipe outlives this exec
             // New session; the PTY (now fd 0) becomes its controlling terminal.
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());

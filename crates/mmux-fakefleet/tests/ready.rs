@@ -104,7 +104,9 @@ async fn observe(f: &FakeFleet, ev: &mut TestClient, restarts: u32) -> Window {
     assert!(first_starting.is_some_and(|s| first_running.is_some_and(|r| s < r)), "pid {pid}: starting (with the pid) must come before running: {mine:?}");
     Window {
         pid,
-        started_ms: w[0].t_ms,
+        // GH #15: the process's `hello` can be logged just before its `started pid` line (the spawn logs after
+        // the child is already running); the service's 3 s wait starts at that hello
+        started_ms: if start > 0 && sup[start - 1].text == "hello" { sup[start - 1].t_ms.min(w[0].t_ms) } else { w[0].t_ms },
         served_ms: w.iter().find(|l| l.text == "ready: serving").map(|l| l.t_ms),
         fell_back: w.iter().any(|l| l.text.starts_with("ready: no bus.serve")),
         running_ms: running.since_ms,
