@@ -366,7 +366,12 @@ async fn mmux_open_cli_in_pane_then_fetch_and_live_reload() {
     c.credit(r.channel, c.window).await.unwrap();
     assert!(c.wait_until(T, |c| c.text(r.channel).matches("rc=").count() >= 2).await, "{}", c.text(r.channel));
     let out = c.text(r.channel);
-    assert!(out.contains("mmux: opening page") && out.contains("rc=0"), "{out}");
+    if !(out.contains("mmux: opening page") && out.contains("rc=0")) {
+        // GH #18 (CI only, not reproduced): `mmux open: no pane <id>`. Say which panes mmuxd knew and which
+        // pane spawned, so the next failure shows whether the pane was missing, replaced or another daemon's.
+        let known: Vec<String> = c.ok::<mmux_proto::methods::raw::PaneList>(&mmux_proto::methods::Empty {}).await.panes.iter().map(|p| format!("{} {:?}", p.id, p.argv)).collect();
+        panic!("{out}\nspawned pane {} (session {s}), socket {}\npanes mmuxd knows: {known:?}", r.pane.id, env.sock.display());
+    }
     assert!(out.contains("mmux open:") && out.contains("rc=1"), "missing file is an error: {out}");
     let evs = open_events(&c);
     assert_eq!(evs.len(), 1, "{evs:?}");
