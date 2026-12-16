@@ -595,6 +595,13 @@ fn on_event(i: &Arc<Inner>, h: &HostHandle, d: EventData) {
                         )),
                     }
                 });
+            } else {
+                // GH #20: the session ended (killed, or an app's per-job session after its last
+                // pane exited): its row and the tabs showing only its panes go
+                i.apply(Intent::SessionEnded {
+                    host_id: h.id,
+                    session: x.id,
+                });
             }
         }
         EventData::GitChanged(x) => {

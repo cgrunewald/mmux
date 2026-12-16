@@ -582,3 +582,53 @@ async fn no_prompt_or_tool_text_in_logs() {
     }
     drop(host);
 }
+
+/// GH #20: an app's per-job session (`agents.start({session_name})` → `app:<app>/<name>`) ends
+/// when its last pane exits (on its own or by `agents.stop`), with the same `session.changed`
+/// (no session) as `session.kill`; the app's shared `app:<app>` session and a user session keep
+/// their exited pane and stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_jobs_session_ends_with_its_last_pane() {
+    let mut s = setup().await;
+    let mut ev = s.env.client().await;
+    subscribe(&mut ev, &["session.changed", "pane.exited"]).await;
+    let host = socket(&s.env, APP, "host");
+    let dir = tmpdir();
+    // an agent that exits once the test creates `<dir>/<name>`
+    let until = |name: &str| {
+        let f = dir.path().join(name);
+        json!(["/bin/sh", "-c", format!("while [ ! -e '{}' ]; do sleep 0.05; done", f.display())])
+    };
+    let start = async |params: Json| -> AgentSession { serde_json::from_value(app_ok(&host, "agents.start", params).await).unwrap() };
+    let job = start(json!({"harness": "generic", "args": until("job-1"), "session_name": "job-1"})).await;
+    let job2 = start(json!({"harness": "generic", "args": agent_argv(&[]), "session_name": "job-2"})).await;
+    let shared = start(json!({"harness": "generic", "args": until("shared")})).await;
+    let mine = session(&mut s.c, None).await;
+    let my_pane = spawn(&mut s.c, mine, sh("exit 0"), (80, 24)).await.pane.id;
+    let list = async |c: &mut TestClient| c.ok::<m::SessionList>(&mmux_proto::methods::Empty {}).await.sessions;
+    let by_name = |l: &[mmux_proto::model::Session], n: &str| l.iter().find(|x| x.name == n).cloned();
+    let l = list(&mut s.c).await;
+    let job_sid = by_name(&l, "app:demo/job-1").unwrap_or_else(|| panic!("the job's session: {l:?}")).id;
+    assert!(by_name(&l, "app:demo/job-2").is_some_and(|x| x.panes == [job2.pane]), "{l:?}");
+    let shared_sid = by_name(&l, "app:demo").unwrap_or_else(|| panic!("the app's shared session: {l:?}")).id;
+
+    // the job's agent exits on its own: its session goes, and clients hear it ended
+    std::fs::write(dir.path().join("job-1"), "").unwrap();
+    wait_for("the job's session to end", async || by_name(&list(&mut s.c).await, "app:demo/job-1").is_none().then_some(())).await;
+    assert!(ev.wait_until(T, |c| c.has_event("session.changed", |e| e.decode::<mmux_proto::events::t::SessionChanged>().is_ok_and(|d| d.id == job_sid && d.session.is_none()))).await, "session.changed without a session for {job_sid}");
+    let got = user_ok(&mut s.c, "agents.sessions.get", json!({"session": job.id.to_string()})).await;
+    assert!(got["exited"].is_object(), "the agent session is exited: {got}");
+    // stopping the other job's agent (its pane is removed) ends that session too
+    app_ok(&host, "agents.stop", json!({"session": job2.id.to_string()})).await;
+    wait_for("the second job's session to end", async || by_name(&list(&mut s.c).await, "app:demo/job-2").is_none().then_some(())).await;
+
+    // the shared session and the user's session keep their exited panes
+    std::fs::write(dir.path().join("shared"), "").unwrap();
+    wait_for("the shared agent's exit", async || (user_ok(&mut s.c, "agents.sessions.get", json!({"session": shared.id.to_string()})).await["exited"].is_object()).then_some(())).await;
+    use mmux_proto::events::t::PaneExited;
+    assert!(ev.wait_until(T, |c| has::<PaneExited>(c, my_pane, |_| true) && has::<PaneExited>(c, shared.pane, |_| true)).await, "the user's and the shared agent's panes exited");
+    let l = list(&mut s.c).await;
+    assert!(l.iter().any(|x| x.id == shared_sid && x.panes == [shared.pane]), "the shared session stays: {l:?}");
+    assert!(l.iter().any(|x| x.id == mine && x.panes == [my_pane]), "the user's session stays: {l:?}");
+    drop(host);
+}

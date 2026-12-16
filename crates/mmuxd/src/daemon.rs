@@ -150,6 +150,10 @@ pub(crate) fn ok<T: Serialize>(v: &T) -> Result<Value, RpcError> { to_value(v).m
 
 
 /// Environment overrides that look like secrets are never saved (§16).
+/// GH #20: `app:<app>/<name>`, the session `agents.start({session_name})` makes for one job (not the
+/// app's shared `app:<app>`).
+pub fn is_job_session(name: &str) -> bool { name.strip_prefix("app:").and_then(|r| r.split_once('/')).is_some_and(|(app, job)| !app.is_empty() && !job.is_empty()) }
+
 pub fn is_secret_env(k: &str) -> bool {
     let u = k.to_ascii_uppercase();
     ["TOKEN", "_KEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"].iter().any(|s| u.contains(s)) || u.ends_with("KEY")
@@ -474,7 +478,25 @@ impl Daemon {
             self.remove_pane(id);
         } else {
             self.session_changed(h.session);
+            self.end_finished_job_session(h.session);
         }
+    }
+
+    /// GH #20: an app's per-job session (`app:<app>/<name>`, from `agents.start({session_name})`)
+    /// ends once none of its panes runs: it was made for one job, and an app running one job per
+    /// bead would otherwise keep an empty session per bead forever. Clients get the same
+    /// `session.changed` (no session) as `session.kill`. The shared `app:<app>` and user sessions
+    /// keep their panes (exited) and stay.
+    fn end_finished_job_session(&self, id: SessionId) {
+        let panes = match self.sessions.lock().unwrap().get(&id) {
+            Some(s) if is_job_session(&s.name) => s.panes.clone(),
+            _ => return,
+        };
+        if panes.iter().any(|p| self.pane(*p).is_some_and(|h| h.info.lock().unwrap().pane.state != PaneState::Exited)) {
+            return;
+        }
+        tracing::info!(session = %id, "session: its job's last pane exited; ending it");
+        let _ = self.kill_session(id);
     }
 
     /// `pane.open` (R-OPEN): resolve on this host, rate-limit, emit `pane.open`.
@@ -512,6 +534,9 @@ impl Daemon {
             self.session_changed(h.session);
         }
         self.agents_pane_gone(id);
+        if found {
+            self.end_finished_job_session(h.session);
+        }
     }
 
     fn kill_session(&self, id: SessionId) -> Result<Session, RpcError> {

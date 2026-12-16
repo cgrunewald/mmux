@@ -722,6 +722,10 @@ pub enum Intent {
     PaneExited { pane: PaneRef },
     PaneClosed { pane: PaneRef },
     SessionUpdate { session: SessionInfo },
+    /// GH #20: a session ended on its machine (the daemon's `session.changed` without a session,
+    /// e.g. an app's per-job session after its last pane exited): its row goes, and tabs that
+    /// showed only its panes close.
+    SessionEnded { host_id: HostId, session: SessionId },
     PaletteOpen,
     PaletteQuery { query: String },
     PaletteMove { delta: i32 },
@@ -2215,6 +2219,50 @@ impl AppState {
                     fx.extend(self.run_inner(Command::Workspace(ws)));
                 }
                 self.set_focus_pane(focus, fx);
+            }
+        }
+    }
+
+    /// GH #20: `session` ended on `host`. Its sidebar row goes, and every tab that showed only its
+    /// panes closes (the tab `agents attach` made for an app's job); a tab that also holds other
+    /// panes keeps its layout. Focus moves only when it was in a closed tab.
+    fn session_ended(&mut self, host: HostId, session: SessionId, fx: &mut Vec<Effect>) {
+        self.sessions.retain(|s| !(s.host_id == host && s.id == session));
+        let before = self.focused_pane();
+        let mut gone: Vec<PaneRef> = Vec::new();
+        for ws in self.workspaces.values_mut() {
+            let mut i = 0;
+            while i < ws.tabs.len() {
+                let t = &ws.tabs[i];
+                let synced = self.synced_tabs.get(&t.id.0) == Some(&(host, session));
+                let leaves = t.layout.leaves();
+                let only_its = leaves.iter().all(|p| {
+                    let sid = self.panes.get(p).and_then(|x| x.session_id);
+                    p.host_id == host && (sid == Some(session) || (sid.is_none() && synced))
+                });
+                if !only_its {
+                    i += 1;
+                    continue;
+                }
+                let t = ws.tabs.remove(i);
+                self.synced_tabs.remove(&t.id.0);
+                gone.extend(leaves);
+                if i < ws.active_tab {
+                    ws.active_tab -= 1;
+                }
+                ws.active_tab = ws.active_tab.min(ws.tabs.len().saturating_sub(1));
+            }
+        }
+        self.pending_attach.retain(|p, _| !gone.contains(p));
+        for p in gone {
+            self.panes.remove(&p);
+            self.sizes.remove(&p);
+            fx.push(Effect::DetachPane { pane: p });
+        }
+        let after = self.focused_pane();
+        if after != before {
+            if let Some(p) = after {
+                fx.push(Effect::PaneFocused { pane: p });
             }
         }
     }
@@ -4977,6 +5025,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             }
             None => s.sessions.push(session),
         },
+        Intent::SessionEnded { host_id, session } => s.session_ended(host_id, session, &mut fx),
         Intent::PaletteOpen => s.palette_open(),
         Intent::PaletteQuery { query } => {
             s.palette.query = query;

@@ -150,3 +150,57 @@ fn attach_shows_an_app_agent_in_its_machines_workspace_without_taking_focus() {
     reduce(&mut s, Intent::Command { text: format!("agents attach {sid}") });
     assert_eq!((s.ws_index(), s.focused_pane()), ("2".to_string(), Some(agent)));
 }
+
+/// GH #20: the job's session ends on its machine (an app's `app:<app>/<name>` after its last pane
+/// exited): the tab `agents attach --background` made closes, the workspace keeps its old tabs,
+/// focus stays put, and a tab that also shows other panes is left alone. A tab that had focus
+/// closes too, and focus moves to the workspace's remaining tab.
+#[test]
+fn a_jobs_attached_tab_closes_when_its_session_ends() {
+    let mut s = state();
+    let mine = PaneRef::new(ATLAS, PaneId::from_u128(1));
+    show(&mut s, ATLAS, 10, mine);
+    reduce(&mut s, Intent::Command { text: "workspace 2".into() });
+    let theirs = PaneRef::new(FORGE, PaneId::from_u128(2));
+    show(&mut s, FORGE, 11, theirs);
+    reduce(&mut s, Intent::Command { text: "workspace 1".into() });
+    for (id, name) in [(12, "app:factory/fx-1"), (14, "app:factory/fx-2")] {
+        reduce(&mut s, Intent::SessionUpdate { session: SessionInfo { host_id: FORGE, id: SessionId::from_u128(id), name: name.into(), ..Default::default() } });
+    }
+    let (sid, sid2) = ("as-01JFXA0000000000000000FAC1", "as-01JFXA0000000000000000FAC2");
+    let (agent, agent2) = (PaneRef::new(FORGE, PaneId::from_u128(301)), PaneRef::new(FORGE, PaneId::from_u128(302)));
+    reduce(&mut s, Intent::AgentSessions { host_id: FORGE, sessions: vec![rec(sid, 301, Mode::Auto, Some("factory"), &[]), rec(sid2, 302, Mode::Auto, Some("factory"), &[])] });
+    reduce(&mut s, Intent::Command { text: format!("agents attach {sid} --background") });
+    show(&mut s, FORGE, 12, agent);
+    let old_tabs: Vec<TabId> = s.workspaces["2"].tabs.iter().map(|t| t.id).collect();
+    assert_eq!(old_tabs.len(), 2);
+    // a tab of workspace 3 holding a pane of the job's session beside another one
+    reduce(&mut s, Intent::Command { text: "workspace 3".into() });
+    let (a, b) = (PaneRef::new(FORGE, PaneId::from_u128(401)), PaneRef::new(FORGE, PaneId::from_u128(402)));
+    let mut node = mmux_model::layout::LayoutNode::leaf(a);
+    node.split_pane(a, b, mmux_model::layout::SplitDir::Right);
+    let l = mmux_model::layoutsync::SessionLayout::new(&node, "", Some(a.pane_id), 1, "other");
+    reduce(&mut s, Intent::SessionLayoutLoaded { host_id: FORGE, session: SessionId::from_u128(13), layout: l });
+    s.panes.get_mut(&b).unwrap().session_id = Some(SessionId::from_u128(12));
+    reduce(&mut s, Intent::Command { text: "workspace 1".into() });
+    assert_eq!((s.ws_index(), s.focused_pane()), ("1".to_string(), Some(mine)));
+
+    let fx = reduce(&mut s, Intent::SessionEnded { host_id: FORGE, session: SessionId::from_u128(12) });
+    assert_eq!((s.ws_index(), s.focused_pane()), ("1".to_string(), Some(mine)), "focus stays");
+    let w2 = &s.workspaces["2"];
+    assert_eq!((w2.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), w2.active_tab), (vec![old_tabs[0]], 0), "only its old tab");
+    assert!(!s.workspaces.values().any(|w| w.tabs.iter().any(|t| t.layout.contains(agent))));
+    assert!(s.workspaces["3"].tabs.iter().any(|t| t.layout.contains(a) && t.layout.contains(b)), "a mixed tab stays as it was");
+    assert!(!sidebar_names(&s).contains(&"app:factory/fx-1".to_string()) && !s.sessions.iter().any(|x| x.id == SessionId::from_u128(12)));
+    assert!(fx.iter().any(|e| matches!(e, Effect::DetachPane { pane } if *pane == agent)), "{fx:?}");
+    assert!(!fx.iter().any(|e| matches!(e, Effect::PaneFocused { .. })), "{fx:?}");
+
+    // a focused job tab: it closes, and the workspace's remaining tab takes focus
+    reduce(&mut s, Intent::Command { text: format!("agents attach {sid2}") });
+    show(&mut s, FORGE, 14, agent2);
+    assert_eq!((s.ws_index(), s.focused_pane()), ("2".to_string(), Some(agent2)));
+    let fx = reduce(&mut s, Intent::SessionEnded { host_id: FORGE, session: SessionId::from_u128(14) });
+    assert_eq!((s.ws_index(), s.focused_pane()), ("2".to_string(), Some(theirs)));
+    assert_eq!(s.workspaces["2"].tabs.iter().map(|t| t.id).collect::<Vec<_>>(), vec![old_tabs[0]]);
+    assert!(fx.iter().any(|e| matches!(e, Effect::PaneFocused { pane } if *pane == theirs)), "{fx:?}");
+}
