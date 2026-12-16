@@ -371,3 +371,103 @@ async fn reinstall_of_an_unchanged_bundle_after_a_label_change_places_again() {
     assert!(wait_for(T, || f.up(x, "worker")).await, "the re-install placed {x}'s worker");
     f.shutdown().await;
 }
+
+// ------------------------------------------------------------------ GH #21: a held role keeps its grants
+
+/// demo-v1 with `grants` on the worker role (an `every` role on alpha, beta, gamma).
+fn source_with_worker_grants(grants: &[&str]) -> (tempfile::TempDir, PathBuf) {
+    let (t, dir) = source();
+    let toml = std::fs::read_to_string(dir.join("app.toml")).unwrap();
+    let list = grants.iter().map(|g| format!("{g:?}")).collect::<Vec<_>>().join(", ");
+    let worker = "[roles.worker]\nplace = { every = true, where = [\"label:worker\"] }\nservice = { exec = [\"/bin/sh\", \"serve.sh\"] }\n";
+    assert!(toml.contains(worker), "fixture changed: {toml}");
+    std::fs::write(dir.join("app.toml"), toml.replace(worker, &format!("{worker}grants = [{list}]\n"))).unwrap();
+    (t, dir)
+}
+
+/// The grants the controller's signed policy gives demo on `n` …
+fn ctl_grants(f: &Fleet, n: &str) -> BTreeSet<mmux_fleet::Grant> { f.ctl.policy().and_then(|p| p.1.consent.get("demo").map(|c| mmux_fleet::consent::grants_for(c, n))).unwrap_or_default() }
+
+/// … and the policy `n`'s daemon holds (what an instance there is checked against).
+fn node_grants(f: &Fleet, n: &str) -> BTreeSet<mmux_fleet::Grant> {
+    f.daemon(n).apps.fleetdocs.policy().and_then(|(_, p)| p.consent.get("demo").map(|c| mmux_fleet::consent::grants_for(c, n))).unwrap_or_default()
+}
+
+/// GH #21: `apps stop demo/worker` (every machine), `apps install` of the same bundle, then
+/// `apps start demo/worker`: the stopped role kept its consented grant on all its machines
+/// (the plan lists them, asks nothing new, signs them into the policy), and the workers start
+/// with it; the next install with the role running finds nothing new either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn install_while_a_role_is_stopped_keeps_its_grants_for_start() {
+    use mmux_fleet::Grant;
+    let f = Fleet::start().await;
+    let (_t, dir) = source_with_worker_grants(&["pane.read"]);
+    install(&f, &dir).await;
+    assert!(wait_for(T, || WORKERS.iter().all(|n| f.up(n, "worker"))).await, "workers up");
+    for n in WORKERS {
+        assert!(ctl_grants(&f, n).contains(&Grant::PaneRead), "{n}: {:?}", ctl_grants(&f, n));
+    }
+
+    f.ctl.hold("demo", "worker", None, Hold::Stop).await.unwrap();
+    assert!(f.nodes_of("worker").is_empty());
+    assert!(wait_for(T, || WORKERS.iter().all(|n| !f.up(n, "worker"))).await, "the workers stop everywhere");
+
+    let plan = f.ctl.plan(&f.ctl.stage(dir.to_str().unwrap()).await.unwrap()).await.unwrap();
+    for n in WORKERS {
+        let mc = plan.consent.machines.get(n).unwrap_or_else(|| panic!("{n} missing from the consent plan: {:#?}", plan.consent.machines));
+        assert!(mc.roles.contains(&"worker".to_owned()) && mc.grants.contains(&Grant::PaneRead), "{n}: {mc:?}");
+    }
+    assert!(!plan.consent.needs_prompt && plan.consent.added.is_empty(), "nothing new: {:?}", plan.consent.added);
+    assert!(plan.consent.removed.is_empty(), "the held role's grants are not dropped: {:?}", plan.consent.removed);
+    assert!(plan.placement.apps["demo"].roles["worker"].nodes.is_empty(), "still held: no worker instance is placed");
+    let r = f.ctl.apply(&plan, yes()).await.unwrap();
+    assert!(all_ok(&r), "{r:#?}");
+    for n in WORKERS {
+        assert!(ctl_grants(&f, n).contains(&Grant::PaneRead), "the signed policy kept {n}'s grant: {:?}", ctl_grants(&f, n));
+        assert!(!f.up(n, "worker"), "still stopped on {n}");
+    }
+
+    // `apps start` needs no consent: the grants are already in the policy
+    let pv = f.ctl.policy().unwrap().0;
+    f.ctl.hold("demo", "worker", None, Hold::Start).await.unwrap();
+    assert_eq!(f.ctl.policy().unwrap().0, pv, "start signs no new policy");
+    assert!(wait_for(T, || WORKERS.iter().all(|n| f.up(n, "worker"))).await, "start brings every worker back");
+    for n in WORKERS {
+        assert!(wait_for(T, || node_grants(&f, n).contains(&Grant::PaneRead)).await, "{n}'s daemon grants the running worker pane.read: {:?}", node_grants(&f, n));
+    }
+    let again = f.ctl.plan(&f.ctl.stage(dir.to_str().unwrap()).await.unwrap()).await.unwrap();
+    assert!(!again.consent.needs_prompt && again.consent.added.is_empty(), "no grant comes back as new: {:?}", again.consent.added);
+    f.shutdown().await;
+}
+
+/// GH #21: a version that adds a grant to a role stopped on one machine asks for it on that
+/// machine too (nothing is granted silently), and the approved grant is there when it starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_grant_on_a_held_role_is_asked_for_on_its_held_machines() {
+    use mmux_fleet::Grant;
+    let f = Fleet::start().await;
+    let (_t, dir) = source_with_worker_grants(&["pane.read"]);
+    install(&f, &dir).await;
+    assert!(wait_for(T, || WORKERS.iter().all(|n| f.up(n, "worker"))).await, "workers up");
+    let srv = f.nodes_of("server")[0].clone();
+    let x = WORKERS.into_iter().find(|n| **n != srv).unwrap();
+    f.ctl.hold("demo", "worker", Some(x), Hold::Stop).await.unwrap();
+    assert!(wait_for(T, || !f.up(x, "worker")).await, "stopped on {x}");
+
+    let (_t2, dir2) = source_with_worker_grants(&["pane.read", "pane.write"]);
+    let plan = f.ctl.plan(&f.ctl.stage(dir2.to_str().unwrap()).await.unwrap()).await.unwrap();
+    assert!(plan.consent.needs_prompt, "{:?}", plan.consent.added);
+    for n in WORKERS {
+        assert!(plan.consent.added.contains(&format!("{n}: pane.write")), "{n}'s new grant is on the sheet: {:?}", plan.consent.added);
+    }
+    assert!(plan.consent.machines[x].grants.contains(&Grant::PaneWrite), "{:?}", plan.consent.machines[x]);
+    assert!(!plan.placement.apps["demo"].roles["worker"].nodes.contains(&x.to_owned()), "still held on {x}");
+    let r = f.ctl.apply(&plan, yes()).await.unwrap();
+    assert!(all_ok(&r), "{r:#?}");
+    assert!(ctl_grants(&f, x).is_superset(&BTreeSet::from([Grant::PaneRead, Grant::PaneWrite])), "{:?}", ctl_grants(&f, x));
+
+    f.ctl.hold("demo", "worker", Some(x), Hold::Start).await.unwrap();
+    assert!(wait_for(T, || f.up(x, "worker")).await, "start brings {x}'s worker back");
+    assert!(wait_for(T, || node_grants(&f, x).contains(&Grant::PaneWrite)).await, "{:?}", node_grants(&f, x));
+    f.shutdown().await;
+}

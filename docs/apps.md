@@ -170,6 +170,13 @@ held role with no instance left anywhere shows as `<app>/<role>@*  stopped (held
 instances are never `missing` and do not make the app `degraded`. A re-install keeps the holds
 (plan warning `held`).
 
+A stopped role keeps its consented grants (GH #21). An install while it is stopped plans the
+consent over the machines it is held on too: the machines it would run on with its holds lifted
+(what `apps start` places), plus each machine named by a `--node` hold. No instance starts there,
+but the signed policy keeps the role's grants on them, so `apps start` starts it with the grants
+it had and signs no new consent. A new version that adds a grant to the held role asks for it on
+those machines as well (`added` lists them; nothing is granted silently).
+
 Instance states: `starting → running`, `unhealthy`, `crash_loop`, `stopped`. A role that
 declares `serve` is `starting` from spawn until its service registers its handlers (its first
 `bus.serve`, any topic within the declaration), at most 5 s (`ready_wait_ms`; then `running`
@@ -626,6 +633,7 @@ mmux publish [<dir>] [--version X.Y.Z] [--dry-run]
 | a job's `tz` is unknown on that machine | the job is `failed` with `unknown time zone …`; nothing runs there | (manifest check catches it at install) |
 | a machine loses (or gets) the label a role needs | its instance stops (starts) without a re-install; other machines untouched; a count role moves fenced | fleetctl `role_stop.rs` `label_removed_stops_that_machine_only_and_label_back_restarts_it` |
 | a worker misbehaves on one machine | `mmux apps stop <app>/<role> --node N`: stopped there, held across restarts and re-installs; `apps start` undoes it | fleetctl `role_stop.rs` `stop_on_one_node_survives_a_restart_and_a_reinstall_and_start_brings_it_back` |
+| an install while a role is stopped | the role keeps its grants on its held machines; `apps start` starts it with them; a new grant is asked for there too | fleetctl `role_stop.rs` `install_while_a_role_is_stopped_keeps_its_grants_for_start`, `a_new_grant_on_a_held_role_is_asked_for_on_its_held_machines` |
 
 All reasons: `no_instance`, `stale_placement`, `placement_frozen`, `no_route`, `loop`,
 `unsigned`, `bad_signature`, `not_in_roster`, `fleet_mismatch`, `denied`, `app_scope`,

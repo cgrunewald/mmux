@@ -121,6 +121,24 @@ fn merge_talk(cp: &mut ConsentPlan, old: Option<&AppManifest>, new: &AppManifest
     }
 }
 
+/// GH #21: `ap` with each held role also on the machines it is held on, for the consent plan
+/// only: the machines it would run on without its holds (`free`: the same app solved with the
+/// holds lifted, as `apps start` places it) plus each machine named by a `--node` hold that is
+/// still enrolled. A role with no hold keeps exactly its placed machines.
+fn consent_placement(ap: &AppPlacement, free: Option<&AppPlacement>, roster: &mmux_fleet::Roster) -> AppPlacement {
+    let mut out = ap.clone();
+    for (role, held) in &ap.held {
+        let Some(rp) = out.roles.get_mut(role) else { continue };
+        let mut nodes: BTreeSet<String> = rp.nodes.iter().cloned().collect();
+        nodes.extend(free.and_then(|f| f.roles.get(role)).into_iter().flat_map(|f| f.nodes.iter().cloned()));
+        nodes.extend(held.iter().filter(|n| n.as_str() != mmux_fleet::HOLD_ALL && roster.machines.contains_key(*n)).cloned());
+        let extra: Vec<String> = nodes.into_iter().filter(|n| !rp.nodes.contains(n)).collect();
+        tracing::debug!(%role, held = ?held, extra = ?extra, "fleetctl: plan: held machines kept in the consent (GH #21)");
+        rp.nodes.extend(extra);
+    }
+    out
+}
+
 /// The approved consent; earlier revokes stay revoked (an upgrade never undoes one).
 fn approved(cp: &ConsentPlan, deselected: &[(String, Grant)], previous: Option<&Consent>) -> Consent {
     let mut c = consent::approve(cp, deselected);
@@ -255,7 +273,27 @@ impl Controller {
         proposed.apps.insert(app.clone(), ap.clone());
 
         let previous = policy.consent.get(&app);
-        let mut cp = consent::plan(m, &ap, &roster, previous);
+        // GH #21: a stopped (held) role keeps its consent: its held machines count for the grants
+        // (not for instances), so the policy signed here still grants it and `apps start` needs no new consent
+        let for_consent = if ap.held.is_empty() {
+            ap.clone()
+        } else {
+            let mut unheld = current.clone();
+            if let Some(a) = unheld.apps.get_mut(&app) {
+                a.held.clear();
+            }
+            let alone: BTreeMap<String, (AppManifest, String)> = [(app.clone(), (m.clone(), staged.tree.clone()))].into();
+            let free = placement::solve(&placement::SolveInput { manifests: &alone, roster: &roster, facts: &facts, topology: &topo, current: Some(&unheld), reachable: &reach, down_since: &down_since, now_ms });
+            consent_placement(&ap, free.ok().as_ref().and_then(|p| p.apps.get(&app)), &roster)
+        };
+        let mut cp = consent::plan(m, &for_consent, &roster, previous);
+        // the schedules say where a job runs now: not on its held machines
+        for s in cp.schedules.iter_mut() {
+            s.nodes = ap.roles.get(&s.role).map(|rp| rp.nodes.clone()).unwrap_or_default();
+            if let Some(r) = m.roles.get(&s.role) {
+                (s.text, s.detail) = consent::schedule_words(r, &s.nodes);
+            }
+        }
         merge_talk(&mut cp, registered.get(&app), m, previous);
         for d in &m.driver {
             warnings.push(PlanWarning { node: None, reason: warn::DRIVER.into(), text: format!("ships link driver {} (sha256 {}…), started by mmuxd on its machines", d.name, tree8(&d.sha256)) });
