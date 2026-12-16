@@ -144,6 +144,8 @@ export interface StartOpts {
   args?: string[];
   /** The mmux Session to put the pane in (default: the app's own). */
   session?: string;
+  /** A session of its own, `app:<app>/<session_name>`, instead of the app's shared one. */
+  session_name?: string;
   /** This app's tags (stored as `<app>/<key>`). */
   tags?: Record<string, string>;
   tools?: AgentTool[];
@@ -788,7 +790,7 @@ export class AgentsApi implements Agents {
     const reg = tools.length ? registry(this.port.app) : undefined;
     if (reg) await reg.ensureServing();
     const p: Record<string, unknown> = { harness: opts.harness };
-    for (const k of ["prompt", "cwd", "env", "model", "args", "session", "tags", "yield"] as const) if (opts[k] !== undefined) p[k] = opts[k];
+    for (const k of ["prompt", "cwd", "env", "model", "args", "session", "session_name", "tags", "yield"] as const) if (opts[k] !== undefined) p[k] = opts[k];
     if (tools.length) p.tools = tools.map(toolDecl);
     reg?.pending.push(tools);
     try {

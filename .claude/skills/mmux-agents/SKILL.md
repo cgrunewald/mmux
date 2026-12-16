@@ -60,6 +60,9 @@ mmux agents release <as-id> [--node N]             # give control back to apps a
 
 Exit: 0 ok · 1 error · 2 usage · 3 denied · 4 unreachable · 5 timeout · 6 no such session.
 In the app: `agents open` (Agents tab), `agents next` (next needs-you, then done), `focus agent next|prev` (`⌃⌥,` / `⌃⌥M`), `agents alerts on|off|toggle`.
+`agents attach <as-id> [--workspace W] [--background]`: show a managed session's pane as a tab in W (default: the first workspace showing its machine); `--background` adds the tab without switching or focusing. An app runs it with `app.commands.run(...)` and grant `ui.commands:agents`.
+
+An app's agent panes live in the daemon session `app:<app>` on that machine, or `app:<app>/<name>` with `agents.start({session_name: name})` (one session per job, say per bead). The sidebar lists `app:*` sessions only while a workspace shows them.
 
 ## D. Takeover (human vs app control)
 

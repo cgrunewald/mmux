@@ -108,3 +108,45 @@ fn consent_sheet_lists_agents_grants_in_plain_words_and_tool_names() {
     assert_eq!(g("agents.tools").tools.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["bead_show — Show a bead", "bead_close — Close a bead"]);
     assert!(g("agents.tag").tools.is_empty());
 }
+
+fn show(s: &mut AppState, host: HostId, session: u128, pane: PaneRef) {
+    let node = mmux_model::layout::LayoutNode::leaf(pane);
+    let l = mmux_model::layoutsync::SessionLayout::new(&node, "", Some(pane.pane_id), 1, "other");
+    reduce(s, Intent::SessionLayoutLoaded { host_id: host, session: SessionId::from_u128(session), layout: l });
+}
+
+fn sidebar_names(s: &AppState) -> Vec<String> {
+    s.view().sidebar.sessions.iter().map(|r| r.name.clone()).collect()
+}
+
+#[test]
+fn attach_shows_an_app_agent_in_its_machines_workspace_without_taking_focus() {
+    let mut s = state();
+    let mine = PaneRef::new(ATLAS, PaneId::from_u128(1));
+    show(&mut s, ATLAS, 10, mine);
+    reduce(&mut s, Intent::Command { text: "workspace 2".into() });
+    show(&mut s, FORGE, 11, PaneRef::new(FORGE, PaneId::from_u128(2)));
+    reduce(&mut s, Intent::Command { text: "workspace 1".into() });
+    // the app's own session on forge is not listed while no workspace shows it
+    reduce(&mut s, Intent::SessionUpdate { session: SessionInfo { host_id: FORGE, id: SessionId::from_u128(12), name: "app:factory/fx-1".into(), ..Default::default() } });
+    assert!(!sidebar_names(&s).contains(&"app:factory/fx-1".to_string()));
+
+    let sid = "as-01JFXA0000000000000000FAC1";
+    let agent = PaneRef::new(FORGE, PaneId::from_u128(301));
+    reduce(&mut s, Intent::AgentSessions { host_id: FORGE, sessions: vec![rec(sid, 301, Mode::Auto, Some("factory"), &[])] });
+    let fx = reduce(&mut s, Intent::Command { text: format!("agents attach {sid} --background") });
+    let want = format!("pane:{}", agent.pane_id);
+    assert!(fx.iter().any(|e| matches!(e, Effect::SessionAttach { host_id, name } if *host_id == FORGE && *name == want)), "{fx:?}");
+
+    // the daemon's layout arrives: a tab in forge's workspace, behind the one already there
+    show(&mut s, FORGE, 12, agent);
+    assert_eq!((s.ws_index(), s.focused_pane()), ("1".to_string(), Some(mine)));
+    let w2 = &s.workspaces["2"];
+    assert_eq!((w2.tabs.len(), w2.active_tab), (2, 0));
+    assert!(w2.tabs[1].layout.contains(agent));
+    assert!(sidebar_names(&s).contains(&"app:factory/fx-1".to_string()));
+
+    // in the foreground it brings the pane forward
+    reduce(&mut s, Intent::Command { text: format!("agents attach {sid}") });
+    assert_eq!((s.ws_index(), s.focused_pane()), ("2".to_string(), Some(agent)));
+}

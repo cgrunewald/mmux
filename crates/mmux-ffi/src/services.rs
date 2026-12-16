@@ -1201,7 +1201,7 @@ pub fn session_attach(i: &Arc<Inner>, host_id: HostId, name: String) {
         };
         let Some(s) = list
             .into_iter()
-            .find(|s| s.name == name || s.id.to_string() == name)
+            .find(|s| s.name == name || s.id.to_string() == name || name.strip_prefix("pane:").is_some_and(|p| s.panes.iter().any(|x| x.to_string() == p)))
         else {
             return i2.toast_pub(format!("no session `{name}` on {}", h.name), "error");
         };

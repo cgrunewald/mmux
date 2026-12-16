@@ -36,7 +36,7 @@ a home machine's goes daemon → Mac → server (`network.toml` decides, not the
 | `worker.mjs` | the worker loop of `docs/apps.md` §1 as written (from `const server` on; `test/design-diff.sh` checks it) |
 | `lib.mjs` | the server handlers (over any queue), board rows, `bd` import; `beadJob`: the `bead_done` / `bead_note` tools and **the lease check** (a call counts only from the session started for this claim while its lease is held; an orphan session of a restarted worker is refused and stopped), nudges, `bead_timeout` paused while a human has the session; `adapt(app)`: the bead's own harness, a scripted `config.agent_cmd` as a `generic` session, the pane badge (`bd-12`), `[config]` timers, SDK log lines to stdout |
 | `web/` | the board panel: Ready / Claimed / Done, live on `beads.changed`; each card lists its agent sessions (harness · node · state, "human has it") and the last note |
-| `vendor/mmux-app-sdk.mjs` | `sdk/app-ts/dist/index.js` (f32), sha256 `3d7e31e6bbd871ba858f92611cbc1fc69f3876790799b1075e72d4bcc2fd5d79` (f47: + `AppOpts.backoff` / `app.backoffMs`; f51: one file with `app.machine`/`machines` (§18) and `app.agents` sessions (§17); f63: + `app.commands` (§19.3)) |
+| `vendor/mmux-app-sdk.mjs` | `sdk/app-ts/dist/index.js` (f32), sha256 `bba4334a288fdc69bfcf43c10fa9f169ee1fcfb234245d8b5fe2d4d2fb77a957` (f47: + `AppOpts.backoff` / `app.backoffMs`; f51: one file with `app.machine`/`machines` (§18) and `app.agents` sessions (§17); f63: + `app.commands` (§19.3)) |
 
 Config (`[config]` defaults): `harness` `claude` (or `codex`; `beads.add {harness}` per bead),
 `lease` `5m`, `renew` `60s`, `idle` `10s`, `retry_max` `5s`, `bead_timeout` `2h`, `nudges` 2,

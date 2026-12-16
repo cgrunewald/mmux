@@ -806,9 +806,11 @@ impl Sessions {
         let session = match p.session.as_deref().filter(|s| !s.is_empty()) {
             Some(s) => s.parse::<SessionId>().map_err(|_| cleanup(bad(format!("`session`: not a session id: {s:?}"))))?,
             None => {
-                let name = match caller {
-                    Caller::App(c) => format!("app:{}", c.app),
-                    Caller::User => "agents".to_owned(),
+                let name = match (caller, p.session_name.as_deref().filter(|n| !n.is_empty())) {
+                    (Caller::App(c), Some(n)) => format!("app:{}/{n}", c.app),
+                    (Caller::App(c), None) => format!("app:{}", c.app),
+                    (Caller::User, Some(n)) => n.to_owned(),
+                    (Caller::User, None) => "agents".to_owned(),
                 };
                 match d.sessions().into_iter().find(|s| s.name == name && s.state == mmux_proto::model::SessionState::Live) {
                     Some(s) => s.id,

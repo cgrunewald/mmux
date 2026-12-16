@@ -2103,7 +2103,7 @@ export class AgentsApi {
         if (reg)
             await reg.ensureServing();
         const p = { harness: opts.harness };
-        for (const k of ["prompt", "cwd", "env", "model", "args", "session", "tags", "yield"])
+        for (const k of ["prompt", "cwd", "env", "model", "args", "session", "session_name", "tags", "yield"])
             if (opts[k] !== undefined)
                 p[k] = opts[k];
         if (tools.length)

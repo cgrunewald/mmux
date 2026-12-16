@@ -1005,6 +1005,9 @@ pub struct AppState {
     /// Y4: tab id → (host, session) of session-scoped tabs restored/synced from the daemon.
     #[serde(default)]
     pub synced_tabs: BTreeMap<u64, (HostId, SessionId)>,
+    /// `agents attach`: a pane on its way (its session is being attached) → (workspace, background).
+    #[serde(skip)]
+    pub pending_attach: BTreeMap<PaneRef, (String, bool)>,
     /// The relay tab / status item / toasts (docs/relay.html).
     #[serde(default, skip_serializing_if = "crate::relay::RelayModel::is_empty")]
     pub relay: crate::relay::RelayModel,
@@ -1106,6 +1109,7 @@ impl AppState {
             selection: None,
             ghostty: None,
             synced_tabs: BTreeMap::new(),
+            pending_attach: BTreeMap::new(),
             relay: Default::default(),
             agents: Default::default(),
             apps: Default::default(),
@@ -2189,16 +2193,29 @@ impl AppState {
                 }
             }
         }
-        if !found {
+        // `agents attach`: the workspace it asked for, and no focus change in the background
+        let target = node.leaves().into_iter().find_map(|p| self.pending_attach.remove(&p));
+        if found {
+            if let Some((_, false)) = target {
+                self.set_focus_pane(focus, fx);
+            }
+        } else {
             let id = self.alloc();
-            let ws = self.ws_index();
+            let (ws, background) = target.unwrap_or_else(|| (self.ws_index(), false));
             self.ensure_ws(&ws);
             let w = self.workspaces.get_mut(&ws).expect("ws");
             let name = if l.name.is_empty() { format!("{}", w.tabs.len() + 1) } else { l.name.clone() };
             w.tabs.push(Tab { id: TabId(id), name, layout: node, focused: focus, zoomed: None, mru: vec![] });
-            w.active_tab = w.tabs.len() - 1;
+            if !background {
+                w.active_tab = w.tabs.len() - 1;
+            }
             self.synced_tabs.insert(id, (host, session));
-            self.set_focus_pane(focus, fx);
+            if !background {
+                if ws != self.ws_index() {
+                    fx.extend(self.run_inner(Command::Workspace(ws)));
+                }
+                self.set_focus_pane(focus, fx);
+            }
         }
     }
 
@@ -2816,7 +2833,7 @@ impl AppState {
                     Err(e) => self.toast(e, "error"), // f52
                 }, // f52
                 AgentsCmd::TagFilter(t) => self.agents.sessions.tag_filter = t.map(|t| { let (k, v) = t.split_once('=').unwrap_or((&t, "*")); (k.to_owned(), v.to_owned()) }), // f52
-                AgentsCmd::Focus(_) | AgentsCmd::Filter(_) => {} // f62: run_f62
+                AgentsCmd::Focus(_) | AgentsCmd::Filter(_) | AgentsCmd::Attach { .. } => {} // f62: run_f62
             },
             Command::Apps(a) => match a {
                 AppsCmd::Open => match self.hosts.values().find(|h| h.local).or_else(|| self.hosts.values().next()).map(|h| h.id) {
@@ -4191,7 +4208,9 @@ impl AppState {
             .collect();
         // sessions grouped by name across hosts
         let mut groups: Vec<(String, Vec<&SessionInfo>)> = Vec::new();
-        for s in &self.sessions {
+        let mounted: BTreeSet<SessionId> = self.all_panes().iter().filter_map(|p| self.panes.get(p).and_then(|i| i.session_id)).collect();
+        // an app's own sessions (`app:<app>…`, its agents' panes) are listed only while a workspace shows them
+        for s in self.sessions.iter().filter(|s| !s.name.starts_with("app:") || mounted.contains(&s.id)) {
             match groups.iter_mut().find(|g| g.0 == s.name) {
                 Some(g) => g.1.push(s),
                 None => groups.push((s.name.clone(), vec![s])),
@@ -5410,6 +5429,7 @@ impl AppState {
                 fx.push(Effect::AppUi { action: "quit".into() })
             }
             Command::Session(SessionCmd::Open(name)) => self.session_open(&name, fx),
+            Command::Agents(AgentsCmd::Attach { session, workspace, background }) => self.agents_attach(&session, workspace, background, fx),
             Command::Agents(AgentsCmd::Focus(key)) => {
                 if let Some(p) = self.agents.alert_clicked(&key) {
                     self.set_focus_pane(p, fx);
@@ -5518,6 +5538,35 @@ impl AppState {
         let p = p.to_ascii_uppercase();
         let hits: Vec<PaneRef> = self.panes.keys().copied().filter(|x| x.host_id == host && x.pane_id.to_string().starts_with(&p)).collect();
         (hits.len() == 1).then(|| hits[0])
+    }
+
+    /// `agents attach`: the agent's pane as a tab in `workspace` (default: the first workspace showing
+    /// its machine, else the current one). The session holding the pane is attached; when its layout
+    /// arrives, `session_layout_loaded` puts it there (`pending_attach`), focused unless `background`.
+    fn agents_attach(&mut self, sid: &str, workspace: Option<String>, background: bool, fx: &mut Vec<Effect>) {
+        let Some((host, rec)) = self.agents.sessions.find(sid).map(|(h, s)| (h, s.clone())) else {
+            return self.toast(format!("agents attach: no agent session `{sid}`"), "error");
+        };
+        if rec.exited.is_some() {
+            return self.toast(format!("agents attach: {sid} has exited"), "warn");
+        }
+        if self.host_off(host) {
+            return self.toast(format!("agents attach: {sid}: its machine isn't connected"), "warn");
+        }
+        let p = PaneRef::new(host, rec.pane);
+        if self.all_panes().contains(&p) {
+            if !background {
+                self.set_focus_pane(p, fx);
+            }
+            return;
+        }
+        let ws = workspace.unwrap_or_else(|| {
+            let mut wss: Vec<&Workspace> = self.workspaces.values().collect();
+            wss.sort_by_key(|w| ws_order(&w.index));
+            wss.iter().find(|w| w.tabs.iter().any(|t| t.layout.leaves().iter().any(|l| l.host_id == host && !l.is_web()))).map(|w| w.index.clone()).unwrap_or_else(|| self.ws_index())
+        });
+        self.pending_attach.insert(p, (ws, background));
+        fx.push(Effect::SessionAttach { host_id: host, name: format!("pane:{}", rec.pane) });
     }
 
     /// `session open <name>` (the sidebar row): focus its pane — already on this row: step to its next

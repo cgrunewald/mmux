@@ -861,6 +861,8 @@ export interface StartOpts {
     args?: string[];
     /** The mmux Session to put the pane in (default: the app's own). */
     session?: string;
+    /** A session of its own, `app:<app>/<session_name>`, instead of the app's shared one. */
+    session_name?: string;
     /** This app's tags (stored as `<app>/<key>`). */
     tags?: Record<string, string>;
     tools?: AgentTool[];

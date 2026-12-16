@@ -510,6 +510,10 @@ pub struct StartParams {
     /// The mmux Session (id) to put the pane in; default: the caller's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// A session of its own, named `app:<app>/<session_name>` for an app (created when none is
+    /// live), instead of the caller's shared one. Ignored with `session`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tags: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
