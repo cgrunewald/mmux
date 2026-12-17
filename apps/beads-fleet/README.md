@@ -39,7 +39,7 @@ a home machine's goes daemon → Mac → server (`network.toml` decides, not the
 | `vendor/mmux-app-sdk.mjs` | `sdk/app-ts/dist/index.js` (f32), sha256 `bba4334a288fdc69bfcf43c10fa9f169ee1fcfb234245d8b5fe2d4d2fb77a957` (f47: + `AppOpts.backoff` / `app.backoffMs`; f51: one file with `app.machine`/`machines` (§18) and `app.agents` sessions (§17); f63: + `app.commands` (§19.3)) |
 
 Config (`[config]` defaults): `harness` `claude` (or `codex`; `beads.add {harness}` per bead),
-`lease` `5m`, `renew` `60s`, `idle` `10s`, `retry_max` `5s`, `bead_timeout` `2h`, `nudges` 2,
+`lease` `5m`, `renew` `60s`, `idle` `10s`, `retry_max` `5s`, `bead_timeout` `2h`, `nudges` 2, `nudge_after` `3m` (a turn that ends without `bead_done` is nudged only after this much quiet; a turn the agent starts itself, e.g. when a background task finishes, cancels it and resets the count),
 `max_agents` 2, `import_bd` false, `agent_cmd` `claude -p "$BEAD"` (only a changed value is
 used: a scripted agent run as a `generic` session, done when it says done over OSC 7501 or
 exits 0; the reference fleet tests and the real e2e use this).

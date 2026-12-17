@@ -43,9 +43,9 @@ const TOOL: &str = "mmux__beads-fleet__bead_done";
 /// Condition waits (each returns as soon as it holds).
 const T: Duration = Duration::from_secs(60);
 /// beads-fleet's `[config]` in these tests (production default first).
-const CONFIG: &[(&str, &str, &str)] = &[("lease", "5m", "2s"), ("renew", "60s", "400ms"), ("idle", "10s", "250ms"), ("retry_max", "5s", "500ms"), ("bead_timeout", "2h", "10s")];
+const CONFIG: &[(&str, &str, &str)] = &[("lease", "5m", "2s"), ("renew", "60s", "400ms"), ("idle", "10s", "250ms"), ("retry_max", "5s", "500ms"), ("bead_timeout", "2h", "10s"), ("nudge_after", "3m", "100ms")];
 /// The orphan story's `[config]`: its agents work longer than [`CONFIG`]'s bead_timeout.
-const ORPHAN_CONFIG: &[(&str, &str, &str)] = &[("lease", "5m", "2s"), ("renew", "60s", "400ms"), ("idle", "10s", "250ms"), ("retry_max", "5s", "500ms"), ("bead_timeout", "2h", "60s")];
+const ORPHAN_CONFIG: &[(&str, &str, &str)] = &[("lease", "5m", "2s"), ("renew", "60s", "400ms"), ("idle", "10s", "250ms"), ("retry_max", "5s", "500ms"), ("bead_timeout", "2h", "60s"), ("nudge_after", "3m", "100ms")];
 /// The opt-in real smoke's `[config]`: real agents take minutes.
 const SMOKE_CONFIG: &[(&str, &str, &str)] = &[("lease", "5m", "60s"), ("renew", "60s", "5s"), ("idle", "10s", "500ms"), ("retry_max", "5s", "1s"), ("bead_timeout", "2h", "15m")];
 /// How long the human keeps the session: past bead_timeout (10 s) and many leases (2 s).

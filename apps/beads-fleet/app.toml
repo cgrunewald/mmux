@@ -65,4 +65,5 @@ idle       = { type = "string", default = "10s", description = "How long a worke
 renew      = { type = "string", default = "60s", description = "How often a worker renews its lease while the agent runs (keep well under lease)" }
 retry_max  = { type = "string", default = "5s", description = "Longest backoff between a worker's request retries (SDK default)" }
 bead_timeout = { type = "string", default = "2h", description = "A worker gives a bead back after its agent worked this long without bead_done (time a human has the session does not count)" }
-nudges     = { type = "int", default = 2, min = 0, max = 20, description = "Turns that end without bead_done get a reminder this many times, then the bead is given back" }
+nudges     = { type = "int", default = 2, min = 0, max = 20, description = "Quiet turns (ended without bead_done, no turn of the agent's own after) get a reminder this many times, then the bead is given back" }
+nudge_after = { type = "string", default = "3m", description = "How long a turn that ended without bead_done stays quiet before the reminder (the agent may be waiting on a background task; a new turn cancels it)" }

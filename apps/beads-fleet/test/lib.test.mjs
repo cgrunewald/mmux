@@ -215,7 +215,8 @@ test("app.toml timer defaults are the design's literals (f47: production unchang
   assert.match(toml, /^harness\s*=\s*\{[^}]*default = "claude"/m);
   assert.match(toml, /^bead_timeout\s*=\s*\{[^}]*default = "2h"/m);
   assert.match(toml, /^nudges\s*=\s*\{[^}]*default = 2,/m);
-  assert.deepEqual(JOB_DEFAULTS, { bead_timeout: "2h", nudges: 2 });
+  assert.deepEqual(JOB_DEFAULTS, { bead_timeout: "2h", nudges: 2, nudge_after: "3m" });
+  assert.match(toml, /^nudge_after\s*=\s*\{[^}]*default = "3m",/m);
 });
 
 test("adapt: with the default config the loop's timers pass through unchanged", async () => {
@@ -444,7 +445,7 @@ test("beadJob: a lease lost while beads.done is in flight, and the done then ref
 
 test("beadJob: a turn without bead_done is nudged; while a human has the session the nudge waits and the timeout clock stops", async () => {
   let human = true;
-  const { app } = jobApp({ bead_timeout: "300ms", nudges: 2 });
+  const { app } = jobApp({ bead_timeout: "300ms", nudges: 2, nudge_after: "20ms" });
   const logs = [];
   const job = beadJob(app, { role: "server" }, { id: "b3", prompt: "p", lease: "L3" }, { log: (l) => logs.push(l), tick: 10, turnEndWait: 50 });
   const s = fakeSession("as-3", { humanUntil: () => human });
@@ -468,17 +469,17 @@ test("beadJob: a turn without bead_done is nudged; while a human has the session
 
 test("beadJob: gives the bead back after `nudges` reminders, on bead_timeout, or when the agent exits", async () => {
   {
-    const { app } = jobApp({ nudges: 1 });
+    const { app } = jobApp({ nudges: 1, nudge_after: "20ms" });
     const job = beadJob(app, { role: "server" }, { id: "b4", prompt: "p", lease: "L" }, { log: () => {} });
     const s = fakeSession("as-4");
     const running = job.run(s);
     s.push("prompt", { text_len: 1 });
     s.push("state", { state: "done" });
-    await tick();
+    await tick(80);
     s.push("prompt", { text_len: 1 });
     s.push("state", { state: "idle" });
     const out = await running;
-    assert.deepEqual([out.done, out.reason, s.sent.length], [false, "no bead_done after 2 turns", 1]);
+    assert.deepEqual([out.done, out.reason, s.sent.length], [false, "no bead_done after 2 quiet turns", 1]);
   }
   {
     const { app } = jobApp({ bead_timeout: "100ms" });
@@ -616,3 +617,35 @@ test("adapt: a restarted worker's orphan session is stopped at start, before any
   for (let i = 0; i < 100 && !stopped.length; i++) await tick(10); // f43
   assert.deepEqual(stopped, ["as-old"]); // f43
 }); // f43
+
+test("beadJob: nudges only after a quiet period; a turn the agent starts itself cancels it and resets the count (GH #24)", async () => {
+  const { app } = jobApp({ nudges: 1, nudge_after: "60ms" });
+  const job = beadJob(app, { role: "server" }, { id: "b24", prompt: "p", lease: "L" }, { log: () => {} });
+  const s = fakeSession("as-24");
+  const running = job.run(s);
+  s.push("prompt", { text_len: 1 });
+  // the agent ends its turn to wait on a background task, then wakes by itself within nudge_after
+  s.push("state", { state: "idle" });
+  await tick(20);
+  s.push("state", { state: "working" }); // a self-wake: no prompt event
+  await tick(120);
+  assert.deepEqual(s.sent, [], "no nudge: the agent woke up by itself in the quiet period");
+  // a quiet turn end: one nudge after nudge_after
+  s.push("state", { state: "idle" });
+  await tick(20);
+  assert.deepEqual(s.sent, [], "not before nudge_after");
+  await tick(100);
+  assert.deepEqual(s.sent, [NUDGE], "nudged after the quiet period");
+  s.push("prompt", { text_len: NUDGE.length });
+  s.push("state", { state: "idle" }); // quiet again (1 of 1 nudges used)
+  await tick(20);
+  s.push("state", { state: "working" }); // the agent starts a turn itself: the count resets
+  s.push("state", { state: "idle" });
+  await tick(120);
+  assert.deepEqual(s.sent, [NUDGE, NUDGE], "the count was reset: nudged again instead of giving up");
+  // two quiet turns in a row (the nudged turn ends quiet too): give up
+  s.push("prompt", { text_len: NUDGE.length });
+  s.push("state", { state: "idle" });
+  const out = await running;
+  assert.deepEqual([out.done, out.reason, s.sent.length], [false, "no bead_done after 2 quiet turns", 2]);
+});

@@ -282,7 +282,7 @@ export function makeServer({ queue, lease = "5m", changed = () => {}, sessions =
 export const TIMER_DEFAULTS = { idle: "10s", renew: "60s", retry_max: "5s" };
 
 /** The worker's agent limits from `[config]` (app.toml defaults). */
-export const JOB_DEFAULTS = { bead_timeout: "2h", nudges: 2 };
+export const JOB_DEFAULTS = { bead_timeout: "2h", nudges: 2, nudge_after: "3m" };
 
 /** `config[key]` as ms when it is a valid duration, else `undefined` (keep the caller's). */
 function configMs(config, key) {
@@ -413,6 +413,9 @@ export function beadJob(app, server, bead, { log = (s) => console.log(s), now = 
     const generic = s.record?.harness === "generic";
     const timeoutMs = configMs(cfg, "bead_timeout") ?? parseDuration(JOB_DEFAULTS.bead_timeout);
     const maxNudges = Number.isInteger(cfg.nudges) && cfg.nudges >= 0 ? cfg.nudges : JOB_DEFAULTS.nudges;
+    // GH #24: a turn can end on purpose while a background task runs (the agent wakes when it is done):
+    // nudge only after `nudge_after` of quiet; a turn the agent starts itself resets the count
+    const nudgeAfter = configMs(cfg, "nudge_after") ?? parseDuration(JOB_DEFAULTS.nudge_after);
     let mode = s.record?.mode ?? "auto";
     let worked = 0;
     let last = now();
@@ -424,13 +427,21 @@ export function beadJob(app, server, bead, { log = (s) => console.log(s), now = 
     }, tick);
     timer.unref?.();
 
-    let nudges = 0;
+    let nudges = 0; // quiet turns nudged since the agent last started a turn by itself
     let nudging = false;
+    let nudged = false; // a nudge was sent since the last turn end
+    let quiet = null; // the pending nudge after a turn end
+    const hush = () => {
+      clearTimeout(quiet);
+      quiet = null;
+    };
     const nudge = async () => {
+      quiet = null;
       if (outcome || nudging) return;
-      if (nudges >= maxNudges) return finish({ done: false, reason: `no bead_done after ${maxNudges + 1} turns` });
+      if (nudges >= maxNudges) return finish({ done: false, reason: `no bead_done after ${maxNudges + 1} quiet turns` });
       nudges += 1;
       nudging = true;
+      nudged = true;
       try {
         for (;;) {
           try {
@@ -464,8 +475,14 @@ export function beadJob(app, server, bead, { log = (s) => console.log(s), now = 
           if (!outcome.done || ev.kind === "exited" || (ev.kind === "state" && ev.state !== "working")) break;
           continue;
         }
-        if (ev.kind === "prompt") inTurn = true;
-        else if (ev.kind === "exited") {
+        if (ev.kind === "prompt" || (!generic && ev.kind === "state" && ev.state === "working")) {
+          // a turn starts: by a prompt, or by the agent itself (a self-wake has no prompt event)
+          if (!inTurn && !generic) {
+            hush();
+            if (!nudged) nudges = 0; // the agent started this turn on its own: it is still working
+          }
+          inTurn = true;
+        } else if (ev.kind === "exited") {
           if (generic && ev.code === 0) await report(s.id, "").catch(() => {});
           finish({ done: false, reason: `the agent exited (code ${ev.code ?? "signal"})` });
           break;
@@ -474,7 +491,13 @@ export function beadJob(app, server, bead, { log = (s) => console.log(s), now = 
           if (generic) {
             await report(s.id, ev.detail ?? "").catch(() => {});
             if (outcome) break;
-          } else void nudge(); // the turn ended without bead_done
+          } else {
+            // the turn ended without bead_done: nudge after a quiet period (a new turn cancels it)
+            nudged = false;
+            hush();
+            quiet = setTimeout(() => void nudge(), nudgeAfter);
+            quiet.unref?.();
+          }
         }
       }
       finish({ done: false, reason: "the session ended" });
@@ -482,6 +505,7 @@ export function beadJob(app, server, bead, { log = (s) => console.log(s), now = 
 
     const o = await settled;
     clearInterval(timer);
+    hush();
     if (o.done) await Promise.race([pump, pause(turnEndWait)]); // the tool's turn ends (≤ 10 s)
     stream.close();
     await pump;
