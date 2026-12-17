@@ -88,6 +88,13 @@
         var c = ag.appendChild(el("span", "chip " + (a.mode === "human" ? "human" : a.state === "working" ? "working" : a.state === "blocked" ? "blocked" : ""), (a.harness || "agent") + " " + (a.mode === "human" ? "· you" : a.state)));
         c.style.marginRight = "4px";
       });
+      // agents you start by hand learn about the project from the SessionStart hooks
+      if (m.enabled && m.hooks) {
+        var missing = ["claude", "codex"].filter(function (h) { return !m.hooks[h]; });
+        var hl = ag.appendChild(el("div", "small muted"));
+        hl.textContent = missing.length ? "hooks missing: " + missing.join(", ") : "hooks: claude, codex";
+        hl.title = missing.length ? "So agents you start by hand on " + m.node + " are told about the project, run there: " + missing.map(function (h) { return "mmux agents hooks install " + h; }).join(" ; ") : "Agents you start on " + m.node + " are told about the project when they start";
+      }
     });
     if (!r.machines.length) {
       var td = tb.appendChild(el("tr")).appendChild(el("td", "empty", "No machine has checked in yet (the desk role runs on every machine)."));

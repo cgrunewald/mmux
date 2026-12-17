@@ -649,7 +649,7 @@ pub fn grant_for(method: &str) -> Option<Grant> {
         "agents.approve" | "agents.deny" => Grant::AgentsApprove,
         "agents.sessions.list" | "agents.sessions.get" | "agents.events" | "agents.watch" => Grant::AgentsRead,
         "agents.tag" => Grant::AgentsTag,
-        "agents.tools.add" | "agents.tools.remove" => Grant::AgentsTools,
+        "agents.tools.add" | "agents.tools.remove" | "agents.context.set" => Grant::AgentsTools,
         _ => return None,
     })
 }
@@ -1245,7 +1245,7 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             ss.set_mode(d, &mut g, &p.session, Mode::Auto);
             to_json(&g.recs[&p.session].s)
         }
-        "agents.tools.add" | "agents.tools.remove" | "agents.tools.list" | "agents.tools.call" => super::tools::call(d, caller, method, p).await, // f54; list / call: `mmux tool`
+        "agents.tools.add" | "agents.tools.remove" | "agents.tools.list" | "agents.tools.call" | "agents.context.set" | "agents.context.get" => super::tools::call(d, caller, method, p).await, // f54; list / call: `mmux tool`; context: the start-of-session hooks
         m => Err(rpc(ErrorCode::UnknownMethod, format!("{m} is not an agent session method"))),
     }
 }

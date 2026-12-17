@@ -447,11 +447,17 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
   const alive = (m) => m.seen > 0 && now() - m.seen < stale;
   const live = (ss) => (ss ?? []).filter((s) => !s.exited);
   const touch = () => changed();
+  // a project changed (an agent journaled, a todo, its status): the machines on it hear at once, so
+  // their desks refresh the brief new agents get at start
+  const changedProject = (id) => {
+    touch();
+    for (const n of Object.keys(machines)) if (machines[n].project === id) wake(n);
+  };
 
   /** A machine's row for the panels. */
   const machineRow = (node) => {
     const m = machine(node);
-    return { node, enabled: m.enabled, project: m.project, online: alive(m), seen: m.seen || null, agents: live(m.sessions) };
+    return { node, enabled: m.enabled, project: m.project, online: alive(m), seen: m.seen || null, agents: live(m.sessions), hooks: m.hooks ?? null };
   };
   /** Machines working on project `id` now: enabled, on it, online. */
   const workingOn = (id) => Object.keys(machines).filter((n) => machines[n].enabled && machines[n].project === id && alive(machines[n]));
@@ -532,7 +538,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       const d = m.data ?? {};
       let out;
       const p = await store.change(needId(d), (p) => { out = editTodos(p, d, "you"); });
-      touch();
+      changedProject(needId(d));
       return { ...out, todos: p.todos };
     },
     async "projects.journal"(m) {
@@ -540,7 +546,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       const kind = cleanKind(d.kind, "note");
       const text = cleanText(d.text);
       await store.change(needId(d), (p) => addEntry(p, { kind, text, by: "you", at: now() }));
-      touch();
+      changedProject(needId(d));
       return { ok: true };
     },
     /** Enable / disable a machine, point it at a project (or none). */
@@ -615,6 +621,11 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
         if (JSON.stringify(ss) !== JSON.stringify(mm.sessions)) news = true;
         mm.sessions = ss;
       }
+      if (d.hooks && typeof d.hooks === "object") {
+        const h = { claude: d.hooks.claude === true, codex: d.hooks.codex === true };
+        if (JSON.stringify(h) !== JSON.stringify(mm.hooks)) news = true;
+        mm.hooks = h;
+      }
       for (const r of Array.isArray(d.results) ? d.results : []) {
         if (results.has(r.id)) results.set(r.id, { node, session: r.session ?? null, pane: r.pane ?? null, error: r.error ?? null, done_ms: now() });
       }
@@ -658,7 +669,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       const text = cleanText(d.text);
       const at = now();
       await store.change(d.project, (p) => addEntry(p, { kind, text, by: agentBy(m.from, d), at }));
-      touch();
+      changedProject(d.project);
       return { project: d.project, kind, at: stamp(at) };
     },
     async "projects.desk.todo"(m) {
@@ -666,7 +677,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       onProject(m.from, d.project);
       let out;
       const p = await store.change(d.project, (p) => { out = editTodos(p, d, agentBy(m.from, d)); });
-      touch();
+      changedProject(d.project);
       return { ...out, open: p.todos.filter((t) => !t.done).map((t) => ({ id: t.id, text: t.text })) };
     },
     async "projects.desk.status"(m) {
@@ -678,7 +689,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
         Object.assign(p, meta);
         addEntry(p, { kind: "status", text: [meta.status && `status → ${meta.status}`, meta.summary].filter(Boolean).join(": "), by: agentBy(m.from, d), at: now() });
       });
-      touch();
+      changedProject(d.project);
       return { project: d.project, ...meta };
     },
   };
@@ -720,6 +731,45 @@ export function startPrompt(project, ask) {
   if (ask && ask.trim()) lines.push("", ask.trim());
   else lines.push("", "Read the brief, pick the most useful next step from the open todos, do it, and journal what you did.");
   return lines.join("\n");
+}
+
+/**
+ * What a new agent on a project machine is told at start (the SessionStart hooks of
+ * `mmux agents hooks install claude|codex` print it as context): the project, its brief, and how
+ * to reach the project tools from the shell. ≤ ~3500 characters (mmuxd takes 4000 per app).
+ */
+export function startContext(node, project) {
+  const brief = String(project.brief ?? "").slice(0, 2000);
+  return [
+    `mmux projects: this machine (${node}) is working on the project "${project.title}" (${project.id}). Everything you do here is for that project; keep it informed.`,
+    "",
+    brief,
+    "",
+    "Write to the project from your shell with `mmux tool` (run `mmux tool` alone to list the tools):",
+    "  mmux tool project_brief                                     # the project now: notes, open todos, recent journal",
+    `  mmux tool project_journal '{"kind": "update", "text": "…"}'   # kind: update, followup, decision, question, blocker, finding, …`,
+    `  mmux tool project_todo '{"add": ["…"], "done": ["t3"]}'`,
+    `  mmux tool project_status '{"summary": "one line: where it stands"}'`,
+    "Journal what is worth keeping as you go: progress, follow-ups, decisions, questions, blockers.",
+  ].join("\n").slice(0, 3500);
+}
+
+/**
+ * Are the agent hooks (`mmux agents hooks install claude|codex`) in place on this machine, with a
+ * SessionStart hook (the one that hands an agent its start context)? `read(path)` → text or throws.
+ */
+export function hookStatus(env, read, home) {
+  const has = (paths, who) => paths.some((p) => {
+    try {
+      const t = read(p);
+      return t.includes("SessionStart") && t.includes(`agents report --from ${who}`);
+    } catch {
+      return false;
+    }
+  });
+  const claude = env.CLAUDE_CONFIG_DIR || `${home}/.claude`;
+  const codex = env.CODEX_HOME || `${home}/.codex`;
+  return { claude: has([`${claude}/settings.json`], "claude"), codex: has([`${codex}/hooks.json`, `${codex}/config.toml`], "codex") };
 }
 
 /** A session record → the row a desk reports. `project` is our tag (`projects/project`). */

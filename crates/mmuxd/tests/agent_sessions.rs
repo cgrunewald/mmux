@@ -632,3 +632,31 @@ async fn a_jobs_session_ends_with_its_last_pane() {
     assert!(l.iter().any(|x| x.id == mine && x.panes == [my_pane]), "the user's session stays: {l:?}");
     drop(host);
 }
+
+/// Start-of-session context: an app with `agents.tools` sets what a new agent on this machine should
+/// know; the user's hooks read it (`agents.context.get`); an app without the grant can't set it, an
+/// app can't read it, the user can't set it; "" clears; too long is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn start_context_is_set_by_apps_and_read_by_the_hooks() {
+    let mut s = setup().await;
+    let host = socket(&s.env, APP, "host");
+    let get = |v: Json| v["text"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", json!({})).await), "", "nothing set yet");
+    app_ok(&host, "agents.context.set", json!({"text": "  this machine works on project Alpha  "})).await;
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", json!({})).await), "this machine works on project Alpha");
+    // `other` holds only agents.read: refused by the method table
+    let other = socket(&s.env, "other", "host");
+    let (code, _) = app_err(app(&other, "agents.context.set", json!({"text": "x"})).await);
+    assert_eq!(code, AppCode::PermissionDenied);
+    // apps never read it (it is the user's hooks'); the user never sets it
+    let (code, _) = app_err(app(&host, "agents.context.get", json!({})).await);
+    assert!(matches!(code, AppCode::PermissionDenied | AppCode::UnknownMethod | AppCode::NotFound), "{code:?}");
+    assert!(user(&mut s.c, "agents.context.set", json!({"text": "x"})).await.is_err());
+    // too long: refused, the old text stays
+    let (code, _) = app_err(app(&host, "agents.context.set", json!({"text": "y".repeat(4001)})).await);
+    assert_eq!(code, AppCode::InvalidParams);
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", json!({})).await), "this machine works on project Alpha");
+    // "" clears
+    app_ok(&host, "agents.context.set", json!({"text": ""})).await;
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", json!({})).await), "");
+}

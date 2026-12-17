@@ -8,9 +8,10 @@
 //     re-tags the adopted ones; when it is disabled: stops / lets go of all of them.
 // Every tool call is checked twice: here (the session's project is the machine's) and on the hub
 // (this machine is enabled and on that project).
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { App, parseDuration } from "./vendor/mmux-app-sdk.mjs";
-import { adoptable, deskTools, expandHome, sessionReport, startPrompt } from "./lib.mjs";
+import { adoptable, deskTools, expandHome, hookStatus, sessionReport, startContext, startPrompt } from "./lib.mjs";
 
 const app = new App();
 await app.ready();
@@ -38,6 +39,58 @@ const isDir = (p) => {
     return false;
   }
 };
+
+/**
+ * What a new agent here is told at start (mmuxd hands it to the SessionStart hooks of
+ * `mmux agents hooks install claude|codex`): the project and how to reach its tools, or nothing.
+ * Set again every round: mmuxd forgets it within 2 min unless refreshed (a stopped desk's text
+ * never lingers).
+ */
+let contextSent = null;
+let contextAt = 0;
+async function setContext() {
+  const text = enabled && cur ? startContext(app.node, cur) : "";
+  if (text === contextSent && Date.now() - contextAt < 30_000) return;
+  try {
+    await app.call("agents.context.set", { text });
+    contextSent = text;
+    contextAt = Date.now();
+  } catch (e) {
+    if (contextSent !== "!") console.log(`start context: ${e.message}`);
+    contextSent = "!";
+  }
+}
+
+/** One scan at a time; a scan asked for while one runs runs once more after it. */
+let scanning = null;
+let rescan = false;
+function scanNow() {
+  if (scanning) {
+    rescan = true;
+    return scanning;
+  }
+  scanning = scan().finally(() => {
+    scanning = null;
+    if (rescan) {
+      rescan = false;
+      scanNow().catch(() => {});
+    }
+  });
+  return scanning;
+}
+
+// a new agent session here is adopted at once (its SessionStart context points it at `mmux tool`),
+// not at the next check-in
+void (async () => {
+  for (;;) {
+    try {
+      for await (const _ of app.agents.sessions.watch({})) if (enabled && cur) scanNow().catch(() => {});
+    } catch (e) {
+      console.log(`session watch: ${e.message}`);
+    }
+    await app.sleep("2s");
+  }
+})();
 
 /** Sessions on this node: forget ended ones, adopt hand-started ones, re-take our own after a restart. */
 async function scan() {
@@ -123,14 +176,16 @@ async function start(a) {
 }
 
 app.loop(async () => {
-  const sessions = await scan().catch((e) => {
+  await setContext();
+  const sessions = await scanNow().catch((e) => {
     console.log(`sessions: ${e.message}`);
     return undefined;
   });
   const out = results.splice(0);
   let r;
   try {
-    r = await app.request(hub, "projects.desk.sync", { wait_ms: wait, version, sessions, results: out }, { timeout: wait + 15_000 });
+    const hooks = hookStatus(process.env, (p) => readFileSync(p, "utf8"), homedir());
+    r = await app.request(hub, "projects.desk.sync", { wait_ms: wait, version, sessions, results: out, hooks }, { timeout: wait + 15_000 });
   } catch (e) {
     results.unshift(...out); // report them next time
     // the hub not placed / not serving yet (install, restart): wait quietly, say it once
@@ -152,6 +207,8 @@ app.loop(async () => {
     enabled = r.enabled;
     cur = next;
     version = r.version;
+    await setContext();
+    if (enabled && cur) scanNow().catch(() => {}); // sessions already running here join the project
   }
   for (const a of r.actions ?? []) results.push(await start(a));
   if (results.length) return; // report at once

@@ -220,8 +220,15 @@ mmux agents hooks install claude --ssh box      # --tty hooks on box, over plain
    the file stays byte for byte. A backup is kept as `<file>.mmux-bak`;
    uninstall restores it when nothing else changed. A symlinked file (a
    dotfiles repo) is edited where the link points; the link stays.
-2. The command is the absolute path of the `mmux` that installed it. It prints
-   nothing on stdout and always exits 0, so it never slows or breaks the agent.
+2. The command is the absolute path of the `mmux` that installed it. It always
+   exits 0, so it never breaks the agent. It prints nothing on stdout, except on
+   **SessionStart**: then it asks mmuxd for the start context the apps on this
+   machine set (`agents.context.set`, docs/apps.md §13; e.g. `apps/projects`:
+   "this machine works on project X, journal with `mmux tool …`") and prints it
+   as `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": …}}`,
+   which Claude Code and Codex both add to the new session's context (also on
+   resume, clear and compact). No context set: nothing printed. Budget: 200 ms
+   per report, 1.5 s on SessionStart.
    In an mmux pane of the same machine it tells that mmuxd (`agent.report`,
    with detail). Otherwise (`$MMUX_PANE` unset, e.g. at the other end of ssh,
    or no daemon answered) it writes OSC 7501 to the agent's terminal: `/dev/tty`,

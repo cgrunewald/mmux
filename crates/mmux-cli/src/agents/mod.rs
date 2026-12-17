@@ -59,6 +59,9 @@ usage: mmux agents <verb>
 
 /// `report` gives up after this (the hook must never slow the agent down).
 const REPORT_BUDGET: Duration = Duration::from_millis(200);
+/// A SessionStart report also fetches the apps' start context, once per session: it may take this
+/// long (the installed hooks' timeout is 3 s).
+const START_BUDGET: Duration = Duration::from_millis(1_500);
 /// Of [`REPORT_BUDGET`], at most this long waiting for stdin.
 const STDIN_BUDGET: Duration = Duration::from_millis(100);
 /// Hook payloads larger than this are dropped (no report).
@@ -141,8 +144,10 @@ fn report(args: &[String]) -> i32 {
         return 0;
     };
     params.pane = pane;
+    // a new session (Claude Code / Codex SessionStart): what the apps on this machine want it to know
+    let start = params.event.as_deref() == Some("SessionStart");
     let sock = mmuxd::open::cli_socket();
-    let left = REPORT_BUDGET.saturating_sub(t0.elapsed());
+    let left = (if start { START_BUDGET } else { REPORT_BUDGET }).saturating_sub(t0.elapsed());
     // f41: finding the fallback terminal may run `ps -A` (~110 ms on a busy Mac). Started after half
     // the budget, so a live daemon never pays for it and a hung one is not waited for twice.
     // The thread waits for the outcome: answered → nothing; failed (or half the budget gone) → look.
@@ -156,7 +161,9 @@ fn report(args: &[String]) -> i32 {
         tokio::time::timeout(left, async {
             let mut c = mmuxd::testclient::TestClient::connect(&sock).await.map_err(|e| format!("{}: {e}", sock.display()))?;
             c.hello().await.map_err(|e| e.message)?;
-            c.call::<am::AgentReport>(&params).await.map_err(|e| e.to_string())?.map_err(|e| e.message)
+            let a = c.call::<am::AgentReport>(&params).await.map_err(|e| e.to_string())?.map_err(|e| e.message)?;
+            let context = if start { start_context(&mut c).await } else { None };
+            Ok((a, context))
         })
         .await
         .map_err(|_| "timed out".to_string())
@@ -164,7 +171,13 @@ fn report(args: &[String]) -> i32 {
     });
     let _ = outcome.send(sent.is_ok()); // f41
     match sent {
-        Ok(a) => say(&format!("{} {} ({})", a.app, a.state.as_str(), a.source.as_str())),
+        Ok((a, context)) => {
+            say(&format!("{} {} ({})", a.app, a.state.as_str(), a.source.as_str()));
+            if let Some(text) = context {
+                say(&format!("start context: {} characters", text.chars().count()));
+                println!("{}", start_context_output(&text));
+            }
+        }
         Err(e) => {
             say(&format!("{e}: OSC 7501 to the terminal"));
             let target = fallback.join().ok().flatten().unwrap_or_else(tty_target); // f41
@@ -172,6 +185,21 @@ fn report(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+/// The apps' start-of-session context from the daemon (`agents.context.get`); `None`: none, or an
+/// old daemon. Never fails the hook.
+async fn start_context(c: &mut mmuxd::testclient::TestClient) -> Option<String> {
+    let v = c.call_raw("agents.context.get", mmux_proto::value::to_value(&serde_json::json!({})).ok()?).await.ok()?.ok()?;
+    let v: serde_json::Value = mmux_proto::value::from_value(&v).ok()?;
+    v.get("text").and_then(serde_json::Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned)
+}
+
+/// What a SessionStart hook prints so the agent gets `text` as context, the same JSON for Claude
+/// Code and Codex (`hookSpecificOutput.additionalContext`; code.claude.com/docs/en/hooks,
+/// learn.chatgpt.com/docs/hooks).
+pub fn start_context_output(text: &str) -> String {
+    serde_json::json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}).to_string()
 }
 
 /// The report as OSC 7501 on the agent's terminal: `/dev/tty`, else the tty of

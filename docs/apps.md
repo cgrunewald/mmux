@@ -794,6 +794,14 @@ daemon methods are `agents.tools.list` / `agents.tools.call {pane | session, nam
 user only (control socket or the control node; never apps). `apps/projects` adopts the Claude
 sessions you start on a project machine this way.
 
+**Start context for agents started by hand.** An app tells every new agent session on its
+machine what it should know: `app.call("agents.context.set", {text})` (grant `agents.tools`;
+≤ 4000 characters; `""` clears; mmuxd drops it unless set again within 2 minutes, so a stopped
+app's text never lingers). The SessionStart hooks of `mmux agents hooks install claude|codex`
+fetch the joined text of every app (`agents.context.get`, the user's only) and print it as the
+session's start context (docs/agents.md §4). `apps/projects` uses it to tell an agent which
+project its machine is on and how to reach the project tools with `mmux tool`.
+
 Session handle: `events({since})`, `send`, `approve(id)`, `deny(id)`, `interrupt`, `stop`, `resume`,
 `tag({set, remove})`, `tools.add/remove`, `waitFor(state | predicate, {timeout})`, `waitDone`,
 `detach`, `refresh`. In Rust the same names are snake_case: `events(since)` returns an iterator,

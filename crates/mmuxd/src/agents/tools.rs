@@ -135,7 +135,18 @@ pub struct Tools {
     inner: Mutex<HashMap<AgentSessionId, Entry>>,
     watcher: OnceLock<()>,
     conn: OnceLock<u64>,
+    /// Start-of-session context per app (`agents.context.set`): (text, set at ms).
+    context: Mutex<BTreeMap<String, (String, u64)>>,
 }
+
+/// Longest start context one app may set (characters). Claude Code takes 10 000 per hook output,
+/// Codex about 2 500 tokens: all apps together are cut at [`MAX_CONTEXT_TOTAL`].
+pub const MAX_CONTEXT: usize = 4_000;
+/// The joined start context a hook prints.
+pub const MAX_CONTEXT_TOTAL: usize = 8_000;
+/// An app's start context goes away unless it sets it again within this long (a stopped or removed
+/// app's text never lingers; a running app refreshes it).
+pub const CONTEXT_TTL_MS: u64 = 120_000;
 
 impl std::fmt::Debug for Tools {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Tools").finish_non_exhaustive() }
@@ -497,7 +508,54 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
                 CallOutcome::Unknown => Err(rpc(ErrorCode::NotFound, format!("no tool {name} in agent session {id}"))),
             }
         }
+        // Start-of-session context: an app says what a new agent on this machine should know
+        // (`agents.context.set {text}`, "" clears); the hooks `mmux agents hooks install` puts in
+        // fetch it on SessionStart (`agents.context.get`, the user's) and hand it to the agent.
+        "agents.context.set" => {
+            let Caller::App(c) = caller else { return Err(bad("agents.context.set: the context belongs to an app (users write their own CLAUDE.md / AGENTS.md)")) };
+            let text = p.get("text").and_then(Json::as_str).ok_or_else(|| bad("agents.context.set needs `text`"))?.trim().to_owned();
+            if text.chars().count() > MAX_CONTEXT {
+                return Err(fleet_error(ErrorCode::InvalidParams, reason::TOO_LARGE, format!("start context: at most {MAX_CONTEXT} characters")));
+            }
+            let mut g = tools.context.lock().unwrap();
+            if text.is_empty() {
+                g.remove(&c.app);
+            } else {
+                g.insert(c.app.clone(), (text, crate::now_ms()));
+            }
+            Ok(json!({}))
+        }
+        "agents.context.get" => {
+            if matches!(caller, Caller::App(_)) {
+                return Err(fleet_error(ErrorCode::PermissionDenied, reason::DENIED, "agents.context.get is the user's (the agent hooks)"));
+            }
+            Ok(json!({"text": tools.start_context(d)}))
+        }
         m => Err(rpc(ErrorCode::UnknownMethod, format!("{m} is not an agent tools method"))),
+    }
+}
+
+impl Tools {
+    /// Every app's start context on this node, joined (apps that still hold `agents.tools` here and
+    /// refreshed within [`CONTEXT_TTL_MS`]), cut at [`MAX_CONTEXT_TOTAL`]; "" = none.
+    pub(crate) fn start_context(&self, d: &Daemon) -> String {
+        let now = crate::now_ms();
+        let mut g = self.context.lock().unwrap();
+        g.retain(|_, (_, at)| now.saturating_sub(*at) < CONTEXT_TTL_MS);
+        let mut out = String::new();
+        for (app, (text, _)) in g.iter() {
+            if !granted(d, app) {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(text);
+        }
+        if out.chars().count() > MAX_CONTEXT_TOTAL {
+            out = out.chars().take(MAX_CONTEXT_TOTAL).collect();
+        }
+        out
     }
 }
 

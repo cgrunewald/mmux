@@ -151,7 +151,8 @@ description = "Call this once the bead is finished."
 
 Then `app.agents.start({harness: "claude", prompt, cwd, tags, tools: [{name, description, input, handler}]})`; the agent sees `mmux__<app>__<tool>`. Details: `mmux-agents` skill.
 Agents someone started by hand: `app.agents.attach(pane, {yield: "pause", tools})` gives them the tools; they have no MCP
-bridge, so they call them from their shell with `mmux tool [<name> '<json>']` (`apps/projects` does this).
+bridge, so they call them from their shell with `mmux tool [<name> '<json>']` (`apps/projects` does this). Tell them so at start:
+`app.call("agents.context.set", {text})` (≤ 4000 chars, refresh < 2 min); the SessionStart hooks of `mmux agents hooks install claude|codex` print it as context.
 
 ## F. Test without real machines (fake fleet)
 

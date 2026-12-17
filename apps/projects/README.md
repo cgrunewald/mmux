@@ -103,8 +103,16 @@ The files live on the hub machine in `[config] dir`. The default is the app's st
   mmux tool project_todo '{"add": ["write the migration"], "done": ["t2"]}'
   ```
 
-  To have Claude do this unprompted, add one line to the repo's `CLAUDE.md`, for example: "If
-  `mmux tool` lists project tools, journal your progress with them."
+  So that such an agent knows, install the agent hooks on each project machine once:
+
+  ```sh
+  mmux agents hooks install claude    # and/or: mmux agents hooks install codex (then /hooks in Codex once to trust them)
+  ```
+
+  Their SessionStart hook gets the start context the desk keeps in mmuxd (`agents.context.set`):
+  which project the machine is on, the brief, the open todos and the `mmux tool` lines below. The
+  desk refreshes it whenever the project changes. The Machines table shows, per enabled machine,
+  whether the hooks are installed and the command when they aren't.
 
 | tool | args | what it does |
 | --- | --- | --- |
@@ -167,7 +175,10 @@ following:
   and `beta.md`, credited to the session that wrote it.
 - **Moving a machine:** moving atlas to gamma stops beta's agent. The working set becomes alpha and
   gamma, and atlas can no longer write to beta.
-- **A hand-started agent:** an agent started by hand in a pane on omarchy is adopted and journals
-  and adds a todo with `mmux tool`.
+- **A hand-started agent:** an agent started by hand in a pane on omarchy runs the real
+  SessionStart hook (`mmux agents report --from claude`), which prints the project's start context
+  (Alpha, its current open todos, the `mmux tool` lines). It is adopted, then journals and adds a
+  todo with `mmux tool`. A Codex SessionStart on atlas gets atlas's project (gamma); its other
+  hooks print nothing.
 - **Turning a machine off:** turning omarchy off stops the agent the desk started and lets go of
   the hand-started one; that agent keeps running, with no tools.

@@ -223,3 +223,42 @@ test("adoptable: hand-started claude / codex, live, no controller", () => {
   assert.equal(adoptable({ ...r, controller: { app: "beads-fleet" } }), false);
   assert.equal(adoptable({ ...r, exited: { code: 0 } }), false);
 });
+
+test("start context: the project, its brief, the mmux tool lines; short enough for mmuxd", async () => {
+  const { startContext } = await import("../lib.mjs");
+  const t = startContext("atlas", { id: "alpha", title: "Alpha", brief: "# Alpha (alpha)\nstatus active\n\n## Open todos\n- [t1] ship it" });
+  assert.match(t, /^mmux projects: this machine \(atlas\) is working on the project "Alpha" \(alpha\)/);
+  assert.match(t, /- \[t1\] ship it/);
+  assert.match(t, /mmux tool project_journal '\{"kind": "update", "text": "…"\}'/);
+  assert.ok(startContext("n", { id: "x", title: "X", brief: "y".repeat(9000) }).length <= 3500);
+});
+
+test("hook status: a SessionStart hook that runs mmux agents report, per agent", async () => {
+  const { hookStatus } = await import("../lib.mjs");
+  const files = {
+    "/h/.claude/settings.json": JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "/bin/mmux agents report --from claude" }] }] } }),
+    "/c/hooks.json": "{}",
+    "/c/config.toml": 'notify = ["/bin/mmux", "agents", "report", "--from", "codex"]\n[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ncommand = "/bin/mmux agents report --from codex"\n',
+  };
+  const read = (p) => { if (!(p in files)) throw new Error("ENOENT"); return files[p]; };
+  assert.deepEqual(hookStatus({ CODEX_HOME: "/c" }, read, "/h"), { claude: true, codex: true });
+  assert.deepEqual(hookStatus({}, read, "/h"), { claude: true, codex: false });
+  delete files["/h/.claude/settings.json"];
+  assert.deepEqual(hookStatus({ CODEX_HOME: "/c" }, read, "/h"), { claude: false, codex: true });
+});
+
+test("hub: a change to a project wakes the machines on it (their desks refresh the start brief)", async () => {
+  const { call } = await hubFixture();
+  await call("projects.machine.set", { node: "atlas", enabled: true, project: "beta" });
+  const r0 = await call("projects.desk.sync", { sessions: [] }, "atlas");
+  const other = call("projects.desk.sync", { wait_ms: 300, version: "0::0", sessions: [] }, "anvil");
+  const t0 = Date.now();
+  const waiting = call("projects.desk.sync", { wait_ms: 5000, version: r0.version, sessions: [] }, "atlas");
+  await new Promise((r) => setTimeout(r, 30));
+  await call("projects.desk.journal", { project: "beta", kind: "finding", text: "found it", session: "as-1", harness: "claude" }, "atlas");
+  const r = await waiting;
+  assert.ok(Date.now() - t0 < 2000, "woken, not timed out");
+  assert.notEqual(r.version, r0.version);
+  assert.match(r.project.brief, /finding \(atlas · claude · as-1\): found it/);
+  await other;
+});

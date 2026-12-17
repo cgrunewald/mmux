@@ -17,7 +17,10 @@
 //! (markdown, newlines, unicode), add and finish todos and set the status; it is all in the
 //! projects' markdown files. Moving atlas from beta to gamma stops beta's agent, beta stops being
 //! worked on, gamma starts; atlas can no longer write to beta. An agent started by hand in a pane on
-//! omarchy is adopted and journals through `mmux tool`; disabling omarchy lets go of it.
+//! omarchy runs the real SessionStart hook (`mmux agents report --from claude`) and gets the
+//! project's start context (agents.context.set by the desk, refreshed as the project changes), is
+//! adopted and journals through `mmux tool`; a Codex SessionStart on atlas gets gamma's; disabling
+//! omarchy lets go of the hand-started agent.
 //!
 //! Never a real claude: MMUX_CLAUDE_BIN points at fake-claude; HOME etc. are temp dirs.
 //! cargo nextest run -p mmux-fakefleet --test projects
@@ -363,11 +366,16 @@ async fn three_machines_two_enabled_two_projects_at_a_time() {
             // ---- an agent started by hand on omarchy: adopted, journals through `mmux tool`
             let out = l.dir.parent().unwrap().join("hand.out");
             let mmux = l.mmux.display().to_string();
+            // the agent starts: its SessionStart hook (what `mmux agents hooks install claude` puts in
+            // settings.json) reports it and prints the project's start context for Claude
+            let ctx = l.dir.parent().unwrap().join("hand.ctx");
+            let start = r#"{"hook_event_name": "SessionStart", "session_id": "hand-1", "source": "startup", "cwd": "/tmp"}"#;
             let sh = format!(
-                "printf '\\033]7501;state=idle:app=claude\\007'; i=0; until '{mmux}' tool 2>/dev/null | grep -q project_journal; do sleep 0.2; i=$((i+1)); [ $i -gt 250 ] && break; done; \
+                "printf '%s' '{start}' | '{mmux}' agents report --from claude > '{c}' 2>/dev/null; i=0; until '{mmux}' tool 2>/dev/null | grep -q project_journal; do sleep 0.2; i=$((i+1)); [ $i -gt 250 ] && break; done; \
                  '{mmux}' tool project_journal '{{\"kind\": \"note\", \"text\": \"started by hand, journaling from the shell\"}}' > '{o}' 2>&1; echo \"exit=$?\" >> '{o}'; \
                  '{mmux}' tool project_todo '{{\"add\": \"from the shell\"}}' >> '{o}' 2>&1; echo \"exit=$?\" >> '{o}'; exec cat",
-                o = out.display()
+                o = out.display(),
+                c = ctx.display()
             );
             let mut c = l.f.client("omarchy").await.unwrap();
             let sid = c.ok::<m::SessionCreate>(&SessionCreateParams { name: "hand".into(), worktree: None, cwd: None }).await.id;
@@ -376,12 +384,33 @@ async fn three_machines_two_enabled_two_projects_at_a_time() {
                 let o = std::fs::read_to_string(&out).unwrap_or_default();
                 (o.matches("exit=").count() == 2).then_some(o)
             });
+            let printed = std::fs::read_to_string(&ctx).unwrap_or_default();
+            let v: Value = serde_json::from_str(printed.trim()).unwrap_or_else(|e| panic!("the SessionStart hook printed no JSON ({e}): {printed:?}"));
+            assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart", "{v}");
+            let text = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default();
+            assert!(text.contains(r#"this machine (omarchy) is working on the project "Alpha" (alpha)"#) && text.contains("mmux tool project_journal") && text.contains("[t2] ask Sam about retries"), "{text}");
             assert!(hand.starts_with("journaled (note) on alpha at ") && hand.contains("exit=0\nadded t3") && !hand.contains("exit=1"), "{hand}");
             let rec = wait!("the adopted session", l.tagged("omarchy").await.into_iter().find(|s| s["pane"] == pane.pane.id.to_string()));
             assert_eq!((rec["harness"].as_str(), rec["started_by"]["kind"].as_str(), rec["controller"]["app"].as_str(), rec["tags"][TAG].as_str()), (Some("claude"), Some("detected"), Some(APP), Some("alpha")), "{rec}");
             let alpha = l.md("alpha");
             assert!(alpha.contains(&format!(" · note · omarchy · claude · {}\n\nstarted by hand, journaling from the shell\n", rec["id"].as_str().unwrap())), "{alpha}");
             assert!(alpha.contains("- [ ] from the shell <!-- t3 · added by omarchy · claude · "), "{alpha}");
+
+            // Codex on atlas: its SessionStart hook gets atlas's project (gamma); a report of any other event prints nothing
+            let codex = l.dir.parent().unwrap().join("codex.ctx");
+            let cx = format!(
+                "printf '%s' '{{\"hook_event_name\": \"SessionStart\", \"session_id\": \"cx-1\", \"source\": \"startup\", \"cwd\": \"/tmp\"}}' | '{mmux}' agents report --from codex > '{c}.tmp' 2>/dev/null; \
+                 printf '%s' '{{\"hook_event_name\": \"UserPromptSubmit\", \"session_id\": \"cx-1\", \"cwd\": \"/tmp\", \"prompt\": \"hi\"}}' | '{mmux}' agents report --from codex >> '{c}.tmp' 2>/dev/null; mv '{c}.tmp' '{c}'; exec cat",
+                c = codex.display()
+            );
+            let mut ca = l.f.client("atlas").await.unwrap();
+            let asid = ca.ok::<m::SessionCreate>(&SessionCreateParams { name: "codex".into(), worktree: None, cwd: None }).await.id;
+            ca.ok::<m::PaneSpawn>(&PaneSpawnParams { session: asid, kind: PaneKind::Command, argv: Some(vec!["/bin/sh".into(), "-c".into(), cx]), cwd: None, env: None, size: Size { cols: 100, rows: 30 }, private: false }).await;
+            let printed = wait!("codex's hooks ran", std::fs::read_to_string(&codex).ok());
+            assert_eq!(printed.lines().count(), 1, "only SessionStart prints: {printed:?}");
+            let v: Value = serde_json::from_str(printed.trim()).unwrap();
+            let text = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default();
+            assert!(text.contains(r#"this machine (atlas) is working on the project "Gamma" (gamma)"#), "{text}");
 
             stop.store(true, Ordering::Relaxed);
             let (most, bad) = watcher.await.unwrap();
