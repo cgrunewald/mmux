@@ -323,7 +323,7 @@
       "version": "0.1.0",
       "tree8": "9b3e61d2",
       "installed_ms": 1767225600000,
-      "status_text": "2 working · 5 projects · 2 machines · 3 agents · 1 needs you",
+      "status_text": "3 working · 5 projects · 2 machines · 4 agents · 1 needs you",
       "panels": [
         {
           "name": "overview",
@@ -408,6 +408,13 @@
               "machines": [
                 "atlas"
               ],
+              "dirs": [
+                {
+                  "node": "atlas",
+                  "dir": "/home/you/src/payments",
+                  "error": null
+                }
+              ],
               "agents": [
                 {
                   "id": "as-01MA2",
@@ -458,6 +465,13 @@
               "machines": [
                 "forge"
               ],
+              "dirs": [
+                {
+                  "node": "forge",
+                  "dir": "/home/you/.mmux/worktrees/search",
+                  "error": null
+                }
+              ],
               "agents": [
                 {
                   "id": "as-01MB7",
@@ -467,6 +481,53 @@
                   "pane": "p2",
                   "started_by": "app",
                   "project": "search",
+                  "node": "forge"
+                }
+              ]
+            },
+            {
+              "id": "billing-export",
+              "title": "Billing CSV export",
+              "status": "blocked",
+              "priority": "p1",
+              "start": "",
+              "due": "",
+              "owner": "",
+              "repo": "~/src/billing",
+              "tags": [],
+              "summary": "blocked on the finance schema",
+              "todos": {
+                "open": 0,
+                "done": 0
+              },
+              "entries": 1,
+              "last": {
+                "at": 1767139200000,
+                "kind": "blocker",
+                "by": "forge · codex · as-01M9Z",
+                "text": "The finance team hasn't decided the column set."
+              },
+              "updated": 1767229200000,
+              "working": true,
+              "machines": [
+                "forge"
+              ],
+              "dirs": [
+                {
+                  "node": "forge",
+                  "dir": "/home/you/.mmux/worktrees/billing-export",
+                  "error": null
+                }
+              ],
+              "agents": [
+                {
+                  "id": "as-01MC1",
+                  "harness": "codex",
+                  "state": "idle",
+                  "mode": "auto",
+                  "pane": "p3",
+                  "started_by": "detected",
+                  "project": "billing-export",
                   "node": "forge"
                 }
               ]
@@ -493,33 +554,7 @@
               "updated": 1767229200000,
               "working": false,
               "machines": [],
-              "agents": []
-            },
-            {
-              "id": "billing-export",
-              "title": "Billing CSV export",
-              "status": "blocked",
-              "priority": "p1",
-              "start": "",
-              "due": "",
-              "owner": "",
-              "repo": "",
-              "tags": [],
-              "summary": "blocked on the finance schema",
-              "todos": {
-                "open": 0,
-                "done": 0
-              },
-              "entries": 1,
-              "last": {
-                "at": 1767139200000,
-                "kind": "blocker",
-                "by": "forge · codex · as-01M9Z",
-                "text": "The finance team hasn't decided the column set."
-              },
-              "updated": 1767229200000,
-              "working": false,
-              "machines": [],
+              "dirs": [],
               "agents": []
             },
             {
@@ -542,6 +577,7 @@
               "updated": 1767229200000,
               "working": false,
               "machines": [],
+              "dirs": [],
               "agents": []
             }
           ],
@@ -549,7 +585,22 @@
             {
               "node": "atlas",
               "enabled": true,
-              "project": "payments",
+              "projects": [
+                "payments"
+              ],
+              "capacity": {
+                "slots": 1,
+                "worktrees": false,
+                "root": "/home/you/.mmux/worktrees"
+              },
+              "slots": 1,
+              "free": 0,
+              "dirs": {
+                "payments": {
+                  "dir": "/home/you/src/payments",
+                  "error": null
+                }
+              },
               "online": true,
               "seen": 1767232800000,
               "agents": [
@@ -580,7 +631,27 @@
             {
               "node": "forge",
               "enabled": true,
-              "project": "search",
+              "projects": [
+                "search",
+                "billing-export"
+              ],
+              "capacity": {
+                "slots": 3,
+                "worktrees": true,
+                "root": "/home/you/.mmux/worktrees"
+              },
+              "slots": 3,
+              "free": 1,
+              "dirs": {
+                "search": {
+                  "dir": "/home/you/.mmux/worktrees/search",
+                  "error": null
+                },
+                "billing-export": {
+                  "dir": "/home/you/.mmux/worktrees/billing-export",
+                  "error": null
+                }
+              },
               "online": true,
               "seen": 1767232800000,
               "agents": [
@@ -592,6 +663,15 @@
                   "pane": "p2",
                   "started_by": "app",
                   "project": "search"
+                },
+                {
+                  "id": "as-01MC1",
+                  "harness": "codex",
+                  "state": "idle",
+                  "mode": "auto",
+                  "pane": "p3",
+                  "started_by": "detected",
+                  "project": "billing-export"
                 }
               ],
               "hooks": {
@@ -602,7 +682,15 @@
             {
               "node": "mbp",
               "enabled": false,
-              "project": null,
+              "projects": [],
+              "capacity": {
+                "slots": 1,
+                "worktrees": false,
+                "root": "/home/you/.mmux/worktrees"
+              },
+              "slots": 1,
+              "free": 1,
+              "dirs": {},
               "online": true,
               "seen": 1767232800000,
               "agents": [],
@@ -611,7 +699,15 @@
             {
               "node": "prod-box",
               "enabled": false,
-              "project": null,
+              "projects": [],
+              "capacity": {
+                "slots": 1,
+                "worktrees": false,
+                "root": "/home/you/.mmux/worktrees"
+              },
+              "slots": 1,
+              "free": 1,
+              "dirs": {},
               "online": true,
               "seen": 1767232800000,
               "agents": [],
@@ -619,9 +715,11 @@
             }
           ],
           "working": [
+            "billing-export",
             "payments",
             "search"
           ],
+          "slots": 4,
           "now": 1767232800000
         },
         "hub projects.get": {
@@ -698,6 +796,13 @@
           "machines": [
             "atlas"
           ],
+          "dirs": [
+            {
+              "node": "atlas",
+              "dir": "/home/you/src/payments",
+              "error": null
+            }
+          ],
           "agents": [
             {
               "id": "as-01MA2",
@@ -722,7 +827,7 @@
           ]
         },
         "hub projects.summary": {
-          "text": "2 working · 5 projects · 2 machines · 3 agents · 1 needs you",
+          "text": "3 working · 5 projects · 2 machines · 4 agents · 1 needs you",
           "attention": true
         }
       }

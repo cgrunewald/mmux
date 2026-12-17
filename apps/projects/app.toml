@@ -1,12 +1,13 @@
 # projects: human-in-the-loop projects. A project is a markdown file with some metadata (status,
-# priority, dates, repo, tags), your notes, a todo list and a journal. A machine is pointed at one
-# project at a time; the agents on it work on that project and write their updates, follow-ups and
-# todos into it through MCP tools. The Projects panel is the overview (every project, every
-# machine); the Project panel, opened as a pane in a workspace, is the page of the project that
-# workspace's machine is on.
+# priority, dates, repo, tags), your notes, a todo list and a journal. A machine works on as many
+# projects at once as it has slots (per machine; more than one needs a git worktree per project);
+# the agents on it work on the project whose dir they run in and write their updates, follow-ups
+# and todos into it through MCP tools. The Projects panel is the overview (every project, every
+# machine); the Project panel, opened as a pane in a workspace, is the page of the project its
+# focused terminal works on (the project whose dir it is in).
 name = "projects"
 version = "0.1.0"
-description = "Projects as markdown files; each machine works on one at a time and its agents journal into it"
+description = "Projects as markdown files; machines work on them (one per slot, a git worktree each) and their agents journal into them"
 
 [roles.hub]                    # one machine keeps the files (prefers the label projects-hub)
 place    = { count = 1, prefer = ["label:projects-hub"] }
@@ -74,3 +75,7 @@ harness = { type = "string", default = "claude", description = "The agent a desk
 poll    = { type = "string", default = "20s", description = "How long a desk's check-in waits for news (changes reach it at once)" }
 stale   = { type = "string", default = "30s", description = "A machine not heard from in this long is shown offline (its project is not being worked on)" }
 rescan  = { type = "string", default = "3s", description = "How often the hub looks for project files edited by hand" }
+# per machine (`mmux apps config projects slots=3 worktrees=true --on atlas`, or the Apps tab's Settings form)
+slots         = { type = "int", default = 1, min = 1, max = 16, per_machine = true, description = "How many projects this machine works on at once (more than 1 needs worktrees)" }
+worktrees     = { type = "bool", default = false, per_machine = true, description = "Give each project its own git worktree of its repo on this machine (without: one project, in its repo)" }
+worktree_root = { type = "string", default = "~/.mmux/worktrees", per_machine = true, description = "Where the worktrees go on this machine: <root>/<project id>, branch projects/<project id>" }

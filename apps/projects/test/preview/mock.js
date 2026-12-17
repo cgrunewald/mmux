@@ -4,7 +4,11 @@ import { sampleHub } from "../sample.mjs";
 
 const ready = sampleHub();
 
-const ctx = { workspace: { id: "2", index: 2, name: new URLSearchParams(location.search).get("ws") ?? "payments" }, pane: { node: new URLSearchParams(location.search).get("node") ?? "omarchy", pane: "p1" }, worktree: null, panel: { app: "projects", panel: "project" } };
+// ?node=atlas (the machine with two projects), &path=/home/you/.mmux/worktrees/search (the
+// focused terminal's worktree: that project's page)
+const q = new URLSearchParams(location.search);
+const node = q.get("node") ?? "omarchy";
+const ctx = { workspace: { id: "2", index: 2, name: q.get("ws") ?? "payments" }, pane: { node, pane: "p1" }, worktree: q.get("path") ? { node, path: q.get("path"), branch: "main" } : null, panel: { app: "projects", panel: "project" } };
 window.mmux = {
   app: {
     name: "projects",

@@ -162,7 +162,7 @@ fn report(args: &[String]) -> i32 {
             let mut c = mmuxd::testclient::TestClient::connect(&sock).await.map_err(|e| format!("{}: {e}", sock.display()))?;
             c.hello().await.map_err(|e| e.message)?;
             let a = c.call::<am::AgentReport>(&params).await.map_err(|e| e.to_string())?.map_err(|e| e.message)?;
-            let context = if start { start_context(&mut c).await } else { None };
+            let context = if start { start_context(&mut c, params.cwd.as_deref()).await } else { None };
             Ok((a, context))
         })
         .await
@@ -187,10 +187,15 @@ fn report(args: &[String]) -> i32 {
     0
 }
 
-/// The apps' start-of-session context from the daemon (`agents.context.get`); `None`: none, or an
-/// old daemon. Never fails the hook.
-async fn start_context(c: &mut mmuxd::testclient::TestClient) -> Option<String> {
-    let v = c.call_raw("agents.context.get", mmux_proto::value::to_value(&serde_json::json!({})).ok()?).await.ok()?.ok()?;
+/// The apps' start-of-session context from the daemon (`agents.context.get`) for a session started
+/// in `cwd` (the hook's: an app may say something else per dir); `None`: none, or an old daemon.
+/// Never fails the hook.
+async fn start_context(c: &mut mmuxd::testclient::TestClient, cwd: Option<&str>) -> Option<String> {
+    let p = match cwd.filter(|c| c.starts_with('/')) {
+        Some(cwd) => serde_json::json!({"cwd": cwd}),
+        None => serde_json::json!({}),
+    };
+    let v = c.call_raw("agents.context.get", mmux_proto::value::to_value(&p).ok()?).await.ok()?.ok()?;
     let v: serde_json::Value = mmux_proto::value::from_value(&v).ok()?;
     v.get("text").and_then(serde_json::Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned)
 }

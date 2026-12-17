@@ -67,6 +67,58 @@
     return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   };
 
+  // ---------------------------------------------------------------- machines: slots, dirs
+
+  // the same dir under two names on macOS (/tmp is /private/tmp): the desk reports real paths, a
+  // terminal's worktree may be either
+  function norm(p) { return String(p || "").replace(/\/+$/, "").replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, ""); }
+  /** `dir` is `path` or one of its parents. */
+  P.under = function (path, dir) {
+    var a = norm(path), d = norm(dir);
+    return !!a && !!d && (a === d || a.indexOf(d + "/") === 0);
+  };
+
+  /** "2 of 3 slots · worktrees": the machine's projects and room. */
+  P.capacityLine = function (m) {
+    return m.projects.length + " of " + m.slots + " slot" + (m.slots === 1 ? "" : "s") + (m.capacity && m.capacity.worktrees ? " · worktrees" : "");
+  };
+
+  /** How to change a machine's slots (per machine settings). */
+  P.capacityHint = function (m) {
+    var how = "the Apps tab → projects → Settings (scope " + m.node + "), or: mmux apps config projects slots=" + Math.max(2, m.slots + 1) + " worktrees=true --on " + m.node;
+    if (!(m.capacity && m.capacity.worktrees)) return "Without worktrees a machine works on one project (one checkout). For more, give each project its own git worktree: " + how;
+    return "Worktrees in " + (m.capacity.root || "~/.mmux/worktrees") + ". More or fewer slots: " + how;
+  };
+
+  /**
+   * The machine's projects as chips (× takes one off the machine) and, while a slot is free, an
+   * "add" select. `set(data)` sends projects.machine.set.
+   */
+  P.machineChips = function (box, list, m, set) {
+    var title = function (id) { var p = list.projects.filter(function (x) { return x.id === id; })[0]; return p ? p.title : id; };
+    m.projects.forEach(function (id) {
+      var d = m.dirs && m.dirs[id];
+      var c = box.appendChild(el("span", "chip working pj"));
+      c.appendChild(el("span", null, title(id)));
+      c.title = d && d.dir ? d.dir : d && d.error ? "no working dir: " + d.error : "";
+      if (d && d.error) c.className = "chip blocked pj";
+      var x = c.appendChild(el("button", "x", "×"));
+      x.setAttribute("aria-label", "Take " + title(id) + " off " + m.node);
+      x.title = "Take it off " + m.node + " (its worktree stays)";
+      x.addEventListener("click", function (ev) { ev.stopPropagation(); set({ node: m.node, remove: id }); });
+    });
+    if (!m.enabled || m.free <= 0) return;
+    var sel = box.appendChild(el("select"));
+    sel.setAttribute("aria-label", "Add a project to " + m.node);
+    var none = sel.appendChild(el("option", null, m.projects.length ? "+ add (" + m.free + " free)" : "— pick a project —"));
+    none.value = "";
+    list.projects.filter(function (p) { return m.projects.indexOf(p.id) < 0 && p.status !== "done" && p.status !== "dropped"; }).forEach(function (p) {
+      var o = sel.appendChild(el("option", null, p.title));
+      o.value = p.id;
+    });
+    sel.addEventListener("change", function () { if (sel.value) set({ node: m.node, add: sel.value }); });
+  };
+
   // ---------------------------------------------------------------- markdown (escaped; no HTML, no links followed)
 
   function inline(text, parent) {
@@ -220,6 +272,12 @@
     var title = head.appendChild(el("h1", "grow", p.title));
     inlineEdit(title, p.title, function (t) { if (t) save({ title: t }); }, "Project title");
     head.appendChild(el("span", "chip " + (p.working ? "working" : ""), p.working ? "being worked on · " + p.machines.join(", ") : "not being worked on"));
+    // where: each machine's working dir for it (its worktree, or the repo)
+    (p.dirs || []).forEach(function (d) {
+      var w = root.appendChild(el("div", "small muted where"));
+      w.appendChild(el("strong", null, d.node + " "));
+      w.appendChild(el("span", d.dir ? "mono" : "", d.dir ? d.dir : d.error ? "no working dir: " + d.error : "in any dir (one project on this machine)"));
+    });
     var meta = root.appendChild(el("div", "row"));
     meta.style.marginTop = "8px";
     meta.appendChild(field("Status", select(STATUSES, p.status, function (v) { save({ status: v }); }, "Status")));
@@ -256,7 +314,8 @@
     var ah = root.appendChild(el("h2", null, "Agents "));
     ah.appendChild(el("span", "n", String((p.agents || []).length)));
     (p.agents || []).forEach(function (a) { root.appendChild(agentLine(a, true, err)); });
-    if (!(p.agents || []).length) root.appendChild(el("div", "empty", p.working ? "No agent running. Start one, or run claude in a terminal of " + p.machines.join(", ") + ": it gets the project's tools." : "Point a machine at this project to work on it."));
+    var dirsText = (p.dirs || []).filter(function (d) { return d.dir; }).map(function (d) { return d.dir + " on " + d.node; }).join(", ");
+    if (!(p.agents || []).length) root.appendChild(el("div", "empty", p.working ? "No agent running. Start one, or run claude " + (dirsText ? "in " + dirsText : "in a terminal of " + p.machines.join(", ")) + ": it gets the project's tools." : "Put this project on a machine to work on it."));
     if (opts.node && p.machines.indexOf(opts.node) >= 0) {
       var start = root.appendChild(el("div", "row"));
       start.style.marginTop = "6px";

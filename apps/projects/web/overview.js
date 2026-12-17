@@ -1,6 +1,7 @@
-// Projects overview: every project (status, who is on it, latest journal line, todos) and every
-// machine (is it a project machine, which project is it on, its agents). Click a project for its
-// page; the machine table enables machines and points them at projects.
+// Projects overview: every project (status, which machines work on it and in which dir, latest
+// journal line, todos) and every machine (is it a project machine, its slots, its projects, its
+// agents). Click a project for its page; the machine table enables machines and adds / removes
+// their projects (as many as their slots: per machine settings).
 (function () {
   "use strict";
   var P = window.Projects, el = P.el;
@@ -13,8 +14,13 @@
 
   function machineCell(p) {
     if (!p.machines.length) return el("span", "muted", "—");
-    var w = el("span", "row");
-    p.machines.forEach(function (n) { w.appendChild(el("span", "chip working", n)); });
+    var w = el("div");
+    (p.dirs && p.dirs.length ? p.dirs : p.machines.map(function (n) { return { node: n }; })).forEach(function (d) {
+      var r = w.appendChild(el("div", "row"));
+      r.appendChild(el("span", "chip " + (d.error ? "blocked" : "working"), d.node));
+      var t = r.appendChild(el("span", "small muted mono dir", d.dir ? d.dir.replace(/^\/(?:Users|home)\/[^/]+/, "~") : d.error ? "no dir" : ""));
+      t.title = d.dir || d.error || "";
+    });
     if (p.agents.length) w.appendChild(el("span", "small muted", p.agents.length + (p.agents.length === 1 ? " agent" : " agents")));
     return w;
   }
@@ -42,7 +48,7 @@
       }
       tr.appendChild(el("td", "nw")).appendChild(el("span", "chip " + p.status, p.status));
       tr.appendChild(el("td", "nw wide muted", p.due || ""));
-      tr.appendChild(el("td", "nw")).appendChild(machineCell(p));
+      tr.appendChild(el("td")).appendChild(machineCell(p));
       tr.appendChild(el("td", "nw wide muted", p.todos.open + " open"));
       function pick() { selected = selected === p.id ? null : p.id; draw(last); loadDetail(); }
       tr.addEventListener("click", pick);
@@ -70,18 +76,18 @@
       var lab = tr.appendChild(el("td", "nw")).appendChild(el("label", "row small"));
       lab.appendChild(en);
       lab.appendChild(document.createTextNode(m.enabled ? "on" : "off"));
-      var sel = el("select");
-      sel.setAttribute("aria-label", m.node + " works on");
-      sel.disabled = !m.enabled;
-      var none = sel.appendChild(el("option", null, m.enabled ? "— no project —" : "— enable it first —"));
-      none.value = "";
-      r.projects.filter(function (p) { return p.status !== "done" && p.status !== "dropped" || p.id === m.project; }).forEach(function (p) {
-        var o = sel.appendChild(el("option", null, p.title));
-        o.value = p.id;
-      });
-      sel.value = m.project || "";
-      sel.addEventListener("change", function () { set({ node: m.node, project: sel.value || null }); });
-      tr.appendChild(el("td")).appendChild(sel);
+      // capacity: its own settings (per machine), how to change them on hover
+      var cap = tr.appendChild(el("td", "nw small"));
+      cap.appendChild(el("div", null, m.enabled ? P.capacityLine(m) : m.slots + " slot" + (m.slots === 1 ? "" : "s") + (m.capacity && m.capacity.worktrees ? " · worktrees" : "")));
+      var how = cap.appendChild(el("div", "muted hint", m.capacity && m.capacity.worktrees ? "worktrees in " + (m.capacity.root || "~/.mmux/worktrees").replace(/^\/(?:Users|home)\/[^/]+/, "~") : "no worktrees"));
+      cap.title = P.capacityHint(m);
+      how.title = cap.title;
+      var on = tr.appendChild(el("td")).appendChild(el("div", "row chips"));
+      if (!m.enabled) on.appendChild(el("span", "muted small", "enable it first"));
+      else {
+        P.machineChips(on, r, m, set);
+        if (!m.projects.length && !m.free) on.appendChild(el("span", "muted small", "no slot"));
+      }
       var ag = tr.appendChild(el("td", "wide small"));
       if (!m.agents.length) ag.appendChild(el("span", "muted", m.enabled ? "none" : ""));
       m.agents.forEach(function (a) {
@@ -98,7 +104,7 @@
     });
     if (!r.machines.length) {
       var td = tb.appendChild(el("tr")).appendChild(el("td", "empty", "No machine has checked in yet (the desk role runs on every machine)."));
-      td.colSpan = 5;
+      td.colSpan = 6;
     }
   }
 
@@ -107,7 +113,7 @@
   function draw(r) {
     if (!r) return;
     var n = r.working.length, en = r.machines.filter(function (m) { return m.enabled; }).length;
-    $("summary").textContent = n + " being worked on · " + r.projects.length + " projects · " + en + " of " + r.machines.length + " machines on projects";
+    $("summary").textContent = n + " of " + (r.slots || 0) + " slots worked on · " + r.projects.length + " projects · " + en + " of " + r.machines.length + " machines on projects";
     drawProjects(r);
     drawMachines(r);
   }

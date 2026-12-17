@@ -659,4 +659,50 @@ async fn start_context_is_set_by_apps_and_read_by_the_hooks() {
     // "" clears
     app_ok(&host, "agents.context.set", json!({"text": ""})).await;
     assert_eq!(get(user_ok(&mut s.c, "agents.context.get", json!({})).await), "");
+
+    // per dir: an app may also hold one entry per dir (e.g. a git worktree per project); a session
+    // gets, per app, the entry with the longest dir holding its cwd, else the app's machine-wide one
+    let tmp = tempfile::Builder::new().prefix("ctx").tempdir_in("/tmp").unwrap();
+    let (alpha, beta) = (tmp.path().join("wt/alpha"), tmp.path().join("wt/beta"));
+    for d in [&alpha, &beta, &alpha.join("src/deep")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let at = |p: &std::path::Path| json!({"cwd": p.to_str().unwrap()});
+    app_ok(&host, "agents.context.set", json!({"text": "demo: this machine works on alpha and beta; cd into one"})).await;
+    app_ok(&host, "agents.context.set", json!({"text": "demo: you are in alpha", "cwd": alpha.to_str().unwrap()})).await;
+    app_ok(&host, "agents.context.set", json!({"text": "demo: you are in beta", "cwd": format!("{}/", beta.display())})).await;
+    app_ok(&host, "agents.context.set", json!({"text": "demo: alpha's src", "cwd": alpha.join("src").to_str().unwrap()})).await;
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", json!({})).await), "demo: this machine works on alpha and beta; cd into one", "no cwd: machine-wide");
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(&alpha)).await), "demo: you are in alpha");
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(&alpha.join("src/deep"))).await), "demo: alpha's src", "the longest dir wins");
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(&beta)).await), "demo: you are in beta", "a trailing / is the same dir");
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(tmp.path())).await), "demo: this machine works on alpha and beta; cd into one", "outside every dir: machine-wide");
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", json!({"cwd": format!("{}/wt/alphabet", tmp.path().display())})).await), "demo: this machine works on alpha and beta; cd into one", "a name prefix is not a parent");
+    // the same dir by another path (/tmp is /private/tmp on macOS): canonical on both sides
+    if let Ok(real) = std::fs::canonicalize(&beta) {
+        assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(&real)).await), "demo: you are in beta");
+    }
+    let (code, _) = app_err(app(&host, "agents.context.set", json!({"text": "x", "cwd": "relative/dir"})).await);
+    assert_eq!(code, AppCode::InvalidParams);
+    // another app with the grant: its own entries, joined after demo's; demo's keys don't touch it
+    let mut pol = policy(&[]);
+    pol.consent.get_mut("other").unwrap().grants.insert(ME.to_owned(), [Grant::AgentsRead, Grant::AgentsTools].into());
+    push(&mut s.c, &[s.f.doc(DocKind::Policy, 2, &pol)]).await;
+    app_ok(&other, "agents.context.set", json!({"text": "other: beta notes", "cwd": beta.to_str().unwrap()})).await;
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(&beta)).await), "demo: you are in beta\n\nother: beta notes");
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(&alpha)).await), "demo: you are in alpha", "other has no entry for alpha and no machine-wide one");
+    // "" clears one key: beta's entry goes, demo falls back to its machine-wide one there
+    app_ok(&host, "agents.context.set", json!({"text": "", "cwd": beta.to_str().unwrap()})).await;
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(&beta)).await), "demo: this machine works on alpha and beta; cd into one\n\nother: beta notes");
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(&alpha)).await), "demo: you are in alpha", "the other keys stay");
+    // at most 32 entries per app (machine-wide included); a key it holds can still change
+    for i in 0..29 {
+        let d = tmp.path().join(format!("many/{i}"));
+        app_ok(&host, "agents.context.set", json!({"text": format!("n{i}"), "cwd": d.to_str().unwrap()})).await;
+    }
+    let (code, _) = app_err(app(&host, "agents.context.set", json!({"text": "one too many", "cwd": tmp.path().join("many/x").to_str().unwrap()})).await);
+    assert_eq!(code, AppCode::InvalidParams);
+    app_ok(&host, "agents.context.set", json!({"text": "demo: alpha again", "cwd": alpha.to_str().unwrap()})).await;
+    app_ok(&other, "agents.context.set", json!({"text": "other: machine-wide"})).await;
+    assert_eq!(get(user_ok(&mut s.c, "agents.context.get", at(&alpha)).await), "demo: alpha again\n\nother: machine-wide");
 }

@@ -1,6 +1,7 @@
 // Look at the panels in a browser without mmux: node apps/projects/test/preview/serve.mjs [port]
 // then open http://127.0.0.1:<port>/overview.html or /project.html?node=omarchy&ws=payments
-// (node=anvil: a machine that is not a project machine; node=mac: enabled, no project…).
+// (node=anvil: a machine that is not a project machine; node=atlas: two projects in worktrees,
+// &path=/home/you/.mmux/worktrees/search: the terminal is in search's worktree).
 // The pages are web/*.html with mock.js (the bridge over the real hub logic and sample data) first.
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";

@@ -16,7 +16,7 @@ An app = a directory with `app.toml` + the files its services run. mmux places e
 Full manifest + SDK + plugin reference: [references/manifest.md](references/manifest.md).
 Reference apps (read them, copy their shape): `apps/gh-prs` (wrap a CLI), `apps/fleet-health` (every machine reports, one board),
 `apps/beads-fleet` (queue + workers driving Claude/Codex sessions with MCP tools), `apps/projects` (human-in-the-loop
-projects as markdown files; one project per machine; agents journal into it; panels as workspace panes).
+projects as markdown files; a machine works on as many as its `slots` (per machine settings), each in its own git worktree; agents journal into theirs; panels as workspace panes).
 
 ## A. Pick a starting shape
 
@@ -158,7 +158,7 @@ description = "Call this once the bead is finished."
 Then `app.agents.start({harness: "claude", prompt, cwd, tags, tools: [{name, description, input, handler}]})`; the agent sees `mmux__<app>__<tool>`. Details: `mmux-agents` skill.
 Agents someone started by hand: `app.agents.attach(pane, {yield: "pause", tools})` gives them the tools; they have no MCP
 bridge, so they call them from their shell with `mmux tool [<name> '<json>']` (`apps/projects` does this). Tell them so at start:
-`app.call("agents.context.set", {text})` (≤ 4000 chars, refresh < 2 min); the SessionStart hooks of `mmux agents hooks install claude|codex` print it as context.
+`app.call("agents.context.set", {text, cwd?})` (≤ 4000 chars per entry, refresh < 2 min; `cwd`: only for sessions started in that dir or below, the longest match wins, else the app's machine-wide entry; ≤ 32 per app); the SessionStart hooks of `mmux agents hooks install claude|codex` print it as context.
 
 ## F. Test without real machines (fake fleet)
 

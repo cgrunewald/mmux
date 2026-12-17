@@ -3059,6 +3059,7 @@ dependencies = [
  "mmux-log",
  "mmux-proto",
  "mmux-relay",
+ "mmux-testkit",
  "mmuxd",
  "rcgen",
  "serde",

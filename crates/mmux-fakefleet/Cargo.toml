@@ -27,3 +27,4 @@ tracing = { workspace = true }
 [dev-dependencies]
 mmux-log = { path = "../mmux-log" }
 mmux-appstate = { path = "../mmux-appstate" }
+mmux-testkit = { path = "../mmux-testkit" }

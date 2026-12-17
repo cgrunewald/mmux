@@ -849,10 +849,15 @@ sessions you start on a project machine this way.
 **Start context for agents started by hand.** An app tells every new agent session on its
 machine what it should know: `app.call("agents.context.set", {text})` (grant `agents.tools`;
 ≤ 4000 characters; `""` clears; mmuxd drops it unless set again within 2 minutes, so a stopped
-app's text never lingers). The SessionStart hooks of `mmux agents hooks install claude|codex`
-fetch the joined text of every app (`agents.context.get`, the user's only) and print it as the
-session's start context (docs/agents.md §4). `apps/projects` uses it to tell an agent which
-project its machine is on and how to reach the project tools with `mmux tool`.
+app's text never lingers). With `cwd` (an absolute dir), the entry is for sessions started in that
+dir or below: an app holds one machine-wide entry plus one per dir (key: app + dir; at most 32;
+`{text: "", cwd}` clears that one; the 4000 characters and the 2 minutes are per entry). The
+SessionStart hooks of `mmux agents hooks install claude|codex` fetch the text for the session's
+cwd (`agents.context.get {cwd}`, the user's only): per app, its entry with the longest dir holding
+the cwd, else its machine-wide one; dirs compare as real paths; apps joined as before. They print
+it as the session's start context (docs/agents.md §4). `apps/projects` uses it to tell an agent
+which project it works on (on a machine with several, per project worktree; outside them, the list
+of projects and their dirs) and how to reach the project tools with `mmux tool`.
 
 Session handle: `events({since})`, `send`, `approve(id)`, `deny(id)`, `interrupt`, `stop`, `resume`,
 `tag({set, remove})`, `tools.add/remove`, `waitFor(state | predicate, {timeout})`, `waitDone`,

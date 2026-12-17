@@ -1,12 +1,15 @@
 // node --test apps/projects/test/lib.test.mjs: the markdown file, the store, the hub's rules
-// (one project per machine, only enabled machines, writes only to the machine's own project)
-// and the desk's tool checks, without a fleet.
+// (as many projects per machine as its slots, slots > 1 only with worktrees, only enabled
+// machines, writes only to the machine's own projects), the desk's tool checks, its working dirs
+// (real git worktrees in a temp dir), cwd → project and the start contexts, without a fleet.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { adoptable, briefText, deskTools, editTodos, fromMarkdown, makeHub, slug, stamp, Store, toMarkdown } from "../lib.mjs";
+import { adoptable, briefText, contextEntries, deskCapacity, deskTools, editTodos, effectiveSlots, fromMarkdown, machinesFrom, makeHub, projectForCwd, slug, stamp, Store, toMarkdown, workDir } from "../lib.mjs";
 
 const T0 = Date.parse("2026-12-17T10:00:00Z");
 
@@ -108,19 +111,24 @@ test("store: create, change, remove (to .trash), reload from disk, hand edits", 
   assert.throws(() => s2.get("alpha"), /no project/);
 });
 
-/** A hub over a temp store with a fake clock; `as(node)` sends like that node's desk. */
-async function hubFixture() {
+/**
+ * A hub over a temp store with a fake clock; `call(topic, data, from)` sends like that node.
+ * `caps`: what each desk reports as its capacity at check-in (none: an old desk, 1 slot).
+ */
+async function hubFixture({ caps = {}, state } = {}) {
   const s = await store();
   let t = T0;
   const saved = [];
-  const hub = makeHub({ store: s, saveState: async (x) => saved.push(x), now: () => t, stale: 30_000 });
+  const hub = makeHub({ store: s, state, saveState: async (x) => saved.push(x), now: () => t, stale: 30_000 });
   const call = (topic, data, from = "mac") => hub.handlers[topic]({ from, data });
-  for (const title of ["Alpha", "Beta", "Gamma"]) await call("projects.create", { title });
-  for (const n of ["omarchy", "atlas", "anvil"]) await call("projects.desk.sync", { sessions: [] }, n);
+  for (const title of ["Alpha", "Beta", "Gamma", "Delta"]) await call("projects.create", { title });
+  for (const n of ["omarchy", "atlas", "anvil"]) await call("projects.desk.sync", { sessions: [], ...(caps[n] ? { capacity: caps[n] } : {}) }, n);
   return { s, hub, call, saved, tick: (ms) => (t += ms) };
 }
 
-test("hub: a machine must be enabled before it gets a project; one project per machine", async () => {
+const projectsOf = (list) => list.machines.map((m) => [m.node, m.enabled, m.projects]);
+
+test("hub: a machine must be enabled before it gets a project; `project` sets exactly one", async () => {
   const { hub, call, saved } = await hubFixture();
   await assert.rejects(call("projects.machine.set", { node: "anvil", project: "gamma" }), /not a project machine/);
   await assert.rejects(call("projects.machine.set", { node: "nowhere", enabled: true }), /no desk/);
@@ -133,8 +141,11 @@ test("hub: a machine must be enabled before it gets a project; one project per m
   assert.deepEqual(hub.working().sort(), ["alpha", "gamma"]);
   const list = await call("projects.list", {});
   assert.deepEqual(list.projects.filter((p) => p.working).map((p) => p.id).sort(), ["alpha", "gamma"]);
-  assert.deepEqual(list.machines.map((m) => [m.node, m.enabled, m.project]), [["anvil", false, null], ["atlas", true, "gamma"], ["omarchy", true, "alpha"]]);
-  assert.deepEqual(saved.at(-1).machines.atlas, { enabled: true, project: "gamma" });
+  assert.deepEqual(projectsOf(list), [["anvil", false, []], ["atlas", true, ["gamma"]], ["omarchy", true, ["alpha"]]]);
+  assert.deepEqual(saved.at(-1).machines.atlas, { enabled: true, projects: ["gamma"], capacity: null });
+  await call("projects.machine.set", { node: "atlas", project: null });
+  assert.deepEqual(hub.working(), ["alpha"]);
+  await call("projects.machine.set", { node: "atlas", project: "gamma" });
   // disabling drops the project
   await call("projects.machine.set", { node: "omarchy", enabled: false });
   assert.deepEqual(hub.working(), ["gamma"]);
@@ -168,7 +179,7 @@ test("hub: desks write only to their machine's project; anything goes as kind an
 test("hub: desk sync long-polls until its assignment changes; actions reach only that desk", async () => {
   const { call } = await hubFixture();
   const first = await call("projects.desk.sync", { sessions: [] }, "atlas");
-  assert.deepEqual([first.enabled, first.project], [false, null]);
+  assert.deepEqual([first.enabled, first.projects], [false, []]);
   const waiting = call("projects.desk.sync", { wait_ms: 5000, version: first.version, sessions: [] }, "atlas");
   let done = false;
   waiting.then(() => (done = true));
@@ -177,8 +188,8 @@ test("hub: desk sync long-polls until its assignment changes; actions reach only
   await call("projects.machine.set", { node: "atlas", enabled: true, project: "beta" });
   const r = await waiting;
   assert.equal(r.enabled, true);
-  assert.equal(r.project.id, "beta");
-  assert.match(r.project.brief, /^# Beta \(beta\)/);
+  assert.deepEqual(r.projects.map((p) => p.id), ["beta"]);
+  assert.match(r.projects[0].brief, /^# Beta \(beta\)/);
   await assert.rejects(call("projects.agent.start", { node: "anvil" }), /not a project machine/);
   const a = await call("projects.agent.start", { node: "atlas", prompt: "fix the flake" });
   const other = await call("projects.desk.sync", { sessions: [] }, "omarchy");
@@ -186,10 +197,10 @@ test("hub: desk sync long-polls until its assignment changes; actions reach only
   const mine = await call("projects.desk.sync", { version: r.version, sessions: [] }, "atlas");
   assert.deepEqual(mine.actions.map((x) => [x.id, x.kind, x.project, x.prompt]), [[a.request, "start", "beta", "fix the flake"]]);
   await call("projects.desk.sync", { results: [{ id: a.request, session: "as-9", pane: "p1" }], sessions: [{ id: "as-9", harness: "claude", state: "working", project: "beta" }] }, "atlas");
-  assert.deepEqual(await call("projects.agent.result", { request: a.request }), { node: "atlas", session: "as-9", pane: "p1", error: null, done_ms: T0 });
+  assert.deepEqual(await call("projects.agent.result", { request: a.request }), { node: "atlas", project: "beta", session: "as-9", pane: "p1", error: null, done_ms: T0 });
   const list = await call("projects.list", {});
   assert.deepEqual(list.projects.find((p) => p.id === "beta").agents.map((x) => [x.id, x.node]), [["as-9", "atlas"]]);
-  assert.match(await call("projects.summary", {}), /^1 working · 3 projects · 1 machines · 1 agents$/);
+  assert.match(await call("projects.summary", {}), /^1 working · 4 projects · 1 machines · 1 agents$/);
 });
 
 test("hub: a desk not heard from is offline; its project is not being worked on", async () => {
@@ -202,16 +213,23 @@ test("hub: a desk not heard from is offline; its project is not being worked on"
   assert.deepEqual(hub.working(), ["alpha"]);
 });
 
-test("desk tools: refuse when the machine has no project or the session belongs to another", async () => {
-  let cur = { id: "alpha" };
-  const sessions = new Map([["as-1", { project: "alpha", harness: "claude" }], ["as-2", { project: "beta", harness: "codex" }]]);
+test("desk tools: the session's own project, one of the machine's; refused otherwise", async () => {
+  let cur = [{ id: "alpha" }];
+  const sessions = new Map([["as-1", { project: "alpha", harness: "claude" }], ["as-2", { project: "beta", harness: "codex" }], ["as-3", { harness: "claude" }]]);
   const asked = [];
   const tools = Object.fromEntries(deskTools({ current: () => cur, session: (id) => sessions.get(id), ask: async (topic, data) => (asked.push([topic, data]), { project: data.project, kind: data.kind ?? "update", at: "now" }) }).map((t) => [t.name, t]));
   assert.deepEqual(Object.keys(tools), ["project_brief", "project_journal", "project_todo", "project_status"]);
   assert.match(await tools.project_journal.handler({ text: "hi", kind: "followup" }, { session: "as-1" }), /journaled \(followup\) on alpha/);
   assert.deepEqual(asked[0], ["projects.desk.journal", { project: "alpha", session: "as-1", harness: "claude", text: "hi", kind: "followup" }]);
   await assert.rejects(tools.project_journal.handler({ text: "hi" }, { session: "as-2" }), /belongs to project beta/);
-  cur = null;
+  // untagged yet (a quick call during adoption) on a one-project machine: that project
+  assert.match(await tools.project_journal.handler({ text: "hi" }, { session: "as-3" }), /on alpha/);
+  // two projects: each session writes to its own; an untagged one to neither
+  cur = [{ id: "alpha" }, { id: "beta" }];
+  assert.match(await tools.project_journal.handler({ text: "hi" }, { session: "as-2" }), /on beta/);
+  assert.match(await tools.project_journal.handler({ text: "hi" }, { session: "as-1" }), /on alpha/);
+  await assert.rejects(tools.project_journal.handler({ text: "hi" }, { session: "as-3" }), /no project: this machine works on alpha, beta/);
+  cur = [];
   await assert.rejects(tools.project_journal.handler({ text: "hi" }, { session: "as-1" }), /not working on a project/);
 });
 
@@ -251,7 +269,7 @@ test("hub: a change to a project wakes the machines on it (their desks refresh t
   const { call } = await hubFixture();
   await call("projects.machine.set", { node: "atlas", enabled: true, project: "beta" });
   const r0 = await call("projects.desk.sync", { sessions: [] }, "atlas");
-  const other = call("projects.desk.sync", { wait_ms: 300, version: "0::0", sessions: [] }, "anvil");
+  const other = call("projects.desk.sync", { wait_ms: 300, version: "0:", sessions: [] }, "anvil");
   const t0 = Date.now();
   const waiting = call("projects.desk.sync", { wait_ms: 5000, version: r0.version, sessions: [] }, "atlas");
   await new Promise((r) => setTimeout(r, 30));
@@ -259,6 +277,190 @@ test("hub: a change to a project wakes the machines on it (their desks refresh t
   const r = await waiting;
   assert.ok(Date.now() - t0 < 2000, "woken, not timed out");
   assert.notEqual(r.version, r0.version);
-  assert.match(r.project.brief, /finding \(atlas · claude · as-1\): found it/);
+  assert.match(r.projects[0].brief, /finding \(atlas · claude · as-1\): found it/);
   await other;
+});
+
+const W2 = { slots: 2, worktrees: true, root: "/wt" };
+
+test("capacity: per machine config → slots; without worktrees one slot whatever slots says", () => {
+  assert.deepEqual(deskCapacity({}, "/h"), { slots: 1, worktrees: false, root: "/h/.mmux/worktrees" });
+  assert.deepEqual(deskCapacity({ slots: 3, worktrees: true, worktree_root: "~/wt" }, "/h"), { slots: 3, worktrees: true, root: "/h/wt" });
+  assert.deepEqual(deskCapacity({ slots: "99", worktrees: "true" }, "/h").slots, 16, "clamped (env values are text)");
+  assert.equal(effectiveSlots({ slots: 3, worktrees: false }), 1);
+  assert.equal(effectiveSlots({ slots: 3, worktrees: true }), 3);
+  assert.equal(effectiveSlots(null), 1, "a desk that never said: one");
+});
+
+test("hub: add / remove up to the machine's slots; full is refused with how to raise it", async () => {
+  const { hub, call, saved } = await hubFixture({ caps: { omarchy: W2, atlas: { slots: 3, worktrees: false, root: "/wt" } } });
+  await call("projects.machine.set", { node: "omarchy", enabled: true, add: "alpha" });
+  await call("projects.machine.set", { node: "omarchy", add: "beta" });
+  await call("projects.machine.set", { node: "omarchy", add: "beta" }); // already on it: no change
+  const full = await call("projects.machine.set", { node: "omarchy", add: "gamma" }).then(() => null, (e) => e);
+  assert.equal(full.kind ?? full.code, "permission_denied");
+  assert.equal(full.reason, "full");
+  assert.match(full.message, /omarchy is full: it works on projects alpha, beta \(2 slots\)\. .*mmux apps config projects slots=3 worktrees=true --on omarchy/);
+  // atlas: slots=3 but no worktrees → one slot
+  await call("projects.machine.set", { node: "atlas", enabled: true, project: "gamma" });
+  await assert.rejects(call("projects.machine.set", { node: "atlas", add: "delta" }), /atlas is full: .*1 slot: without worktrees.*slots=2 worktrees=true --on atlas/);
+  // a machine that is off gets nothing
+  await assert.rejects(call("projects.machine.set", { node: "anvil", add: "delta" }), /anvil is not a project machine/);
+  assert.deepEqual(hub.working(), ["alpha", "beta", "gamma"]);
+  const list = await call("projects.list", {});
+  assert.equal(list.slots, 3, "Σ effective slots of the enabled machines");
+  assert.ok(list.working.length <= list.slots);
+  const om = list.machines.find((m) => m.node === "omarchy");
+  assert.deepEqual([om.projects, om.slots, om.free, om.capacity], [["alpha", "beta"], 2, 0, W2]);
+  assert.deepEqual(saved.at(-1).machines.omarchy, { enabled: true, projects: ["alpha", "beta"], capacity: W2 });
+  // remove frees the slot; `project` sets exactly one (the old call)
+  await call("projects.machine.set", { node: "omarchy", remove: "alpha" });
+  await call("projects.machine.set", { node: "omarchy", add: "delta" });
+  assert.deepEqual(hub.machines.omarchy.projects, ["beta", "delta"]);
+  await call("projects.machine.set", { node: "omarchy", project: "alpha" });
+  assert.deepEqual(hub.machines.omarchy.projects, ["alpha"]);
+  // one refused part changes nothing (enable + a project that doesn't exist)
+  await assert.rejects(call("projects.machine.set", { node: "anvil", enabled: true, add: "nope" }), /no project nope/);
+  assert.equal(hub.machines.anvil.enabled, false);
+});
+
+test("hub: writes go to any of the machine's projects, nothing else; agent start names one", async () => {
+  const { s, call } = await hubFixture({ caps: { omarchy: W2 } });
+  await call("projects.machine.set", { node: "omarchy", enabled: true, add: "alpha" });
+  await call("projects.machine.set", { node: "omarchy", add: "beta" });
+  const w = (project) => call("projects.desk.journal", { project, kind: "update", text: `on ${project}`, session: "as-1", harness: "claude" }, "omarchy");
+  await w("alpha");
+  await w("beta");
+  await assert.rejects(w("gamma"), /omarchy is on projects alpha, beta, not gamma/);
+  assert.equal(s.get("alpha").journal[0].text, "on alpha");
+  assert.equal(s.get("beta").journal[0].text, "on beta");
+  await assert.rejects(call("projects.agent.start", { node: "omarchy" }), /`project` is required: omarchy works on alpha, beta/);
+  await assert.rejects(call("projects.agent.start", { node: "omarchy", project: "gamma" }), /not gamma/);
+  const a = await call("projects.agent.start", { node: "omarchy", project: "beta" });
+  assert.equal(a.project, "beta");
+  // the desk hears both projects (in order), with their briefs; reports its dirs; the rows show them
+  const r = await call("projects.desk.sync", { sessions: [{ id: "as-1", harness: "claude", state: "working", project: "alpha" }, { id: "as-2", harness: "claude", state: "idle", project: "beta" }], dirs: [{ id: "alpha", dir: "/wt/alpha" }, { id: "beta", dir: null, error: "not a git repo" }] }, "omarchy");
+  assert.deepEqual(r.projects.map((p) => p.id), ["alpha", "beta"]);
+  assert.deepEqual(r.actions.map((x) => x.project), ["beta"]);
+  const list = await call("projects.list", {});
+  const row = (id) => list.projects.find((p) => p.id === id);
+  assert.deepEqual(row("alpha").dirs, [{ node: "omarchy", dir: "/wt/alpha", error: null }]);
+  assert.deepEqual(row("beta").dirs, [{ node: "omarchy", dir: null, error: "not a git repo" }]);
+  assert.deepEqual([row("alpha").agents.map((x) => x.id), row("beta").agents.map((x) => x.id)], [["as-1"], ["as-2"]], "each project's agents only");
+  assert.deepEqual(list.machines.find((m) => m.node === "omarchy").dirs, { alpha: { dir: "/wt/alpha", error: null }, beta: { dir: null, error: "not a git repo" } });
+});
+
+test("hub: a desk whose capacity went down keeps its first projects only", async () => {
+  const { hub, call, saved } = await hubFixture({ caps: { omarchy: { slots: 3, worktrees: true, root: "/wt" } } });
+  for (const id of ["alpha", "beta", "gamma"]) await call("projects.machine.set", { node: "omarchy", enabled: true, add: id });
+  assert.deepEqual(hub.working(), ["alpha", "beta", "gamma"]);
+  const r = await call("projects.desk.sync", { capacity: W2 }, "omarchy");
+  assert.deepEqual(r.projects.map((p) => p.id), ["alpha", "beta"]);
+  assert.deepEqual(saved.at(-1).machines.omarchy.projects, ["alpha", "beta"]);
+  await call("projects.desk.sync", { capacity: { slots: 2, worktrees: false, root: "/wt" } }, "omarchy");
+  assert.deepEqual(hub.working(), ["alpha"], "worktrees off: one");
+});
+
+test("hub: .machines.json from before slots (`project`) is read as a list; capacity kept", async () => {
+  const machines = machinesFrom({ machines: { atlas: { enabled: true, project: "beta" }, anvil: { enabled: false, project: null }, omarchy: { enabled: true, projects: ["alpha", "gamma", "alpha"], capacity: W2 } } });
+  assert.deepEqual(Object.fromEntries(Object.entries(machines).map(([n, m]) => [n, [m.enabled, m.projects, m.capacity]])), { atlas: [true, ["beta"], null], anvil: [false, [], null], omarchy: [true, ["alpha", "gamma"], W2] });
+  const { hub, call } = await hubFixture({ state: { machines }, caps: { omarchy: W2 } });
+  assert.deepEqual(hub.working(), ["alpha", "beta", "gamma"]);
+  assert.equal(hub.slots(), 3);
+  await assert.rejects(call("projects.machine.set", { node: "omarchy", add: "delta" }), /full/);
+});
+
+test("cwd → project: inside a project's dir (real paths, longest wins); one project: any; several: none", () => {
+  const a = { id: "alpha" };
+  const b = { id: "beta" };
+  const dirs = new Map([["alpha", { dir: "/wt/alpha" }], ["beta", { dir: "/wt/beta" }]]);
+  const real = (p) => p.replace(/^\/link/, "/wt");
+  assert.equal(projectForCwd("/wt/alpha", [a, b], dirs), a);
+  assert.equal(projectForCwd("/wt/beta/src/x", [a, b], dirs), b);
+  assert.equal(projectForCwd("/link/beta/src", [a, b], dirs, real), b, "the real path counts");
+  assert.equal(projectForCwd("/wt/alphabet", [a, b], dirs), null, "a name prefix is not the dir");
+  assert.equal(projectForCwd("/home/me", [a, b], dirs), null, "several projects, outside them: none");
+  assert.equal(projectForCwd("", [a, b], dirs), null);
+  assert.equal(projectForCwd("/home/me", [a], dirs), a, "one project: any session works on it");
+  assert.equal(projectForCwd("/wt/beta", [a], dirs), a, "…even in a dir the machine left");
+  const nested = new Map([["alpha", { dir: "/r" }], ["beta", { dir: "/r/sub" }]]);
+  assert.equal(projectForCwd("/r/sub/x", [a, b], nested), b, "the longest dir wins");
+  assert.equal(projectForCwd("/x", [], dirs), null);
+});
+
+test("start contexts: one project → one machine-wide; several → a list + one per project dir", () => {
+  const a = { id: "alpha", title: "Alpha", brief: "# Alpha (alpha)\n\n## Open todos\n- [t1] ship" };
+  const b = { id: "beta", title: "Beta", brief: "# Beta (beta)\n\n## Open todos\n- [t4] backups" };
+  const dirs = new Map([["alpha", { dir: "/wt/alpha" }], ["beta", { dir: null, error: "not a git repo" }]]);
+  const one = contextEntries("omarchy", [a], dirs);
+  assert.deepEqual(one.map((e) => e.cwd), [null]);
+  assert.match(one[0].text, /^mmux projects: this machine \(omarchy\) is working on the project "Alpha" \(alpha\)/);
+  dirs.set("beta", { dir: "/wt/beta" });
+  const two = contextEntries("omarchy", [a, b], dirs);
+  assert.deepEqual(two.map((e) => e.cwd), [null, "/wt/alpha", "/wt/beta"]);
+  assert.match(two[0].text, /works on 2 projects at once, each in its own dir:\n- "Alpha" \(alpha\): cd \/wt\/alpha\n- "Beta" \(beta\): cd \/wt\/beta\n/);
+  assert.match(two[0].text, /no project tools/);
+  assert.match(two[2].text, /^mmux projects: you are in \/wt\/beta, the working dir of the project "Beta" \(beta\) on omarchy/);
+  assert.match(two[2].text, /- \[t4\] backups/);
+  assert.match(two[2].text, /mmux tool project_journal/);
+  assert.doesNotMatch(two[2].text, /Alpha|t1/, "beta's context says nothing of alpha");
+  dirs.set("beta", { dir: null, error: "not a git repo" });
+  const err = contextEntries("omarchy", [a, b], dirs);
+  assert.deepEqual(err.map((e) => e.cwd), [null, "/wt/alpha"], "no dir: no entry for it");
+  assert.match(err[0].text, /"Beta" \(beta\): no working dir here \(not a git repo\)/);
+  assert.ok(two.every((e) => e.text.length <= 3500));
+  assert.deepEqual(contextEntries("omarchy", [], dirs), []);
+});
+
+/** A real git repo with one commit in `dir`. */
+function gitRepo(dir) {
+  mkdirSync(dir, { recursive: true });
+  const g = (...a) => execFileSync("git", ["-C", dir, ...a], { stdio: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+  g("init", "-q", "-b", "main");
+  execFileSync("sh", ["-c", "echo hi > README"], { cwd: dir });
+  g("add", "README");
+  g("commit", "-q", "-m", "one");
+  return g;
+}
+
+const realIo = {
+  git: async (args) => execFileSync("git", args, { stdio: "pipe" }).toString(),
+  isDir: (p) => existsSync(p) && statSync(p).isDirectory(),
+  exists: existsSync,
+  mkdir: (p) => mkdirSync(p, { recursive: true }),
+  real: (p) => { try { return realpathSync(p); } catch { return p; } },
+};
+
+test("working dirs: a git worktree per project (made once, reused, never overwritten); else the repo", async () => {
+  const tmp = realpathSync(await mkdtemp(join(tmpdir(), "projects-wt-")));
+  const repo = join(tmp, "repo");
+  const g = gitRepo(repo);
+  const cap = { slots: 2, worktrees: true, root: join(tmp, "wt") };
+  const a = await workDir({ id: "alpha", repo }, cap, realIo);
+  assert.deepEqual(a, { id: "alpha", dir: join(tmp, "wt", "alpha") });
+  assert.match(g("-C", a.dir, "branch", "--show-current").toString(), /^projects\/alpha/);
+  const b = await workDir({ id: "beta", repo }, cap, realIo);
+  assert.equal(b.dir, join(tmp, "wt", "beta"));
+  assert.notEqual(a.dir, b.dir);
+  // again (a desk restart): the same worktree
+  assert.deepEqual(await workDir({ id: "alpha", repo }, cap, realIo), a);
+  // the branch exists but its worktree is gone (pruned by hand): a new worktree on that branch
+  execFileSync("git", ["-C", repo, "worktree", "remove", b.dir]);
+  assert.deepEqual(await workDir({ id: "beta", repo }, cap, realIo), b);
+  // a dir in the way that is not a worktree: left alone, an error
+  mkdirSync(join(tmp, "wt", "gamma"));
+  await writeFile(join(tmp, "wt", "gamma", "mine.txt"), "keep me");
+  const c = await workDir({ id: "gamma", repo }, cap, realIo);
+  assert.equal(c.dir, null);
+  assert.match(c.error, /exists and is not a worktree/);
+  assert.equal(await readFile(join(tmp, "wt", "gamma", "mine.txt"), "utf8"), "keep me");
+  // not a git repo, missing, none
+  mkdirSync(join(tmp, "plain"));
+  assert.match((await workDir({ id: "d", repo: join(tmp, "plain") }, cap, realIo)).error, /not a git repo/);
+  assert.match((await workDir({ id: "d", repo: join(tmp, "nope") }, cap, realIo)).error, /is not a directory/);
+  assert.match((await workDir({ id: "d", repo: "" }, cap, realIo)).error, /no repo/);
+  // without worktrees: the repo itself (any dir), no repo: no dir and no error
+  const one = { slots: 1, worktrees: false, root: cap.root };
+  assert.deepEqual(await workDir({ id: "alpha", repo: join(tmp, "plain") }, one, realIo), { id: "alpha", dir: join(tmp, "plain") });
+  assert.deepEqual(await workDir({ id: "alpha", repo: "" }, one, realIo), { id: "alpha", dir: null });
 });

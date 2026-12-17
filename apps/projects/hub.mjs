@@ -1,11 +1,11 @@
 // projects hub role: keeps the projects (one markdown file each) and which machine is on which
-// project. Exactly one machine (prefers the label projects-hub). The files live in
+// projects (as many as its slots). Exactly one machine (prefers the label projects-hub). The files live in
 // `[config] dir` (default `$MMUX_APP_STATE/projects`): open them in any editor; a file changed
 // on disk is read again within `rescan`.
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { App, parseDuration } from "./vendor/mmux-app-sdk.mjs";
-import { expandHome, makeHub, Store } from "./lib.mjs";
+import { expandHome, machinesFrom, makeHub, Store } from "./lib.mjs";
 
 const app = new App();
 await app.ready();
@@ -13,12 +13,12 @@ const dir = expandHome(app.config.dir) || join(process.env.MMUX_APP_STATE ?? "."
 const store = new Store(dir);
 console.log(`projects hub on ${app.node}: ${await store.load()} projects in ${dir}`);
 
-// which machines are enabled and on which project: <dir>/.machines.json
+// which machines are enabled, on which projects, with what capacity: <dir>/.machines.json (a file
+// from before slots, `project: id`, is read as a one-project list)
 const statePath = join(dir, ".machines.json");
 let state = { machines: {} };
 try {
-  const saved = JSON.parse(await readFile(statePath, "utf8"));
-  for (const [n, m] of Object.entries(saved.machines ?? {})) state.machines[n] = { enabled: m.enabled === true, project: m.project ?? null, seen: 0, sessions: [] };
+  state = { machines: machinesFrom(JSON.parse(await readFile(statePath, "utf8"))) };
 } catch {
   // first run
 }

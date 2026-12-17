@@ -5,14 +5,18 @@
 //   repo, tags, summary) + your notes + two sections mmux keeps up to date: `## Todos` and
 //   `## Journal` (newest first). Edit the file by hand or in the panels; both read it back.
 //
-//   machine (one desk each) ── projects.desk.sync (long poll) ──► hub: enabled? which project?
-//        └─ starts agents for that project (MCP tools project_*), adopts agents you started there
+//   machine (one desk each) ── projects.desk.sync (long poll) ──► hub: enabled? which projects?
+//        │   (the desk reports its capacity: [config] slots / worktrees / worktree_root, per machine)
+//        ├─ a working dir per project: its own git worktree (<root>/<id>), or the repo (one slot)
+//        └─ starts agents for a project in its dir (MCP tools project_*), adopts agents you
+//           started there (matched to a project by their cwd)
 //   agent ── mmux__projects__project_journal ──► desk ── projects.desk.journal ──► hub
 //        hub: the asking machine must be enabled and on that project (else refused)
 //   panels (mac) ── projects.list / get / create / update / todo / journal / machine.set / agent.start
 //
-// One machine works on one project at a time, so at most as many projects are being worked on as
-// machines are enabled. Prompts, notes and journal text are never logged.
+// A machine works on as many projects at once as it has slots, and slots > 1 need worktrees (two
+// projects never share one checkout): at most Σ slots of the enabled machines are being worked on.
+// Prompts, notes and journal text are never logged.
 
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -426,10 +430,55 @@ export function briefText(p, { entries = 8 } = {}) {
 
 // ------------------------------------------------------------------ the hub
 
+// ------------------------------------------------------------------ capacity (per machine)
+
+/** `[config]` slots: how many projects a machine works on at once. */
+export const SLOTS_MAX = 16;
+export const DEFAULT_ROOT = "~/.mmux/worktrees";
+
+/**
+ * A desk's capacity from its own `[config]` values (per machine): `{slots, worktrees, root}`.
+ * `slots` as set (1–16); `root` with `~` expanded.
+ */
+export function deskCapacity(config = {}, home = homedir()) {
+  const n = Math.trunc(Number(config.slots));
+  const slots = Number.isFinite(n) ? Math.min(SLOTS_MAX, Math.max(1, n)) : 1;
+  const worktrees = config.worktrees === true || config.worktrees === "true";
+  return { slots, worktrees, root: expandHome(String(config.worktree_root || DEFAULT_ROOT), home) };
+}
+
+/** Projects a machine may work on at once: its slots with worktrees, else 1 (one checkout). Unknown: 1. */
+export const effectiveSlots = (cap) => (cap && cap.worktrees ? Math.min(SLOTS_MAX, Math.max(1, Math.trunc(cap.slots) || 1)) : 1);
+
+/** "2 slots · worktrees" / "1 slot" (worktrees off: one slot, whatever `slots` says). */
+export function capacityText(cap) {
+  const n = effectiveSlots(cap);
+  return `${n} slot${n === 1 ? "" : "s"}${cap?.worktrees ? " · worktrees" : ""}`;
+}
+
+/** How to give `node` more slots (said when it is full). */
+export const raiseHint = (node, n = 2) => `mmux apps config projects slots=${n} worktrees=true --on ${node} (or the Settings form in the Apps tab)`;
+
+/**
+ * `.machines.json` → the hub's machines: `{node → {enabled, projects, capacity}}`. A file from
+ * before slots (`project: id`) becomes a one-project list.
+ */
+export function machinesFrom(saved) {
+  const out = {};
+  for (const [n, m] of Object.entries(saved?.machines ?? {})) {
+    const list = Array.isArray(m?.projects) ? m.projects : m?.project ? [m.project] : [];
+    const cap = m?.capacity && typeof m.capacity === "object" ? { slots: Number(m.capacity.slots) || 1, worktrees: m.capacity.worktrees === true, root: String(m.capacity.root ?? "") } : null;
+    out[n] = { enabled: m?.enabled === true, projects: [...new Set(list.filter((x) => typeof x === "string" && x))], capacity: cap, seen: 0, sessions: [], dirs: {} };
+  }
+  return out;
+}
+
 /**
  * The hub's handlers over a `Store`: `{topic → (msg) => reply}`.
- *   machines: `{node → {enabled, project, seen, sessions, waiting}}`, kept in `state` (saved by
- *   `saveState(state)` after each change of `enabled` / `project`).
+ *   machines: `{node → {enabled, projects, capacity, dirs, seen, sessions}}`, kept in `state`
+ *   (saved by `saveState(state)` after each change of `enabled` / `projects` / `capacity`).
+ *   `projects` is ordered (the first added first) and never longer than the machine's effective
+ *   slots (`effectiveSlots(capacity)`, the desk reports its capacity at every check-in).
  *   `changed()` after any change (the hub signals the panels). `stale` ms: a desk not heard from
  *   in this long counts as away (its project is not being worked on).
  */
@@ -439,7 +488,15 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
   const actions = new Map(); // node → [{id, kind, ...}]
   const results = new Map(); // action id → {node, session?, pane?, error?, done_ms}
   let seq = 0;
-  const machine = (node) => machines[node] ?? (machines[node] = { enabled: false, project: null, seen: 0, sessions: [] });
+  const machine = (node) => machines[node] ?? (machines[node] = { enabled: false, projects: [], capacity: null, dirs: {}, seen: 0, sessions: [] });
+  for (const m of Object.values(machines)) {
+    m.projects ??= m.project ? [m.project] : [];
+    delete m.project;
+    m.dirs ??= {};
+    m.sessions ??= [];
+    m.seen ??= 0;
+  }
+  const on = (n, id) => machines[n].projects.includes(id);
   const wake = (node) => {
     for (const r of waiters.get(node) ?? []) r();
     waiters.delete(node);
@@ -451,32 +508,46 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
   // their desks refresh the brief new agents get at start
   const changedProject = (id) => {
     touch();
-    for (const n of Object.keys(machines)) if (machines[n].project === id) wake(n);
+    for (const n of Object.keys(machines)) if (on(n, id)) wake(n);
   };
 
+  const slotsOf = (m) => effectiveSlots(m.capacity);
   /** A machine's row for the panels. */
   const machineRow = (node) => {
     const m = machine(node);
-    return { node, enabled: m.enabled, project: m.project, online: alive(m), seen: m.seen || null, agents: live(m.sessions), hooks: m.hooks ?? null };
+    const dirs = Object.fromEntries(m.projects.filter((id) => m.dirs[id]).map((id) => [id, m.dirs[id]]));
+    return { node, enabled: m.enabled, projects: [...m.projects], capacity: m.capacity, slots: slotsOf(m), free: Math.max(0, slotsOf(m) - m.projects.length), dirs, online: alive(m), seen: m.seen || null, agents: live(m.sessions), hooks: m.hooks ?? null };
   };
   /** Machines working on project `id` now: enabled, on it, online. */
-  const workingOn = (id) => Object.keys(machines).filter((n) => machines[n].enabled && machines[n].project === id && alive(machines[n]));
-  const working = () => [...new Set(Object.keys(machines).filter((n) => machines[n].enabled && machines[n].project && alive(machines[n])).map((n) => machines[n].project))].sort();
+  const workingOn = (id) => Object.keys(machines).filter((n) => machines[n].enabled && on(n, id) && alive(machines[n]));
+  /** Every project on an enabled, online machine. */
+  const working = () => [...new Set(Object.keys(machines).filter((n) => machines[n].enabled && alive(machines[n])).flatMap((n) => machines[n].projects))].sort();
+  /** Σ effective slots of the enabled machines: never fewer than `working().length`. */
+  const slots = () => Object.values(machines).filter((m) => m.enabled).reduce((a, m) => a + slotsOf(m), 0);
 
   const fullRow = (p) => {
     const nodes = workingOn(p.id);
-    const agents = nodes.flatMap((n) => live(machines[n].sessions).map((s) => ({ ...s, node: n })));
-    return { ...projectRow(p), working: nodes.length > 0, machines: nodes, agents };
+    const agents = nodes.flatMap((n) => live(machines[n].sessions).filter((s) => s.project === p.id).map((s) => ({ ...s, node: n })));
+    const dirs = nodes.map((n) => ({ node: n, dir: machines[n].dirs[p.id]?.dir ?? null, error: machines[n].dirs[p.id]?.error ?? null }));
+    return { ...projectRow(p), working: nodes.length > 0, machines: nodes, dirs, agents };
   };
 
-  /** The asking machine must be enabled and on `project`. → the machine. */
+  const onText = (m) => (m.projects.length === 1 ? `project ${m.projects[0]}` : `projects ${m.projects.join(", ")}`);
+  /** The asking machine must be enabled and on `project` (one of its projects). → the machine. */
   const onProject = (from, project) => {
     const m = machine(from);
     if (!m.enabled) throw fail("permission_denied", `${from} is not a project machine (enable it in Projects → Machines)`, "not_enabled");
-    if (!project || m.project !== project) {
-      throw fail("permission_denied", m.project ? `${from} is on project ${m.project}, not ${project}` : `${from} has no project (point it at one in Projects)`, "not_on_project");
+    if (!project || !m.projects.includes(project)) {
+      throw fail("permission_denied", m.projects.length ? `${from} is on ${onText(m)}, not ${project}` : `${from} has no project (point it at one in Projects)`, "not_on_project");
     }
     return m;
+  };
+  /** Room for one more project on `node`, else refused (`full`) with how to raise it. */
+  const room = (node, m) => {
+    if (m.projects.length < slotsOf(m)) return;
+    const n = slotsOf(m);
+    const why = m.capacity?.worktrees ? `${n} slot${n === 1 ? "" : "s"}` : "1 slot: without worktrees a machine works on one project (one checkout)";
+    throw fail("permission_denied", `${node} is full: it works on ${onText(m)} (${why}). Remove one, or give it more slots: ${raiseHint(node, Math.min(SLOTS_MAX, Math.max(2, m.projects.length + 1)))}`, "full");
   };
   const needId = (d) => {
     const id = d?.id ?? d?.project;
@@ -485,7 +556,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
   };
   const agentBy = (from, d) => [from, d?.harness, d?.session].filter(Boolean).join(" · ");
   const save = async () => {
-    await saveState({ machines: Object.fromEntries(Object.entries(machines).map(([n, m]) => [n, { enabled: m.enabled, project: m.project }])) });
+    await saveState({ machines: Object.fromEntries(Object.entries(machines).map(([n, m]) => [n, { enabled: m.enabled, projects: [...m.projects], capacity: m.capacity ?? null }])) });
   };
 
   const h = {
@@ -499,7 +570,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
         for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
         return 0;
       });
-      return { projects: rows, machines: Object.keys(machines).sort().map(machineRow), working: working(), now: now() };
+      return { projects: rows, machines: Object.keys(machines).sort().map(machineRow), working: working(), slots: slots(), now: now() };
     },
     async "projects.get"(m) {
       const p = store.get(needId(m.data));
@@ -522,14 +593,14 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
         if (d.body !== undefined) p.body = checkBody(d.body);
       });
       touch();
-      for (const n of Object.keys(machines)) if (machines[n].project === p.id) wake(n); // desks see the new brief
+      for (const n of Object.keys(machines)) if (on(n, p.id)) wake(n); // desks see the new brief
       return projectRow(p);
     },
     async "projects.delete"(m) {
       const id = needId(m.data);
       if (workingOn(id).length) throw fail("busy", `project ${id} is being worked on (${workingOn(id).join(", ")}): point those machines elsewhere first`, "working");
       const r = await store.remove(id);
-      for (const n of Object.keys(machines)) if (machines[n].project === id) machines[n].project = null;
+      for (const n of Object.keys(machines)) machines[n].projects = machines[n].projects.filter((x) => x !== id);
       await save();
       touch();
       return r;
@@ -549,25 +620,38 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       changedProject(needId(d));
       return { ok: true };
     },
-    /** Enable / disable a machine, point it at a project (or none). */
+    /**
+     * Enable / disable a machine; its projects: `project` (exactly that one, or none with null),
+     * `add` (one more, while a slot is free), `remove`. Nothing changes when a part is refused.
+     */
     async "projects.machine.set"(m) {
       const d = m.data ?? {};
       const node = d.node;
       if (typeof node !== "string" || !node) throw bad("`node` is required");
       if (!machines[node]) throw fail("not_found", `no desk on ${node} has checked in (is the app placed there?)`, "no_desk");
       const mm = machine(node);
-      if (d.enabled !== undefined) {
-        mm.enabled = d.enabled === true;
-        if (!mm.enabled) mm.project = null;
-      }
+      const next = { enabled: d.enabled === undefined ? mm.enabled : d.enabled === true, projects: [...mm.projects] };
+      if (!next.enabled) next.projects = [];
+      const need = (what) => {
+        if (!next.enabled) throw fail("permission_denied", `${node} is not a project machine: enable it first`, "not_enabled");
+        if (typeof what !== "string") throw bad("a project id is required");
+        store.get(what);
+      };
       if (d.project !== undefined) {
-        if (d.project === null || d.project === "") mm.project = null;
+        if (d.project === null || d.project === "") next.projects = [];
         else {
-          if (!mm.enabled) throw fail("permission_denied", `${node} is not a project machine: enable it first`, "not_enabled");
-          store.get(d.project);
-          mm.project = d.project;
+          need(d.project);
+          next.projects = [d.project];
         }
       }
+      if (d.remove !== undefined && d.remove !== null) next.projects = next.projects.filter((x) => x !== d.remove);
+      if (d.add !== undefined && d.add !== null && !next.projects.includes(d.add)) {
+        need(d.add);
+        room(node, { ...mm, projects: next.projects });
+        next.projects.push(d.add);
+      }
+      mm.enabled = next.enabled;
+      mm.projects = next.projects;
       await save();
       wake(node);
       touch();
@@ -580,14 +664,19 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       if (typeof node !== "string" || !machines[node]) throw fail("not_found", `no desk on ${node}`, "no_desk");
       const mm = machine(node);
       if (!mm.enabled) throw fail("permission_denied", `${node} is not a project machine: enable it first`, "not_enabled");
-      if (!mm.project) throw fail("permission_denied", `${node} has no project: point it at one first`, "not_on_project");
-      if (d.project !== undefined && d.project !== mm.project) throw fail("permission_denied", `${node} is on project ${mm.project}, not ${d.project}`, "not_on_project");
-      const a = { id: `a${++seq}-${now().toString(36)}`, kind: "start", project: mm.project, prompt: typeof d.prompt === "string" ? d.prompt.slice(0, LIMITS.entry) : "", harness: typeof d.harness === "string" ? d.harness : "" };
+      if (!mm.projects.length) throw fail("permission_denied", `${node} has no project: point it at one first`, "not_on_project");
+      let project = d.project ?? null;
+      if (project === null || project === "") {
+        if (mm.projects.length > 1) throw bad(`\`project\` is required: ${node} works on ${mm.projects.join(", ")}`);
+        project = mm.projects[0];
+      }
+      onProject(node, project);
+      const a = { id: `a${++seq}-${now().toString(36)}`, kind: "start", project, prompt: typeof d.prompt === "string" ? d.prompt.slice(0, LIMITS.entry) : "", harness: typeof d.harness === "string" ? d.harness : "" };
       actions.set(node, [...(actions.get(node) ?? []), a]);
-      results.set(a.id, { node, pending: true });
+      results.set(a.id, { node, project, pending: true });
       while (results.size > 200) results.delete(results.keys().next().value); // the oldest answers go
       wake(node);
-      return { request: a.id, node, project: mm.project };
+      return { request: a.id, node, project };
     },
     async "projects.agent.result"(m) {
       const r = results.get(String(m.data?.request ?? ""));
@@ -627,21 +716,43 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
         mm.hooks = h;
       }
       for (const r of Array.isArray(d.results) ? d.results : []) {
-        if (results.has(r.id)) results.set(r.id, { node, session: r.session ?? null, pane: r.pane ?? null, error: r.error ?? null, done_ms: now() });
+        if (results.has(r.id)) results.set(r.id, { node, project: results.get(r.id).project ?? null, session: r.session ?? null, pane: r.pane ?? null, error: r.error ?? null, done_ms: now() });
       }
+      let save_ = false;
+      if (d.capacity && typeof d.capacity === "object") {
+        const c = { slots: Math.min(SLOTS_MAX, Math.max(1, Math.trunc(Number(d.capacity.slots)) || 1)), worktrees: d.capacity.worktrees === true, root: String(d.capacity.root ?? "").slice(0, 1024) };
+        if (JSON.stringify(c) !== JSON.stringify(mm.capacity)) {
+          mm.capacity = c;
+          news = save_ = true;
+        }
+      }
+      if (Array.isArray(d.dirs)) {
+        const dirs = {};
+        for (const x of d.dirs.slice(0, 64)) if (typeof x?.id === "string") dirs[x.id] = { dir: typeof x.dir === "string" && x.dir ? x.dir.slice(0, 1024) : null, error: typeof x.error === "string" && x.error ? x.error.slice(0, 500) : null };
+        if (JSON.stringify(dirs) !== JSON.stringify(mm.dirs)) news = true;
+        mm.dirs = dirs;
+      }
+      // projects whose file went away (deleted by hand) and, when the machine's capacity went down,
+      // the newest beyond its slots: never more worked on than slots
+      const keep = mm.projects.filter((id) => store.all().some((p) => p.id === id)).slice(0, slotsOf(mm));
+      if (keep.length !== mm.projects.length) {
+        mm.projects = keep;
+        news = save_ = true;
+      }
+      if (save_) await save();
       if (news) touch();
-      // a project whose file went away (deleted by hand): the machine is on nothing
-      if (mm.project && !store.all().some((p) => p.id === mm.project)) mm.project = null;
-      const version = () => `${mm.enabled ? 1 : 0}:${mm.project ?? ""}:${mm.project ? store.get(mm.project).updated ?? 0 : 0}`;
+      const version = () => `${mm.enabled ? 1 : 0}:${mm.projects.map((id) => `${id}@${store.get(id).updated ?? 0}`).join(",")}`;
       const reply = () => {
-        const out = { enabled: mm.enabled, project: null, version: version(), actions: actions.get(node) ?? [] };
+        const out = { enabled: mm.enabled, projects: [], version: version(), actions: actions.get(node) ?? [] };
         actions.delete(node);
-        if (mm.enabled && mm.project) {
-          try {
-            const p = store.get(mm.project);
-            out.project = { id: p.id, title: p.title, repo: p.repo ?? "", brief: briefText(p) };
-          } catch {
-            out.project = null;
+        if (mm.enabled) {
+          for (const id of mm.projects) {
+            try {
+              const p = store.get(id);
+              out.projects.push({ id: p.id, title: p.title, repo: p.repo ?? "", brief: briefText(p) });
+            } catch {
+              // deleted meanwhile
+            }
           }
         }
         return out;
@@ -693,7 +804,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       return { project: d.project, ...meta };
     },
   };
-  return { handlers: h, machines, working, workingOn };
+  return { handlers: h, machines, working, workingOn, slots };
 }
 
 // ------------------------------------------------------------------ the desk (one per machine)
@@ -733,10 +844,19 @@ export function startPrompt(project, ask) {
   return lines.join("\n");
 }
 
+const TOOL_LINES = [
+  "Write to the project from your shell with `mmux tool` (run `mmux tool` alone to list the tools):",
+  "  mmux tool project_brief                                     # the project now: notes, open todos, recent journal",
+  `  mmux tool project_journal '{"kind": "update", "text": "…"}'   # kind: update, followup, decision, question, blocker, finding, …`,
+  `  mmux tool project_todo '{"add": ["…"], "done": ["t3"]}'`,
+  `  mmux tool project_status '{"summary": "one line: where it stands"}'`,
+  "Journal what is worth keeping as you go: progress, follow-ups, decisions, questions, blockers.",
+];
+
 /**
- * What a new agent on a project machine is told at start (the SessionStart hooks of
+ * What a new agent on a one-project machine is told at start (the SessionStart hooks of
  * `mmux agents hooks install claude|codex` print it as context): the project, its brief, and how
- * to reach the project tools from the shell. ≤ ~3500 characters (mmuxd takes 4000 per app).
+ * to reach the project tools from the shell. ≤ ~3500 characters (mmuxd takes 4000 per entry).
  */
 export function startContext(node, project) {
   const brief = String(project.brief ?? "").slice(0, 2000);
@@ -745,13 +865,119 @@ export function startContext(node, project) {
     "",
     brief,
     "",
-    "Write to the project from your shell with `mmux tool` (run `mmux tool` alone to list the tools):",
-    "  mmux tool project_brief                                     # the project now: notes, open todos, recent journal",
-    `  mmux tool project_journal '{"kind": "update", "text": "…"}'   # kind: update, followup, decision, question, blocker, finding, …`,
-    `  mmux tool project_todo '{"add": ["…"], "done": ["t3"]}'`,
-    `  mmux tool project_status '{"summary": "one line: where it stands"}'`,
-    "Journal what is worth keeping as you go: progress, follow-ups, decisions, questions, blockers.",
+    ...TOOL_LINES,
   ].join("\n").slice(0, 3500);
+}
+
+/** The start context of an agent started in project `project`'s dir on a machine with several projects. */
+export function dirContext(node, project, dir) {
+  const brief = String(project.brief ?? "").slice(0, 2000);
+  return [
+    `mmux projects: you are in ${dir}, the working dir of the project "${project.title}" (${project.id}) on ${node}. Everything you do here is for that project; keep it informed. Stay in this dir: this machine works on other projects in other dirs.`,
+    "",
+    brief,
+    "",
+    ...TOOL_LINES,
+  ].join("\n").slice(0, 3500);
+}
+
+/** The start context of an agent started outside every project dir on a machine with several projects. */
+export function machineContext(node, projects, dirs) {
+  const lines = projects.map((p) => {
+    const d = dirs.get?.(p.id) ?? dirs[p.id];
+    return `- "${p.title}" (${p.id}): ${d?.dir ? `cd ${d.dir}` : `no working dir here${d?.error ? ` (${d.error})` : ""}`}`;
+  });
+  return [
+    `mmux projects: this machine (${node}) works on ${projects.length} projects at once, each in its own dir:`,
+    ...lines,
+    "",
+    "This session is in none of them, so it has no project tools. To work on a project, start the agent inside that project's dir: it then gets the project's brief and its tools (`mmux tool`).",
+  ].join("\n").slice(0, 3500);
+}
+
+/**
+ * The start contexts a desk keeps in mmuxd (`agents.context.set {text, cwd?}`): one project →
+ * one machine-wide entry (as before slots); several → a machine-wide one listing them and one per
+ * project dir. → `[{cwd: dir | null, text}]`.
+ */
+export function contextEntries(node, projects, dirs) {
+  if (!projects.length) return [];
+  if (projects.length === 1) return [{ cwd: null, text: startContext(node, projects[0]) }];
+  const out = [{ cwd: null, text: machineContext(node, projects, dirs) }];
+  for (const p of projects) {
+    const d = dirs.get?.(p.id) ?? dirs[p.id];
+    if (d?.dir) out.push({ cwd: d.dir, text: dirContext(node, p, d.dir) });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ working dirs (one per project)
+
+/** `dir` is `path` or one of its parents (plain paths, no trailing `/`). */
+export const under = (path, dir) => !!path && !!dir && (path === dir || path.startsWith(dir.endsWith("/") ? dir : `${dir}/`));
+
+/**
+ * Which of the machine's projects a session in `cwd` belongs to: the project whose dir holds it
+ * (real paths; the longest dir wins); else, on a machine with one project, that one (any session
+ * there works on it); else none (not adopted: no tools, no tag). `real(p)` → the real path.
+ */
+export function projectForCwd(cwd, projects, dirs, real = (p) => p) {
+  const at = (id) => dirs.get?.(id) ?? dirs[id];
+  let best = null;
+  if (cwd) {
+    const c = real(cwd);
+    for (const p of projects) {
+      const d = at(p.id)?.dir;
+      if (d && under(c, d) && (!best || d.length > at(best.id).dir.length)) best = p;
+    }
+  }
+  if (best) return best;
+  return projects.length === 1 ? projects[0] : null;
+}
+
+/**
+ * Project `p`'s working dir on this machine → `{id, dir, error?}`. With worktrees: `<root>/<id>`,
+ * a `git worktree` of the project's repo on branch `projects/<id>` (the existing worktree of that
+ * branch, or the existing dir when it is already a worktree of the repo; nothing is ever removed
+ * or overwritten). Without: the repo itself. `io`: `{git(args) → stdout (throws), isDir(p),
+ * exists(p), mkdir(p), real(p)}`.
+ */
+export async function workDir(p, cap, io) {
+  const repo = expandHome(String(p.repo ?? "").trim());
+  if (!repo) return cap.worktrees ? { id: p.id, dir: null, error: "the project has no repo (set it on the project's page)" } : { id: p.id, dir: null };
+  if (!io.isDir(repo)) return { id: p.id, dir: null, error: `repo ${p.repo} is not a directory here` };
+  if (!cap.worktrees) return { id: p.id, dir: io.real(repo) };
+  let top;
+  try {
+    top = (await io.git(["-C", repo, "rev-parse", "--show-toplevel"])).trim();
+  } catch {
+    return { id: p.id, dir: null, error: `repo ${p.repo} is not a git repo (worktrees need one)` };
+  }
+  const branch = `projects/${p.id}`;
+  const dir = join(cap.root, p.id);
+  const listed = () => io.git(["-C", top, "worktree", "list", "--porcelain"]).then((t) => t.split("\n\n").map((b) => ({ path: /^worktree (.*)$/m.exec(b)?.[1], branch: /^branch refs\/heads\/(.*)$/m.exec(b)?.[1] })).filter((w) => w.path));
+  try {
+    const wts = await listed();
+    // the branch already has a worktree (made here before, or by hand elsewhere): that one
+    const has = wts.find((w) => w.branch === branch);
+    if (has) return { id: p.id, dir: io.real(has.path) };
+    if (io.exists(dir)) {
+      const real = io.real(dir);
+      if (wts.some((w) => io.real(w.path) === real)) return { id: p.id, dir: real };
+      return { id: p.id, dir: null, error: `${dir} exists and is not a worktree of ${p.repo} (left as it is)` };
+    }
+    io.mkdir(cap.root);
+    let known = true;
+    try {
+      await io.git(["-C", top, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+    } catch {
+      known = false;
+    }
+    await io.git(known ? ["-C", top, "worktree", "add", dir, branch] : ["-C", top, "worktree", "add", dir, "-b", branch]);
+    return { id: p.id, dir: io.real(dir) };
+  } catch (e) {
+    return { id: p.id, dir: null, error: `git worktree for ${p.id}: ${String(e?.message ?? e).split("\n").filter(Boolean).slice(-1)[0] ?? "failed"}`.slice(0, 300) };
+  }
 }
 
 /**
@@ -785,15 +1011,24 @@ export function adoptable(r) {
   return !r.exited && r.started_by?.kind !== "app" && !r.controller && ["claude", "codex"].includes(r.harness);
 }
 
-/** The desk's tool handlers: each call is checked against the session's project and the desk's. */
+/**
+ * The desk's tool handlers: each call is checked against the session's project and the desk's.
+ * `current()` → the machine's projects now (`[{id, …}]`, empty: none); `session(id)` → `{project,
+ * harness}` (its tag).
+ */
 export function deskTools({ current, session = () => undefined, ask }) {
   // → {project, session, harness} for the call, or a refusal
   const scope = async (call) => {
-    const cur = current();
-    if (!cur) throw fail("permission_denied", "this machine is not working on a project now", "not_on_project");
+    const list = current() ?? [];
+    if (!list.length) throw fail("permission_denied", "this machine is not working on a project now", "not_on_project");
     const s = await session(call.session);
-    if (s?.project && s.project !== cur.id) throw fail("permission_denied", `this session belongs to project ${s.project}; the machine moved to ${cur.id}`, "moved");
-    return { project: cur.id, session: call.session, harness: s?.harness ?? "" };
+    let project = s?.project;
+    if (!project) {
+      if (list.length > 1) throw fail("permission_denied", `this agent session has no project: this machine works on ${list.map((p) => p.id).join(", ")}; start the agent inside one project's dir`, "no_project");
+      project = list[0].id;
+    }
+    if (!list.some((p) => p.id === project)) throw fail("permission_denied", `this session belongs to project ${project}; the machine no longer works on it (it works on ${list.map((p) => p.id).join(", ")})`, "moved");
+    return { project, session: call.session, harness: s?.harness ?? "" };
   };
   const h = {
     project_brief: async (_a, call) => (await ask("projects.desk.brief", { project: (await scope(call)).project })).brief,

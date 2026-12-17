@@ -1,47 +1,61 @@
 # projects
 
 Projects you run with your agents, human in the loop. A project is a markdown file with some
-metadata. You point a machine at one project at a time, and every agent on that machine works on it
-and writes into it: progress updates, follow-ups, decisions, questions, todos, whatever it finds
-worth keeping. The **Projects** panel is the overview. The **Project** panel, opened as a pane in a
-workspace, is the page of the project that workspace's machine is on.
+metadata. You put projects on a machine, as many at once as it has slots, each in its own git
+worktree there, and the agents working in a project's dir work on it and write into it: progress
+updates, follow-ups, decisions, questions, todos, whatever they find worth keeping. The
+**Projects** panel is the overview. The **Project** panel, opened as a pane in a workspace, is the
+page of the project the workspace's focused terminal is in.
 
 | ![overview](img/overview.png) | ![project page](img/project.png) |
 |---|---|
-| The overview: projects, who is on them, the machines | A workspace's page: the project its machine is on |
+| The overview: projects, where they are worked on, the machines | A workspace's page: the project its terminal is in |
 
 (Screenshots from `test/preview` with sample data.)
 
-This maps to "one workspace per project": a workspace's terminals run on a machine, that machine is
-on a project, and its agents keep that project's page up to date.
+This maps to "one workspace per project": a workspace's terminals run in a project's dir on a
+machine, and the agents there keep that project's page up to date.
 
 ```text
  Projects panel (overview)          Project panel (a pane in workspace "payments")
- ├─ every project: status,          └─ the project of the focused terminal's machine:
- │  who is on it, last journal line,   metadata, "Now:" line, agents (Show / Start agent),
- │  open todos                         todos, notes (markdown), journal (newest first)
- └─ every machine: on/off for projects, which project, its agents
+ ├─ every project: status, which    └─ the project whose dir the focused terminal is in (else
+ │  machines and dirs, last journal    the machine's only project, else its projects to pick):
+ │  line, open todos                   metadata, "Now:" line, agents (Show / Start agent),
+ └─ every machine: on/off, slots,      todos, notes (markdown), journal (newest first)
+    its projects (add / remove), its agents
 
  hub (one machine)  <dir>/<id>.md per project · .machines.json (which machine is on what)
-   ▲ projects.desk.sync (long poll: "you are on payments", "start an agent")
+   ▲ projects.desk.sync (long poll: "you are on payments, search", "start an agent"; the desk
+   │  reports its capacity and each project's dir)
  desk (every machine; idle until enabled)
-   ├─ starts agents for its project: claude/codex, tagged projects/project=<id>, with MCP tools
-   └─ adopts agents you start by hand on that machine: same tools, through `mmux tool`
+   ├─ a dir per project: with worktrees `git worktree add <worktree_root>/<id> -b projects/<id>`,
+   │  without the project's repo (one project)
+   ├─ starts agents for a project in its dir: claude/codex, tagged projects/project=<id>, MCP tools
+   ├─ adopts agents you start by hand in a project's dir: same tools, through `mmux tool`
+   └─ start context per dir (agents.context.set {text, cwd}): what a new agent there is told
  agent ── project_journal / project_todo / project_status / project_brief ──► desk ──► hub ──► <id>.md
 ```
 
 ## The rules
 
-1. **A machine works on one project at a time.** So at most as many projects are being worked on as
-   machines are enabled. Three machines with two enabled means at most two projects at once.
+1. **A machine works on as many projects as it has slots; slots > 1 need worktrees.** Two projects
+   never share one checkout, so without `worktrees` a machine has one slot whatever `slots` says.
+   At most Σ slots of the enabled machines are worked on at once: omarchy with 2 slots and atlas
+   with 1 means at most three. Adding a project to a full machine is refused, with the command
+   that raises its slots. Lowering a machine's slots drops its newest projects beyond them.
 2. **Only enabled machines work on projects.** A new machine starts off. Turn it on in the Machines
    table of the overview, or with "Use <machine> for projects" on a workspace's page. Turning it
    off stops the agents the desk started there and lets go of the ones you started.
-3. **An agent writes only to its machine's project.** The desk checks each tool call, and the hub
-   checks it again: the machine must be enabled and on that project. When a machine moves to another
-   project, the desk stops the agents it started for the old one. Agents you started yourself follow
-   the machine to the new project, and anything still aimed at the old one is refused.
-4. **Agents can write anything.** `kind` is any short word (`update`, `followup`, `decision`,
+3. **An agent works on the project whose dir it is in.** The desk starts agents in their project's
+   dir. An agent you start by hand is adopted for the project whose dir holds its cwd; on a machine
+   with one project, any agent there works on it; on a machine with several, an agent outside all
+   their dirs is not adopted (no tools; its start context lists the dirs).
+4. **An agent writes only to its own project, one of its machine's.** The desk checks each tool
+   call, and the hub checks it again: the machine must be enabled and on that project. When a
+   project leaves a machine, the desk stops the agents it started for it. Agents you started
+   yourself are matched again by their cwd (on a machine left with one project: that one), else let
+   go, and anything still aimed at the old project is refused. Worktrees are never removed.
+5. **Agents can write anything.** `kind` is any short word (`update`, `followup`, `decision`,
    `question`, `blocker`, `finding`, `haiku`…), and the text is markdown of up to 16 KB.
 
 ## The file
@@ -89,12 +103,14 @@ The files live on the hub machine in `[config] dir`. The default is the app's st
 ## Agents
 
 - **Agents the desk starts.** Use **Start agent on <machine>** on a project page. The machine's desk
-  starts an interactive Claude Code session (or Codex, with `harness`) in the project's `repo`. The
+  starts an interactive Claude Code session (or Codex, with `harness`) in the project's dir there
+  (its worktree, or its `repo`; with worktrees on but no worktree made, it refuses to start). The
   session has the MCP tools and a first prompt naming them. Your optional ask is added to the
   prompt; with no ask, the agent picks the next todo. The page then opens the session's pane in your
   workspace. You can type into it at any time: the desk never sends anything else.
-- **Agents you start yourself.** Run `claude` in a terminal on an enabled machine. The desk adopts
-  the session: it gives the session the project's tools and tags it with the project. These sessions
+- **Agents you start yourself.** Run `claude` in a project's dir on an enabled machine (`cd` into
+  its worktree; the workspace page and the overview show the dirs). The desk adopts the session: it
+  gives the session the project's tools and tags it with the project. These sessions
   have no MCP bridge, so they call the tools from their shell:
 
   ```sh
@@ -109,10 +125,12 @@ The files live on the hub machine in `[config] dir`. The default is the app's st
   mmux agents hooks install claude    # and/or: mmux agents hooks install codex (then /hooks in Codex once to trust them)
   ```
 
-  Their SessionStart hook gets the start context the desk keeps in mmuxd (`agents.context.set`):
-  which project the machine is on, the brief, the open todos and the `mmux tool` lines below. The
-  desk refreshes it whenever the project changes. The Machines table shows, per enabled machine,
-  whether the hooks are installed and the command when they aren't.
+  Their SessionStart hook gets the start context the desk keeps in mmuxd (`agents.context.set`),
+  picked by the session's cwd: on a machine with one project, one text for the whole machine
+  (the project, the brief, the open todos and the `mmux tool` lines below); with several, one per
+  project dir ("you are in <dir>", that project's brief and tools) and, outside them, the list of
+  projects with their dirs. The desk refreshes them whenever a project changes. The Machines table
+  shows, per enabled machine, whether the hooks are installed and the command when they aren't.
 
 | tool | args | what it does |
 | --- | --- | --- |
@@ -131,6 +149,14 @@ mmux fleet label <machine> projects-hub    # optional: where the files live
 Then open the overview (the Apps tab, or `apps panel projects/overview`). For a workspace's page,
 run `open app:projects/project --split right` in that workspace (palette: "Open Project as a pane").
 
+A machine that should work on several projects at once (its own settings; its desk restarts with
+them):
+
+```sh
+mmux apps config projects slots=3 worktrees=true --on atlas        # or: Apps tab → projects → Settings, scope atlas
+mmux apps config projects worktree_root=~/wt --on atlas            # where the worktrees go (default ~/.mmux/worktrees)
+```
+
 The consent asks for these grants:
 
 - **The desk's agent grants:** `agents.read`, `agents.spawn`, `agents.control`, `agents.tools`,
@@ -148,37 +174,52 @@ The consent asks for these grants:
 | `poll` | `20s` | how long a desk's check-in waits for news (changes reach it at once) |
 | `stale` | `30s` | a machine not heard from for this long counts as offline, and its project as not being worked on |
 | `rescan` | `3s` | how often the hub looks for files edited by hand |
+| `slots` | `1` | per machine: how many projects it works on at once (1–16; > 1 needs `worktrees`) |
+| `worktrees` | `false` | per machine: each project gets its own `git worktree` of its repo, branch `projects/<id>` (made once, reused, never removed; a repo that isn't a git repo is an error shown on the project) |
+| `worktree_root` | `~/.mmux/worktrees` | per machine: where the worktrees go, `<root>/<id>` |
+
+Settings change live (`mmux apps config`, docs/apps.md §5): the desk on that machine restarts with
+the new values and reports its capacity to the hub.
 
 ## Tests
 
 ```sh
-node --test apps/projects/test/*.test.mjs                 # the file format, the hub's rules, the desk's checks
+node --test apps/projects/test/*.test.mjs                 # the file format, the hub's rules and slots, the desk's checks, worktrees, cwd matching, contexts
 cargo nextest run -p mmux-fakefleet --test projects       # the fleet proof (below)
 apps/projects/test/run.sh                                 # both
-node apps/projects/test/preview/serve.mjs                 # the panels in a browser, with sample data
+node apps/projects/test/preview/serve.mjs                 # the panels in a browser, with sample data (?node=atlas: two projects in worktrees)
 ```
 
 `crates/mmux-fakefleet/tests/projects.rs` runs the whole thing on a fake fleet with real daemons:
-omarchy, atlas and anvil, plus the Mac, with fake-claude standing in for Claude Code. It checks the
-following:
+omarchy, atlas and anvil, plus the Mac, with fake-claude standing in for Claude Code and real git
+repos in a temp dir. It checks the following:
 
-- **Setup:** all four desks check in, nothing is enabled, and three projects are created from the
-  panel.
-- **The 2-at-a-time watch:** a watcher samples the overview every 100 ms for the rest of the test.
-  It never sees more than two projects being worked on, or an agent tagged with a project on a
-  machine that isn't enabled.
-- **anvil is refused:** omarchy and atlas are enabled and pointed at alpha and beta. Pointing anvil
-  at gamma is refused, and so are starting an agent there and journaling from it.
-- **Agents journal freely:** the agents on omarchy and atlas, started from the panel, journal kinds
-  of their choosing (`update`, `followup`, `haiku`, `decision`, `question`), with markdown,
-  newlines and unicode. They add and finish todos and set the status. All of it lands in `alpha.md`
-  and `beta.md`, credited to the session that wrote it.
-- **Moving a machine:** moving atlas to gamma stops beta's agent. The working set becomes alpha and
-  gamma, and atlas can no longer write to beta.
-- **A hand-started agent:** an agent started by hand in a pane on omarchy runs the real
-  SessionStart hook (`mmux agents report --from claude`), which prints the project's start context
-  (Alpha, its current open todos, the `mmux tool` lines). It is adopted, then journals and adds a
-  todo with `mmux tool`. A Codex SessionStart on atlas gets atlas's project (gamma); its other
-  hooks print nothing.
+- **Setup:** all four desks check in, nothing is enabled, four projects with real git repos are
+  created from the panel. omarchy gets `slots=2 worktrees=true worktree_root=<tmp>` through the
+  controller (`mmux apps config … --on omarchy`): its desk restarts and reports 2 slots; atlas
+  keeps the defaults (1 slot, no worktrees); anvil stays off.
+- **The Σ-slots watch:** a watcher samples the overview every 100 ms for the rest of the test. It
+  never sees more than three projects (2 + 1 slots) being worked on, or an agent tagged with a
+  project on a machine that isn't enabled.
+- **Several projects on one machine:** omarchy works on alpha and beta at once, atlas on gamma.
+  omarchy's desk makes two worktrees (distinct dirs, branches `projects/alpha`, `projects/beta`);
+  atlas uses gamma's repo. A third project on omarchy is refused as full (the message names
+  `mmux apps config projects slots=3 worktrees=true --on omarchy`), so is a second on atlas and
+  anything on anvil.
+- **Agents journal freely, each into its own project:** the agents started from the panel run in
+  their project's dir. alpha's and beta's, both on omarchy, journal kinds of their choosing
+  (`update`, `followup`, `haiku`, `decision`, `question`), with markdown, newlines and unicode, add
+  and finish todos and set the status. alpha's entries are only in `alpha.md`, beta's only in
+  `beta.md`, each credited to the session that wrote it.
+- **Hand-started agents, matched by cwd:** agents started by hand in panes on omarchy run the real
+  SessionStart hook (`mmux agents report --from claude`) with their cwd. In beta's worktree the
+  hook prints beta's start context (its brief and todos, nothing of alpha's); the agent is adopted
+  for beta and journals and adds a todo with `mmux tool`. In alpha's worktree: alpha's. Outside
+  both: the list of projects and their dirs, and no tools. A Codex SessionStart on atlas (one
+  project) gets gamma's context whatever its cwd; its other hooks print nothing.
+- **Taking a project off a machine:** removing beta from omarchy stops beta's agent, omarchy can
+  no longer write to beta, and the hand-started agent in beta's worktree follows the machine's one
+  project (alpha). The per-dir contexts go: omarchy is back to one machine-wide context. The
+  worktree stays.
 - **Turning a machine off:** turning omarchy off stops the agent the desk started and lets go of
-  the hand-started one; that agent keeps running, with no tools.
+  the hand-started ones; those agents keep running, with no tools.

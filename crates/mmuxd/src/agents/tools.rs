@@ -135,8 +135,9 @@ pub struct Tools {
     inner: Mutex<HashMap<AgentSessionId, Entry>>,
     watcher: OnceLock<()>,
     conn: OnceLock<u64>,
-    /// Start-of-session context per app (`agents.context.set`): (text, set at ms).
-    context: Mutex<BTreeMap<String, (String, u64)>>,
+    /// Start-of-session context per (app, dir) (`agents.context.set`; dir "" = machine-wide, else a
+    /// canonical dir): (text, set at ms).
+    context: Mutex<BTreeMap<(String, String), (String, u64)>>,
 }
 
 /// Longest start context one app may set (characters). Claude Code takes 10 000 per hook output,
@@ -144,6 +145,8 @@ pub struct Tools {
 pub const MAX_CONTEXT: usize = 4_000;
 /// The joined start context a hook prints.
 pub const MAX_CONTEXT_TOTAL: usize = 8_000;
+/// Start contexts one app may hold (its machine-wide one + one per dir).
+pub const MAX_CONTEXTS_PER_APP: usize = 32;
 /// An app's start context goes away unless it sets it again within this long (a stopped or removed
 /// app's text never lingers; a running app refreshes it).
 pub const CONTEXT_TTL_MS: u64 = 120_000;
@@ -517,11 +520,24 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             if text.chars().count() > MAX_CONTEXT {
                 return Err(fleet_error(ErrorCode::InvalidParams, reason::TOO_LARGE, format!("start context: at most {MAX_CONTEXT} characters")));
             }
+            // `cwd`: the entry is for sessions started in that dir or below (an app working in
+            // several dirs, e.g. a git worktree per project); none: machine-wide
+            let dir = match p.get("cwd") {
+                None | Some(Json::Null) => String::new(),
+                Some(Json::String(s)) if s.starts_with('/') => context_dir(s),
+                Some(_) => return Err(bad("agents.context.set: `cwd` is an absolute path")),
+            };
+            let now = crate::now_ms();
             let mut g = tools.context.lock().unwrap();
+            g.retain(|_, (_, at)| now.saturating_sub(*at) < CONTEXT_TTL_MS);
+            let key = (c.app.clone(), dir);
             if text.is_empty() {
-                g.remove(&c.app);
+                g.remove(&key);
             } else {
-                g.insert(c.app.clone(), (text, crate::now_ms()));
+                if !g.contains_key(&key) && g.keys().filter(|(a, _)| *a == c.app).count() >= MAX_CONTEXTS_PER_APP {
+                    return Err(fleet_error(ErrorCode::InvalidParams, reason::TOO_LARGE, format!("start context: at most {MAX_CONTEXTS_PER_APP} per app (text \"\" clears one)")));
+                }
+                g.insert(key, (text, now));
             }
             Ok(json!({}))
         }
@@ -529,21 +545,24 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             if matches!(caller, Caller::App(_)) {
                 return Err(fleet_error(ErrorCode::PermissionDenied, reason::DENIED, "agents.context.get is the user's (the agent hooks)"));
             }
-            Ok(json!({"text": tools.start_context(d)}))
+            let cwd = p.get("cwd").and_then(Json::as_str).filter(|s| s.starts_with('/')).map(context_dir);
+            Ok(json!({"text": tools.start_context(d, cwd.as_deref())}))
         }
         m => Err(rpc(ErrorCode::UnknownMethod, format!("{m} is not an agent tools method"))),
     }
 }
 
 impl Tools {
-    /// Every app's start context on this node, joined (apps that still hold `agents.tools` here and
-    /// refreshed within [`CONTEXT_TTL_MS`]), cut at [`MAX_CONTEXT_TOTAL`]; "" = none.
-    pub(crate) fn start_context(&self, d: &Daemon) -> String {
+    /// Every app's start context on this node for a session started in `cwd`, joined (apps that
+    /// still hold `agents.tools` here and refreshed within [`CONTEXT_TTL_MS`]), cut at
+    /// [`MAX_CONTEXT_TOTAL`]; "" = none. Per app: its entry with the longest dir holding `cwd`, else
+    /// its machine-wide one.
+    pub(crate) fn start_context(&self, d: &Daemon, cwd: Option<&str>) -> String {
         let now = crate::now_ms();
         let mut g = self.context.lock().unwrap();
         g.retain(|_, (_, at)| now.saturating_sub(*at) < CONTEXT_TTL_MS);
         let mut out = String::new();
-        for (app, (text, _)) in g.iter() {
+        for (app, text) in pick_contexts(g.iter().map(|((app, dir), (text, _))| (app.as_str(), dir.as_str(), text.as_str())), cwd) {
             if !granted(d, app) {
                 continue;
             }
@@ -559,6 +578,36 @@ impl Tools {
     }
 }
 
+/// A context dir as it is compared: canonical when it exists (`/tmp` and `/private/tmp` are one
+/// dir on macOS), no trailing `/`.
+fn context_dir(p: &str) -> String {
+    let c = std::fs::canonicalize(p).ok().and_then(|c| c.to_str().map(str::to_owned)).unwrap_or_else(|| p.to_owned());
+    match c.trim_end_matches('/') {
+        "" => "/".to_owned(),
+        t => t.to_owned(),
+    }
+}
+
+/// `dir` is `cwd` or one of its parents.
+fn holds_dir(dir: &str, cwd: &str) -> bool { dir == "/" || cwd == dir || cwd.strip_prefix(dir).is_some_and(|r| r.starts_with('/')) }
+
+/// Per app (in app order), the text for a session in `cwd`: its entry whose dir holds `cwd` with
+/// the longest dir, else its machine-wide one (dir ""). Entries: `(app, dir, text)`.
+fn pick_contexts<'a>(entries: impl Iterator<Item = (&'a str, &'a str, &'a str)>, cwd: Option<&str>) -> Vec<(&'a str, &'a str)> {
+    let mut best: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+    for (app, dir, text) in entries {
+        let rank = match cwd {
+            _ if dir.is_empty() => 0,
+            Some(c) if holds_dir(dir, c) => 1 + dir.len(),
+            _ => continue,
+        };
+        if best.get(app).is_none_or(|(r, _)| rank > *r) {
+            best.insert(app, (rank, text));
+        }
+    }
+    best.into_iter().map(|(a, (_, t))| (a, t)).collect()
+}
+
 /// `agents.tools.list` / `agents.tools.call` params (`mmux tool`).
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -572,6 +621,18 @@ struct PaneToolsParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_context_per_dir_longest_prefix_else_machine_wide() {
+        let e = [("a", "", "a: machine"), ("a", "/w/alpha", "a: alpha"), ("a", "/w/alpha/sub", "a: sub"), ("a", "/w/beta", "a: beta"), ("b", "/w/alpha", "b: alpha")];
+        let pick = |cwd: Option<&str>| pick_contexts(e.iter().copied(), cwd);
+        assert_eq!(pick(None), [("a", "a: machine")]);
+        assert_eq!(pick(Some("/w/alpha")), [("a", "a: alpha"), ("b", "b: alpha")]);
+        assert_eq!(pick(Some("/w/alpha/sub/x")), [("a", "a: sub"), ("b", "b: alpha")]);
+        assert_eq!(pick(Some("/w/alphabet")), [("a", "a: machine")], "a prefix of the name is not a parent dir");
+        assert_eq!(pick(Some("/w/beta")), [("a", "a: beta")]);
+        assert!(holds_dir("/", "/x") && !holds_dir("/w/a", "/w"));
+    }
 
     fn ctl(app: &str, node: &str) -> Controller { Controller { app: app.into(), role: "r".into(), node: node.into() } }
 

@@ -223,8 +223,10 @@ mmux agents hooks install claude --ssh box      # --tty hooks on box, over plain
 2. The command is the absolute path of the `mmux` that installed it. It always
    exits 0, so it never breaks the agent. It prints nothing on stdout, except on
    **SessionStart**: then it asks mmuxd for the start context the apps on this
-   machine set (`agents.context.set`, docs/apps.md §13; e.g. `apps/projects`:
-   "this machine works on project X, journal with `mmux tool …`") and prints it
+   machine set for the session's `cwd` (from the hook JSON: an app's entry for
+   the longest dir holding it, else its machine-wide one; `agents.context.set`,
+   docs/apps.md §13; e.g. `apps/projects`: "you are in project X's worktree,
+   journal with `mmux tool …`") and prints it
    as `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": …}}`,
    which Claude Code and Codex both add to the new session's context (also on
    resume, clear and compact). No context set: nothing printed. Budget: 200 ms

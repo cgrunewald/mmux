@@ -19,6 +19,8 @@
   .machines td { vertical-align: middle; }
   #new { display: none; }
   #new.open { display: flex; }
+  td .dir { max-width: 22em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+  td .hint { cursor: help; }
   #detail { margin-top: 12px; border-top: 2px solid var(--rule); padding-top: 12px; }
   .filters { display: flex; gap: 6px; align-items: center; }
   @media (max-width: 520px) { .wide { display: none; } }
@@ -47,9 +49,9 @@
   <thead><tr><th>Project</th><th>Status</th><th class="wide">Due</th><th>Machine</th><th class="wide">Todos</th></tr></thead>
   <tbody id="projects"></tbody>
 </table>
-<h2>Machines <span class="n small" style="text-transform:none;letter-spacing:0">each works on one project at a time</span></h2>
+<h2>Machines <span class="n small" style="text-transform:none;letter-spacing:0">each works on as many projects as it has slots (Settings, per machine)</span></h2>
 <table class="machines">
-  <thead><tr><th></th><th>Machine</th><th>Projects</th><th>Working on</th><th class="wide">Agents</th></tr></thead>
+  <thead><tr><th></th><th>Machine</th><th>Projects</th><th>Capacity</th><th>Working on</th><th class="wide">Agents</th></tr></thead>
   <tbody id="machines"></tbody>
 </table>
 <section id="detail" hidden></section>
