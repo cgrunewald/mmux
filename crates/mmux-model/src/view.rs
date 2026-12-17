@@ -27,6 +27,8 @@ pub mod metrics {
     /// Terminal grid padding inside a pane (mock: 14pt sides, 6pt under the header).
     pub const PANE_PAD_X: f64 = 14.0;
     pub const PANE_PAD_TOP: f64 = 6.0;
+    /// GH #27: one app panel line nested under its session's sidebar row (Swift `SidebarView.panelH`).
+    pub const SIDEBAR_PANEL_H: f64 = 20.0;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -295,6 +297,11 @@ pub struct SessionRow {
     /// `web` rows: the pane ref (`web/<pane-id>`, for `focus pane`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    /// GH #27: session rows: the app panels mounted in the session's tabs (web panes in a tab this session
+    /// owns), as `web` rows drawn nested under it (one line each, [`metrics::SIDEBAR_PANEL_H`]); each keeps
+    /// its own id `sidebar.session:web/<pane>`. A focused one marks this row active too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<SessionRow>,
 }
 
 /// GH #3: the kind of a sidebar row ([`SessionRow::kind`]).
@@ -399,6 +406,7 @@ impl SidebarView {
                 let detail = !row.detail.is_empty() || row.branch.as_deref().is_some_and(|b| !b.is_empty())
                     || row.attention.as_deref().is_some_and(|a| !a.is_empty()) || row.agents.as_ref().is_some_and(|a| !a.text.is_empty());
                 y += if detail { 42.0 } else { 24.0 };
+                y += row.panels.len() as f64 * metrics::SIDEBAR_PANEL_H; // GH #27: nested panel lines
                 if i == 0 || row.active {
                     end = y;
                 }

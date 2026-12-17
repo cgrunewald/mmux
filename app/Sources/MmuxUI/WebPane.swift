@@ -20,7 +20,8 @@
 //
 // Several live web views at once are fine (inspector + panes, several windows): each is its own sandboxed
 // WKWebView; bridge replies go to the view that sent the call id, events to every view of that panel.
-// Core keeps one home per panel per workspace (a pane or an inspector tab, not both).
+// Core mounts a panel at most once per tab (GH #27: several session tabs may each have one), and in a workspace
+// it is an inspector tab or pane(s), not both.
 import AppKit
 import WebKit
 

@@ -483,24 +483,34 @@ After installing a changed bundle, open panels refresh automatically.
 
 The palette has an `Open <title> as a pane` row for every installed panel.
 
-1. **One home per workspace.** A panel is an inspector tab or a pane, not both: opening it as a pane
-   closes its tab, and opening a panel that already has a home in the workspace focuses it. Other
-   workspaces and windows get their own web view; bridge replies go to the view that made the call.
-2. **A pane like any other.** Split, move, swap, zoom, resize, `focus left|right|…`, `pane close` and
+1. **One mount per tab.** A panel can be a pane in several tabs at once, also in one workspace (each
+   session's tab can have its own), but only once per tab: opening a panel that already has a pane in
+   the current tab focuses it; in another tab it mounts again. In a workspace it is an inspector tab or
+   pane(s), not both: opening it as a pane closes its inspector tab, and `inspector open` on a panel that
+   is a pane in the workspace focuses that pane (this tab's first). Every mount is its own web view;
+   bridge replies go to the view that made the call.
+2. **Part of its session.** A tab with terminals is owned by its last focused terminal's session. A
+   panel mounted there belongs to that session: the sidebar lists it as a line nested under the session's
+   row (no row of its own; focusing it marks the session's row), herdr skins list it in that space's
+   `panels`, and `tab next|prev` steps over it with its session (the panel is not a step of its own).
+   `split` / `pane new` from the focused panel starts the terminal in that session on its machine. A
+   panel in a tab without terminals is its own sidebar row (and herdr space, and step); a split from it
+   starts a new session (named like `session new`: `shell`, `shell 2`, …), which then owns the tab.
+3. **A pane like any other.** Split, move, swap, zoom, resize, `focus left|right|…`, `pane close` and
    `tab close` work on it; it has a centered panel title (with the app name for conflicting titles) and the focus line. It is
    saved and restored with the workspace (`web_panes` in the saved state; the layout keeps its shape).
-3. **Same sandbox.** The pane shows the same `WebPanelView` as the inspector: the `mmux-app://` scheme
+4. **Same sandbox.** The pane shows the same `WebPanelView` as the inspector: the `mmux-app://` scheme
    handler, the content rules, a non-persistent store and the injected bridge. Bridge calls carry the
    panel id from the pane (`<app>/<panel>`), never from the page.
-4. **Keys.** While the page has the keyboard, every key goes to mmux first: the prefix (`⌃S`) and global
+5. **Keys.** While the page has the keyboard, every key goes to mmux first: the prefix (`⌃S`) and global
    bindings work as in a terminal; any key no binding takes reaches the page. A click on an unfocused web
    pane focuses it; once focused, clicks and scrolling go to the page.
-5. **Mac only.** Web panes are never sent to a machine: a session's saved layout has the tab's
+6. **Mac only.** Web panes are never sent to a machine: a session's saved layout has the tab's
    terminals only, herdr layouts skip them, and the phone client never sees them.
-6. **Frames.** `requestAnimationFrame` runs while mmux shows the panel, also with the display asleep or
+7. **Frames.** `requestAnimationFrame` runs while mmux shows the panel, also with the display asleep or
    in a headless session. A panel that isn't shown (another workspace or tab, docked, minimized) is
    throttled like any hidden page.
-7. **Testing a panel.** `mmux ctl click X Y` on a web pane clicks the page (an unfocused pane is focused
+8. **Testing a panel.** `mmux ctl click X Y` on a web pane clicks the page (an unfocused pane is focused
    first); `mmux ctl keys` / `ctl type` on a focused web pane type into the page (bindings like `⌃S`
    still win). `mmux ctl apps panel <app>/<panel> eval '<js>' [--timeout 10s]` runs JS in the panel's
    shown page (an expression, or statements with `return`; promises are awaited) and prints the JSON

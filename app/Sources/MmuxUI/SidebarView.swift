@@ -36,6 +36,8 @@ public final class SidebarView: ChromeView {
     static let lightsH: CGFloat = 44
     static let wsHeadH: CGFloat = 27
     static let rowH: CGFloat = 42
+    /// GH #27: one nested app panel line under its session's row (core `metrics::SIDEBAR_PANEL_H`).
+    static let panelH: CGFloat = 20
     static let hostH: CGFloat = 23.5
     static func hostHeight(_ h: HostRowModel) -> CGFloat {
         h.latency?.hasPrefix("no daemon build for ") == true ? 40 : hostH
@@ -102,12 +104,21 @@ public final class SidebarView: ChromeView {
                 let rows = m.sessions.filter { $0.workspace == ws.id || ($0.workspace == nil && ws.active) }
                 for r in rows {
                     let rr = CGRect(x: 8, y: y, width: bounds.width - 16, height: r.hasSecondLine ? SidebarView.rowH : 24)
+                    let panels = r.panels ?? []
+                    // GH #27: the session's app panels are part of it: the selection covers them too
+                    let block = CGRect(x: rr.minX, y: rr.minY, width: rr.width, height: rr.height + CGFloat(panels.count) * Self.panelH)
                     // a web pane row doesn't count: a workspace's one session still reads as its machine
                     let sole = rows.filter { !$0.isWebPane }.count == 1 ? ws.name : nil
-                    drawSession(r, in: rr, title: r.sidebarTitle(soleSessionOf: sole))
+                    drawSession(r, in: rr, title: r.sidebarTitle(soleSessionOf: sole), selection: block)
                     els.append((r.id, rr))
                     els += agentEls; agentEls = []
                     y += rr.height
+                    for p in panels {
+                        let pr = CGRect(x: rr.minX, y: y, width: rr.width, height: Self.panelH)
+                        drawPanel(p, in: pr)
+                        els.append((p.id, pr))
+                        y += pr.height
+                    }
                 }
                 y += 6
             }
@@ -149,9 +160,30 @@ public final class SidebarView: ChromeView {
         elements = els
     }
 
-    func drawSession(_ r: SessionRowModel, in rr: CGRect, title: String) {
+    /// GH #27: an app panel nested under its session's row: one quiet indented line, a small health glyph,
+    /// the panel title (full colour while it is the focused pane) and the app's status text (attention first,
+    /// in the meaning colour). Click = focus that mount (its own id `sidebar.session:web/<pane>`).
+    func drawPanel(_ p: SessionRowModel, in pr: CGRect) {
         let t = theme
-        if r.active { Draw.fill(rr, t["sel"], radius: 6) }
+        let mid = pr.midY
+        let gc = p.status_color.map { t.color($0) } ?? t["muted"]
+        Draw.text(p.glyph, x: 37, midY: mid, font: UITheme.sans(8), color: gc)
+        let tx: CGFloat = 48
+        let right = pr.maxX - 8
+        let end = Draw.text(p.name, x: tx, midY: mid, font: UITheme.sans(12), color: p.active ? t["fg"] : t["muted"], maxWidth: right - tx)
+        let mf = UITheme.mono(10.5)
+        let avail = right - end - 6
+        guard avail >= 24 else { return }
+        if let a = p.attention, !a.isEmpty {
+            Draw.text(a, x: end + 6, midY: mid, font: mf, color: p.status_color.map { t.color($0) } ?? t["warn"], maxWidth: avail)
+        } else if let d = p.detail, !d.isEmpty, d != p.name {
+            Draw.text(d, x: end + 6, midY: mid, font: mf, color: t.decor, maxWidth: avail)
+        }
+    }
+
+    func drawSession(_ r: SessionRowModel, in rr: CGRect, title: String, selection: CGRect? = nil) {
+        let t = theme
+        if r.active { Draw.fill(selection ?? rr, t["sel"], radius: 6) }
         let mid = rr.midY
         var gc = r.status_color.map { t.color($0) } ?? (r.pulse ? t["muted"] : t["muted"])
         if r.pulse { gc = gc.withAlphaComponent(1 - 0.65 * pulse) }

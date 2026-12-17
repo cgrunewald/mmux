@@ -930,24 +930,11 @@ impl Inner {
                 argv,
                 cols,
                 rows,
+                session,
             } => {
                 let i = self.clone();
-                // h16: a split lands in the focused pane's session (that session's tab is where it shows;
-                // herdr maps space = session), not the host's first session
-                let session = {
-                    let s = self.st.lock().unwrap();
-                    s.app
-                        .focused_pane()
-                        .filter(|p| p.host_id == host_id)
-                        .and_then(|p| s.app.panes.get(&p).and_then(|x| x.session_id))
-                        .and_then(|sid| {
-                            s.app
-                                .sessions
-                                .iter()
-                                .find(|x| x.host_id == host_id && x.id == sid)
-                                .map(|x| x.name.clone())
-                        })
-                };
+                // h16 / GH #27: the model picked the session (the focused terminal's, a web pane's tab owner, or
+                // a new one for a web-only tab); None = the host's default
                 self.spawn(async move {
                     match i
                         .spawn_pane(host_id, kind, cwd, argv, cols, rows, session.as_deref())

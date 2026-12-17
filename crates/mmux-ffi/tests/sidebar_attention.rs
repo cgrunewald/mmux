@@ -213,6 +213,37 @@ fn herdr_spaces_list_the_web_row() {
     assert!(web_spaces(&spaces(&s)).is_empty());
 }
 
+/// GH #27: a panel in a session's tab is part of that session: no space of its own but an entry of the
+/// session space's `panels` (same fields), that space is the active one while the panel is focused, and
+/// `space.select` by its id still finds it (`web_space_of`).
+#[test]
+fn herdr_nests_a_panel_in_its_session_space() {
+    let (mut s, t) = state();
+    let api = s.sessions.iter().find(|x| x.name == "api").map(|x| x.id).unwrap();
+    reduce(&mut s, Intent::PaneUpdate { pane: t, info: PaneInfo { session_id: Some(api), session_name: Some("api".into()), ..Default::default() } });
+    reply(&mut s, json!("3 in flight"));
+    let sp = spaces(&s);
+    assert!(web_spaces(&sp).is_empty(), "no web space: {sp:#?}");
+    assert_eq!(sp.len(), s.sessions.len());
+    let space = sp.iter().find(|x| x["name"] == "api").expect("api space");
+    let panels = space["panels"].as_array().expect("panels");
+    assert_eq!(panels.len(), 1, "{space:#}");
+    let w = s.all_panes().into_iter().find(|p| p.is_web()).unwrap();
+    assert_eq!(panels[0]["id"], format!("web/{}", w.pane_id));
+    assert_eq!((panels[0]["name"].as_str(), panels[0]["kind"].as_str(), panels[0]["detail"].as_str()), (Some("Factory"), Some("web"), Some("3 in flight")));
+    assert_eq!(panels[0]["active"], true);
+    assert_eq!(space["active"], true, "the focused panel's session space is the active one");
+    // the terminal focused: still active, the panel isn't
+    reduce(&mut s, Intent::Command { text: format!("focus pane mbp/{}", t.pane_id) });
+    let sp = spaces(&s);
+    let space = sp.iter().find(|x| x["name"] == "api").unwrap();
+    assert_eq!((space["active"].as_bool(), space["panels"][0]["active"].as_bool()), (Some(true), Some(false)));
+    // a session space without panels keeps its shape
+    reduce(&mut s, Intent::Command { text: format!("focus pane web/{}", w.pane_id) });
+    reduce(&mut s, Intent::Command { text: "pane close".into() });
+    assert!(spaces(&s).iter().all(|x| x.get("panels").is_none()));
+}
+
 fn herdr_layout(r: &Running) -> String {
     serde_json::from_str::<Value>(&r.state_json()).unwrap()["layout"].as_str().unwrap_or_default().to_owned()
 }
@@ -260,6 +291,8 @@ fn running_skin(layout: &str, draws_spaces: bool) {
     let r = start_skin(&h, layout);
     assert!(wait_until(CAP, || herdr_layout(&r) == layout), "layout {layout}: {}", r.state_json());
     h.core.dispatch(Intent::AppsStatus { status: AppsSnapshot { apps: vec![factory()], ..Default::default() } });
+    // GH #27: in a tab of its own (an empty workspace): a panel in a session's tab is part of that space
+    h.core.dispatch(Intent::Command { text: "workspace 5".into() });
     h.core.dispatch(Intent::Command { text: "open app:factory/board".into() });
     let web = |h: &H| h.core.with_state(|a| a.all_panes().into_iter().find(|p| p.is_web()));
     assert!(wait_until(CAP, || web(&h).is_some()), "web pane open");

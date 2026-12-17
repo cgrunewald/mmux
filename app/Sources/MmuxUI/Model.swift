@@ -157,6 +157,9 @@ public struct SessionRowModel: Codable, Equatable, Sendable {
     public var detail: String?
     /// Agents badge (`sidebar.agents:<host>/<session>`, `◆1 ●2`); absent = no agents.
     public var agents: AgentBadgeModel? = nil
+    /// GH #27: session rows: the app panels mounted in the session's tabs (`kind: web` rows, ids
+    /// `sidebar.session:web/<pane>`), drawn as one quiet line each under the row; absent = none.
+    public var panels: [SessionRowModel]? = nil
 }
 
 public struct HostRowModel: Codable, Equatable, Sendable {

@@ -77,6 +77,8 @@ public struct SessionRow: Codable, Equatable, Sendable {
     public var branch: String?
     public var host_dots: [MachineDot]
     public var active: Bool
+    /// GH #27: app panels nested under a session row (web rows, `sidebar.session:web/<pane>`); absent = none.
+    public var panels: [SessionRow]? = nil
 }
 
 public struct HostRow: Codable, Equatable, Sendable {

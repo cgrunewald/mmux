@@ -98,10 +98,11 @@ pub fn panel_context(s: &crate::store::AppState, app: &str, panel: &str) -> Valu
         "index": ws.map(|w| w.index.clone()).unwrap_or_else(|| ws_id.clone()),
         "name": ws.map(|w| w.name.clone()).unwrap_or_else(|| ws_id.clone()),
     });
-    // a focused web pane isn't a terminal: the tab's last focused terminal is "the pane"
+    // a focused web pane isn't a terminal: the tab's last focused terminal is "the pane" (GH #27: the
+    // same terminal whose session owns the tab, `AppState::tab_owner`)
     let focus = ws
         .and_then(|w| w.tabs.get(w.active_tab))
-        .and_then(|t| std::iter::once(t.focused).chain(t.mru.iter().copied()).find(|p| !p.is_web() && t.layout.contains(*p)))
+        .and_then(|t| t.last_terminal())
         .and_then(|p| s.panes.get(&p).map(|i| (p, i)));
     let (pane, worktree) = match focus {
         Some((p, info)) => {

@@ -115,6 +115,10 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
                 e = e.kids(vec![agent_badge(&id, b, &f)]);
             }
             s.push(e);
+            // GH #27: the session's nested app panels, each its own clickable row (`sidebar.session:web/<pane>`)
+            for w in &r.panels {
+                s.push(Element::new(&w.id, "session", format!("{} {}", w.glyph, w.name)).at(f(&w.id, None)).st(w.active, "active").st(true, status_state(w.status)));
+            }
         }
         for r in &vm.sidebar.hosts {
             let label = if r.label.is_empty() { format!("{} {}{}", r.name, r.state, r.latency.as_ref().map(|l| format!(" {l}")).unwrap_or_default()) } else { format!("{} {}", r.name, r.label) };

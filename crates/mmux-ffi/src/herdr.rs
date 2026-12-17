@@ -11,6 +11,10 @@
 //!   (`AppState::web_pane_rows`): `{id: "web/<pane>", index, name: panel title, named: true, folder: "",
 //!   machine: null, branch: null, active, status: "blocked" when marked else null, workspace, tabs: [],
 //!   kind: "web", app, pane, detail: status text, attention}`. `space.select` on it focuses the web pane.
+//!   GH #27: only a web pane in a tab without terminals is a space of its own; one in a session's tab (the tab
+//!   owner: its last focused terminal's session, `AppState::tab_owner`) is part of that session: an entry of
+//!   its space's `panels` (same shape, no `index`; `space.select {id: "web/<pane>"}` still focuses it), and
+//!   while it is focused that session's space is the active one.
 //! - tab = `{id: "tab<n>", index: 1, name: session name, named: false, active: true, status, panes,
 //!   zoomed, settled: false, …, tree}`. `<n>` counts sessions in the order this app first saw them
 //!   ([`TabNums`]): stable while the app runs, larger for newer ones, and free of the session id's digits
@@ -910,8 +914,9 @@ impl Bridge {
         let app = &st.app;
         let rows = app.web_pane_rows();
         let row = match (args.get("id").and_then(Value::as_str), args.get("index").and_then(Value::as_u64)) {
-            (Some(id), _) => rows.into_iter().find(|r| r.pane.as_deref() == Some(id)),
-            (None, Some(n)) => (n as usize).checked_sub(app.sessions.len() + 1).and_then(|k| rows.into_iter().nth(k)),
+            // GH #27: a panel nested in a session space (its `panels[].id`) is selected by id too
+            (Some(id), _) => rows.own.into_iter().chain(rows.nested.into_iter().map(|x| x.1)).find(|r| r.pane.as_deref() == Some(id)),
+            (None, Some(n)) => (n as usize).checked_sub(app.sessions.len() + 1).and_then(|k| rows.own.into_iter().nth(k)),
             (None, None) => None,
         };
         row.map(|r| r.id)
@@ -1554,6 +1559,28 @@ fn program_json(t: &ProgramsFile, app: Option<&str>, process: Option<&str>, agen
     })
 }
 
+/// GH #3, #27: a web pane's row in herdr shape: a space of its own (`index` set by the caller), or an entry of
+/// its session space's `panels`.
+fn web_space_json(r: &mmux_model::view::SessionRow) -> Value {
+    json!({
+        "id": r.pane.clone().unwrap_or_default(),
+        "name": r.name,
+        "named": true,
+        "folder": "",
+        "machine": null,
+        "branch": null,
+        "active": r.active,
+        "status": r.attention.as_ref().map(|_| "blocked"),
+        "workspace": r.workspace,
+        "tabs": [],
+        "kind": "web",
+        "app": r.app,
+        "pane": r.pane,
+        "detail": r.detail,
+        "attention": r.attention,
+    })
+}
+
 /// mmux state → herdr shapes (module docs). Returns the snapshot and `address → pane`.
 pub fn build_snapshot(
     app: &AppState,
@@ -1608,7 +1635,14 @@ pub fn build_snapshot(
             .and_then(|i| i.session_id)
             .map(|s| (p.host_id, s))
     };
-    let focused_session = focused.as_ref().and_then(session_key);
+    // GH #27: a focused web pane is part of the session that owns its tab: that space is the active one
+    let focused_session = focused.as_ref().and_then(session_key).or_else(|| {
+        focused
+            .filter(|p| p.is_web())
+            .and_then(|_| tab.and_then(|t| app.tab_owner(t)))
+            .map(|(h, sid, _)| (h, sid))
+    });
+    let web = app.web_pane_rows();
     let synced = app.session_tabs();
     let word = |p: &PaneRef| rows.get(p).map(|r| state_word(r.state));
     // The active space's tab shows mmux's current tab, which may hold panes of other sessions (a window tab
@@ -1704,6 +1738,13 @@ pub fn build_snapshot(
             .filter(|h| !h.local)
             .map(|h| h.name.clone());
         let named = !s.name.is_empty() && !s.name.chars().all(|c| c.is_ascii_digit());
+        // GH #27: the app panels mounted in this session's tabs (the sidebar row's nested panels)
+        let panels: Vec<Value> = web
+            .nested
+            .iter()
+            .filter(|(o, _)| (o.0, o.1) == (s.host_id, s.id))
+            .map(|(_, r)| web_space_json(r))
+            .collect();
         spaces.push(json!({
             "id": sid,
             "index": idx + 1,
@@ -1722,31 +1763,19 @@ pub fn build_snapshot(
                 "tree": serde_json::to_value(&tree).unwrap_or(Value::Null),
             }],
         }));
+        if !panels.is_empty() {
+            spaces.last_mut().expect("just pushed")["panels"] = Value::Array(panels);
+        }
     }
 
-    // GH #3: app panels open as web panes, one space each after the sessions (the mmux sidebar's web
-    // rows: same title, status text and attention). No tabs or folder (nothing to lay out or run git in);
-    // `status` = "blocked" when the row is marked (a space "needs you"), else null.
-    for r in app.web_pane_rows() {
-        let id = r.pane.clone().unwrap_or_default();
-        spaces.push(json!({
-            "id": id,
-            "index": spaces.len() + 1,
-            "name": r.name,
-            "named": true,
-            "folder": "",
-            "machine": null,
-            "branch": null,
-            "active": r.active,
-            "status": r.attention.as_ref().map(|_| "blocked"),
-            "workspace": r.workspace,
-            "tabs": [],
-            "kind": "web",
-            "app": r.app,
-            "pane": r.pane,
-            "detail": r.detail,
-            "attention": r.attention,
-        }));
+    // GH #3: app panels open as web panes in a tab of their own (no session owns it, GH #27), one space each
+    // after the sessions (the mmux sidebar's own web rows: same title, status text and attention). No tabs or
+    // folder (nothing to lay out or run git in); `status` = "blocked" when the row is marked (a space "needs
+    // you"), else null.
+    for r in &web.own {
+        let mut sp = web_space_json(r);
+        sp["index"] = json!(spaces.len() + 1);
+        spaces.push(sp);
     }
 
     let mut panes = Vec::new();

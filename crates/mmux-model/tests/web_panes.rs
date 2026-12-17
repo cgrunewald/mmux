@@ -1,6 +1,6 @@
 //! Web panes (docs/apps.md §8): an app web panel as a tile in the pane layout, next to terminals.
 //! The leaf shape (a `Leaf` on `layout::WEB_HOST`) and its compat, the commands (`open app:… --split`,
-//! `web-pane tile|dock`), layout ops / focus on a web leaf, the one-home-per-workspace rule, persistence,
+//! `web-pane tile|dock`), layout ops / focus on a web leaf, the one-mount-per-tab rule (GH #27), persistence,
 //! the effects filter, session layouts and the view / element tree.
 use mmux_model::apps::{AppRow, AppsSnapshot, PanelDecl, APP_PANEL_KIND};
 use mmux_model::command::{self, Command, WebPaneCmd};

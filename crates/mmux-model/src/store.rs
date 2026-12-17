@@ -51,6 +51,34 @@ pub struct Tab {
     pub mru: Vec<PaneRef>,
 }
 
+/// GH #27: [`AppState::web_pane_rows`]: web panes with a row of their own, and those nested under the
+/// session (host, session, name) that owns their tab.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WebPaneRows {
+    pub own: Vec<SessionRow>,
+    pub nested: Vec<((HostId, SessionId, String), SessionRow)>,
+}
+
+impl WebPaneRows {
+    /// The panels nested under the session row named `name` (rows group sessions by name).
+    pub fn under(&self, name: &str) -> Vec<SessionRow> {
+        self.nested.iter().filter(|(o, _)| o.2 == name).map(|(_, r)| r.clone()).collect()
+    }
+}
+
+impl Tab {
+    /// GH #27: the tab's terminals, last focused first (focused, then most recently focused, then layout
+    /// order; may repeat): the first with a session owns the tab ([`AppState::tab_owner`]).
+    pub fn terminals_by_focus(&self) -> impl Iterator<Item = PaneRef> + '_ {
+        std::iter::once(self.focused).chain(self.mru.iter().copied()).chain(self.layout.leaves()).filter(|p| !p.is_web() && self.layout.contains(*p))
+    }
+
+    /// The tab's last focused terminal: "the pane" of a focused web pane's panel (apps.rs).
+    pub fn last_terminal(&self) -> Option<PaneRef> {
+        self.terminals_by_focus().next()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Resource {
     pub host_id: HostId,
@@ -551,7 +579,20 @@ pub enum Placement {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "effect", rename_all = "snake_case")]
 pub enum Effect {
-    SpawnPane { request: u64, host_id: HostId, kind: PaneKind, cwd: Option<String>, argv: Vec<String>, cols: u16, rows: u16 },
+    /// GH #27: `session` = the daemon session (by name) the pane joins, created if missing; the model decides
+    /// it (the focused terminal's on the same host, a web pane's tab owner, or a new session for a web-only
+    /// tab). None: the host's default.
+    SpawnPane {
+        request: u64,
+        host_id: HostId,
+        kind: PaneKind,
+        cwd: Option<String>,
+        argv: Vec<String>,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
     SendInput { pane: PaneRef, bytes: Vec<u8> },
     Resize { pane: PaneRef, cols: u16, rows: u16 },
     PaneFocused { pane: PaneRef },
@@ -2507,13 +2548,63 @@ impl AppState {
     }
 
     fn spawn(&mut self, host: HostId, kind: PaneKind, cmd: Option<String>, placement: Placement) -> Effect {
+        // h16: a new pane lands in the focused terminal's session when it is on that host (that session's tab
+        // is where it shows; herdr maps space = session), not the host's first session
+        let session = self.focused_pane().filter(|p| p.host_id == host).and_then(|p| self.pane_session(p));
+        self.spawn_in(host, session, kind, cmd, placement)
+    }
+
+    fn spawn_in(&mut self, host: HostId, session: Option<String>, kind: PaneKind, cmd: Option<String>, placement: Placement) -> Effect {
         let req = self.alloc();
         let cwd = self.focused_info().filter(|_| self.focused_pane().is_some_and(|p| p.host_id == host)).map(|i| i.cwd.clone()).filter(|c| !c.is_empty());
         let cg = self.chrome(self.focused_window.min(self.windows.len() - 1)).0;
         let (_, _, _, cols, rows) = self.pane_geom_t(&cg, cg.grid());
         let argv = cmd.map(|c| vec!["/bin/sh".into(), "-c".into(), c]).unwrap_or_default();
         self.pending_spawns.insert(req, placement);
-        Effect::SpawnPane { request: req, host_id: host, kind, cwd, argv, cols: cols.max(1), rows: rows.max(1) }
+        Effect::SpawnPane { request: req, host_id: host, kind, cwd, argv, cols: cols.max(1), rows: rows.max(1), session }
+    }
+
+    /// The name of terminal `p`'s daemon session (its own record, else the host's session list).
+    fn pane_session(&self, p: PaneRef) -> Option<String> {
+        let i = self.panes.get(&p)?;
+        let sid = i.session_id;
+        self.sessions.iter().find(|s| s.host_id == p.host_id && Some(s.id) == sid).map(|s| s.name.clone()).or_else(|| i.session_name.clone())
+    }
+
+    /// GH #27: the session that owns tab `t`: its last focused terminal's ([`Tab::terminals_by_focus`]; a
+    /// terminal whose session isn't known yet, e.g. one just spawned, is skipped). None for a tab without
+    /// terminals (only web panes) or none of whose terminals has a session yet.
+    pub fn tab_owner(&self, t: &Tab) -> Option<(HostId, SessionId, String)> {
+        t.terminals_by_focus().find_map(|p| {
+            let sid = self.panes.get(&p)?.session_id?;
+            Some((p.host_id, sid, self.pane_session(p)?))
+        })
+    }
+
+    /// GH #27: host and session for a pane split off the focused pane (`split`, `pane new`). A focused web
+    /// pane has no session: in a tab with an owner session the new terminal joins that session on its host;
+    /// in a web-only tab it starts a new session (named like `session new`), which then owns the tab. An
+    /// explicit `--host` other than the owner's keeps the host's default session.
+    fn split_target(&self, host: &Option<String>) -> Result<(HostId, Option<String>), String> {
+        if self.focused_pane().is_some_and(|p| p.is_web()) {
+            let owner = self.tab().and_then(|t| self.tab_owner(t));
+            let h = match (host, &owner) {
+                (None, Some((h, ..))) => *h,
+                _ => self.host_for(host)?,
+            };
+            return Ok(match owner {
+                Some((oh, _, name)) => (h, (oh == h).then_some(name)),
+                None => (h, Some(self.free_session_name())),
+            });
+        }
+        let h = self.host_for(host)?;
+        Ok((h, self.focused_pane().filter(|p| p.host_id == h).and_then(|p| self.pane_session(p))))
+    }
+
+    /// The first free `shell`, `shell 2`, … (sidebar rows go by name).
+    fn free_session_name(&self) -> String {
+        let taken = |n: &str| self.sessions.iter().any(|s| s.name == n);
+        (1..).map(|i| if i == 1 { "shell".to_string() } else { format!("shell {i}") }).find(|n| !taken(n)).expect("a free name")
     }
 
     fn resolve_pane_ref(&self, r: &str) -> Option<PaneRef> {
@@ -2608,18 +2699,18 @@ impl AppState {
             Command::Split { dir, host, cmd } if self.spawn_in_flight() => {
                 self.deferred.push_back(Command::Split { dir, host, cmd });
             }
-            Command::Split { dir, host, cmd } => match self.host_for(&host) {
+            Command::Split { dir, host, cmd } => match self.split_target(&host) {
                 Ok(_) if !self.split_fits(dir) => {
                     self.toast("no room to split this pane — close or zoom one first", "warn");
                 }
-                Ok(h) => {
+                Ok((h, session)) => {
                     let ws = self.ws_index();
                     let placement = match self.tab() {
                         Some(t) => Placement::Split { workspace: ws, tab: t.id, target: t.focused, dir },
                         None => Placement::NewTab { workspace: ws },
                     };
                     let kind = if cmd.is_some() { PaneKind::Command } else { PaneKind::Shell };
-                    fx.push(self.spawn(h, kind, cmd, placement));
+                    fx.push(self.spawn_in(h, session, kind, cmd, placement));
                 }
                 Err(e) => self.toast(e, "error"),
             },
@@ -3009,8 +3100,8 @@ impl AppState {
 
     fn pane_cmd(&mut self, p: PaneCmd, fx: &mut Vec<Effect>) {
         match p {
-            PaneCmd::New { host, kind, cmd } => match self.host_for(&host) {
-                Ok(h) => {
+            PaneCmd::New { host, kind, cmd } => match self.split_target(&host) {
+                Ok((h, session)) => {
                     let ws = self.ws_index();
                     let placement = match self.tab() {
                         Some(t) => Placement::Split { workspace: ws, tab: t.id, target: t.focused, dir: SplitDir::Right },
@@ -3023,7 +3114,7 @@ impl AppState {
                         _ if cmd.is_some() => PaneKind::Command,
                         _ => PaneKind::Shell,
                     };
-                    fx.push(self.spawn(h, k, cmd, placement));
+                    fx.push(self.spawn_in(h, session, k, cmd, placement));
                 }
                 Err(e) => self.toast(e, "error"),
             },
@@ -3055,7 +3146,8 @@ impl AppState {
                         let (_, _, _, cols, rows) = self.pane_geom_t(&cg, r);
                         self.pending_spawns.insert(req, Placement::Replace { target: p });
                         let cwd = (!info.cwd.is_empty()).then(|| info.cwd.clone());
-                        fx.push(Effect::SpawnPane { request: req, host_id: p.host_id, kind: info.kind, cwd, argv: vec![], cols: cols.max(1), rows: rows.max(1) });
+                        let session = self.pane_session(p);
+                        fx.push(Effect::SpawnPane { request: req, host_id: p.host_id, kind: info.kind, cwd, argv: vec![], cols: cols.max(1), rows: rows.max(1), session });
                     } else {
                         fx.push(Effect::RespawnPane { pane: p });
                     }
@@ -3147,9 +3239,10 @@ impl AppState {
     }
 
     fn inspector_open(&mut self, host: HostId, kind: String, uri: String, title: Option<String>, fx: &mut Vec<Effect>) {
-        // web panes: one home per workspace: a panel that is already a pane here is focused, not opened twice
+        // web panes: a panel that is a pane in this workspace is not also an inspector tab: its pane (this
+        // tab's mount first) is focused instead
         if kind == crate::apps::APP_PANEL_KIND {
-            if let Some(p) = self.web_pane_in_workspace(&uri) {
+            if let Some(p) = self.web_pane_in_tab(&uri).or_else(|| self.web_pane_in_workspace(&uri)) {
                 self.set_focus_pane(p, fx);
                 return;
             }
@@ -3198,15 +3291,21 @@ impl AppState {
 
     // ---------------------------------------------------------------- web panes
 
-    /// The web pane of the current workspace that shows `uri` (`app:<app>/<panel>`), if any.
+    /// The first web pane of the current workspace that shows `uri` (`app:<app>/<panel>`), if any.
     fn web_pane_in_workspace(&self, uri: &str) -> Option<PaneRef> {
         let ws = self.workspace()?;
         ws.tabs.iter().flat_map(|t| t.layout.leaves()).find(|p| p.is_web() && self.web_panes.get(&p.pane_id).is_some_and(|u| u == uri))
     }
 
-    /// `web-pane open|tile|dock|reload` (docs/apps.md §8). A panel has one home per workspace: a pane or an inspector
-    /// tab. Opening it as a pane moves it out of the inspector; opening a panel that is already a pane here
-    /// focuses that pane.
+    /// GH #27: the web pane of the current tab that shows `uri`, if any (a panel is mounted once per tab).
+    fn web_pane_in_tab(&self, uri: &str) -> Option<PaneRef> {
+        self.tab()?.layout.leaves().into_iter().find(|p| p.is_web() && self.web_panes.get(&p.pane_id).is_some_and(|u| u == uri))
+    }
+
+    /// `web-pane open|tile|dock|reload` (docs/apps.md §8). GH #27: a panel is mounted at most once per tab, so it can
+    /// be part of several sessions (one mount in each session's tab), even in one workspace. Opening a panel
+    /// that already has a pane in this tab focuses it; in another tab it mounts again. In a workspace it is
+    /// inspector tab or pane(s), not both: opening it as a pane moves it out of the inspector.
     fn web_pane_cmd(&mut self, c: WebPaneCmd, fx: &mut Vec<Effect>) {
         match c {
             WebPaneCmd::Open { uri, dir } => {
@@ -3214,7 +3313,7 @@ impl AppState {
                     self.toast(format!("not an app panel `{uri}` (app:<app>/<panel>)"), "error");
                     return;
                 }
-                if let Some(p) = self.web_pane_in_workspace(&uri) {
+                if let Some(p) = self.web_pane_in_tab(&uri) {
                     self.set_focus_pane(p, fx);
                     return;
                 }
@@ -3336,16 +3435,25 @@ impl AppState {
         self.apps.app(&app).and_then(|a| a.panels.iter().find(|p| p.name == panel)).map(|p| p.title.clone()).filter(|t| !t.is_empty()).unwrap_or(panel)
     }
 
-    /// GH #3: the sidebar rows of every open web pane (app panel), in workspace / tab / layout
-    /// order, as [`Self::view`] lists them after the sessions (herdr skins list the same rows).
-    pub fn web_pane_rows(&self) -> Vec<SessionRow> {
+    /// GH #3, #27: the sidebar rows of every open web pane (app panel), in workspace / tab / layout order
+    /// (herdr skins list the same rows). A web pane in a tab owned by a listed session ([`Self::tab_owner`])
+    /// is part of that session: `nested` under its row ([`SessionRow::panels`]); one in a tab without
+    /// terminals (or whose session isn't listed yet) is a row of its own, after the sessions.
+    pub fn web_pane_rows(&self) -> WebPaneRows {
         let focused = self.focused_pane();
         let mut wss: Vec<&Workspace> = self.workspaces.values().collect();
         wss.sort_by_key(|w| ws_order(&w.index));
-        let mut rows = Vec::new();
+        let mut rows = WebPaneRows::default();
         for w in wss {
-            for p in w.tabs.iter().flat_map(|t| t.layout.leaves()).filter(|p| p.is_web()) {
-                rows.push(self.web_pane_row(p, &w.index, focused == Some(p)));
+            for t in &w.tabs {
+                let owner = self.tab_owner(t).filter(|(h, sid, _)| self.sessions.iter().any(|s| s.host_id == *h && s.id == *sid));
+                for p in t.layout.leaves().into_iter().filter(|p| p.is_web()) {
+                    let row = self.web_pane_row(p, &w.index, focused == Some(p));
+                    match &owner {
+                        Some(o) => rows.nested.push((o.clone(), row)),
+                        None => rows.own.push(row),
+                    }
+                }
             }
         }
         rows
@@ -3400,6 +3508,7 @@ impl AppState {
             kind: SidebarRowKind::Web,
             app: (!app.is_empty()).then_some(app),
             pane: Some(format!("{WEB_HOST_NAME}/{}", p.pane_id)),
+            panels: vec![],
         }
     }
 
@@ -3763,6 +3872,9 @@ impl AppState {
     /// `<command> <text>`, esc cancels.
     /// Step `delta` rows through the current workspace's sessions in the sidebar: focus the
     /// session's pane if it has a view, else attach it. False when there is nothing to step to.
+    /// GH #27: an app panel nested under a session row is part of that session: it is not a step of its
+    /// own (its focused pane makes the session row the current one, and stepping moves to the neighbour
+    /// rows); a panel with a row of its own (a web-only tab) is a step.
     fn session_step(&mut self, delta: i32, fx: &mut Vec<Effect>) -> bool {
         let ws = self.ws_index();
         let rows: Vec<(String, bool)> = self
@@ -3801,10 +3913,7 @@ impl AppState {
         let host = host.or_else(|| self.workspace_host().map(str::to_owned));
         match self.host_for(&host) {
             Ok(h) => {
-                let name = name.unwrap_or_else(|| {
-                    let taken = |n: &str| self.sessions.iter().any(|s| s.name == n);
-                    (1..).map(|i| if i == 1 { "shell".to_string() } else { format!("shell {i}") }).find(|n| !taken(n)).expect("a free name")
-                });
+                let name = name.unwrap_or_else(|| self.free_session_name());
                 fx.push(Effect::SessionNew { host_id: h, name: Some(name) });
             }
             Err(e) => self.toast(e, "error"),
@@ -4267,6 +4376,7 @@ impl AppState {
             }
         }
         let focused_session = self.focused_info().and_then(|i| i.session_name.clone());
+        let web = self.web_pane_rows();
         let theme = &self.active.theme;
         let host_rank: Vec<HostId> = self.hosts_in_order().into_iter().map(|h| h.id).collect();
         let mut sessions: Vec<SessionRow> = groups
@@ -4308,6 +4418,8 @@ impl AppState {
                     s => self.active.config.status_colors.get(status_name(s)).copied(),
                 };
                 let agents = ss.iter().find_map(|s| self.agents.session_badge((s.host_id, s.id)));
+                // GH #27: its panels (web panes in its tabs); a focused one makes the session the active row
+                let panels = web.under(&name);
                 SessionRow {
                     agents,
                     id: format!("sidebar.session:{name}"),
@@ -4317,7 +4429,7 @@ impl AppState {
                     pulse: status == Status::Running,
                     branch,
                     host_dots: hosts.iter().map(|h| dot(*h)).collect(),
-                    active: focused_session.as_deref() == Some(&name),
+                    active: focused_session.as_deref() == Some(&name) || panels.iter().any(|r| r.active),
                     name,
                     detail,
                     attention,
@@ -4325,11 +4437,12 @@ impl AppState {
                     kind: SidebarRowKind::Session,
                     app: None,
                     pane: None,
+                    panels,
                 }
             })
             .collect();
-        // GH #3: web panes (app panels), after the sessions, in workspace / tab / layout order
-        sessions.extend(self.web_pane_rows());
+        // GH #3: web panes (app panels) without a session tab, after the sessions, in workspace / tab / layout order
+        sessions.extend(web.own);
         let hosts = self
             .hosts_in_order()
             .into_iter()
