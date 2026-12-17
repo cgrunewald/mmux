@@ -392,6 +392,8 @@ pub enum FocusArea {
     Inspector(String),
     Plugin(String),
     Sheet,
+    /// GH #28: the sidebar footer's Agents list (`focus panel agents`; keys `[mode.agents.binding]`).
+    Agents,
 }
 
 impl FocusArea {
@@ -407,6 +409,7 @@ impl FocusArea {
             FocusArea::Inspector(k) => format!("inspector:{k}"),
             FocusArea::Plugin(p) => format!("plugin:{p}"),
             FocusArea::Sheet => "sheet".into(),
+            FocusArea::Agents => "agents".into(),
         }
     }
     pub fn parse(s: &str) -> Option<FocusArea> {
@@ -418,6 +421,7 @@ impl FocusArea {
             "picker" => FocusArea::Picker,
             "inspector" => FocusArea::Inspector(String::new()),
             "sheet" => FocusArea::Sheet,
+            "agents" => FocusArea::Agents,
             s => {
                 if let Some(k) = s.strip_prefix("inspector:") {
                     FocusArea::Inspector(k.into())
@@ -737,6 +741,8 @@ pub enum Intent {
     Tick { now_ms: u64 },
     Viewport { window: u64, w: f64, h: f64, cell_w: f64, cell_h: f64 },
     SidebarScroll { window: u64, offset: f64, hosts: f64 },
+    /// GH #28: the sidebar footer's divider was dragged: the footer's new height in points (None = fit its rows).
+    SidebarFootResize { height: Option<f64> },
     Focus { pane: PaneRef },
     FocusArea { area: FocusArea },
     /// Drag a split handle to point (x, y) in window coordinates.
@@ -920,6 +926,11 @@ pub struct Persisted {
     /// Web panes (`layout::WEB_HOST` leaves) → the panel they show (`app:<app>/<panel>`); absent before web panes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub web_panes: BTreeMap<PaneId, String>,
+    /// GH #28: the sidebar footer's tab (absent = Agents) and the height its divider was dragged to.
+    #[serde(default, skip_serializing_if = "SidebarFootTab::is_default")]
+    pub sidebar_foot: SidebarFootTab,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_foot_h: Option<f64>,
 }
 
 /// Active (last good) configuration and everything derived from it.
@@ -1001,6 +1012,14 @@ pub struct AppState {
     pub appearance: Appearance,
     #[serde(skip)]
     sidebar_scroll: BTreeMap<u64, (Option<f64>, f64)>,
+    /// GH #28: the sidebar footer's tab (persisted), the height its divider was dragged to (persisted), and
+    /// the Agents list's selected row ([`crate::agents::AgentRowView::key`]).
+    #[serde(default)]
+    pub sidebar_foot: SidebarFootTab,
+    #[serde(default)]
+    pub sidebar_foot_h: Option<f64>,
+    #[serde(default)]
+    pub foot_sel: Option<String>,
     pub sidebar_visible: bool,
     pub inspector_visible: bool,
     pub git_panel_visible: bool,
@@ -1139,6 +1158,9 @@ impl AppState {
             say: None,
             appearance: Appearance::Dark,
             sidebar_scroll: BTreeMap::new(),
+            sidebar_foot: SidebarFootTab::default(),
+            sidebar_foot_h: None,
+            foot_sel: None,
             sidebar_visible: true,
             inspector_visible: true,
             git_panel_visible: false,
@@ -2029,6 +2051,94 @@ impl AppState {
             && self.workspace().and_then(|ws| ws.inspector.tabs.get(ws.inspector.active)).is_some_and(|t| t.resource.kind == crate::apps::APPS_KIND) // f43
     } // f43
 
+    /// GH #28: the sidebar footer's Agents list has the keyboard (`focus panel agents`): its keys are
+    /// `[mode.agents.binding]` (mmux-ffi core.rs runs them before the keymap).
+    pub fn agents_foot_keys(&self) -> bool {
+        self.focus == FocusArea::Agents && self.sidebar_visible && self.sidebar_foot == SidebarFootTab::Agents
+    }
+
+    /// GH #28: the workspace whose tabs show `p`, as the sidebar group header's chip (index, colour, key).
+    pub fn workspace_chip(&self, p: PaneRef) -> Option<WorkspaceChip> {
+        let w = self.workspaces.values().filter(|w| w.tabs.iter().any(|t| t.layout.contains(p))).min_by_key(|w| ws_order(&w.index))?;
+        Some(WorkspaceChip {
+            index: w.index.clone(),
+            name: w.name.clone(),
+            color: self.active.config.workspaces.get(&w.index).and_then(|c| c.color),
+            key: self.active.keymap.display_binding(&Command::Workspace(w.index.clone())),
+        })
+    }
+
+    /// GH #28: the sidebar footer (tabs with counts, the Agents rows, the selection).
+    fn sidebar_foot_view(&self, hosts: usize) -> SidebarFoot {
+        let agents = self.agents.footer(self);
+        let count = |st: mmux_proto::agents::AgentState| agents.iter().filter(|r| r.state == st).count();
+        use mmux_proto::agents::AgentState as S;
+        let n = [(S::Blocked, "◆"), (S::Working, "●"), (S::Done, "✓")].map(|(st, g)| (st, g, count(st)));
+        let shown: Vec<String> = n.iter().filter(|x| x.2 > 0).map(|(_, g, c)| format!("{g}{c}")).collect();
+        let idle = count(S::Idle);
+        let agents_count = if !shown.is_empty() { shown.join(" ") } else if idle > 0 { format!("○{idle}") } else { String::new() };
+        let top = n.iter().find(|x| x.2 > 0).map(|x| x.0);
+        let tabs = SidebarFootTab::ALL
+            .into_iter()
+            .map(|t| SidebarFootTabView {
+                id: format!("sidebar.foot.tab:{}", t.as_str()),
+                tab: t,
+                label: if t == SidebarFootTab::Agents { "Agents".into() } else { "Hosts".into() },
+                count: if t == SidebarFootTab::Agents { agents_count.clone() } else if hosts > 0 { hosts.to_string() } else { String::new() },
+                count_state: if t == SidebarFootTab::Agents { top } else { None },
+                active: t == self.sidebar_foot,
+            })
+            .collect();
+        let focused = self.focus == FocusArea::Agents && self.sidebar_foot == SidebarFootTab::Agents;
+        let selected = self.foot_sel.as_ref().and_then(|k| agents.iter().find(|r| r.key == *k)).map(|r| r.id.clone());
+        SidebarFoot {
+            tab: self.sidebar_foot,
+            tabs,
+            empty: agents.is_empty().then(|| "No agents running".to_string()),
+            agents,
+            selected,
+            focused,
+            height: self.sidebar_foot_h,
+        }
+    }
+
+    /// GH #28: `agents select +n|-n|<key>` on the footer's Agents list (wraps; a key or row id picks it).
+    fn foot_select(&mut self, t: &str) -> bool {
+        let rows = self.agents.footer(self);
+        if rows.is_empty() {
+            return true; // nothing to move over (j/k on "No agents running")
+        }
+        let cur = self.foot_sel.as_ref().and_then(|k| rows.iter().position(|r| r.key == *k));
+        let n = rows.len() as i64;
+        let i = match t.parse::<i64>() {
+            Ok(d) if t.starts_with(['+', '-']) => match cur {
+                Some(c) => (c as i64 + d).rem_euclid(n) as usize,
+                None if d < 0 => rows.len() - 1,
+                None => 0,
+            },
+            _ => match rows.iter().position(|r| r.key == t || r.id == t) {
+                Some(i) => i,
+                None => return false,
+            },
+        };
+        self.foot_sel = Some(rows[i].key.clone());
+        true
+    }
+
+    /// GH #28: open a footer row: focus its pane (switching workspace and tab), or attach a managed session
+    /// no Mac workspace shows (`agents attach <id>`: into its machine's workspace, then focused).
+    fn foot_open(&mut self, key: &str, fx: &mut Vec<Effect>) {
+        let Some(r) = self.agents.footer(self).into_iter().find(|r| r.key == key) else {
+            return self.toast(format!("agents: no agent `{key}`"), "error");
+        };
+        self.foot_sel = Some(r.key.clone());
+        let c = match r.attach {
+            Some(sid) => Command::Agents(AgentsCmd::Attach { session: sid, workspace: None, background: false }),
+            None => Command::Agents(AgentsCmd::Focus(r.key)),
+        };
+        fx.extend(self.run_inner(c));
+    }
+
     /// The active inspector tab when it is a loaded diff: (resource, cursor, diff, staged).
     pub fn active_diff(&self) -> Option<(Resource, Option<String>, mmux_proto::methods::GitDiffResult, bool)> {
         let ws = self.workspace()?;
@@ -2679,6 +2789,14 @@ impl AppState {
                         if matches!(a, FocusArea::GitPanel) {
                             self.git_panel_visible = true;
                         }
+                        // GH #28: the footer's Agents list: shown, on its tab, a row selected (the first that needs you)
+                        if matches!(a, FocusArea::Agents) {
+                            self.sidebar_visible = true;
+                            self.sidebar_foot = SidebarFootTab::Agents;
+                            if !self.foot_sel.as_ref().is_some_and(|k| self.agents.footer(self).iter().any(|r| r.key == *k)) {
+                                self.foot_sel = self.agents.footer(self).first().map(|r| r.key.clone());
+                            }
+                        }
                         if matches!(a, FocusArea::Inspector(_)) {
                             self.inspector_visible = true;
                         }
@@ -2922,6 +3040,7 @@ impl AppState {
                 }
             }
             Command::Palette => self.palette_open(),
+            Command::SidebarFooter(_) => {} // GH #28: run_f62
             Command::PanelToggle(n) => match n.as_str() {
                 "sidebar" => self.sidebar_visible = !self.sidebar_visible,
                 "inspector" => self.inspector_visible = !self.inspector_visible,
@@ -3006,7 +3125,7 @@ impl AppState {
                     Err(e) => self.toast(e, "error"), // f52
                 }, // f52
                 AgentsCmd::TagFilter(t) => self.agents.sessions.tag_filter = t.map(|t| { let (k, v) = t.split_once('=').unwrap_or((&t, "*")); (k.to_owned(), v.to_owned()) }), // f52
-                AgentsCmd::Focus(_) | AgentsCmd::Filter(_) | AgentsCmd::Attach { .. } => {} // f62: run_f62
+                AgentsCmd::Focus(_) | AgentsCmd::Filter(_) | AgentsCmd::Attach { .. } | AgentsCmd::Select(_) | AgentsCmd::Enter(_) => {} // f62: run_f62
             },
             Command::Apps(a) => match a {
                 AppsCmd::Open => match self.hosts.values().find(|h| h.local).or_else(|| self.hosts.values().next()).map(|h| h.id) {
@@ -4283,7 +4402,7 @@ impl AppState {
     pub fn persisted(&self) -> Persisted {
         let mut workspaces = self.workspaces.clone();
         Self::clear_configured_names(&self.active.config, &mut workspaces);
-        Persisted { version: 1, workspaces, windows: self.windows.clone(), next_id: self.next_id, web_panes: self.web_panes.clone() }
+        Persisted { version: 1, workspaces, windows: self.windows.clone(), next_id: self.next_id, web_panes: self.web_panes.clone(), sidebar_foot: self.sidebar_foot, sidebar_foot_h: self.sidebar_foot_h }
     }
 
     pub fn persist_json(&self) -> String {
@@ -4620,7 +4739,7 @@ impl AppState {
             .collect();
         // GH #3: web panes (app panels) without a session tab, after the sessions, in workspace / tab / layout order
         sessions.extend(web.own);
-        let hosts = self
+        let hosts: Vec<HostRow> = self
             .hosts_in_order()
             .into_iter()
             .map(|h| HostRow {
@@ -4657,6 +4776,7 @@ impl AppState {
                 }
             }
         }
+        let foot = self.sidebar_foot_view(hosts.len());
         let sidebar = SidebarView {
             visible: self.sidebar_visible,
             right: self.active.config.ui.sidebar_position == config::SidebarPosition::Right,
@@ -4664,6 +4784,7 @@ impl AppState {
             sessions,
             hosts,
             groups: sidebar_groups,
+            foot,
         };
 
         for window in &mut windows {
@@ -5143,6 +5264,7 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
         Intent::SidebarScroll { window, offset, hosts } => {
             s.sidebar_scroll.insert(window, (Some(offset), hosts));
         }
+        Intent::SidebarFootResize { height } => s.sidebar_foot_h = height.map(|h| h.max(metrics::SIDEBAR_FOOT_MIN_H)),
         Intent::Focus { pane } => s.set_focus_pane(pane, &mut fx),
         Intent::FocusArea { area } => s.focus = area,
         Intent::DragSplit { window, path, boundary, x, y } => {
@@ -5464,6 +5586,8 @@ pub fn reduce(s: &mut AppState, intent: Intent) -> Vec<Effect> {
             Ok(p) => {
                 s.workspaces = p.workspaces;
                 s.web_panes = p.web_panes;
+                s.sidebar_foot = p.sidebar_foot; // GH #28
+                s.sidebar_foot_h = p.sidebar_foot_h;
                 // a web leaf whose panel is unknown (hand-edited state) leaves the layout instead of showing nothing
                 let orphans: Vec<PaneRef> = s.all_panes().into_iter().filter(|p| p.is_web() && !s.web_panes.contains_key(&p.pane_id)).collect();
                 for p in orphans {
@@ -5801,6 +5925,34 @@ impl AppState {
             Command::Agents(AgentsCmd::Focus(key)) => {
                 if let Some(p) = self.agents.alert_clicked(&key) {
                     self.set_focus_pane(p, fx);
+                } else if let Some(p) = self.resolve_pane_any(&key).filter(|p| self.all_panes().contains(p)) {
+                    // GH #28: a session-only row (an agent session the daemon lists before its agent row)
+                    self.set_focus_pane(p, fx);
+                }
+            }
+            // GH #28: the sidebar footer's Agents list (keys: [mode.agents.binding])
+            Command::Agents(AgentsCmd::Select(t)) => {
+                if !self.foot_select(&t) {
+                    self.toast(format!("agents select: no row `{t}`"), "error");
+                }
+            }
+            Command::Agents(AgentsCmd::Enter(Some(key))) => self.foot_open(&key, fx),
+            Command::Agents(AgentsCmd::Enter(None)) => {
+                let sel = self.foot_sel.clone().filter(|k| self.agents.footer(self).iter().any(|r| r.key == *k));
+                match sel.or_else(|| self.agents.footer(self).first().map(|r| r.key.clone())) {
+                    Some(k) => self.foot_open(&k, fx),
+                    None => self.toast("no agents running", "info"),
+                }
+            }
+            Command::SidebarFooter(t) => {
+                self.sidebar_foot = t.unwrap_or(self.sidebar_foot.other());
+                self.sidebar_visible = true;
+                // each tab starts at its top; the Agents list keeps the keyboard only on its own tab
+                for v in self.sidebar_scroll.values_mut() {
+                    v.1 = 0.0;
+                }
+                if self.focus == FocusArea::Agents && self.sidebar_foot != SidebarFootTab::Agents {
+                    self.focus = FocusArea::Pane;
                 }
             }
             Command::Agents(AgentsCmd::Filter(f)) => match crate::agents::AgentFilter::parse(&f) {

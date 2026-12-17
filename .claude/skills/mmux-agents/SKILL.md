@@ -61,6 +61,7 @@ mmux agents release <as-id> [--node N]             # give control back to apps a
 Exit: 0 ok · 1 error · 2 usage · 3 denied · 4 unreachable · 5 timeout · 6 no such session.
 In the app: `agents open` (Agents tab), `agents next` (next needs-you, then done), `focus agent next|prev` (`⌃⌥,` / `⌃⌥M`), `agents alerts on|off|toggle`.
 `agents attach <as-id> [--workspace W] [--background]`: show a managed session's pane as a tab in W (default: the first workspace showing its machine); `--background` adds the tab without switching or focusing. An app runs it with `app.commands.run(...)` and grant `ui.commands:agents`.
+Sidebar footer (GH #28): the sidebar's bottom panel has tabs **Agents** (default) and **Hosts** (`sidebar footer agents|hosts|toggle`; kept across restarts). Agents lists every agent session on every machine (needs you, working, done, idle), each with its workspace chip, session, machine dot and app chip (`factory · fx-0d7.3`, from the app's `<app>/…` tag); click/Enter focuses the pane, or for an app's background agent with no pane on the Mac runs `agents attach <id>` first. `focus panel agents` gives it the keyboard: `j`/`k`/↑/↓ (`agents select +1|-1`), Enter (`agents enter`), Esc back (`[mode.agents.binding]`).
 
 An app's agent panes live in the daemon session `app:<app>` on that machine, or `app:<app>/<name>` with `agents.start({session_name: name})` (one session per job, say per bead). The sidebar lists `app:*` sessions only while a workspace shows them.
 

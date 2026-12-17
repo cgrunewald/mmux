@@ -184,6 +184,33 @@ public struct SidebarModel: Codable, Equatable, Sendable {
     public var hosts: [HostRowModel]
     /// (ext) G5 tree rows (Hosts › Repos › Worktrees › Sessions); drawn instead of sessions when present.
     public var tree: [TreeRowModel]?
+    /// GH #28: the tabbed footer (Agents, Hosts); nil = an older core: the hosts list alone.
+    public var foot: SidebarFootModel? = nil
+}
+
+/// GH #28: core `SidebarFoot` (crates/mmux-model/src/view.rs): a tab strip over every agent session (rows are the
+/// inspector Agents tab's `AgentsViewModel.Row`, ids `sidebar.foot.agent:<host>/<pane>`) or the hosts (`hosts` above).
+public struct SidebarFootModel: Codable, Equatable, Sendable {
+    public struct Tab: Codable, Equatable, Sendable {
+        public var id: String
+        /// agents | hosts
+        public var tab: String
+        public var label: String
+        /// `◆1 ●3` / `11`
+        public var count: String? = nil
+        /// The top agent state (the count's colour).
+        public var count_state: String? = nil
+        public var active: Bool
+    }
+    /// agents | hosts
+    public var tab: String
+    public var tabs: [Tab]
+    public var agents: [AgentsViewModel.Row]? = nil
+    /// `No agents running`
+    public var empty: String? = nil
+    public var selected: String? = nil
+    public var focused: Bool? = nil
+    public var height: CGFloat? = nil
 }
 
 public struct TreeRowModel: Codable, Equatable, Sendable {

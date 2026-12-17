@@ -1365,6 +1365,15 @@ x = "apps ask rm"
 tab = "apps select +1"
 "shift+tab" = "apps select -1"
 
+# GH #28: the sidebar's Agents list (`focus panel agents`): move, open (focus the pane / attach), Esc = back
+[mode.agents.binding]
+j = "agents select +1"
+k = "agents select -1"
+down = "agents select +1"
+up = "agents select -1"
+enter = "agents enter"
+esc = "focus panel pane"
+
 # GH #29: `focus pane hints` numbers the tab's panes; a number focuses one (any other key: no change)
 [mode.pane-hints]
 repeat = false

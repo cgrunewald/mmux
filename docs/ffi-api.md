@@ -113,7 +113,19 @@ HandleView { path:[Int], boundary, axis:"h"|"v", rect }   // drag → Intent.dra
 SidebarView{ visible, right, workspaces:[{id,index,name,active,panes,color?}],
              sessions:[SessionRow],                       // flat; draw `groups` instead
              groups:[{id:"sidebar.ws:<i>",index,name,active,key:"⌃⌥1"?,color?,sessions:[SessionRow]}],  // UX-1 #12
-             hosts:[{id,name,color,state,latency?,label,off}] }   // UX-1 #13: spec order; label "local"|"18 ms"|"corp · signed out"; off=dim
+             hosts:[{id,name,color,state,latency?,label,off}],    // UX-1 #13: spec order; label "local"|"18 ms"|"corp · signed out"; off=dim
+             foot:SidebarFoot }                           // GH #28: the tabbed footer (absent: draw `hosts` alone)
+SidebarFoot { tab:"agents"|"hosts",                       // persisted with the workspaces; `sidebar footer agents|hosts|toggle`
+             tabs:[{id:"sidebar.foot.tab:agents|hosts",tab,label,count:"◆1 ●3"|"11",count_state?:AgentState,active}],
+             agents:[AgentRowView],                       // the inspector Agents tab's rows, every state, no tag filter, ordered like
+                                                          // `focus agent next` (blocked, working, done, idle); id "sidebar.foot.agent:<host>/<pane>"
+             empty?:"No agents running", selected?:<row id>, focused,   // focused: `focus panel agents` (keys [mode.agents.binding])
+             height? }                                    // dragged height (pt); the core lays it out: sidebar_scroll.footer_top / host_offset
+             // metrics: tab strip 26, agent row 38 (body pad 4 top + 4 bottom), empty line 30; hosts as before (pad 10 + 8).
+             // Divider: a 6 pt strip at footer_top ("sidebar.foot.divider"): press/drag/release are plain mouse events (core drags it;
+             // a double click fits the rows again). Row click = `agents enter <key>` (focus the pane, or `agents attach` a managed
+             // session no workspace shows). AgentRowView gains (GH #28): title (task title | session | label),
+             // workspace?:{index,name,color?,key?} (the Mac workspace showing the pane), attach?:<session id>, app_chip?:"factory · fx-0d7.3".
 SessionRow { id,glyph,status,status_color?,pulse,name,branch?,
              host_dots:[{name,color}],                     // UX-1 #14: machines of the session's panes, in sidebar order
              active, detail,                               // 2nd line: "feat/keymap · needs input" | "feat/proto" | "~/.config"

@@ -424,6 +424,7 @@ pub const FIELD_MODES: &[(&str, &str)] = &[
     ("sheet", "the connect sheet"),
     ("consent", "the apps consent sheet"),
     ("apps", "the Apps inspector tab while it has the keyboard"), // f43
+    ("agents", "the sidebar's Agents list while it has the keyboard (`focus panel agents`)"), // GH #28
 ];
 
 /// A field mode is not a keymap mode one can enter (`mode palette` would trap the keyboard).
@@ -617,6 +618,9 @@ pub static ROUTES: &[Route] = &[
     Route { prefix: "plugin.row:", exact: false, commands: &["plugin"], sample: "plugin.row:x", history: true, resolve: |s, r, _| plugin_row(s, &format!("plugin.row:{r}")) },
     // sidebar
     Route { prefix: "sidebar.host:", exact: false, commands: &["host"], sample: "sidebar.host:forge", history: true, resolve: |_, h, _| Some(vec![Command::HostReconnect(h.to_string())]) },
+    // GH #28: the footer's tabs and Agents rows (open = focus the pane, or attach a managed session)
+    Route { prefix: "sidebar.foot.tab:", exact: false, commands: &["sidebar footer"], sample: "sidebar.foot.tab:hosts", history: true, resolve: |_, t, _| crate::view::SidebarFootTab::parse(t).map(|t| vec![Command::SidebarFooter(Some(t))]) },
+    Route { prefix: "sidebar.foot.agent:", exact: false, commands: &["agents"], sample: "sidebar.foot.agent:x", history: true, resolve: |_, k, _| Some(vec![Command::Agents(command::AgentsCmd::Enter(Some(k.to_string())))]) },
     Route {
         prefix: "sidebar.ws:",
         exact: false,
@@ -817,6 +821,8 @@ pub static ALLOWED: &[Allowed] = &[
     Allowed { what: "plugin.form.submit", reason: "the form's values are Swift's: Swift dispatches `plugin action <n> --values …`", equivalent: Some("plugin action") },
     Allowed { what: "plugin.field", reason: "plugin form controls: text editing / Swift-local values until submit", equivalent: None },
     Allowed { what: "split:", reason: "pointer-position drag of a split handle (DragSplit with x, y)", equivalent: Some("resize") },
+    Allowed { what: "sidebar.foot.divider", reason: "GH #28: pointer-position drag of the sidebar footer's divider (SidebarFootResize with the height)", equivalent: None },
+    Allowed { what: "sidebar.foot.empty", reason: "GH #28: the footer's \"No agents running\" line (text)", equivalent: None },
     Allowed { what: "pane:", reason: "a click in a pane focuses it and goes to the terminal (selection, mouse reporting, ⌘-click at the pointer)", equivalent: Some("focus pane") },
     // ---- ffi intercepts (crates/mmux-ffi/src/core.rs native_field_key)
     Allowed { what: "intent:palette_query", reason: "typing / ⌫ / ⌘V in the palette field is text editing (the query)", equivalent: None },

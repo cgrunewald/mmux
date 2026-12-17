@@ -139,6 +139,8 @@ pub struct Inner {
     pub ctl_path: Mutex<Option<PathBuf>>,
     pub tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub drag: Mutex<Option<(u64, Vec<usize>, usize)>>,
+    /// GH #28: the sidebar footer's divider is being dragged: the sidebar's bottom (window points).
+    pub foot_drag: Mutex<Option<f64>>,
     pub state_seq: watch::Sender<u64>,
     pub approvals: Mutex<HashSet<String>>,
     pub fixture: Mutex<Option<crate::fixture::FixtureRt>>,
@@ -245,6 +247,7 @@ impl Core {
             ctl_path: Mutex::default(),
             tasks: Mutex::default(),
             drag: Mutex::default(),
+            foot_drag: Mutex::default(),
             state_seq,
             approvals: Mutex::default(),
             fixture: Mutex::default(),
@@ -1538,6 +1541,22 @@ impl Inner {
             self.apply(Intent::Commands { commands }); // f43
             return KeyOutcome::Consumed; // f43
         } // f43
+        // GH #28: the sidebar's Agents list with the keyboard: `[mode.agents.binding]` (j/k ↑/↓ move, ⏎ opens, esc
+        // back); other plain keys are swallowed (they would type into the pane behind), chords go on (⌃S …)
+        let agents_cmds = {
+            let s = self.st.lock().unwrap();
+            s.app.agents_foot_keys().then(|| {
+                let ev = k.model_event();
+                let plain = ev.mods.0 & !mmux_model::keys::Mods::SHIFT.0 == 0;
+                mmux_model::registry::field_key_commands(&s.app, "agents", &ev).or_else(|| plain.then(Vec::new))
+            }).flatten()
+        };
+        if let Some(commands) = agents_cmds {
+            if !commands.is_empty() {
+                self.apply(Intent::Commands { commands });
+            }
+            return KeyOutcome::Consumed;
+        }
         let ev = k.model_event();
         let now = self.now_ms();
         let (r, fx) = {
@@ -1773,6 +1792,17 @@ impl Inner {
                 self.apply(Intent::UserInput);
             }
         }
+        // GH #28: the sidebar footer's divider drag in progress: the footer's height follows the pointer
+        let foot = *self.foot_drag.lock().unwrap();
+        if let Some(bottom) = foot {
+            if matches!(m.kind, MouseKind::Drag | MouseKind::Move | MouseKind::Up) {
+                self.apply(Intent::SidebarFootResize { height: Some(bottom - m.y) });
+                if m.kind == MouseKind::Up {
+                    *self.foot_drag.lock().unwrap() = None;
+                }
+                return;
+            }
+        }
         // split-handle drag in progress
         let drag = self.drag.lock().unwrap().clone();
         if let Some((w, path, b)) = drag {
@@ -1836,6 +1866,17 @@ impl Inner {
                 self.apply(Intent::SidebarScroll { window: m.window, offset: scroll.offset, hosts: scroll.host_offset });
             }
             return;
+        }
+        // GH #28: a press on the sidebar footer's divider starts its drag (a double click fits the rows again)
+        if m.kind == MouseKind::Down && m.button == Button::Left {
+            if let Some(r) = win.sidebar_rect.filter(|r| r.contains(m.x, m.y) && (m.y - win.sidebar_scroll.footer_top).abs() <= 3.0) {
+                if m.click_count >= 2 {
+                    self.apply(Intent::SidebarFootResize { height: None });
+                } else {
+                    *self.foot_drag.lock().unwrap() = Some(r.y + r.h);
+                }
+                return;
+            }
         }
         // handles first (they sit between panes)
         if m.kind == MouseKind::Down && m.button == Button::Left {

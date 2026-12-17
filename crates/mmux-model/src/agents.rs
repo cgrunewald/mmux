@@ -7,6 +7,7 @@
 //!           ── Intent::AgentEvent{host_id, ev} ───► AgentsModel::apply_event ─► Effect::AgentAlert / DockBadge
 //!           ── Intent::AgentsSupport{..} ─────────► AgentsModel::set_support   (Full | Legacy | None)
 //!  store ─► InspectorContentView::Agents(AgentsModel::view(..))   (tab kind "agents", uri "agents:")
+//!        ─► SidebarFoot.agents (AgentsModel::footer(..): the same rows, all states, `focus agent next` order; GH #28)
 //!        ─► SessionRow.agents / PaneHeader.agent / StatusView.agents
 //!  rows() is THE source for herdr's agent API, `ctl agents` and `mmux agents ls`.
 //! ```
@@ -28,6 +29,9 @@ use crate::{
     store::{AppState, Effect},
     view::{EmptyView, Status},
 };
+
+/// GH #28: element id prefix of the sidebar footer's agent rows (`sidebar.foot.agent:<host>/<pane>`).
+pub const FOOT_ROW: &str = "sidebar.foot.agent:";
 
 /// The Agents inspector tab's resource kind and uri.
 pub const AGENTS_KIND: &str = "agents";
@@ -222,6 +226,22 @@ pub struct AgentRowView {
     /// The agent session's chips (harness, controller, tags, human mode). // f52
     #[serde(skip_serializing_if = "Option::is_none")] // f52
     pub agent_session: Option<crate::agent_sessions::SessionRowView>, // f52
+    /// GH #28: what to call it: the pane's title when it is more than the program's name (Claude's
+    /// task title), else the session name, else [`Self::label`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// GH #28: the Mac workspace whose tabs show the agent's pane; None = no pane on the Mac.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<crate::view::WorkspaceChip>,
+    /// GH #28: a live agent session whose pane no Mac workspace shows (started in the background by an
+    /// app): its id; opening the row runs `agents attach <id>` (into its machine's workspace) instead of
+    /// focusing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attach: Option<String>,
+    /// GH #28: an app-started session's chip: the controlling (else starting) app and the value of its own
+    /// tag (`<app>/…`): `factory · fx-0d7.3`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_chip: Option<String>,
 }
 
 impl Default for AgentRowView {
@@ -245,8 +265,30 @@ impl Default for AgentRowView {
             age: String::new(),
             note: None,
             agent_session: None, // f52
+            title: String::new(),
+            workspace: None,
+            attach: None,
+            app_chip: None,
         }
     }
+}
+
+/// GH #28: the footer's order, like `focus agent next`: blocked, working, done (unseen), idle.
+fn foot_rank(s: AgentState) -> u8 {
+    match s {
+        AgentState::Blocked => 0,
+        AgentState::Working => 1,
+        AgentState::Done => 2,
+        AgentState::Idle => 3,
+    }
+}
+
+/// GH #28: a pane title that names the task (Claude's `✳ fix PR #3046064`), without its spinner / mark;
+/// None when it is only the program (`codex`, `claude`) or empty.
+pub fn task_title(title: &str, app: &str, label: &str) -> Option<String> {
+    let t = title.trim_start_matches(|c: char| c.is_whitespace() || !(c.is_alphanumeric() || c.is_ascii_punctuation())).trim();
+    let plain = |x: &str| !x.is_empty() && t.eq_ignore_ascii_case(x);
+    (!t.is_empty() && !plain(app) && !plain(label)).then(|| t.to_owned())
 }
 
 /// `atlas: limited detection · update mmuxd` (`insp.agents.legacy:<host>`).
@@ -616,7 +658,21 @@ impl AgentsModel {
     }
 
     /// The Agents inspector tab.
-    pub fn view(&self, app: &AppState, filter: AgentFilter) -> AgentsView {
+    pub fn view(&self, app: &AppState, filter: AgentFilter) -> AgentsView { self.view_with(app, filter, true) }
+
+    /// GH #28: the sidebar footer's Agents tab: the inspector tab's rows (one model, so the two agree) with
+    /// every state and no tag filter, ordered like `focus agent next` (blocked, working, done unseen, idle;
+    /// then as [`Self::rows`]), with footer ids (`sidebar.foot.agent:<host>/<pane>`).
+    pub fn footer(&self, app: &AppState) -> Vec<AgentRowView> {
+        let mut rows = self.view_with(app, AgentFilter::All, false).rows;
+        rows.sort_by_key(|r| foot_rank(r.state)); // stable: the inspector's order within a state
+        for r in &mut rows {
+            r.id = format!("{FOOT_ROW}{}", r.key);
+        }
+        rows
+    }
+
+    fn view_with(&self, app: &AppState, filter: AgentFilter, tag_filter: bool) -> AgentsView {
         let now = app.now_ms.max(self.now);
         let rows = self.rows();
         let pass = |f: AgentFilter, r: &AgentRow| match f {
@@ -668,6 +724,7 @@ impl AgentsModel {
                     .or_else(|| info.map(|i| i.cwd.clone()).filter(|c| !c.is_empty()))
                     .unwrap_or_default();
                 let when = age(r.age_at(now));
+                let title = task_title(&r.title, &r.app, &r.label).or_else(|| (!session.is_empty()).then(|| session.clone())).unwrap_or_else(|| r.label.clone());
                 let detail = [session.as_str(), machine.as_str(), place.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
                 AgentRowView {
                     id: format!("insp.agents.row:{}", r.key),
@@ -688,6 +745,10 @@ impl AgentsModel {
                     age: when,
                     note: r.detail.clone(),
                     agent_session: None, // f52: filled by sessions.decorate
+                    title,
+                    workspace: None, // GH #28: `place`
+                    attach: None,
+                    app_chip: None,
                 }
             })
             .collect();
@@ -708,13 +769,21 @@ impl AgentsModel {
             None
         };
         let mut v = AgentsView { header, filter, filters, rows: out, legacy, empty, tag_filter: None }; // f52: + tag_filter
-        self.sessions.decorate(&mut v, app, |st| match filter { // f52: session chips, session-only rows, tag filter
+        self.sessions.decorate(&mut v, app, tag_filter, |st| match filter { // f52: session chips, session-only rows, tag filter
             AgentFilter::All => true, // f52
             AgentFilter::Needs => st == AgentState::Blocked, // f52
             AgentFilter::Working => st == AgentState::Working, // f52
             AgentFilter::Done => st == AgentState::Done, // f52
             AgentFilter::Idle => st == AgentState::Idle, // f52
         }); // f52
+        // GH #28: where each agent is on the Mac (workspace chip), or the session to attach when nowhere
+        let shown = app.all_panes();
+        for r in &mut v.rows {
+            r.workspace = app.workspace_chip(r.pane);
+            if !shown.contains(&r.pane) {
+                r.attach = r.agent_session.as_ref().map(|s| s.id.clone()).filter(|sid| self.sessions.find(sid).is_some_and(|(_, s)| s.live()));
+            }
+        }
         v
     }
 

@@ -232,13 +232,27 @@ impl AgentSessions {
         }
     }
 
+    /// GH #28: an app-started session's chip on the sidebar footer: the controlling app (else the one that
+    /// started it) and the value of that app's own tag (`<app>/…`): `factory · fx-0d7.3`.
+    pub fn app_chip(s: &AgentSession) -> Option<String> {
+        let app = s.controller.as_ref().map(|c| c.app.clone()).or_else(|| (s.started_by.kind == StartedByKind::App).then(|| s.started_by.app.clone()).flatten())?;
+        let ns = format!("{app}/");
+        let tag = s.tags.iter().find(|(k, v)| k.starts_with(&ns) && !v.is_empty()).map(|(_, v)| v.clone());
+        Some(match tag {
+            Some(v) => format!("{app} · {v}"),
+            None => app,
+        })
+    }
+
     /// The pane header's "you have control" + Release for `p`.
     pub fn pane_human(&self, p: PaneRef) -> Option<HumanView> { self.for_pane(p).and_then(|s| Self::human(s, true)) }
 
     /// Agents tab: chips on rows with a live session; live sessions with no agent row get one;
-    /// the tag filter narrows the rows. `pass` = the tab's state filter.
-    pub fn decorate(&self, v: &mut AgentsView, app: &AppState, pass: impl Fn(AgentState) -> bool) {
-        if self.hosts.values().all(|m| m.is_empty()) && self.tag_filter.is_none() {
+    /// the tag filter (when `use_tag_filter`; GH #28: the sidebar footer shows every row) narrows the rows.
+    /// `pass` = the tab's state filter.
+    pub fn decorate(&self, v: &mut AgentsView, app: &AppState, use_tag_filter: bool, pass: impl Fn(AgentState) -> bool) {
+        let tag_filter = self.tag_filter.as_ref().filter(|_| use_tag_filter);
+        if self.hosts.values().all(|m| m.is_empty()) && tag_filter.is_none() {
             return;
         }
         let mut seen: Vec<String> = Vec::new();
@@ -246,6 +260,7 @@ impl AgentSessions {
             if let Some(s) = self.for_pane(r.pane) {
                 seen.push(s.id.as_str().to_owned());
                 r.agent_session = Some(self.row_view(s));
+                r.app_chip = Self::app_chip(s);
             }
         }
         let mut extra = Vec::new();
@@ -267,6 +282,7 @@ impl AgentSessions {
                 };
                 // the record's times are the daemon's clock: no time-in-state until the agent row has one
                 let age = String::new();
+                let title = if session.is_empty() { harness_label(&s.harness) } else { session.clone() };
                 extra.push(AgentRowView {
                     id: format!("insp.agents.row:{p}"),
                     key: p.to_string(),
@@ -286,15 +302,17 @@ impl AgentSessions {
                     session,
                     machine,
                     place,
+                    title,
                     age,
                     agent_session: Some(self.row_view(s)),
+                    app_chip: Self::app_chip(s),
                     ..Default::default()
                 });
             }
         }
         let total_before = v.rows.len() + extra.len();
         v.rows.extend(extra.into_iter().filter(|r| pass(r.state)));
-        if let Some((k, val)) = &self.tag_filter {
+        if let Some((k, val)) = tag_filter {
             let ok = |r: &AgentRowView| r.agent_session.as_ref().and_then(|s| self.find(&s.id)).is_some_and(|(_, s)| self.matches_filter(s));
             v.rows.retain(ok);
             let label = if val == "*" { format!("tag {k}") } else { format!("tag {k}={val}") };
@@ -303,7 +321,7 @@ impl AgentSessions {
         if total_before > 0 && v.empty.as_ref().is_some_and(|e| e.title == "No agents yet") && !v.rows.is_empty() {
             v.empty = None;
         }
-        if v.rows.is_empty() && self.tag_filter.is_some() {
+        if v.rows.is_empty() && tag_filter.is_some() {
             v.empty = Some(EmptyView { title: "No agents with this tag".into(), detail: "click the tag pill to clear the filter".into(), hints: Vec::new() });
         } else if !v.rows.is_empty() {
             v.empty = None;

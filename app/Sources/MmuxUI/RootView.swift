@@ -81,6 +81,7 @@ public final class RootView: NSView {
         }
         let scrollChanged = sidebar.scroll != win?.sidebar_scroll
         sidebar.scroll = win?.sidebar_scroll
+        sidebar.hostColors = vm.host_colors   // GH #28: the Agents rows' host dots
         sidebar.model = vm.sidebar.visible ? vm.sidebar : nil
         status.model = vm.status
         status.modeName = vm.mode
@@ -716,7 +717,8 @@ public final class RootView: NSView {
     // MARK: pulse (running sessions, active connect step). Respects reduced motion.
 
     func updatePulse() {
-        let wants = !offscreen && !reduceMotion && ((model?.sidebar.sessions.contains { $0.pulse || ($0.agents?.working ?? 0) > 0 } ?? false) || model?.connect != nil || model?.hook?.state == "running")
+        let footWorking = model?.sidebar.foot?.agents?.contains { $0.state == "working" } ?? false   // GH #28: the footer's glyphs pulse too
+        let wants = !offscreen && !reduceMotion && ((model?.sidebar.sessions.contains { $0.pulse || ($0.agents?.working ?? 0) > 0 } ?? false) || footWorking || model?.connect != nil || model?.hook?.state == "running")
         if wants && pulseTimer == nil {
             pulseStart = Date()
             pulseTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in

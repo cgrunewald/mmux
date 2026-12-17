@@ -202,6 +202,23 @@ check_for() {
       # a10: every sidebar agents badge reports its frame (ctl find returns it with a rect), at least 3 sessions
       local n; n="$(grep 'sidebar\.agents:' "$2" | perl -ne '$n++ while /"id":"sidebar\.agents:[^"]*"[^{}]*"rect":\{/g; END { print $n+0 }')"
       [[ "$n" -ge 3 ]] || { echo "want >= 3 sidebar.agents ids with frames, got $n"; return 1; } ;;
+    agents-foot|paper-agents-foot)
+      # GH #28: both tabs and every fixture agent (6) drawn with frames; the 2nd row selected (`j` with the list focused)
+      perl -MJSON::PP -e '
+        my ($log) = @ARGV; my $els; open my $f, "<", $log or die "no log\n";
+        while (<$f>) { next unless /^\{.*"sidebar\.foot\./; my $o = eval { decode_json($_) } or next; $els = $o->{result} if ref $o->{result} eq "ARRAY" }
+        $els or die "no ctl find reply with sidebar.foot ids\n";
+        my %r = map { ($_->{id} // "") => $_ } grep { $_->{rect} } @$els;
+        $r{"sidebar.foot.tab:$_"} or die "tab $_ not drawn\n" for qw(agents hosts);
+        my @rows = grep { /^sidebar\.foot\.agent:/ } sort { $r{$a}{rect}{y} <=> $r{$b}{rect}{y} } keys %r;
+        @rows >= 6 or die "want 6 drawn agent rows, got " . scalar(@rows) . "\n";
+        grep({ $_ eq "selected" } @{ $r{$rows[1]}{state} // [] }) or die "row 2 ($rows[1]) not selected\n";
+        print "agents-foot: " . scalar(@rows) . " rows\n";' "$2" >/dev/null || return 1 ;;
+    agents-foot-hosts)
+      # GH #28: the Hosts tab draws the hosts (frames) and no agent rows
+      local n; n="$(grep -o '"id":"sidebar\.host:[^"]*","label":"[^"]*","rect":{' "$2" | wc -l | tr -d ' ')"
+      [[ "$n" -ge 3 ]] || { echo "want >= 3 drawn sidebar.host rows on the Hosts tab, got $n"; return 1; }
+      ! grep -q '"id":"sidebar\.foot\.agent:[^"]*","label":"[^"]*","rect":{' "$2" || { echo "agent rows drawn on the Hosts tab"; return 1; } ;;
     agents-narrow)
       # the blocked pane (atlas, `claude · needs you · 1m`) keeps a drawn chip (a frame) in a narrow header
       local n; n="$(grep -o '"id":"pane\.agent:[^"]*","label":"[^"]*needs you[^"]*","rect":{' "$2" | wc -l | tr -d ' ')"
@@ -365,6 +382,12 @@ steps_for() {
     # harness/agents/CONTRACTS.md §9 (a10–a12): badges, the Agents tab, a filter, an alert, a legacy daemon
     agents-badges) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:sidebar.agents:*"}' ;;
     agents-view|agents-legacy) echo "$CANCEL_SHEET"; echo "$AGENTS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    # GH #28: the sidebar footer: the Agents tab (default) with the list focused and the 2nd row selected (j), then
+    # the Hosts tab (a click on its tab: the drawn id runs `sidebar footer hosts`)
+    agents-foot|paper-agents-foot) echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"focus panel agents"}'; echo "SLEEP 0.4"
+                  j keys '{"keys":"j"}'; echo "SLEEP 0.6"; j find '{"query":"id:sidebar.foot.*"}' ;;
+    agents-foot-hosts) echo "$CANCEL_SHEET"; echo "SLEEP 0.6"; j click '{"el":"sidebar.foot.tab:hosts"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"
+                  j find '{"query":"id:sidebar.host:*"}'; j find '{"query":"id:sidebar.foot.*"}' ;;
     # a 960×634 window (size_for): three narrow panes; the needs-you chip shortens instead of vanishing
     agents-narrow) echo "$CANCEL_SHEET"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6"; j find '{"query":"id:pane.agent:*"}' ;;
     # 960 pt, Agents tab open next to Changes / design.html / PR: the active tab's title is whole (was "Ag…")
@@ -638,6 +661,7 @@ THEMED="paper-palette paper-picker paper-whichkey paper-connect paper-diff-curso
 RELAY="relay paper-relay dracula-relay nightfall-relay relay-empty relay-error paper-relay-error relay-kill"
 # harness/agents/CONTRACTS.md §9: fail until a09–a12 land (fixtures/agents.json, badges, tab, alerts)
 AGENTS="agents-badges agents-narrow agents-narrow-tab agents-view agents-view-needs agents-alert agents-focus agents-legacy paper-agents-view dracula-agents-badges agents-sessions paper-agents-sessions agents-takeover"   # f52: + sessions, takeover
+AGENTS="$AGENTS agents-foot paper-agents-foot agents-foot-hosts"   # GH #28: the sidebar footer (Agents, Hosts)
 # harness/apps/CONTRACTS.md §12.4: fail until f35–f37 land (Apps tab, web panel, consent, contributions)
 APPS="apps-view apps-view-logs apps-view-failed apps-panel apps-panel-close apps-consent apps-status-item apps-old-daemon paper-apps-view dracula-apps-panel apps-consent-agents"   # f52: + apps-consent-agents
 APPS="$APPS apps-consent-commands apps-real apps-confirm apps-board paper-apps-board dracula-apps-board nightfall-apps-board apps-health paper-apps-health dracula-apps-health nightfall-apps-health js-prompt js-cancel"   # f43: apps-real* = fixtures/apps-real.json

@@ -1,5 +1,12 @@
 // A7 Sidebar (herdr-style): workspaces › sessions (status glyph, name + branch, machine dots),
 // hosts with latency at the bottom. G5: when core sends `tree` rows they are drawn instead.
+// GH #28: the bottom is a tabbed footer (core `SidebarFoot`): Agents (default: every agent session, where it is)
+// and Hosts; core sizes it (`sidebar_scroll.footer_top`), its divider (`sidebar.foot.divider`) drags in core.
+//
+//   ─────────────────────────────  sidebar.foot.divider (±3 pt)
+//   Agents ◆1 ●3   Hosts 11        sidebar.foot.tab:agents|hosts
+//   ◆ fix PR #3046064          1m  sidebar.foot.agent:<host>/<pane>   glyph · title · time in state
+//     [1] hero · ●                 workspace chip · session · host dot · app chip (blocked: the note)
 import AppKit
 
 extension SessionRowModel {
@@ -39,6 +46,12 @@ public final class SidebarView: ChromeView {
     /// GH #27: one nested app panel line under its session's row (core `metrics::SIDEBAR_PANEL_H`).
     static let panelH: CGFloat = 20
     static let hostH: CGFloat = 23.5
+    /// GH #28: core `metrics::SIDEBAR_FOOT_TABS_H` / `SIDEBAR_AGENT_H` / `SIDEBAR_FOOT_EMPTY_H`.
+    static let footTabsH: CGFloat = 26
+    static let agentH: CGFloat = 38
+    static let footEmptyH: CGFloat = 30
+    /// GH #28: machine colours by host name (`ViewModelUI.host_colors`) for the Agents rows' host dots.
+    var hostColors: [String: CSS] = [:] { didSet { if oldValue != hostColors { needsDisplay = true } } }
     static func hostHeight(_ h: HostRowModel) -> CGFloat {
         h.latency?.hasPrefix("no daemon build for ") == true ? 40 : hostH
     }
@@ -61,7 +74,8 @@ public final class SidebarView: ChromeView {
         let right = bounds.width - 16
         let top = SidebarView.lightsH + 6
         var y = top - (scroll?.offset ?? 0)
-        let footH = 18 + m.hosts.reduce(CGFloat.zero) { $0 + Self.hostHeight($1) }
+        let hostsH = 18 + m.hosts.reduce(CGFloat.zero) { $0 + Self.hostHeight($1) }
+        let footH = m.foot == nil ? hostsH : Self.footTabsH + (m.foot?.tab == "hosts" ? hostsH : Self.agentsBodyH(m.foot))
         let fy = scroll?.footer_top ?? (bounds.height - footH)
         let list = CGRect(x: 0, y: top, width: bounds.width, height: max(0, fy - top))
         NSGraphicsContext.saveGraphicsState()
@@ -134,8 +148,138 @@ public final class SidebarView: ChromeView {
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: footer).addClip()
         Draw.fill(CGRect(x: 0, y: fy, width: bounds.width - 1, height: 1), t["line"])
-        var hy = fy + 10 - (scroll?.host_offset ?? 0)
-        for h in m.hosts {
+        // GH #28: the tab strip, then the shown tab's body (scrolled by core's `host_offset`)
+        var body = footer
+        if let foot = m.foot {
+            els.append(("sidebar.foot.divider", CGRect(x: 0, y: fy - 3, width: bounds.width, height: 6)))
+            els += drawFootTabs(foot, y: fy)
+            body = CGRect(x: 0, y: fy + Self.footTabsH, width: bounds.width, height: max(0, bounds.height - fy - Self.footTabsH))
+            NSBezierPath(rect: body).addClip()
+        }
+        if let foot = m.foot, foot.tab != "hosts" {
+            els += drawAgents(foot, top: body.minY - (scroll?.host_offset ?? 0), clip: body)
+        } else {
+            els += drawHosts(m.hosts, top: body.minY + 10 - (scroll?.host_offset ?? 0), clip: body)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        elements = els
+    }
+
+    /// GH #28: the Agents body's height (core `SidebarFoot::body_h`).
+    static func agentsBodyH(_ f: SidebarFootModel?) -> CGFloat {
+        let n = f?.agents?.count ?? 0
+        return n == 0 ? footEmptyH : 8 + CGFloat(n) * agentH
+    }
+
+    /// GH #28: `Agents ◆1 ●3   Hosts 11`: the active tab in the foreground with a short underline; the agents count in
+    /// the top state's colour (warn while one needs you).
+    func drawFootTabs(_ foot: SidebarFootModel, y fy: CGFloat) -> [(String, CGRect)] {
+        let t = theme
+        var els: [(String, CGRect)] = []
+        var x: CGFloat = 16
+        let lf = UITheme.sans(11.5, .semibold), cf = UITheme.mono(10.5)
+        for tab in foot.tabs {
+            let on = tab.active
+            let count = tab.count ?? ""
+            let w = Draw.width(tab.label, lf) + (count.isEmpty ? 0 : 5 + Draw.width(count, cf))
+            let r = CGRect(x: x - 6, y: fy + 1, width: w + 12, height: Self.footTabsH - 1)
+            let e = Draw.text(tab.label, x: x, midY: r.midY, font: lf, color: on ? t["fg"] : t["muted"])
+            if !count.isEmpty {
+                let cc = tab.count_state.map { t[AgentBadges.token($0)] } ?? t["muted"]
+                Draw.text(count, x: e + 5, midY: r.midY, font: cf, color: on ? cc : cc.withAlphaComponent(0.8))
+            }
+            if on { Draw.fill(CGRect(x: x, y: r.maxY - 3, width: w, height: 2), t["fg"], radius: 1) }
+            els.append((tab.id, r))
+            x = r.maxX + 8
+        }
+        return els
+    }
+
+    /// GH #28: one row per agent session (core's order: blocked, working, done, idle). Line 1: the state glyph
+    /// (pulsing while working), the title, the time in state; line 2: where it is (workspace chip, session, host
+    /// dot, the app's chip), or for a blocked agent what it waits for. The human-mode chip sits by the time.
+    func drawAgents(_ foot: SidebarFootModel, top: CGFloat, clip: CGRect) -> [(String, CGRect)] {
+        let t = theme
+        var els: [(String, CGRect)] = []
+        let right = bounds.width - 16
+        let rows = foot.agents ?? []
+        if rows.isEmpty {
+            let r = CGRect(x: 8, y: top, width: bounds.width - 16, height: Self.footEmptyH)
+            Draw.text(foot.empty ?? "No agents running", x: 16, midY: r.midY, font: UITheme.sans(12), color: t["muted"], maxWidth: right - 16)
+            if let hit = Self.clipped(r, to: clip) { els.append(("sidebar.foot.empty", hit)) }
+            return els
+        }
+        var y = top + 4
+        for r in rows {
+            let rr = CGRect(x: 8, y: y, width: bounds.width - 16, height: Self.agentH)
+            y += Self.agentH
+            guard rr.intersects(clip) else { continue }
+            if foot.focused == true, foot.selected == r.id { Draw.fill(rr, t["sel"], radius: 6) }
+            let st = r.state ?? "idle"
+            let blocked = st == "blocked"
+            let mid1 = rr.minY + 12, mid2 = rr.minY + 28
+            var gc = t[AgentBadges.token(st)]
+            if st == "working" { gc = gc.withAlphaComponent(1 - 0.65 * pulse) }
+            let g = r.glyph.flatMap { $0.isEmpty ? nil : $0 } ?? AgentsView.glyph(st)
+            let gf = UITheme.sans(10)
+            Draw.text(g, x: 19.5 - Draw.width(g, gf) / 2, midY: mid1, font: gf, color: gc)
+            // right: time in state, then (taken over) the human-mode chip
+            var tr = right
+            let age = AgentsView.liveAge(r)
+            if !age.isEmpty { tr = Draw.textRight(age, right: right, midY: mid1, font: UITheme.mono(11), color: t["muted"]) - 6 }
+            if r.agent_session?.human != nil {
+                let hf = UITheme.sans(10.5, .medium)
+                let hw = Draw.width("you", hf) + 14
+                let hr = CGRect(x: tr - hw, y: mid1 - 7, width: hw, height: 14)
+                Draw.fill(hr, t["warn"].withAlphaComponent(t.isLight ? 0.14 : 0.18), radius: 7)
+                Draw.text("you", x: hr.minX + 7, midY: mid1, font: hf, color: t["warn"])
+                tr = hr.minX - 6
+            }
+            let title = r.title.flatMap { $0.isEmpty ? nil : $0 } ?? r.label ?? r.key ?? ""
+            Draw.text(title, x: 36, midY: mid1, font: UITheme.sans(12.5, blocked ? .semibold : .medium),
+                      color: st == "idle" ? t["muted"] : t["fg"], maxWidth: max(0, tr - 36))
+            // line 2
+            var x: CGFloat = 36
+            let sf = UITheme.sans(11), mf = UITheme.mono(10.5)
+            if blocked, let n = r.note, !n.isEmpty {
+                Draw.text(n, x: x, midY: mid2, font: mf, color: t["warn"], maxWidth: right - x)
+            } else {
+                if let w = r.workspace {
+                    let wc = w.color.map { t.color($0) }
+                    let cf = UITheme.mono(10, .semibold)
+                    let cw = max(14, Draw.width(w.index, cf) + 7)
+                    let cr = CGRect(x: x, y: mid2 - 7, width: cw, height: 14)
+                    Draw.fill(cr, (wc ?? t["muted"]).withAlphaComponent(t.isLight ? 0.16 : 0.22), radius: 3)
+                    Draw.text(w.index, x: cr.midX - Draw.width(w.index, cf) / 2, midY: mid2, font: cf, color: wc ?? t["fg"])
+                    x = cr.maxX + 6
+                } else if r.attach != nil {
+                    // no pane on this Mac: opening it attaches the session
+                    x = Draw.text("↗", x: x, midY: mid2, font: sf, color: t["muted"]) + 5
+                }
+                if let s = r.session, !s.isEmpty {
+                    x = Draw.text(s, x: x, midY: mid2, font: sf, color: t["muted"], maxWidth: max(0, min(right - x, 110)))
+                }
+                if let mname = r.machine ?? r.host, !mname.isEmpty, x + 12 < right {
+                    Draw.dot(t.color(hostColors[mname] ?? "muted"), center: CGPoint(x: x + 8, y: mid2), d: 6)
+                    x += 15
+                }
+                if let a = r.app_chip, !a.isEmpty, x + 30 < right {
+                    x = Draw.text("· ", x: x, midY: mid2, font: sf, color: t.decor)
+                    Draw.text(a, x: x, midY: mid2, font: mf, color: t["fn"], maxWidth: max(0, right - x))
+                }
+            }
+            if let hit = Self.clipped(rr, to: clip) { els.append((r.id, hit)) }
+        }
+        return els
+    }
+
+    /// The hosts list (the footer's Hosts tab; the whole footer for an older core).
+    func drawHosts(_ hosts: [HostRowModel], top: CGFloat, clip footer: CGRect) -> [(String, CGRect)] {
+        let t = theme
+        let right = bounds.width - 16
+        var els: [(String, CGRect)] = []
+        var hy = top
+        for h in hosts {
             let hr = CGRect(x: 8, y: hy, width: bounds.width - 16, height: Self.hostHeight(h))
             // light surfaces: a pale machine colour at 50% vanishes, so dim less there (#27)
             let alpha: CGFloat = h.dim == true ? (t.isLight ? 0.7 : 0.5) : 1
@@ -156,8 +300,7 @@ public final class SidebarView: ChromeView {
             if let hit = Self.clipped(hr, to: footer) { els.append((h.id, hit)) }
             hy += hr.height
         }
-        NSGraphicsContext.restoreGraphicsState()
-        elements = els
+        return els
     }
 
     /// GH #27: an app panel nested under its session's row: one quiet indented line, a small health glyph,

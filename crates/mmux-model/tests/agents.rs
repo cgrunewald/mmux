@@ -464,7 +464,8 @@ const GOLDEN: &str = r#"
       "machine": "atlas",
       "place": "/src/mmux",
       "age": "1m",
-      "note": "permission: Bash"
+      "note": "permission: Bash",
+      "title": "ledger-api"
     },
     {
       "id": "insp.agents.row:0000000000000000000000000F/0000000000000000000000009D",
@@ -486,7 +487,8 @@ const GOLDEN: &str = r#"
       "machine": "forge",
       "place": "/src/mmux",
       "age": "4m",
-      "note": null
+      "note": null,
+      "title": "migrate"
     },
     {
       "id": "insp.agents.row:0000000000000000000000000A/0000000000000000000000006A",
@@ -508,7 +510,8 @@ const GOLDEN: &str = r#"
       "machine": "atlas",
       "place": "/src/mmux",
       "age": "12s",
-      "note": null
+      "note": null,
+      "title": "ledger-api"
     },
     {
       "id": "insp.agents.row:00000000000000000000000001/00000000000000000000000035",
@@ -530,7 +533,8 @@ const GOLDEN: &str = r#"
       "machine": "mbp",
       "place": "/src/mmux",
       "age": "2h",
-      "note": null
+      "note": null,
+      "title": "mmux"
     },
     {
       "id": "insp.agents.row:0000000000000000000000000F/0000000000000000000000009E",
@@ -552,7 +556,8 @@ const GOLDEN: &str = r#"
       "machine": "forge",
       "place": "/src/mmux",
       "age": "30s",
-      "note": null
+      "note": null,
+      "title": "migrate"
     }
   ],
   "legacy": [],

@@ -124,6 +124,25 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
             let label = if r.label.is_empty() { format!("{} {}{}", r.name, r.state, r.latency.as_ref().map(|l| format!(" {l}")).unwrap_or_default()) } else { format!("{} {}", r.name, r.label) };
             s.push(Element::new(&r.id, "host", label).at(f(&r.id, None)).st(true, &r.state));
         }
+        // GH #28: the footer: its tabs, the Agents rows (`<glyph> <title> <age>`, states blocked/working/…, selected)
+        let foot = &vm.sidebar.foot;
+        for t in &foot.tabs {
+            let label = if t.count.is_empty() { t.label.clone() } else { format!("{} {}", t.label, t.count) };
+            s.push(Element::new(&t.id, "tab", label).at(f(&t.id, None)).st(t.active, "active"));
+        }
+        for r in &foot.agents {
+            let st = match r.state {
+                mmux_proto::agents::AgentState::Blocked => "blocked",
+                mmux_proto::agents::AgentState::Working => "working",
+                mmux_proto::agents::AgentState::Done => "done",
+                mmux_proto::agents::AgentState::Idle => "idle",
+            };
+            let label = [r.glyph.as_str(), r.title.as_str(), r.age.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+            s.push(Element::new(&r.id, "agent", label).at(f(&r.id, None)).st(true, st).st(foot.selected.as_deref() == Some(r.id.as_str()), "selected"));
+        }
+        if let Some(e) = &foot.empty {
+            s.push(Element::new("sidebar.foot.empty", "empty", e.clone()).at(f("sidebar.foot.empty", None)));
+        }
         kids.push(Element::new("sidebar", "sidebar", "sidebar").at(f("sidebar", w.sidebar_rect)).kids(s));
     }
 

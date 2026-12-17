@@ -295,9 +295,32 @@ mmux agents hooks install claude --ssh box      # --tty hooks on box, over plain
    - Turning them on in System Settings works without restarting mmux.
    - `mmux ctl state --path native`: the permission mmux sees and the Dock
      badge it set.
-4. Commands: `agents open`, `agents next` (next needs-you, then done),
+4. **Sidebar footer** (GH #28): the bottom of the sidebar is a small tabbed
+   panel, **Agents** (the default) and **Hosts**, with counts
+   (`Agents ◆1 ●3`, `Hosts 11`). The tab you pick (`sidebar footer
+   agents|hosts|toggle`, or a click on it) and the height you drag its divider
+   to are kept across restarts; a double click on the divider fits the rows
+   again. The Agents tab lists every agent session on every machine, in every
+   workspace: needs you, then working, done, idle (as `focus agent next`).
+   - Line 1: the state glyph (pulsing while working), the agent's title
+     (Claude's task title, else the session name), the time in state, and a
+     `you` chip when you have taken it over.
+   - Line 2: where it is: the workspace chip (its number in its colour, as
+     the sidebar heading), the session, the machine dot, and for an
+     app-started agent the app and its tag (`factory · fx-0d7.3`). A blocked
+     agent shows what it waits for (`permission: Bash`) instead.
+   - Click or Enter focuses its pane, switching workspace and tab. An app's
+     agent with no pane on this Mac yet (`↗`) is attached first (`agents
+     attach <id>`, into its machine's workspace), then focused.
+   - `focus panel agents` gives the list the keyboard: `j`/`k` or ↑/↓ move,
+     Enter opens, Esc goes back to the pane (`[mode.agents.binding]`; the
+     commands are `agents select +1|-1|<key>` and `agents enter [<key>]`).
+   - It shows about six rows, then scrolls; empty, it says "No agents
+     running". The rows are the Agents tab's (one model), with every state
+     and no tag filter.
+5. Commands: `agents open`, `agents next` (next needs-you, then done),
    `agents alerts on|off|toggle`. `focus agent next` uses the same rows.
-5. herdr layouts read the same rows (one model for both).
+6. herdr layouts read the same rows (one model for both).
 
 ## 6. CLI
 

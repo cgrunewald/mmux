@@ -665,7 +665,7 @@ CoreObserver.on_pane_bytes(pane: PaneRef, bytes: Data)   // hot path; may be raw
     <li>Commands for zoom, swap, join-with, move to workspace, balance, and resizing (smart or directional).</li>
   </ul></div>
   <div class="card"><h4>Panels</h4><ul class="dense">
-    <li><b>Sidebar</b> (like herdr): workspaces 1–9, then sessions. Each session row shows status (running, needs input, done, idle), branch, and colored dots for the machines its panes are on. Connected hosts with latency at the bottom.</li>
+    <li><b>Sidebar</b> (like herdr): workspaces 1–9, then sessions. Each session row shows status (running, needs input, done, idle), branch, and colored dots for the machines its panes are on. At the bottom, a small tabbed panel (GH #28): <b>Agents</b> (default: every agent session on every machine, needs-you first, each with the workspace, session and machine it is in; click or Enter focuses it, attaching an app's background agent first) and <b>Hosts</b> (connected hosts with latency). The tab and the panel's dragged height persist; <code>focus panel agents</code> gives the list the keyboard (j/k, Enter).</li>
     <li><b>Inspector</b> (right): tabs of resources pulled from any machine (see below). Shown only while it has tabs; collapsible to a rail.</li>
     <li><b>Palette:</b> every command including plugin ones. Fuzzy search over panes and worktrees on all hosts. Typing a machine's name (<code>omarchy</code>, <code>new session oma</code>) lists <i>New session / Split right / Split down on omarchy</i>, each running the command with <code>--host</code>; <i>New session on…</i> and <i>Split right on…</i> ask for a machine.</li>
   </ul></div>
@@ -863,7 +863,7 @@ binding = { s = "git stage hunk", u = "git unstage hunk", "shift+s" = "git stage
   <li><b>Ranges</b> <code>a..b</code> over digits or letters expand into one binding per key, passing the key as the action's argument.</li>
   <li><b><code>when</code> expressions</b> are small and checked at load. Fields:
     <ul>
-      <li><code>focus</code>: <code>pane</code>, <code>sidebar</code>, <code>git-panel</code>, <code>palette</code> or <code>plugin:&lt;id&gt;</code></li>
+      <li><code>focus</code>: <code>pane</code>, <code>sidebar</code>, <code>agents</code> (the sidebar's Agents list), <code>git-panel</code>, <code>palette</code> or <code>plugin:&lt;id&gt;</code></li>
       <li><code>pane.kind</code>, <code>pane.program</code>, <code>pane.title</code>, <code>pane.host</code>, <code>pane.worktree</code>, <code>pane.alt_screen</code></li>
       <li><code>mode</code>, <code>workspace</code></li>
     </ul>

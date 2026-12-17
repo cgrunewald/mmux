@@ -16,6 +16,8 @@ fn many_hosts_can_scroll_independently_and_workspace_switch_reveals_selection() 
             host_id, id: SessionId::from_u128(index), name: format!("session{index}"), workspace: Some(workspace), ..Default::default()
         } });
     }
+    // GH #28: the hosts are the footer's second tab
+    reduce(&mut state, Intent::Command { text: "sidebar footer hosts".into() });
     let vm = state.view();
     assert_eq!(vm.sidebar.groups.len(), 10);
     let mut layout = vm.windows[0].sidebar_scroll;

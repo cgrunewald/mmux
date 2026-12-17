@@ -76,7 +76,8 @@ after-startup = ["workspace 1", "say ready"]
 
 - when-expressions: `== != =~ !~ in < <= > >= && || !`, strings `'x'`, regex `/x/i`, lists `['a','b']`. Fields: `focus`, `pane.kind|program|title|host|worktree|alt_screen|cwd|branch`, `mode`, `workspace`, `js.running`.
 - Built-in rule `nested-mux`: in `herdr|tmux|zellij|screen` panes every non-⌘ key passes through.
-- Palette/picker/sheet/Apps-tab keys are modes too: `[mode.palette.binding]`, `[mode.picker.binding]`, `[mode.sheet.binding]`, `[mode.consent.binding]`, `[mode.apps.binding]`.
+- Palette/picker/sheet/Apps-tab keys are modes too: `[mode.palette.binding]`, `[mode.picker.binding]`, `[mode.sheet.binding]`, `[mode.consent.binding]`, `[mode.apps.binding]`, and the sidebar's Agents list `[mode.agents.binding]` (after `focus panel agents`; defaults `j`/`down` = `agents select +1`, `k`/`up` = `agents select -1`, `enter` = `agents enter`, `esc` = `focus panel pane`; unbound plain keys are swallowed, chords go on). `when` sees `focus == 'agents'` there.
+- `sidebar footer agents|hosts|toggle`: the sidebar footer's tab (persisted).
 
 ## D. JS bindings
 

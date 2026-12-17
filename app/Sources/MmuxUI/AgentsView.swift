@@ -56,6 +56,21 @@ public struct AgentsViewModel: Codable, Equatable, Sendable {
         public var note: String? = nil
         /// f52: the agent session's chips (harness, controller, tags, human mode). // f52
         public var agent_session: Session? = nil   // f52
+        /// GH #28: what to call it (Claude's task title, else the session name, else `label`).
+        public var title: String? = nil
+        /// GH #28: the Mac workspace showing its pane (nil: no pane on the Mac).
+        public var workspace: WorkspaceChip? = nil
+        /// GH #28: a managed session no workspace shows: opening the row attaches it (core decides).
+        public var attach: String? = nil
+        /// GH #28: `factory · fx-0d7.3` (the app that controls it and its own tag).
+        public var app_chip: String? = nil
+    }
+    /// GH #28: core `WorkspaceChip`: the sidebar group header's index, in the workspace colour.
+    public struct WorkspaceChip: Codable, Equatable, Sendable {
+        public var index: String
+        public var name: String? = nil
+        public var color: CSS? = nil
+        public var key: String? = nil
     }
     // f52: agent sessions (mmux_model::agent_sessions; ids in the file header there)
     public struct Chip: Codable, Equatable, Sendable {   // f52

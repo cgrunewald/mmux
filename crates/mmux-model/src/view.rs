@@ -29,6 +29,17 @@ pub mod metrics {
     pub const PANE_PAD_TOP: f64 = 6.0;
     /// GH #27: one app panel line nested under its session's sidebar row (Swift `SidebarView.panelH`).
     pub const SIDEBAR_PANEL_H: f64 = 20.0;
+    /// GH #28: the sidebar footer's tab strip (`Agents ◆1 ●3 · Hosts 11`; Swift `SidebarView.footTabsH`).
+    pub const SIDEBAR_FOOT_TABS_H: f64 = 26.0;
+    /// GH #28: one agent row of the footer (two lines; Swift `SidebarView.agentH`).
+    pub const SIDEBAR_AGENT_H: f64 = 38.0;
+    /// GH #28: the footer's "No agents running" line.
+    pub const SIDEBAR_FOOT_EMPTY_H: f64 = 30.0;
+    /// GH #28: rows the footer shows before it scrolls (until the divider is dragged).
+    pub const SIDEBAR_FOOT_ROWS: usize = 6;
+    /// GH #28: the dragged footer keeps the tab strip plus one row, and leaves the list this much.
+    pub const SIDEBAR_FOOT_MIN_H: f64 = SIDEBAR_FOOT_TABS_H + SIDEBAR_AGENT_H;
+    pub const SIDEBAR_LIST_MIN_H: f64 = 80.0;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -369,11 +380,113 @@ pub struct SidebarView {
     pub right: bool,
     pub workspaces: Vec<WorkspaceRow>,
     pub sessions: Vec<SessionRow>,
+    /// The footer's Hosts tab (GH #28: kept here, not copied into `foot`: every host surface reads it).
     pub hosts: Vec<HostRow>,
     /// Sessions grouped by workspace, in workspace order (draw these; `sessions` is
     /// the same rows flat).
     #[serde(default)]
     pub groups: Vec<SidebarGroup>,
+    /// GH #28: the tabbed footer (Agents, Hosts).
+    #[serde(default)]
+    pub foot: SidebarFoot,
+}
+
+/// GH #28: the sidebar footer's tab (persisted with the workspaces; `sidebar footer agents|hosts|toggle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarFootTab {
+    #[default]
+    Agents,
+    Hosts,
+}
+
+impl SidebarFootTab {
+    pub const ALL: [SidebarFootTab; 2] = [Self::Agents, Self::Hosts];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agents => "agents",
+            Self::Hosts => "hosts",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> { Self::ALL.into_iter().find(|t| t.as_str() == s) }
+    pub fn is_default(&self) -> bool { *self == Self::default() }
+    pub fn other(self) -> Self {
+        match self {
+            Self::Agents => Self::Hosts,
+            Self::Hosts => Self::Agents,
+        }
+    }
+}
+
+/// GH #28: one footer tab (`sidebar.foot.tab:agents|hosts`): `Agents` + `◆1 ●3`, `Hosts` + `11`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarFootTabView {
+    pub id: String,
+    pub tab: SidebarFootTab,
+    pub label: String,
+    /// `◆1 ●3` (agents: the badge text of the rows) / `11` (hosts); empty = nothing to count.
+    #[serde(default)]
+    pub count: String,
+    /// The count's colour: the top agent state's (`warn` when one needs you), else None = muted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_state: Option<mmux_proto::agents::AgentState>,
+    pub active: bool,
+}
+
+/// GH #28: the sidebar footer: a tab strip over every agent session (default) or the hosts.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarFoot {
+    pub tab: SidebarFootTab,
+    pub tabs: Vec<SidebarFootTabView>,
+    /// The Agents tab: the inspector Agents tab's rows ([`crate::agents::AgentsModel::footer`]: all states,
+    /// no tag filter) ordered like `focus agent next` (blocked, working, done unseen, idle); ids
+    /// `sidebar.foot.agent:<host>/<pane>`.
+    pub agents: Vec<crate::agents::AgentRowView>,
+    /// `No agents running` when there are none (id `sidebar.foot.empty`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty: Option<String>,
+    /// The selected row's id (j/k, ↑/↓ while the list has the keyboard: `focus panel agents`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<String>,
+    /// The Agents list has the keyboard (draw the selection; keys are `[mode.agents.binding]`).
+    pub focused: bool,
+    /// The footer height the user dragged the divider to (`sidebar.foot.divider`); None = fit the rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+}
+
+impl SidebarFoot {
+    /// Height of the shown tab's whole body (below the tab strip), unscrolled.
+    pub fn body_h(&self, hosts: &[HostRow]) -> f64 {
+        match self.tab {
+            SidebarFootTab::Hosts => 18.0 + hosts.iter().map(|h| if h.label.starts_with("no daemon build for ") { 40.0 } else { 23.5 }).sum::<f64>(),
+            SidebarFootTab::Agents if self.agents.is_empty() => metrics::SIDEBAR_FOOT_EMPTY_H,
+            SidebarFootTab::Agents => 8.0 + self.agents.len() as f64 * metrics::SIDEBAR_AGENT_H,
+        }
+    }
+    /// The body the footer fits before it scrolls: every host; up to [`metrics::SIDEBAR_FOOT_ROWS`] agents.
+    fn fit_h(&self, hosts: &[HostRow]) -> f64 {
+        match self.tab {
+            SidebarFootTab::Agents if self.agents.len() > metrics::SIDEBAR_FOOT_ROWS => {
+                8.0 + metrics::SIDEBAR_FOOT_ROWS as f64 * metrics::SIDEBAR_AGENT_H
+            }
+            _ => self.body_h(hosts),
+        }
+    }
+}
+
+/// GH #28: the workspace an agent's pane is in, drawn as the sidebar group header's chip: its index in its colour.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceChip {
+    /// `1`…`9`, `a`…
+    pub index: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+    /// The key that selects it (`⌃⌥1`), if bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// Independent, clipped scrollers. All lengths in points, matching SidebarView.swift.
@@ -401,8 +514,14 @@ impl SidebarView {
     /// Until the user manually scrolls, reveal the focused row and its heading when possible.
     pub fn scroll_layout(&self, height: f64, workspace: &str, manual: Option<f64>, hosts: f64) -> SidebarScroll {
         let available = (height - 50.0).max(0.0);
-        let footer = 18.0 + self.hosts.iter().map(|h| if h.label.starts_with("no daemon build for ") { 40.0 } else { 23.5 }).sum::<f64>();
-        let pinned = footer.min(available / 3.0);
+        // GH #28: the footer = its tab strip + the shown tab's body; it fits its rows (agents: up to
+        // SIDEBAR_FOOT_ROWS) within a third of the sidebar, or takes the height its divider was dragged to
+        let tabs = metrics::SIDEBAR_FOOT_TABS_H;
+        let footer = tabs + self.foot.body_h(&self.hosts);
+        let pinned = match self.foot.height {
+            Some(h) => h.clamp(metrics::SIDEBAR_FOOT_MIN_H.min(available), (available - metrics::SIDEBAR_LIST_MIN_H).max(metrics::SIDEBAR_FOOT_MIN_H).min(available)),
+            None => (tabs + self.foot.fit_h(&self.hosts)).min(available / 3.0),
+        };
         let visible = available - pinned;
         let mut y = 0.0_f64;
         let mut reveal = 0.0;
@@ -424,12 +543,19 @@ impl SidebarView {
             y += 6.0;
         }
         let max_offset = (y - visible).max(0.0);
-        let host_max = footer - pinned;
+        let host_max = (footer - pinned).max(0.0);
+        // GH #28: while the Agents list has the keyboard, its selected row stays in view
+        let mut host_offset = hosts.clamp(0.0, host_max);
+        if let Some(i) = self.foot.focused.then(|| self.foot.selected.as_ref().and_then(|s| self.foot.agents.iter().position(|r| r.id == *s))).flatten() {
+            let top = 4.0 + i as f64 * metrics::SIDEBAR_AGENT_H;
+            let view = pinned - tabs;
+            host_offset = host_offset.max(top + metrics::SIDEBAR_AGENT_H + 4.0 - view).min(top).clamp(0.0, host_max);
+        }
         SidebarScroll {
             offset: manual.unwrap_or(reveal).clamp(0.0, max_offset),
             max_offset,
             footer_top: height - pinned,
-            host_offset: hosts.clamp(0.0, host_max),
+            host_offset,
             host_max,
         }
     }
