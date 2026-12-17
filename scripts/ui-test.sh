@@ -82,7 +82,7 @@ paste_env() {
 fix_for() {
   case "$1" in
     # harness/apps/CONTRACTS.md §12.4: apps states on fixtures/apps.json (base three-hosts + two apps)
-    apps-real|apps-confirm|*apps-undo|*apps-board|*apps-health|*apps-web-pane*) echo "$ROOT/crates/mmux-ffi/fixtures/apps-real.json" ;;   # f43: the real beads-fleet / fleet-health bundles (fixtures/apps-real.mjs)
+    apps-real|apps-confirm|*apps-undo|*apps-board|*apps-health|*apps-web-pane*|*apps-projects*) echo "$ROOT/crates/mmux-ffi/fixtures/apps-real.json" ;;   # f43: the real beads-fleet / fleet-health bundles (fixtures/apps-real.mjs)
     *apps*) echo "${MMUX_APPS_FIXTURE:-$ROOT/crates/mmux-ffi/fixtures/apps.json}" ;;
     *relay-empty) echo "$FIX" ;;
     # f52: agent sessions (controller badges, tags, a human-mode session) on top of fixtures/agents.json
@@ -165,6 +165,10 @@ check_for() {
       local fps; fps="$(grep -o '"result":"[a-z0-9-]*/[0-9A-Z]\{26\}"' "$2" | cut -d'"' -f4 | tr '\n' ' ')"
       [[ "$(echo $fps | awk '{print $NF}')" == web/* ]] || { echo "the web pane is not focused at the end (focused: $fps)"; return 1; }
       [[ "$1" != *keys || "$(echo $fps | awk '{print $1}')" != web/* ]] || { echo "⌃S k with the page focused did not leave the web pane (focused: $fps)"; return 1; } ;;
+    *apps-projects)   # apps/projects: the overview panel opened (its tab) and drew from the bridge
+      grep -q '"id":"apppanel:projects/overview"' "$2" || { echo "the projects overview never opened: $(grep -o '"id":"\(apppanel\|insp.tab\):[^}]*' "$2" | head -4 | tr '\n' ' ')"; return 1; } ;;
+    *apps-projects-page)   # apps/projects: a workspace's project page as a web pane next to the terminal
+      grep -q '"id":"webpane:projects/project"' "$2" || { echo "no project page pane: $(grep -o '"id":"\(webpane\|pane\):[^}]*' "$2" | head -4 | tr '\n' ' ')"; return 1; } ;;
     *apps-board|*apps-health)   # f43: the real app's web panel opened (its tab) and drew from the bridge
       grep -q '"id":"apppanel:[a-z-]*/board"' "$2" || { echo "the panel never opened: $(grep -o '"id":"\(apppanel\|insp.tab\):[^}]*' "$2" | head -4 | tr '\n' ' ')"; return 1; } ;;   # f43
     js-prompt)   # f43: mmux.prompt opened the palette as a prompt with its title
@@ -391,6 +395,9 @@ steps_for() {
     apps-real)        echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.8" ;;   # f43
     apps-board)       echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.6"; j click '{"el":"insp.apps.action:panel:beads-fleet"}'; echo "SLEEP 2.5"; j find '{"query":"id:apppanel:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
     apps-health)      echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.6"; j click '{"el":"insp.apps.action:panel:fleet-health"}'; echo "SLEEP 2.5"; j find '{"query":"id:apppanel:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;   # f43
+    # apps/projects: the overview (Apps tab → its panel) and a workspace's project page as a pane
+    apps-projects)    echo "$CANCEL_SHEET"; echo "$APPS_OPEN"; echo "SLEEP 0.6"; j click '{"el":"insp.apps.action:panel:projects"}'; echo "SLEEP 2.5"; j find '{"query":"id:apppanel:*"}'; echo '@intent {"intent":"user_input"}'; echo "SLEEP 0.6" ;;
+    apps-projects-page) echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"open app:projects/project --split right"}'; echo "SLEEP 2.5"; j find '{"query":"id:webpane:*"}'; j state '{"path":"focused_pane"}'; echo "SLEEP 0.4" ;;
     # web panes (docs/apps.md §8): beads-fleet's board as a pane right of the terminal (focused, bridge answered)
     apps-web-pane)    echo "$CANCEL_SHEET"; echo '@intent {"intent":"command","text":"open app:beads-fleet/board --split right"}'; echo "SLEEP 2.5"; j find '{"query":"id:webpane:*"}'; j state '{"path":"focused_pane"}'; echo "SLEEP 0.4" ;;
     # …and ⌃S h / ⌃S l (ctl keys) with the page focused: out to the terminal and back into the web pane
@@ -629,6 +636,7 @@ APPS="$APPS apps-consent-commands apps-real apps-confirm apps-board paper-apps-b
 APPS="$APPS apps-undo paper-apps-undo js-error"   # fu-ui
 APPS="$APPS apps-consent-schedule"   # scheduled jobs
 APPS="$APPS apps-web-pane apps-web-pane-keys paper-apps-web-pane"   # web panes (docs/apps.md §8)
+APPS="$APPS apps-projects dracula-apps-projects apps-projects-page paper-apps-projects-page"   # apps/projects
 # harness/agents/CONTRACTS.md §9: fail until p04 (fake daemon file.put + knobs) and p08 (approved PNGs) land
 PASTE="paste-progress paste-old-daemon"
 # hooks (docs/hooks.md): the hook sheet running and failed

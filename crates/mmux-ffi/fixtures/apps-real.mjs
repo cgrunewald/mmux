@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as fh from "../../../apps/fleet-health/lib.mjs";
 import * as bf from "../../../apps/beads-fleet/lib.mjs";
+import { sampleHub } from "../../../apps/projects/test/sample.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // the fixture's wall clock (crates/mmux-ffi/src/apps.rs fixture_wall_ms = newest since_ms + 2 h)
@@ -50,6 +51,14 @@ const beads = items.map((i) => {
 const stats = { ready: 3, leased: 2, done: 2, dead: 0 };
 const beadsSummary = bf.summaryText(stats, sessions);
 
+// projects: the sample projects (apps/projects/test/sample.mjs) on this fixture's hosts, atlas (the
+// focused terminal's machine) on "Payments revamp" and forge on "Search relevance"; replies from the
+// hub's own handlers
+const pj = await sampleHub({ nodes: ["atlas", "forge", "mbp", "prod-box"], on: ["atlas", "forge"], now: NOW });
+const pjList = await pj("projects.list", {});
+const pjGet = await pj("projects.get", { id: "payments" });
+const pjSummary = await pj("projects.summary", {});
+
 const fixture = {
   base: "three-hosts.json",
   apps: [
@@ -89,7 +98,27 @@ const fixture = {
       logs: {},
       replies: { "board health.get": health, "board health.summary": health.summary },
     },
+    {
+      name: "projects",
+      version: "0.1.0",
+      tree8: "9b3e61d2",
+      installed_ms: T,
+      status_text: typeof pjSummary === "string" ? pjSummary : pjSummary.text,
+      panels: [
+        { name: "overview", title: "Projects", entry: "web/overview.html" },
+        { name: "project", title: "Project", entry: "web/project.html" },
+      ],
+      files: "../../../apps/projects",
+      ui: { status: { command: "projects.summary", role: "hub", every_ms: 10000 } },
+      instances: [
+        { role: "hub", node: "mbp", state: "running", health_ms: 2, since_ms: T },
+        ...["atlas", "forge", "mbp"].map((node) => ({ role: "desk", node, state: "running", health_ms: 3, since_ms: T })),
+      ],
+      logs: {},
+      replies: { "hub projects.list": pjList, "hub projects.get": pjGet, "hub projects.summary": pjSummary },
+    },
   ],
 };
 writeFileSync(join(here, "apps-real.json"), JSON.stringify(fixture, null, 2) + "\n");
+console.log(`projects: ${pjList.projects.length} projects, working ${pjList.working.join(", ")}`);
 console.log(`apps-real.json: beads ${beads.length} (${beadsSummary}); health ${health.rows.length} rows (${health.summary})`);

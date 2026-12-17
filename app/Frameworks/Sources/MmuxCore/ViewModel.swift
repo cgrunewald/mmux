@@ -20,6 +20,8 @@ public struct PaneView: Codable, Equatable, Sendable {
     public var pane: PaneRef
     public var rect: RectF
     public var header_rect: RectF
+    /// GH #26: the header text line's y (window points), the same rule for terminal and web panes.
+    public var header_mid: Double?
     public var term_rect: RectF
     public var cols: UInt16, rows: UInt16
     public var focused: Bool
@@ -75,6 +77,8 @@ public struct SessionRow: Codable, Equatable, Sendable {
     public var branch: String?
     public var host_dots: [MachineDot]
     public var active: Bool
+    /// GH #27: app panels nested under a session row (web rows, `sidebar.session:web/<pane>`); absent = none.
+    public var panels: [SessionRow]? = nil
 }
 
 public struct HostRow: Codable, Equatable, Sendable {

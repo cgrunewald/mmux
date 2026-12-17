@@ -317,6 +317,415 @@
         },
         "board health.summary": "3 up · 1 stale"
       }
+    },
+    {
+      "name": "projects",
+      "version": "0.1.0",
+      "tree8": "9b3e61d2",
+      "installed_ms": 1767225600000,
+      "status_text": "2 working · 5 projects · 2 machines · 3 agents · 1 needs you",
+      "panels": [
+        {
+          "name": "overview",
+          "title": "Projects",
+          "entry": "web/overview.html"
+        },
+        {
+          "name": "project",
+          "title": "Project",
+          "entry": "web/project.html"
+        }
+      ],
+      "files": "../../../apps/projects",
+      "ui": {
+        "status": {
+          "command": "projects.summary",
+          "role": "hub",
+          "every_ms": 10000
+        }
+      },
+      "instances": [
+        {
+          "role": "hub",
+          "node": "mbp",
+          "state": "running",
+          "health_ms": 2,
+          "since_ms": 1767225600000
+        },
+        {
+          "role": "desk",
+          "node": "atlas",
+          "state": "running",
+          "health_ms": 3,
+          "since_ms": 1767225600000
+        },
+        {
+          "role": "desk",
+          "node": "forge",
+          "state": "running",
+          "health_ms": 3,
+          "since_ms": 1767225600000
+        },
+        {
+          "role": "desk",
+          "node": "mbp",
+          "state": "running",
+          "health_ms": 3,
+          "since_ms": 1767225600000
+        }
+      ],
+      "logs": {},
+      "replies": {
+        "hub projects.list": {
+          "projects": [
+            {
+              "id": "payments",
+              "title": "Payments revamp",
+              "status": "active",
+              "priority": "p0",
+              "start": "2026-12-01",
+              "due": "2027-01-15",
+              "owner": "",
+              "repo": "~/src/payments",
+              "tags": [
+                "billing",
+                "q1"
+              ],
+              "summary": "migration written; waiting on Sam about webhook retries",
+              "todos": {
+                "open": 2,
+                "done": 1
+              },
+              "entries": 4,
+              "last": {
+                "at": 1767232560000,
+                "kind": "status",
+                "by": "atlas · claude · as-01MA2",
+                "text": "status → active: migration written; waiting on Sam"
+              },
+              "updated": 1767229200000,
+              "working": true,
+              "machines": [
+                "atlas"
+              ],
+              "agents": [
+                {
+                  "id": "as-01MA2",
+                  "harness": "claude",
+                  "state": "working",
+                  "mode": "auto",
+                  "pane": "p1",
+                  "started_by": "app",
+                  "project": "payments",
+                  "node": "atlas"
+                },
+                {
+                  "id": "as-01MA9",
+                  "harness": "claude",
+                  "state": "idle",
+                  "mode": "human",
+                  "pane": "p4",
+                  "started_by": "detected",
+                  "project": "payments",
+                  "node": "atlas"
+                }
+              ]
+            },
+            {
+              "id": "search",
+              "title": "Search relevance",
+              "status": "active",
+              "priority": "p1",
+              "start": "",
+              "due": "2027-02-01",
+              "owner": "",
+              "repo": "~/src/search",
+              "tags": [],
+              "summary": "evaluating BM25 vs. embeddings on the golden set",
+              "todos": {
+                "open": 1,
+                "done": 1
+              },
+              "entries": 1,
+              "last": {
+                "at": 1767231600000,
+                "kind": "finding",
+                "by": "forge · claude · as-01MB7",
+                "text": "Embeddings win on long queries (+11% nDCG), lose on part numbers."
+              },
+              "updated": 1767229200000,
+              "working": true,
+              "machines": [
+                "forge"
+              ],
+              "agents": [
+                {
+                  "id": "as-01MB7",
+                  "harness": "claude",
+                  "state": "blocked",
+                  "mode": "auto",
+                  "pane": "p2",
+                  "started_by": "app",
+                  "project": "search",
+                  "node": "forge"
+                }
+              ]
+            },
+            {
+              "id": "onboarding",
+              "title": "Onboarding emails",
+              "status": "planned",
+              "priority": "p2",
+              "start": "",
+              "due": "",
+              "owner": "",
+              "repo": "",
+              "tags": [
+                "growth"
+              ],
+              "summary": "",
+              "todos": {
+                "open": 1,
+                "done": 0
+              },
+              "entries": 0,
+              "last": null,
+              "updated": 1767229200000,
+              "working": false,
+              "machines": [],
+              "agents": []
+            },
+            {
+              "id": "billing-export",
+              "title": "Billing CSV export",
+              "status": "blocked",
+              "priority": "p1",
+              "start": "",
+              "due": "",
+              "owner": "",
+              "repo": "",
+              "tags": [],
+              "summary": "blocked on the finance schema",
+              "todos": {
+                "open": 0,
+                "done": 0
+              },
+              "entries": 1,
+              "last": {
+                "at": 1767139200000,
+                "kind": "blocker",
+                "by": "forge · codex · as-01M9Z",
+                "text": "The finance team hasn't decided the column set."
+              },
+              "updated": 1767229200000,
+              "working": false,
+              "machines": [],
+              "agents": []
+            },
+            {
+              "id": "old-dashboard",
+              "title": "Retire the old dashboard",
+              "status": "done",
+              "priority": "p3",
+              "start": "",
+              "due": "",
+              "owner": "",
+              "repo": "",
+              "tags": [],
+              "summary": "",
+              "todos": {
+                "open": 0,
+                "done": 0
+              },
+              "entries": 0,
+              "last": null,
+              "updated": 1767229200000,
+              "working": false,
+              "machines": [],
+              "agents": []
+            }
+          ],
+          "machines": [
+            {
+              "node": "atlas",
+              "enabled": true,
+              "project": "payments",
+              "online": true,
+              "seen": 1767232800000,
+              "agents": [
+                {
+                  "id": "as-01MA2",
+                  "harness": "claude",
+                  "state": "working",
+                  "mode": "auto",
+                  "pane": "p1",
+                  "started_by": "app",
+                  "project": "payments"
+                },
+                {
+                  "id": "as-01MA9",
+                  "harness": "claude",
+                  "state": "idle",
+                  "mode": "human",
+                  "pane": "p4",
+                  "started_by": "detected",
+                  "project": "payments"
+                }
+              ],
+              "hooks": {
+                "claude": true,
+                "codex": true
+              }
+            },
+            {
+              "node": "forge",
+              "enabled": true,
+              "project": "search",
+              "online": true,
+              "seen": 1767232800000,
+              "agents": [
+                {
+                  "id": "as-01MB7",
+                  "harness": "claude",
+                  "state": "blocked",
+                  "mode": "auto",
+                  "pane": "p2",
+                  "started_by": "app",
+                  "project": "search"
+                }
+              ],
+              "hooks": {
+                "claude": true,
+                "codex": false
+              }
+            },
+            {
+              "node": "mbp",
+              "enabled": false,
+              "project": null,
+              "online": true,
+              "seen": 1767232800000,
+              "agents": [],
+              "hooks": null
+            },
+            {
+              "node": "prod-box",
+              "enabled": false,
+              "project": null,
+              "online": true,
+              "seen": 1767232800000,
+              "agents": [],
+              "hooks": null
+            }
+          ],
+          "working": [
+            "payments",
+            "search"
+          ],
+          "now": 1767232800000
+        },
+        "hub projects.get": {
+          "id": "payments",
+          "tags": [
+            "billing",
+            "q1"
+          ],
+          "body": "Why: the old pipeline drops events under load.\n\n## Plan\n\n1. Move webhooks onto the queue\n2. Idempotency keys on every handler\n3. Dead-letter queue + a replay command\n\n> Keep the old path until the replay works.",
+          "todos": [
+            {
+              "id": "t1",
+              "text": "Write the migration",
+              "done": true,
+              "by": "atlas · claude · as-01MA2"
+            },
+            {
+              "id": "t2",
+              "text": "Ask Sam whether webhooks retry on 5xx",
+              "done": false,
+              "by": "atlas · claude · as-01MA2"
+            },
+            {
+              "id": "t3",
+              "text": "Replay command for the dead-letter queue",
+              "done": false,
+              "by": "you"
+            }
+          ],
+          "journal": [
+            {
+              "at": 1767232560000,
+              "kind": "status",
+              "by": "atlas · claude · as-01MA2",
+              "text": "status → active: migration written; waiting on Sam"
+            },
+            {
+              "at": 1767232260000,
+              "kind": "followup",
+              "by": "atlas · claude · as-01MA2",
+              "text": "Sam: do webhooks retry on 5xx?\n\n- if yes: idempotency keys are enough\n- if no: we need the dead-letter queue first"
+            },
+            {
+              "at": 1767231000000,
+              "kind": "decision",
+              "by": "atlas · claude · as-01MA2",
+              "text": "Use the existing `jobs` table for the queue instead of adding Redis."
+            },
+            {
+              "at": 1767225600000,
+              "kind": "note",
+              "by": "you",
+              "text": "Talked to finance: the **January** close is the deadline."
+            }
+          ],
+          "created": 1759456800000,
+          "updated": 1767229200000,
+          "title": "Payments revamp",
+          "status": "active",
+          "priority": "p0",
+          "start": "2026-12-01",
+          "due": "2027-01-15",
+          "repo": "~/src/payments",
+          "summary": "migration written; waiting on Sam about webhook retries",
+          "owner": "",
+          "entries": 4,
+          "last": {
+            "at": 1767232560000,
+            "kind": "status",
+            "by": "atlas · claude · as-01MA2",
+            "text": "status → active: migration written; waiting on Sam"
+          },
+          "working": true,
+          "machines": [
+            "atlas"
+          ],
+          "agents": [
+            {
+              "id": "as-01MA2",
+              "harness": "claude",
+              "state": "working",
+              "mode": "auto",
+              "pane": "p1",
+              "started_by": "app",
+              "project": "payments",
+              "node": "atlas"
+            },
+            {
+              "id": "as-01MA9",
+              "harness": "claude",
+              "state": "idle",
+              "mode": "human",
+              "pane": "p4",
+              "started_by": "detected",
+              "project": "payments",
+              "node": "atlas"
+            }
+          ]
+        },
+        "hub projects.summary": {
+          "text": "2 working · 5 projects · 2 machines · 3 agents · 1 needs you",
+          "attention": true
+        }
+      }
     }
   ]
 }
