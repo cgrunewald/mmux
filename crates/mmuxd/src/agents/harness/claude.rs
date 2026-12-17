@@ -42,8 +42,9 @@ pub const MIN_VERSION: (u64, u64, u64) = (2, 0, 0);
 /// The hook events injected (CONTRACTS §17.4; docs: code.claude.com/docs/en/hooks).
 pub const HOOK_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Notification", "Stop", "SubagentStop", "SessionEnd"];
 
-/// Seconds Claude waits for one hook (the hook itself gives up on the daemon after 5 s).
-const HOOK_TIMEOUT_S: u64 = 10;
+/// Seconds Claude waits for one hook (the hook itself gives up on the daemon 2 s before:
+/// [`crate::agents::hookcmd::DAEMON_WAIT`]).
+pub const HOOK_TIMEOUT_S: u64 = 10;
 
 /// File names inside the session's runtime dir.
 pub const SETTINGS_FILE: &str = "claude-settings.json";

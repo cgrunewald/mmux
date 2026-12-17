@@ -37,8 +37,11 @@ use crate::{daemon::Daemon, server::ConnCtx};
 /// The control-socket method (the local user's socket only; not an app-socket method).
 pub const METHOD: &str = "agents.hook";
 
-/// How long a hook waits for the daemon before giving up (silently).
-pub const DAEMON_WAIT: Duration = Duration::from_secs(5);
+/// How long a hook waits for the daemon before giving up (silently). GH #25: 5 s lost the
+/// SessionStart report on a saturated machine (CI under load: no idle, the start prompt waited out
+/// its 30 s) although Claude would have waited [`super::harness::claude::HOOK_TIMEOUT_S`]; now just
+/// under that, so a slow daemon is waited for and Claude never kills the hook.
+pub const DAEMON_WAIT: Duration = Duration::from_secs(super::harness::claude::HOOK_TIMEOUT_S - 2);
 
 /// Most stdin a Claude hook reads (tool results can be large; only lengths are kept).
 const MAX_STDIN: u64 = 16 << 20;
