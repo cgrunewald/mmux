@@ -23,6 +23,9 @@ fail-fast = false
 # run's slots so the rest of the suite cannot starve it. They stay in every run, CI included.
 [test-groups]
 real-programs = { max-threads = 1 }
+# GH #25: daemons with fake-claude / fake-codex sessions, every hook a fresh exec of the debug `mmux`:
+# on a saturated runner a SessionStart hook missed its deadline. Two at a time, each with two slots.
+fake-agents = { max-threads = 2 }
 
 [[profile.default.overrides]]
 filter = '''
@@ -36,6 +39,11 @@ test-group = "real-programs"
 threads-required = 4
 # a hung container / nvim is a failure in 5 min, not 10
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.default.overrides]]
+filter = 'binary_id(mmuxd::agent_harness) | binary_id(mmuxd::agent_start_ready) | binary_id(mmuxd::agent_tool_allow) | binary_id(mmuxd::agent_mcp)'
+test-group = "fake-agents"
+threads-required = 2
 
 [profile.ci]
 # flakes are fixed, not retried: a test that needs a retry fails the run
