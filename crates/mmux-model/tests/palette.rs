@@ -1,7 +1,7 @@
 use mmux_model::palette::*;
 
 fn cand(title: &str, sub: &str, key: Option<&str>) -> Candidate {
-    Candidate { kind: ItemKind::Command, title: title.into(), subtitle: sub.into(), binding: None, host: None, action: PaletteAction::Run { commands: vec![sub.into()] }, history_key: key.map(String::from), icon: String::new(), search: String::new() }
+    Candidate { kind: ItemKind::Command, title: title.into(), subtitle: sub.into(), binding: None, host: None, action: PaletteAction::Run { commands: vec![sub.into()] }, history_key: key.map(String::from), icon: String::new(), search: String::new(), ..Default::default() }
 }
 
 #[test]

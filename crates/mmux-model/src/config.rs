@@ -1285,6 +1285,11 @@ close_tab        = "prefix+shift+x"
 rename_tab       = "prefix+comma"
 previous_agent   = "ctrl+alt+m"
 next_agent       = "ctrl+alt+,"
+# GH #29: the Nth sidebar row of the workspace, any session anywhere (⌘P), the last one, numbered panes
+select_session   = "prefix+1..9"
+switch_session   = ["cmd+p", "prefix+s"]
+last_session     = "prefix+backtick"
+focus_pane_hints = "prefix+q"
 split_right      = ["prefix+backslash", "cmd+d"]
 split_down       = ["prefix+minus", "cmd+shift+d"]
 zoom_pane        = ["prefix+z", "cmd+shift+enter"]
@@ -1359,6 +1364,14 @@ u = "apps ask rollback"
 x = "apps ask rm"
 tab = "apps select +1"
 "shift+tab" = "apps select -1"
+
+# GH #29: `focus pane hints` numbers the tab's panes; a number focuses one (any other key: no change)
+[mode.pane-hints]
+repeat = false
+
+[mode.pane-hints.binding]
+"1..9" = "focus index"
+esc = "mode main"
 
 [mode.service.binding]
 esc = ["reload-config", "mode main"]

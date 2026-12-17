@@ -105,7 +105,8 @@ PaneView   { id:"pane:<host>/<pane>", pane:{host_id,pane_id}, rect, header_rect,
              // C3: header_rect is 26pt; term_rect is inset 14pt left/right and 6pt under the header and
              // cols/rows (= PTY size) are what fits in it — draw the grid at term_rect, add no padding
              focused, dimmed (draw ~60%), zoomed, focus_line:Color?, header:{machine,machine_color,cwd,branch?,title,path,right?,
-             diagnostics?:{error,warn,info,hint}}, exited }
+             diagnostics?:{error,warn,info,hint}}, exited,
+             hint? }                                       // GH #29: pane hints (⌃S q) on: "1".."9", draw big over the pane
              // nvim.buffer/cursor/diagnostics (mmux.nvim, typed daemon events): editor header path = "nvim · <file>"
              // (+ " ●" when modified); header.diagnostics = badge counts for the open buffer, absent when clean
 HandleView { path:[Int], boundary, axis:"h"|"v", rect }   // drag → Intent.dragSplit (or just send mouse events)
@@ -116,7 +117,8 @@ SidebarView{ visible, right, workspaces:[{id,index,name,active,panes,color?}],
 SessionRow { id,glyph,status,status_color?,pulse,name,branch?,
              host_dots:[{name,color}],                     // UX-1 #14: machines of the session's panes, in sidebar order
              active, detail,                               // 2nd line: "feat/keymap · needs input" | "feat/proto" | "~/.config"
-             attention?, workspace? }                      // attention: "needs input" (waiting) or explicit text
+             attention?, workspace?,                       // attention: "needs input" (waiting) or explicit text
+             key_hint? }                                   // GH #29: prefix pending: the key selecting the row ("1"), a chip
 StatusView { mode?, mode_label,
              // hints right after the bare prefix = the mock's short set: [{key:"h j k l",title:"focus"},
              //   {c,tab},{\,split},{o,open},{r,resize}] (UX-1 C8); key with spaces = one chip per key
@@ -129,7 +131,9 @@ PaletteView { query, selected, items:[{id,kind,title,subtitle,binding?,host?,sco
               icon,                                         // C7: "⫿" split right, "⊟" split down, "" for panes (draw machine dot)
               search?,                                      // raw command (matched, not shown)
               action:{type:"run"|"focus_pane"|"worktree"|"choose_host",...},
-              section,section_start,key_chips:[String],matches:[Int]}] }
+              section,section_start,key_chips:[String],matches:[Int],
+              workspace?,workspace_color?,agents? }],      // GH #29: kind session|web rows: workspace chip, agents badge
+              mode }                                        // commands | prompt | confirm | sessions (GH #29: `session switch`)
              // C7 subtitles are human: "on atlas", "choose a machine", panes "forge · mmux · splice-bench"
 PickerView { id:"picker", query, placeholder, selected,     // C6: ⌃S o / inspector "+"; null when closed
              hosts:[{id:"<name>",name,color,active}],       // element ids picker.host:<name> (click toggles filter)

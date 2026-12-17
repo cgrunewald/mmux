@@ -44,7 +44,8 @@ description = "Say hello"
 # when = "pane.host == 'forge'"   mode = "main"
 ```
 
-- Key spelling: `ctrl alt shift cmd` + key names (`h`, `1..9` range, `semicolon`, `comma`, `period`, `minus`, `equal`, `backslash`, `bracketleft`, `tab`, `enter`, `esc`, `left`…). Sequences: `"prefix+w n"`.
+- Session keys (defaults, GH #29): `⌃S 1…9` = `session select <n>` (the workspace's Nth sidebar row; numbers show on the rows while `⌃S` is pending), `⌘P` / `⌃S s` = `session switch` (palette over every session and app panel, most recent first), ``⌃S ` `` = `session back-and-forth`, `⌃S q` = `focus pane hints` (then a number). Action names: `select_session` (range), `switch_session`, `last_session`, `focus_pane_hints`. `⌘K` also finds sessions and panels by name.
+- Key spelling: `ctrl alt shift cmd` + key names (`h`, `1..9` range, `semicolon`, `comma`, `period`, `backtick`, `minus`, `equal`, `backslash`, `bracketleft`, `tab`, `enter`, `esc`, `left`…). Sequences: `"prefix+w n"`.
 - `[keys] key_notation = "both"|"herdr"|"aerospace"`, `layout = "qwerty"|"keycode"|"char"`.
 - To run a program in a pane use `split right --cmd htop` (not `type = "shell"`).
 

@@ -76,6 +76,8 @@ public struct PaneModel: Codable, Equatable, Sendable {
     public var actions: [PaneActionModel]? = nil
     /// A web pane (docs/apps.md §8): the app panel shown in the pane instead of a terminal (WebPane.swift).
     public var web: AppPanelModel? = nil
+    /// GH #29: while pane hints are up (⌃S q), the number that focuses this pane (drawn big over it).
+    public var hint: String? = nil
     /// The pane's program is gone (exited, or its host is dead): no live cursor.
     public var isDeadEnd: Bool { exited || conn == "dead" }
 }
@@ -160,6 +162,8 @@ public struct SessionRowModel: Codable, Equatable, Sendable {
     /// GH #27: session rows: the app panels mounted in the session's tabs (`kind: web` rows, ids
     /// `sidebar.session:web/<pane>`), drawn as one quiet line each under the row; absent = none.
     public var panels: [SessionRowModel]? = nil
+    /// GH #29: while the prefix is pending, the key that selects this row (`1` for ⌃S 1): a chip over the glyph.
+    public var key_hint: String? = nil
 }
 
 public struct HostRowModel: Codable, Equatable, Sendable {
@@ -251,6 +255,10 @@ public struct PaletteRowModel: Codable, Equatable, Sendable {
     public var icon: String?
     /// Key chips, one per chord (core `key_chips`, e.g. ["⌃S", "\\"]).
     public var chips: [String]?
+    /// GH #29: session / panel rows (`kind` session | web): the workspace chip (index, colour) and the agents badge.
+    public var workspace: String? = nil
+    public var workspace_color: CSS? = nil
+    public var agents: AgentBadgeModel? = nil
 }
 
 public struct PaletteModel: Codable, Equatable, Sendable {

@@ -187,9 +187,18 @@ public final class SidebarView: ChromeView {
         let mid = rr.midY
         var gc = r.status_color.map { t.color($0) } ?? (r.pulse ? t["muted"] : t["muted"])
         if r.pulse { gc = gc.withAlphaComponent(1 - 0.65 * pulse) }
-        let gf = UITheme.sans(10)
-        let gw = Draw.width(r.glyph, gf)
-        Draw.text(r.glyph, x: 19.5 - gw / 2, midY: mid, font: gf, color: gc)
+        if let k = r.key_hint {
+            // GH #29: the prefix is pending: the key that selects the row, in place of the status glyph
+            let kf = UITheme.mono(10.5, .semibold)
+            let kw = max(15, Draw.width(k, kf) + 8)
+            let kr = CGRect(x: (19.5 - kw / 2).rounded(), y: (mid - 8).rounded(), width: kw, height: 16)
+            Draw.fill(kr, t["fg"], radius: 4)
+            Draw.text(k, x: kr.midX - Draw.width(k, kf) / 2, midY: mid, font: kf, color: t["side"])
+        } else {
+            let gf = UITheme.sans(10)
+            let gw = Draw.width(r.glyph, gf)
+            Draw.text(r.glyph, x: 19.5 - gw / 2, midY: mid, font: gf, color: gc)
+        }
         let tx: CGFloat = 36
         let dotsW = CGFloat(r.host_dots.count) * 10 - 3
         let nameW = rr.maxX - 8 - dotsW - 8 - tx

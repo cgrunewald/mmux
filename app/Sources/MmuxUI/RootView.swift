@@ -24,6 +24,7 @@ public final class RootView: NSView {
     public let palette = PaletteOverlay()
     public let picker = PickerOverlay()
     public let whichKey = WhichKeyOverlay()
+    public let paneHints = PaneHintsOverlay()   // GH #29: ⌃S q numbers the panes
     public let connect = ConnectOverlay()
     public let consent = ConsentOverlay()   // f37: the apps consent sheet (ConsentSheet.swift)
     public let hook = HookOverlay()   // the hook sheet (HookSheet.swift; docs/hooks.md)
@@ -48,7 +49,7 @@ public final class RootView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = theme["term"].cgColor
-        for v: NSView in [paneArea, sidebar, inspector, tabbar, status, whichKey, toasts, picker, palette, connect, ghost] { addSubview(v) }
+        for v: NSView in [paneArea, sidebar, inspector, tabbar, status, paneHints, whichKey, toasts, picker, palette, connect, ghost] { addSubview(v) }
         addSubview(consent, positioned: .below, relativeTo: ghost)   // f37
         addSubview(hook, positioned: .below, relativeTo: ghost)   // hooks: above the consent sheet
         addSubview(pair, positioned: .below, relativeTo: palette)   // pair: under the palette (its name prompt)
@@ -150,7 +151,7 @@ public final class RootView: NSView {
         v.bgOpacity = CGFloat(min(1, max(0, ts?.background_opacity ?? 1)))
     }
 
-    var allChrome: [ChromeView] { [sidebar, inspector, status, tabbar, paneArea, pair, palette, picker, whichKey, connect, consent, hook, toasts, ghost] }   // f37: + consent; + hook
+    var allChrome: [ChromeView] { [sidebar, inspector, status, tabbar, paneArea, paneHints, pair, palette, picker, whichKey, connect, consent, hook, toasts, ghost] }   // f37: + consent; + hook
 
     var win: WindowModel? { model?.windows.first { $0.id == windowId } ?? model?.windows.first }
 
@@ -195,7 +196,9 @@ public final class RootView: NSView {
             // mode outline on the focused pane while a non-main mode is active (resize mode)
             v.outline = (p.focused && model?.status.mode != nil) ? p.focus_line.map(CSSColor.parse) : nil
         }
-        for o in [palette, picker, whichKey, connect, toasts, ghost] as [ChromeView] { o.frame = bounds }
+        for o in [paneHints, palette, picker, whichKey, connect, toasts, ghost] as [ChromeView] { o.frame = bounds }
+        paneHints.hints = w.panes.compactMap { p in p.hint.map { PaneHintsOverlay.Hint(rect: p.rect.cg, text: $0, color: p.focus_line ?? p.header.machine_color) } }
+        paneHints.isHidden = paneHints.hints.isEmpty
         picker.anchor = w.inspector_rect?.cg ?? .zero
         whichKey.statusRect = w.status_rect.cg
         toasts.statusRect = w.status_rect.cg

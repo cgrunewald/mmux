@@ -477,6 +477,9 @@ pub struct PaletteState {
     /// `<command> <query>`.
     #[serde(default)]
     pub prompt: Option<PalettePrompt>,
+    /// GH #29: `session switch`: the rows are every sidebar row of every workspace (most recent first).
+    #[serde(default)]
+    pub sessions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -518,6 +521,8 @@ pub const NARROW_W: f64 = 1100.0;
 pub const HOST_OFF_DIM: f64 = 0.55;
 /// The machine name of web panes (`layout::WEB_HOST`): element ids `pane:web/<id>`, refs `web/<id>`.
 pub const WEB_HOST_NAME: &str = "web";
+/// GH #29: the key mode `focus pane hints` turns on (`[mode.pane-hints.binding]`: 1..9 focus a pane).
+pub const PANE_HINTS_MODE: &str = "pane-hints";
 
 /// M14: how long a toast stays up (ms) before the I/O layer dismisses it.
 pub fn toast_ttl_ms(level: &str) -> u64 {
@@ -1074,6 +1079,10 @@ pub struct AppState {
     pub engine: Engine,
     #[serde(skip)]
     in_hook: bool,
+    /// GH #29: sidebar rows by when they were last focused, most recent first: (row key as `session open`
+    /// takes it, the pane focused in it). Feeds `session back-and-forth` and the `session switch` order.
+    #[serde(skip)]
+    session_mru: Vec<(String, PaneRef)>,
 }
 
 impl Default for AppState {
@@ -1163,6 +1172,7 @@ impl AppState {
             active: ActiveConfig::default(),
             engine: Engine::new(),
             in_hook: false,
+            session_mru: Vec::new(),
         };
         s.ensure_ws("1");
         s
@@ -2474,6 +2484,7 @@ impl AppState {
             }
         }
         let km = self.active.keymap.clone();
+        let hints = self.engine.mode == PANE_HINTS_MODE;
         let r = {
             let mut eng = self.engine.clone();
             let r = {
@@ -2483,6 +2494,10 @@ impl AppState {
             self.engine = eng;
             r
         };
+        // GH #29: pane hints end on any key (tmux `display-panes`): a key the mode does not bind is swallowed and ends them
+        if hints && self.engine.mode == PANE_HINTS_MODE && matches!(&r, KeyResult::Consumed { commands } if commands.is_empty()) {
+            self.engine.set_mode("main");
+        }
         if let KeyResult::Consumed { commands } = &r {
             for c in commands.clone() {
                 // R2 N12: closing a tab that holds more than one pane asks, like the palette path
@@ -2684,6 +2699,19 @@ impl AppState {
                         self.set_focus_pane(pick, &mut fx);
                     }
                 }
+                // GH #29: pane hints are a one-shot key mode: the view numbers the panes while it is on
+                FocusTarget::Hints => match self.tab() {
+                    Some(t) if t.layout.leaves().len() > 1 => self.engine.set_mode(PANE_HINTS_MODE),
+                    _ => {}
+                },
+                FocusTarget::Index(n) => {
+                    if self.engine.mode == PANE_HINTS_MODE {
+                        self.engine.set_mode("main");
+                    }
+                    if let Some(p) = self.tab().and_then(|t| t.layout.leaves().get(n - 1).copied()) {
+                        self.set_focus_pane(p, &mut fx);
+                    }
+                }
             },
             Command::Move(d) => self.edit_layout(|l, f, _| l.move_pane(f, d)),
             Command::Swap(d) => {
@@ -2837,6 +2865,12 @@ impl AppState {
                     }
                 }
                 SessionCmd::Open(_) => {} // f62: run_f62
+                SessionCmd::Select(n) => match self.current_group_rows().get(n - 1) {
+                    Some((key, _)) => self.session_open(&key.clone(), &mut fx),
+                    None => self.toast(format!("no session {n} in this workspace"), "info"),
+                },
+                SessionCmd::Switch => self.session_switch_open(),
+                SessionCmd::BackAndForth => self.session_back_and_forth(&mut fx),
             },
             Command::SendKeys(k) => {
                 if let (Some(p), Ok(chords)) = (self.focused_pane(), keys::parse_ctl_keys(&k)) {
@@ -3426,6 +3460,7 @@ impl AppState {
             content_alpha: 1.0,
             actions: vec![],
             web: Some(WebPaneView { app, panel, entry, title, revision }),
+            hint: None,
         }
     }
 
@@ -3509,6 +3544,7 @@ impl AppState {
             app: (!app.is_empty()).then_some(app),
             pane: Some(format!("{WEB_HOST_NAME}/{}", p.pane_id)),
             panels: vec![],
+            key_hint: None,
         }
     }
 
@@ -3576,6 +3612,7 @@ impl AppState {
                 history_key: None,
                 icon: "✎".into(),
                 search: String::new(),
+                ..Default::default()
             });
             return out;
         }
@@ -3591,6 +3628,7 @@ impl AppState {
                 history_key: None,
                 icon: "⚠".into(),
                 search: String::new(),
+                ..Default::default()
             });
             out.push(Candidate {
                 kind: ItemKind::Command,
@@ -3602,8 +3640,13 @@ impl AppState {
                 history_key: None,
                 icon: "›".into(),
                 search: String::new(),
+                ..Default::default()
             });
             return out;
+        }
+        // GH #29: the session switcher lists the sidebar rows only
+        if self.palette.sessions {
+            return self.session_candidates(true);
         }
         let ctx = StateCtx { s: self, ext: None };
         if let Some(seq) = keys::parse_lookup_query(&self.palette.query, km.prefix) {
@@ -3619,6 +3662,7 @@ impl AppState {
                     history_key: None,
                     icon: "⌨".into(),
                     search: String::new(),
+                    ..Default::default()
                 });
             }
         }
@@ -3637,6 +3681,7 @@ impl AppState {
                     history_key: Some(run.clone()),
                     icon: palette_icon(&cmd).into(),
                     search: run,
+                    ..Default::default()
                 });
             }
             return out;
@@ -3708,6 +3753,7 @@ impl AppState {
                 history_key: Some(s.clone()),
                 icon: palette_icon(&s).into(),
                 search: s,
+                ..Default::default()
             });
             let spawn = c.to_string();
             if HOST_CHOOSERS.contains(&spawn.as_str()) && self.hosts.values().filter(|h| h.state == ConnState::Connected).count() > 1 {
@@ -3721,6 +3767,7 @@ impl AppState {
                     history_key: None,
                     icon: palette_icon(&spawn).into(),
                     search: String::new(),
+                    ..Default::default()
                 });
             }
         }
@@ -3745,6 +3792,7 @@ impl AppState {
                     history_key: Some(run.clone()),
                     icon: palette_icon(&run).into(),
                     search: format!("{run} {uri}"),
+                    ..Default::default()
                 });
             }
         }
@@ -3777,6 +3825,7 @@ impl AppState {
                     history_key: Some(run.clone()),
                     icon: palette_icon(&run).into(),
                     search: run,
+                    ..Default::default()
                 });
             }
         }
@@ -3800,9 +3849,12 @@ impl AppState {
                     history_key: Some(run.clone()),
                     icon: palette_icon(cmd).into(),
                     search: format!("{title} {} {run}", h.name),
+                    ..Default::default()
                 });
             }
         }
+        // GH #29: sessions and app panels by name, with their workspace (`[2] devbox-2 · cg-devbox-2`)
+        out.extend(self.session_candidates(false));
         let mut pane_wts = BTreeSet::new();
         for p in self.all_panes() {
             let info = self.panes.get(&p).cloned().unwrap_or_default();
@@ -3834,6 +3886,7 @@ impl AppState {
                 history_key: Some(format!("pane:{p}")),
                 icon: String::new(),
                 search: tilde(&info.cwd),
+                ..Default::default()
             });
         }
         let mut wts = BTreeSet::new();
@@ -3855,6 +3908,7 @@ impl AppState {
                         history_key: None,
                         icon: "⎇".into(),
                         search: String::new(),
+                        ..Default::default()
                     });
                 }
             }
@@ -3876,16 +3930,7 @@ impl AppState {
     /// own (its focused pane makes the session row the current one, and stepping moves to the neighbour
     /// rows); a panel with a row of its own (a web-only tab) is a step.
     fn session_step(&mut self, delta: i32, fx: &mut Vec<Effect>) -> bool {
-        let ws = self.ws_index();
-        let rows: Vec<(String, bool)> = self
-            .view()
-            .sidebar
-            .groups
-            .into_iter()
-            .find(|g| g.index == ws)
-            // GH #3: by row id (`sidebar.session:<name>`, web panes `sidebar.session:web/<id>`)
-            .map(|g| g.sessions.into_iter().map(|r| (r.id.strip_prefix("sidebar.session:").map(str::to_owned).unwrap_or(r.name), r.active)).collect())
-            .unwrap_or_default();
+        let rows = self.current_group_rows();
         if rows.len() < 2 {
             return false;
         }
@@ -3904,6 +3949,112 @@ impl AppState {
             fx.push(Effect::SessionAttach { host_id: s.host_id, name: s.id.to_string() });
         }
         true
+    }
+
+    /// GH #29: the current workspace's sidebar rows as the session keys count them (`tab next|prev`,
+    /// `session select <n>`, the prefix number chips): the group's session rows, then app panels with a row of
+    /// their own, in sidebar order; a panel nested under a session row is part of that row (GH #27). Each is
+    /// (row key as `session open` takes it, active).
+    fn current_group_rows(&self) -> Vec<(String, bool)> {
+        let ws = self.ws_index();
+        self.view().sidebar.groups.into_iter().find(|g| g.index == ws).map(|g| g.sessions.iter().map(|r| (sidebar_row_key(r), r.active)).collect()).unwrap_or_default()
+    }
+
+    /// GH #29: the sidebar row the focused pane makes active, as the view marks it (its key): a terminal's
+    /// session; a panel's owner session (GH #27), else the panel's own row. With the focused pane.
+    fn focused_row_key(&self) -> Option<(String, PaneRef)> {
+        let p = self.focused_pane()?;
+        if !p.is_web() {
+            return self.panes.get(&p)?.session_name.clone().map(|n| (n, p));
+        }
+        let owner = self.tab().and_then(|t| self.tab_owner(t)).filter(|(h, sid, _)| self.sessions.iter().any(|s| s.host_id == *h && s.id == *sid));
+        Some((owner.map(|o| o.2).unwrap_or_else(|| format!("{WEB_HOST_NAME}/{}", p.pane_id)), p))
+    }
+
+    /// GH #29: `session back-and-forth`: the most recently focused row other than the current one that is still
+    /// in the sidebar (any workspace): the pane last focused in it, else the row as a click opens it.
+    fn session_back_and_forth(&mut self, fx: &mut Vec<Effect>) {
+        let cur = self.focused_row_key().map(|k| k.0);
+        let rows: BTreeSet<String> = self.view().sidebar.sessions.iter().map(sidebar_row_key).collect();
+        let Some((key, pane)) = self.session_mru.iter().find(|(k, _)| Some(k) != cur.as_ref() && rows.contains(k)).cloned() else {
+            self.toast("no previous session", "info");
+            return;
+        };
+        if self.all_panes().contains(&pane) {
+            self.set_focus_pane(pane, fx);
+        } else {
+            self.session_open(&key, fx);
+        }
+    }
+
+    /// GH #29: `session switch`: the palette listing every sidebar row (again: close it). ⏎ right away goes
+    /// to the most recent other row (the first row is the current one).
+    fn session_switch_open(&mut self) {
+        if self.palette.open && self.palette.sessions {
+            self.palette = PaletteState::default();
+            self.focus = FocusArea::Pane;
+            return;
+        }
+        self.engine.cancel();
+        self.palette = PaletteState { open: true, sessions: true, ..Default::default() };
+        self.focus = FocusArea::Palette;
+        self.palette_refresh();
+        let cur = self.focused_row_key().map(|k| k.0);
+        if let Some(i) = self.palette.items.iter().position(|it| it.c.row != cur) {
+            self.palette.selected = i;
+        }
+    }
+
+    /// GH #29: palette rows for the sidebar rows of every workspace (sessions, app panels: own rows and those
+    /// nested under a session), in sidebar order, or for the switcher (`switcher`) most recently focused first
+    /// (a nested panel right after its session). A row runs `session open <key>`, as a click on it does.
+    fn session_candidates(&self, switcher: bool) -> Vec<Candidate> {
+        let groups = self.view().sidebar.groups;
+        let rank = |k: &str| self.session_mru.iter().position(|(x, _)| x == k).unwrap_or(usize::MAX);
+        let mut out: Vec<(usize, Candidate)> = Vec::new();
+        for g in &groups {
+            let chip = if g.name == g.index { format!("[{}]", g.index) } else { format!("[{}] {}", g.index, g.name) };
+            for r in &g.sessions {
+                let owner = sidebar_row_key(r);
+                for (row, nested) in std::iter::once((r, false)).chain(r.panels.iter().map(|p| (p, true))) {
+                    let key = sidebar_row_key(row);
+                    let web = row.kind == SidebarRowKind::Web;
+                    let hosts: Vec<&str> = row.host_dots.iter().map(|d| d.name.as_str()).collect();
+                    let mut sub = vec![chip.clone()];
+                    if !hosts.is_empty() {
+                        sub.push(hosts.join(" "));
+                    }
+                    if nested {
+                        sub.push(format!("in {}", r.name));
+                    }
+                    sub.extend(if web { row.app.clone() } else { row.branch.clone() });
+                    let run = Command::Session(SessionCmd::Open(key.clone())).to_string();
+                    out.push((
+                        rank(&owner),
+                        Candidate {
+                            kind: if web { ItemKind::Web } else { ItemKind::Session },
+                            title: row.name.clone(),
+                            subtitle: sub.join(" · "),
+                            host: hosts.first().map(|h| h.to_string()),
+                            action: PaletteAction::Run { commands: vec![run] },
+                            // the switcher's order is the focus order, not palette use
+                            history_key: (!switcher).then(|| format!("session:{key}")),
+                            icon: if web { row.glyph.clone() } else { String::new() },
+                            search: [row.app.clone().unwrap_or_default(), row.detail.clone()].join(" ").trim().to_string(),
+                            workspace: Some(g.index.clone()),
+                            workspace_color: g.color,
+                            agents: row.agents.clone(),
+                            row: Some(owner.clone()),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+        }
+        if switcher {
+            out.sort_by_key(|(r, _)| *r); // stable: sidebar order among rows never focused
+        }
+        out.into_iter().map(|(_, c)| c).collect()
     }
 
     /// `session new`: a session on `host` (else the focused pane's machine), named `name`
@@ -3983,6 +4134,12 @@ impl AppState {
             self.palette.selected = self.palette.selected.min(self.palette.items.len().saturating_sub(1));
             return;
         }
+        if self.palette.sessions {
+            // GH #29: one list in focus order (ties keep it), no sections, no command filtering
+            self.palette.items = palette::rank(&self.palette.query, c, &palette::History::default(), 200);
+            self.palette.selected = self.palette.selected.min(self.palette.items.len().saturating_sub(1));
+            return;
+        }
         let q = self.palette.query.trim().to_lowercase();
         let mut items = palette::rank(&self.palette.query, c, &self.history, 50);
         // B2: a destructive command never outranks its harmless sibling (`close` → Close pane)
@@ -4030,6 +4187,7 @@ impl AppState {
         }
         let was_dialog = self.palette.confirm.is_some() || self.palette.prompt.is_some();
         self.palette.open = false;
+        self.palette.sessions = false;
         self.palette.confirm = None;
         self.palette.prompt = None;
         self.focus = FocusArea::Pane;
@@ -4133,6 +4291,17 @@ impl AppState {
 
     fn finish(&mut self, fx: &mut Vec<Effect>) {
         self.sync_sizes(fx);
+        // GH #29: the focused sidebar row leads the session MRU (`session back-and-forth`, `session switch`)
+        if let Some((k, p)) = self.focused_row_key() {
+            match self.session_mru.first_mut() {
+                Some(f) if f.0 == k => f.1 = p,
+                _ => {
+                    self.session_mru.retain(|f| f.0 != k);
+                    self.session_mru.insert(0, (k, p));
+                    self.session_mru.truncate(64);
+                }
+            }
+        }
         // web panes have no daemon: nothing addressed to one leaves the model (keys, resizes, focus, close…)
         fx.retain(|e| !e.targets_web());
         if !self.web_panes.is_empty() {
@@ -4255,10 +4424,15 @@ impl AppState {
             let mut panes = Vec::new();
             let mut handles = Vec::new();
             if let Some(t) = tab {
+                // GH #29: pane hints number the tab's panes in layout order (`focus index <n>`)
+                let leaves = t.layout.leaves();
+                let hint = |p: PaneRef| (self.engine.mode == PANE_HINTS_MODE).then(|| leaves.iter().position(|x| *x == p)).flatten().filter(|i| *i < 9).map(|i| (i + 1).to_string());
                 for (p, r) in self.tab_rects(wi) {
                     let (rect, header_rect, term_rect, cols, rows) = self.pane_geom_t(&g, r);
                     if p.is_web() {
-                        panes.push(self.web_pane_view(p, t, (rect, header_rect, term_rect, cols, rows)));
+                        let mut v = self.web_pane_view(p, t, (rect, header_rect, term_rect, cols, rows));
+                        v.hint = hint(p);
+                        panes.push(v);
                         continue;
                     }
                     let info = self.panes.get(&p).cloned().unwrap_or_default();
@@ -4302,6 +4476,7 @@ impl AppState {
                             .map(|a| PaneAction { id: format!("{}:{}/{}", a.id, self.host_name(p.host_id), p.pane_id), ..a })
                             .collect(),
                         web: None,
+                        hint: hint(p),
                     });
                 }
                 if t.zoomed.is_none() {
@@ -4438,6 +4613,7 @@ impl AppState {
                     app: None,
                     pane: None,
                     panels,
+                    key_hint: None,
                 }
             })
             .collect();
@@ -4456,7 +4632,7 @@ impl AppState {
                 off: self.host_label(h).1,
             })
             .collect();
-        let sidebar_groups: Vec<SidebarGroup> = workspaces
+        let mut sidebar_groups: Vec<SidebarGroup> = workspaces
             .iter()
             .map(|w: &WorkspaceRow| SidebarGroup {
                 id: w.id.clone(),
@@ -4472,6 +4648,14 @@ impl AppState {
                     .collect(),
             })
             .collect();
+        // GH #29: while the prefix is pending, each row of the current workspace shows the key selecting it
+        if let Some(pend) = self.engine.pending_seq().filter(|_| self.engine.mode == "main") {
+            if let Some(g) = sidebar_groups.iter_mut().find(|g| g.index == cur_ws) {
+                for (i, r) in g.sessions.iter_mut().enumerate() {
+                    r.key_hint = select_key_hint(km, pend, i + 1);
+                }
+            }
+        }
         let sidebar = SidebarView {
             visible: self.sidebar_visible,
             right: self.active.config.ui.sidebar_position == config::SidebarPosition::Right,
@@ -4597,8 +4781,10 @@ impl AppState {
         });
         let palette = self.palette.open.then(|| PaletteView {
             query: self.palette.query.clone(),
-            placeholder: self.palette.prompt.as_ref().map(|p| p.placeholder.clone()),
-            mode: if self.palette.prompt.is_some() {
+            placeholder: self.palette.prompt.as_ref().map(|p| p.placeholder.clone()).or_else(|| self.palette.sessions.then(|| "Switch to a session or app panel".into())),
+            mode: if self.palette.sessions {
+                "sessions".into()
+            } else if self.palette.prompt.is_some() {
                 "prompt".into()
             } else if self.palette.confirm.is_some() {
                 "confirm".into()
@@ -4614,8 +4800,9 @@ impl AppState {
                 .map(|(i, it)| PaletteRowView {
                     id: format!("palette.item:{i}"),
                     color: it.c.host.as_deref().and_then(|h| self.host_by_name(h)).map(color),
-                    section: it.c.kind.section().into(),
-                    section_start: i == 0 || self.palette.items[i - 1].c.kind != it.c.kind,
+                    // GH #29: the switcher is one list in focus order (sessions and panels mixed)
+                    section: if self.palette.sessions { "Sessions".into() } else { it.c.kind.section().into() },
+                    section_start: i == 0 || !self.palette.sessions && self.palette.items[i - 1].c.kind != it.c.kind,
                     key_chips: it.c.binding.as_deref().map(key_chips).unwrap_or_default(),
                     matches: palette::match_positions(&self.palette.query, &it.c.title),
                     item: it.clone(),
@@ -4699,6 +4886,21 @@ impl AppState {
             terminal: crate::ghostty::settings(self.ghostty.as_ref().map(|(p, t)| (p.as_str(), t.as_str())), &self.active.config.font),
         }
     }
+}
+
+/// GH #29: the rest of the key sequence that runs `session select <n>` after the pending `pend` (`1` after ⌃S).
+fn select_key_hint(km: &Keymap, pend: &[keys::Chord], n: usize) -> Option<String> {
+    let want = Command::Session(SessionCmd::Select(n));
+    km.bindings
+        .iter()
+        .find(|b| b.mode == "main" && b.when.is_none() && b.commands.len() == 1 && b.commands[0] == want && b.seq.len() > pend.len() && b.seq.starts_with(pend))
+        .map(|b| keys::seq_glyph(&b.seq[pend.len()..]))
+}
+
+/// GH #29: a sidebar row's key as `session open` takes it (`sidebar.session:<key>`): the session name, or
+/// `web/<pane>` for an app panel.
+fn sidebar_row_key(r: &SessionRow) -> String {
+    r.id.strip_prefix("sidebar.session:").map(str::to_owned).unwrap_or_else(|| r.name.clone())
 }
 
 /// Status-bar hints after the bare prefix (mock: `h j k l focus · c tab · \ split · o open · r resize`):
@@ -5427,6 +5629,7 @@ impl AppState {
                 self.palette.confirm = None;
                 self.palette.prompt = None;
                 self.palette.choose_host = None;
+                self.palette.sessions = false;
                 self.focus = FocusArea::Pane;
             }
             Command::PaletteOp(PaletteCmd::Move(delta)) => {

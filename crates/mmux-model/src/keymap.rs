@@ -665,6 +665,8 @@ impl Engine {
         let Some(p) = &self.pending else { return vec![] };
         let n = p.seq.len();
         let mut out: Vec<WhichKeyEntry> = Vec::new();
+        // GH #29: `session select 1..9` (⌃S 1…9) is one entry, not nine
+        let mut select: Vec<(usize, String)> = Vec::new();
         for &i in &p.cands {
             let b = &km.bindings[i];
             if b.seq.len() <= n {
@@ -673,8 +675,14 @@ impl Engine {
             let next = b.seq[n];
             let more = b.seq.len() > n + 1;
             let key = next.glyph();
-            if out.iter().any(|e| e.key == key) {
+            if out.iter().any(|e| e.key == key) || select.iter().any(|e| e.1 == key) {
                 continue;
+            }
+            if let [Command::Session(crate::command::SessionCmd::Select(k))] = b.commands.as_slice() {
+                if !more {
+                    select.push((*k, key));
+                    continue;
+                }
             }
             out.push(WhichKeyEntry {
                 key,
@@ -682,6 +690,12 @@ impl Engine {
                 group: b.group(),
                 more,
             });
+        }
+        select.sort();
+        match select.as_slice() {
+            [] => {}
+            [(k, key)] => out.push(WhichKeyEntry { key: key.clone(), title: format!("Session {k}"), group: Group::Tabs, more: false }),
+            [(a, ka), .., (b, kb)] => out.push(WhichKeyEntry { key: format!("{ka}…{kb}"), title: format!("Session {a}…{b} (sidebar row)"), group: Group::Tabs, more: false }),
         }
         // the literal prefix entry
         if n == 1 && p.seq[0] == km.prefix && !out.iter().any(|e| e.key == km.prefix.glyph()) {

@@ -105,17 +105,28 @@ pub enum PaletteAction {
     ChooseHost { command: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+impl Default for PaletteAction {
+    fn default() -> Self {
+        PaletteAction::Run { commands: vec![] }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
     KeyLookup,
+    #[default]
     Command,
     Pane,
     Worktree,
+    /// GH #29: a session's sidebar row (`session open <name>`).
+    Session,
+    /// GH #29: an app panel's sidebar row, its own or nested under its session's (`session open web/<pane>`).
+    Web,
 }
 
 /// Candidate before ranking.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
     pub kind: ItemKind,
     pub title: String,
@@ -133,6 +144,18 @@ pub struct Candidate {
     /// Extra text matched but not shown (the raw command, `split right`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub search: String,
+    /// GH #29: session / panel rows: the workspace chip (index and colour).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_color: Option<crate::theme::Color>,
+    /// GH #29: session rows: the agents badge (`◆1 ●2`), as the sidebar row has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<crate::agents::AgentBadge>,
+    /// GH #29: session / panel rows: the key of the sidebar row the item belongs to (a nested panel: its
+    /// session's), for the switcher's order and first selection. Not shown.
+    #[serde(skip)]
+    pub row: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -217,6 +240,8 @@ impl ItemKind {
             ItemKind::Command => "Commands",
             ItemKind::Pane => "Panes",
             ItemKind::Worktree => "Worktrees",
+            ItemKind::Session => "Sessions",
+            ItemKind::Web => "Panels",
         }
     }
 }

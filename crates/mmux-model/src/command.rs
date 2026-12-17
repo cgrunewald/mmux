@@ -20,6 +20,10 @@ pub enum FocusTarget {
     Panel(String),
     AgentNext,
     AgentPrev,
+    /// GH #29: `focus pane hints`: number the tab's panes (tmux `display-panes`); a digit focuses one.
+    Hints,
+    /// GH #29: `focus index <n>`: the tab's Nth pane in layout order (the number pane hints draw).
+    Index(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +119,13 @@ pub enum SessionCmd {
     /// f62: `session open <name>`: the sidebar row: focus its pane (step through its views), or
     /// switch to its workspace and attach.
     Open(String),
+    /// GH #29: `session select <n>`: the current workspace's Nth sidebar row (the rows `tab next|prev` step:
+    /// sessions and app panels with a row of their own), opened like a click on it.
+    Select(usize),
+    /// GH #29: `session switch`: the palette listing every sidebar row of every workspace, most recent first.
+    Switch,
+    /// GH #29: `session back-and-forth`: the previously focused session (or panel row), in any workspace.
+    BackAndForth,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -678,12 +689,20 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
     let c = match verb {
         "focus" => {
             let a = split_args(rest, &[], &[])?;
-            let u = "focus left|down|up|right|next|prev|last | focus pane <ref> | focus panel <name>";
+            let u = "focus left|down|up|right|next|prev|last | focus pane <ref> | focus pane hints | focus index <n> | focus panel <name>";
             match a.pos.first().map(|s| s.as_str()) {
+                Some("pane") if a.pos.get(1).is_some_and(|r| r == "hints") => {
+                    no_more(&a, 2, u)?;
+                    Command::Focus(FocusTarget::Hints)
+                }
                 Some("pane") => {
                     let r = a.pos.get(1).ok_or_else(|| CommandError { message: "focus pane <ref>".into() })?;
                     no_more(&a, 2, u)?;
                     Command::Focus(FocusTarget::Pane(r.clone()))
+                }
+                Some("index") => {
+                    no_more(&a, 2, u)?;
+                    Command::Focus(FocusTarget::Index(index1_arg(a.pos.get(1), "focus index <n> (1-based)")?))
                 }
                 Some("panel") => {
                     let r = a.pos.get(1).ok_or_else(|| CommandError { message: "focus panel <name>".into() })?;
@@ -830,7 +849,7 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             }
         }
         "session" => {
-            let u = "session new [name] [--host h] | attach <name> | rename [name] | open <name>";
+            let u = "session new [name] [--host h] | attach <name> | rename [name] | open <name> | select <n> | switch | back-and-forth";
             match rest.first().map(|s| s.as_str()) {
                 Some("new") => {
                     let a = split_args(&rest[1..], &["host"], &[])?;
@@ -842,6 +861,9 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
                 )),
                 Some("rename") => Command::Session(SessionCmd::Rename(join_rest(&rest[1..]))),
                 Some("open") if rest.len() == 2 => Command::Session(SessionCmd::Open(rest[1].clone())),
+                Some("select") if rest.len() <= 2 => Command::Session(SessionCmd::Select(index1_arg(rest.get(1), "session select <n> (1-based)")?)),
+                Some("switch") if rest.len() == 1 => Command::Session(SessionCmd::Switch),
+                Some("back-and-forth") if rest.len() == 1 => Command::Session(SessionCmd::BackAndForth),
                 _ => return cerr(format!("usage: {u}")),
             }
         }
@@ -1239,6 +1261,11 @@ pub fn valid_run_name(s: &str) -> bool {
     s.contains('.') && s.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'))
 }
 
+/// A 1-based number argument (`session select 3`, `focus index 2`).
+fn index1_arg(n: Option<&String>, usage: &str) -> Result<usize, CommandError> {
+    n.and_then(|n| n.parse::<usize>().ok()).filter(|n| *n >= 1).ok_or_else(|| CommandError { message: format!("usage: {usage}") })
+}
+
 fn simple(rest: &[String], c: Command) -> Result<Command, CommandError> {
     if let Some(x) = rest.first() {
         return cerr(format!("unexpected `{x}`"));
@@ -1267,6 +1294,8 @@ impl fmt::Display for Command {
                 FocusTarget::Panel(r) => write!(f, "focus panel {}", quote(r)),
                 FocusTarget::AgentNext => f.write_str("focus agent next"),
                 FocusTarget::AgentPrev => f.write_str("focus agent prev"),
+                FocusTarget::Hints => f.write_str("focus pane hints"),
+                FocusTarget::Index(n) => write!(f, "focus index {n}"),
             },
             Move(d) => write!(f, "move {}", d.name()),
             Swap(d) => write!(f, "swap {}", d.name()),
@@ -1352,6 +1381,9 @@ impl fmt::Display for Command {
                 SessionCmd::Rename(None) => f.write_str("session rename"),
                 SessionCmd::Rename(Some(n)) => write!(f, "session rename {}", quote(n)),
                 SessionCmd::Open(n) => write!(f, "session open {}", quote(n)),
+                SessionCmd::Select(n) => write!(f, "session select {n}"),
+                SessionCmd::Switch => f.write_str("session switch"),
+                SessionCmd::BackAndForth => f.write_str("session back-and-forth"),
             },
             SendKeys(k) => write!(f, "send-keys {}", quote(k)),
             SendKeysTo { pane, keys } => write!(f, "send-keys --pane {} {}", quote(pane), quote(keys)),
@@ -1548,6 +1580,8 @@ impl Command {
             Focus(FocusTarget::Pane(_)) => "focus pane",
             Focus(FocusTarget::Panel(_)) => "focus panel",
             Focus(FocusTarget::AgentNext | FocusTarget::AgentPrev) => "focus agent",
+            Focus(FocusTarget::Hints) => "focus pane hints",
+            Focus(FocusTarget::Index(_)) => "focus index",
             Focus(_) => "focus",
             Move(_) => "move",
             Swap(_) => "swap",
@@ -1564,6 +1598,9 @@ impl Command {
             MovePaneToWorkspace(_) => "move-pane-to-workspace",
             Tab(_) => "tab",
             Pane(_) => "pane",
+            Session(SessionCmd::Select(_)) => "session select",
+            Session(SessionCmd::Switch) => "session switch",
+            Session(SessionCmd::BackAndForth) => "session back-and-forth",
             Session(_) => "session",
             SendKeys(_) => "send-keys",
             SendPrefix => "send-prefix",
@@ -1622,7 +1659,7 @@ impl Command {
         match self {
             PaletteOp(_) | Picker(_) | Connect(_) | ToastDismiss(_) | HostReconnect(_) | PluginView(_) | Press(_) | Copy(_) | Open { .. } | OpenUrl(_) | SendKeysTo { .. } | NvimOpenKeepFocus(_) // f63: OpenUrl needs its URL
             | SayTtl { .. } | NotifySystem(_) | TalkText(_) | About | Quit | Run { .. } => false,
-            Session(SessionCmd::Open(_)) | Inspector(InspectorCmd::Tab(_)) | Agents(AgentsCmd::Focus(_) | AgentsCmd::Filter(_) | AgentsCmd::Attach { .. }) => false,
+            Session(SessionCmd::Open(_) | SessionCmd::Select(_)) | Focus(FocusTarget::Index(_)) | Inspector(InspectorCmd::Tab(_)) | Agents(AgentsCmd::Focus(_) | AgentsCmd::Filter(_) | AgentsCmd::Attach { .. }) => false,
             Apps(AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_) | AppsCmd::RmUndoable(_)) => false, // fu-ui: + RmUndoable (the confirm's)
             Hooks(HooksCmd::Press(_) | HooksCmd::Show(_)) => false,
             PairPhone(c) => matches!(c, PairCmd::Open), // the sheet's own controls are not rows
@@ -1638,6 +1675,7 @@ impl Command {
             self,
             Repeat | Mode(_) | Palette | Cancel | PaletteOp(_) | Picker(_) | Connect(_) | ToastDismiss(_) | Press(_) | Copy(_) | About | Quit | Apps(AppsCmd::Consent(_))
                 | SayTtl { .. } | NotifySystem(_) | TalkText(_) | SendKeysTo { .. } | Open { .. } | HostReconnect(_) | Session(SessionCmd::Open(_))
+                | Session(SessionCmd::Switch) | Focus(FocusTarget::Hints) // GH #29: they open a popover / key mode, like `palette`
                 | Js(JsCmd::Answer { .. } | JsCmd::Cancel) // f64: a prompt answer / Esc
                 | Hooks(HooksCmd::Press(_) | HooksCmd::Show(_)) | System(_) // a sheet button; the Mac's own reports
                 | PairPhone(PairCmd::Toggle(_) | PairCmd::Label(_) | PairCmd::Regenerate | PairCmd::Close) // the pair sheet's controls
@@ -1661,6 +1699,8 @@ impl Command {
             Focus(FocusTarget::Panel(p)) => format!("Focus {p}"),
             Focus(FocusTarget::AgentNext) => "Next agent".into(),
             Focus(FocusTarget::AgentPrev) => "Previous agent".into(),
+            Focus(FocusTarget::Hints) => "Pane hints".into(),
+            Focus(FocusTarget::Index(n)) => format!("Focus pane {n}"),
             Move(d) => format!("Move pane {}", d.name()),
             Swap(d) => format!("Swap pane {}", d.name()),
             JoinWith(d) => format!("Join with {}", d.name()),
@@ -1702,6 +1742,10 @@ impl Command {
             Session(SessionCmd::Attach(n)) => format!("Attach session {n}"),
             Session(SessionCmd::Rename(_)) => "Rename session".into(),
             Session(SessionCmd::Open(n)) => format!("Open session {n}"),
+            Session(SessionCmd::Select(n)) => format!("Session {n}"),
+            Session(SessionCmd::Switch) => "Switch session…".into(),
+            // not "Previous session": that is `tab prev` (the row above)
+            Session(SessionCmd::BackAndForth) => "Last session".into(),
             SendKeysTo { pane, keys } => format!("Send keys {keys} to {pane}"),
             NvimOpenKeepFocus(None) => "Open in nvim".into(),
             NvimOpenKeepFocus(Some(u)) => format!("Open {} in nvim", unit(*u)),
@@ -1933,6 +1977,8 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("focus pane", "focus pane <ref>", Focus, "Focus a pane by ref (host/pane-id or host:name)", ["focus pane atlas/01JD7"], [arg!("ref", Ref)]),
     spec!("focus panel", "focus panel <name>", Focus, "Focus a panel (sidebar, inspector, git-panel)", ["focus panel sidebar"], [arg!("name", ["pane", "sidebar", "git-panel", "palette", "picker", "inspector", "inspector:<kind>", "sheet"])]),
     spec!("focus agent", "focus agent next|prev", Focus, "Cycle through sessions running an agent", ["focus agent next", "focus agent prev"], [arg!("which", ["next", "prev"])]),
+    spec!("focus pane hints", "focus pane hints", Focus, "Number the tab's panes; press a number to focus that pane (⌃S q)", ["focus pane hints"], []),
+    spec!("focus index", "focus index <n>", Focus, "Focus the tab's Nth pane in layout order (the pane hints' number)", ["focus index 2"], [arg!("n", Int)], hidden),
     spec!("move", "move left|down|up|right", Layout, "Move the pane in the layout tree", ["move left", "move right"], [Arg { name: "dir", kind: ArgType::Enum(DIR4), required: true, switch: false, rest: false }]),
     spec!("swap", "swap left|down|up|right", Layout, "Swap the pane with its neighbour", ["swap up"], [arg!("dir", Dir)]),
     spec!("join-with", "join-with left|down|up|right", Layout, "Put the pane and its neighbour under a new split", ["join-with right"], [arg!("dir", Dir)]),
@@ -1948,6 +1994,9 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("tab", "tab new|next|prev|close|rename [name]|<n>", Tabs, "Tab operations", ["tab next", "tab prev", "tab close", "tab rename build", "tab 2"], [arg!("op", ["new", "next", "prev", "close", "rename", "<n>"]), arg!("name", String, optrest)]),
     spec!("pane", "pane new [--host h] [--kind nvim] [--cmd c] | close | kill | respawn | detach | mark <program>", Panes, "Pane operations", ["pane new", "pane new --host forge --kind nvim", "pane close", "pane kill", "pane respawn", "pane detach", "pane mark herdr"], [arg!("op", ["new", "close", "kill", "respawn", "detach", "mark"]), arg!("program", String, opt), arg!("--host", String, opt), arg!("--kind", ["shell", "nvim", "command", "plugin"], opt), arg!("--cmd", String, opt)]),
     spec!("session", "session new [name] [--host h] | attach <name> | rename [name] | open <name>", Panes, "Session operations (open = the sidebar row: its pane, or attach)", ["session new", "session attach main", "session rename api"], [arg!("op", ["new", "attach", "rename", "open"]), arg!("name", String, opt), arg!("--host", String, opt)]),
+    spec!("session select", "session select <n>", Tabs, "Show the current workspace's Nth sidebar row: a session or an app panel with its own row (⌃S 1…9)", ["session select 1"], [arg!("n", Int)], hidden),
+    spec!("session switch", "session switch", Tabs, "Switch to any session or app panel in any workspace: the palette, most recently used first", ["session switch"], []),
+    spec!("session back-and-forth", "session back-and-forth", Tabs, "Go back to the previously focused session, in any workspace", ["session back-and-forth"], []),
     spec!("send-keys", "send-keys [--pane <ref>] <keys>", Panes, "Write keys straight to the focused pane (or --pane)", ["send-keys '<C-c>'", "send-keys --pane atlas/01JD7 '<C-c>'"], [arg!("--pane", Ref, opt), arg!("keys", String, rest)]),
     spec!("send-prefix", "send-prefix", Panes, "Send the prefix key to the pane", ["send-prefix"], []),
     spec!("worktree new", "worktree new [--branch b] [--base ref] [--prompt]", Git, "Create a git worktree", ["worktree new --prompt", "worktree new --branch fix --base main"], [arg!("--branch", String, opt), arg!("--base", String, opt), arg!("--prompt", switch)]),
@@ -2047,6 +2096,11 @@ static HERDR_ALIASES: &[HerdrAlias] = &[
     alias!("close_tab", "tab close"),
     alias!("rename_tab", "tab rename"),
     alias!("switch_tab", "tab {}", arg),
+    // GH #29: sessions by sidebar row, the session switcher, the last session, pane hints
+    alias!("select_session", "session select {}", arg),
+    alias!("switch_session", "session switch"),
+    alias!("last_session", "session back-and-forth"),
+    alias!("focus_pane_hints", "focus pane hints"),
     alias!("split_right", "split right"),
     alias!("split_down", "split down"),
     alias!("zoom_pane", "zoom"),

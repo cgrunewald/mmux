@@ -33,6 +33,7 @@ fn every_command_in_the_table() {
         "pane new", "pane new --host forge", "pane new --kind nvim", "pane new --host atlas --kind nvim",
         "pane close", "pane kill", "pane respawn", "pane detach", "pane mark herdr",
         "session new", "session new api --host atlas", "session attach main", "session rename", "session rename web",
+        "session select 3", "session switch", "session back-and-forth", "focus pane hints", "focus index 2", // GH #29
         "send-keys '<C-c>'", "send-prefix",
         "worktree new", "worktree new --branch fix-123", "worktree new --branch fix --base main --prompt", "worktree new --prompt",
         "git stage hunk", "git stage file", "git unstage hunk", "git unstage file", "git commit --prompt", "git commit --message 'fix: x'",
@@ -161,4 +162,34 @@ fn groups() {
     assert_eq!(p("tab new").group(), Group::Tabs);
     assert_eq!(p("inspector toggle").group(), Group::Inspector);
     assert_eq!(p("mode resize").group(), Group::Modes);
+}
+
+/// GH #29: the session keys' commands: typed, in the registry, herdr-style action names.
+#[test]
+fn session_key_commands() {
+    assert_eq!(p("session select 3"), Command::Session(SessionCmd::Select(3)));
+    assert_eq!(p("session switch"), Command::Session(SessionCmd::Switch));
+    assert_eq!(p("session back-and-forth"), Command::Session(SessionCmd::BackAndForth));
+    assert_eq!(p("focus pane hints"), Command::Focus(FocusTarget::Hints));
+    assert_eq!(p("focus pane atlas/01JD7"), Command::Focus(FocusTarget::Pane("atlas/01JD7".into())));
+    assert_eq!(p("focus index 4"), Command::Focus(FocusTarget::Index(4)));
+    for bad in ["session select", "session select 0", "session select x", "session select 1 2", "session switch now", "focus index", "focus index 0"] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    assert_eq!(p("select_session 2"), p("session select 2"));
+    assert_eq!(p("switch_session"), p("session switch"));
+    assert_eq!(p("last_session"), p("session back-and-forth"));
+    assert_eq!(p("focus_pane_hints"), p("focus pane hints"));
+    for (c, name) in [("session select 1", "session select"), ("session switch", "session switch"), ("session back-and-forth", "session back-and-forth"), ("focus pane hints", "focus pane hints"), ("focus index 1", "focus index")] {
+        assert_eq!(p(c).spec_name(), name);
+        assert!(registry().iter().any(|r| r.name == name), "{name}");
+    }
+    let sel = registry().iter().find(|r| r.name == "session select").unwrap();
+    assert_eq!(sel.args.len(), 1);
+    assert_eq!(sel.args[0].kind, ArgType::Int);
+    // a key / row command, not a palette row; the switcher and back-and-forth are
+    assert!(!p("session select 1").in_palette() && !p("focus index 1").in_palette());
+    assert!(p("session switch").in_palette() && p("session back-and-forth").in_palette() && p("focus pane hints").in_palette());
+    // titles don't collide with `tab prev` ("Previous session")
+    assert_ne!(p("session back-and-forth").title(), p("tab prev").title());
 }

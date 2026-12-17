@@ -142,6 +142,9 @@ pub struct PaneView {
     /// `term_rect` instead of a terminal. None for terminals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<WebPaneView>,
+    /// GH #29: while pane hints are up (`focus pane hints`, ⌃S q), the number that focuses this pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// The panel a web pane shows: the same shape as `InspectorContentView::AppPanel` (Swift `AppPanelModel`).
@@ -302,6 +305,10 @@ pub struct SessionRow {
     /// its own id `sidebar.session:web/<pane>`. A focused one marks this row active too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<SessionRow>,
+    /// GH #29: while the prefix is pending, the key that selects this row of the current workspace
+    /// (`session select <n>`: `1` for ⌃S 1), drawn as a chip on the row; None otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_hint: Option<String>,
 }
 
 /// GH #3: the kind of a sidebar row ([`SessionRow::kind`]).

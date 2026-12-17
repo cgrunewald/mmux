@@ -85,7 +85,7 @@ fn prefix_sequences() {
 fn unbound_after_prefix_cancels() {
     let mut t = T::new("");
     t.press("ctrl+s");
-    assert_eq!(t.press("q"), KeyResult::Consumed { commands: vec![] });
+    assert_eq!(t.press("y"), KeyResult::Consumed { commands: vec![] }); // GH #29: ⌃S q is pane hints now
     assert!(t.e.pending_seq().is_none());
     t.press("ctrl+s");
     assert_eq!(t.press("esc"), KeyResult::Consumed { commands: vec![] });

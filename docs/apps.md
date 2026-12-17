@@ -492,7 +492,8 @@ The palette has an `Open <title> as a pane` row for every installed panel.
 2. **Part of its session.** A tab with terminals is owned by its last focused terminal's session. A
    panel mounted there belongs to that session: the sidebar lists it as a line nested under the session's
    row (no row of its own; focusing it marks the session's row), herdr skins list it in that space's
-   `panels`, and `tab next|prev` steps over it with its session (the panel is not a step of its own).
+   `panels`, and `tab next|prev` steps over it with its session (the panel is not a step of its own; nor is it
+   a number for `session select <n>` / `⌃S 1…9`; `session switch` lists it right after its session).
    `split` / `pane new` from the focused panel starts the terminal in that session on its machine. A
    panel in a tab without terminals is its own sidebar row (and herdr space, and step); a split from it
    starts a new session (named like `session new`: `shell`, `shell 2`, …), which then owns the tab.

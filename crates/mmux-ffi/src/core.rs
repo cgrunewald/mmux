@@ -1668,9 +1668,15 @@ impl Inner {
                                 k.model_event().to_chord(km.layout),
                                 km.prefix,
                                 km.bindings.iter().any(|b| {
+                                    // GH #29: the session switcher's key (⌘P) toggles it as ⌘K does the palette
+                                    let own = if s.app.palette.sessions {
+                                        mmux_model::command::Command::Session(mmux_model::command::SessionCmd::Switch)
+                                    } else {
+                                        mmux_model::command::Command::Palette
+                                    };
                                     b.mode == "main"
                                         && b.seq.len() == 1
-                                        && b.commands == [mmux_model::command::Command::Palette]
+                                        && b.commands == [own]
                                         && k.model_event().to_chord(km.layout) == Some(b.seq[0])
                                 }),
                                 s.app.palette.query.clone(),

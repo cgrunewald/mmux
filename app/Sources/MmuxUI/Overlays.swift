@@ -86,7 +86,12 @@ public final class PaletteOverlay: ChromeView {
                     }
                 }
                 var x = rr.minX + 12 + 16 + 10
-                let maxX = rr.maxX - 12 - (row.binding.map { Draw.width($0, UITheme.mono(10.5)) + 12 } ?? 0)
+                var maxX = rr.maxX - 12 - (row.binding.map { Draw.width($0, UITheme.mono(10.5)) + 12 } ?? 0)
+                // GH #29: session / panel rows: the workspace chip before the title, the agents badge on the right
+                if let ws = row.workspace {
+                    x = PaletteOverlay.workspaceChip(ws, color: row.workspace_color, x: x, mid: mid, theme: t) + 8
+                }
+                if let br = AgentBadges.drawSession(row.agents, right: maxX, midY: mid, theme: t, pulse: 0) { maxX = br.minX - 10 }
                 x = drawMatched(row.title, matches: Set(row.matches ?? []), x: x, mid: mid, maxX: maxX)
                 if !row.subtitle.isEmpty {
                     let sm = PaletteOverlay.fuzzyIndices(m.query, in: row.subtitle)
@@ -99,6 +104,23 @@ public final class PaletteOverlay: ChromeView {
             y += 8
         }
         elements = els
+    }
+
+    /// GH #29: a workspace's chip (its index on its colour, else outlined) as the switcher rows show it.
+    @discardableResult
+    static func workspaceChip(_ index: String, color: CSS?, x: CGFloat, mid: CGFloat, theme t: UITheme) -> CGFloat {
+        let f = UITheme.mono(10.5, .medium)
+        let w = max(17, Draw.width(index, f) + 8)
+        let r = CGRect(x: x, y: (mid - 8).rounded(), width: w, height: 16)
+        if let c = color {
+            let bg = CSSColor.parse(c)
+            Draw.fill(r, bg, radius: 4)
+            Draw.text(index, x: r.midX - Draw.width(index, f) / 2, midY: mid, font: f, color: CSSColor.bestInk(on: bg))
+        } else {
+            Draw.stroke(r, t["line2"], radius: 4)
+            Draw.text(index, x: r.midX - Draw.width(index, f) / 2, midY: mid, font: f, color: t["muted"])
+        }
+        return r.maxX
     }
 
     /// Core glyphs that read badly in SF Pro → SF Symbols (split right ⫿ was a hollow bar; ↻ url read as refresh).
@@ -507,6 +529,31 @@ public final class ToastOverlay: ChromeView {
 }
 
 // MARK: - Ghost pointer (Z4)
+
+// MARK: - Pane hints (GH #29)
+
+/// `focus pane hints` (⌃S q): core numbers the tab's panes (`PaneModel.hint`); the number is drawn big in the middle
+/// of each pane, above terminals and web panes alike (tmux `display-panes`). Pressing it is core's keymap.
+public final class PaneHintsOverlay: ChromeView {
+    public struct Hint: Equatable {
+        public var rect: CGRect
+        public var text: String
+        public var color: CSS?
+    }
+    public var hints: [Hint] = [] { didSet { if oldValue != hints { needsDisplay = true } } }
+
+    public override func draw(_ dirty: NSRect) {
+        let t = theme
+        let f = UITheme.sans(30, .semibold)
+        for h in hints {
+            let w = max(56, Draw.width(h.text, f) + 28)
+            let r = CGRect(x: (h.rect.midX - w / 2).rounded(), y: (h.rect.midY - 28).rounded(), width: w, height: 56)
+            Draw.fill(r, t["term"].withAlphaComponent(0.92), radius: 12)
+            Draw.stroke(r, h.color.map(CSSColor.parse) ?? t["fg"], radius: 12, width: 2)
+            Draw.text(h.text, x: r.midX - Draw.width(h.text, f) / 2, midY: r.midY, font: f, color: t["fg"])
+        }
+    }
+}
 
 public final class GhostOverlay: ChromeView {
     public var model: DrivingModel? { didSet { if oldValue != model { needsDisplay = true; updateRipple() } } }
