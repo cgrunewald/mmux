@@ -13,6 +13,7 @@
 //! | [`secretfile`] | the control node's secrets.json store + `mmux.secret.get` handler | f46 |
 
 pub mod commands; // f63: app commands (§19.3 ui.commands checks, §19.4 [[commands]])
+pub mod config; // live settings: effective [config] values per machine (`mmux apps config`)
 pub mod consent;
 pub mod error;
 pub mod keys;

@@ -1061,7 +1061,7 @@ fn check_config(cx: &mut Cx, m: &AppManifest) {
     }
 }
 
-fn ty_name(t: ConfigType) -> &'static str {
+pub(crate) fn ty_name(t: ConfigType) -> &'static str {
     match t {
         ConfigType::Int => "an int",
         ConfigType::Float => "a float",
@@ -1070,7 +1070,7 @@ fn ty_name(t: ConfigType) -> &'static str {
     }
 }
 
-fn type_ok(f: &ConfigField, v: &serde_json::Value) -> bool {
+pub(crate) fn type_ok(f: &ConfigField, v: &serde_json::Value) -> bool {
     match f.ty {
         ConfigType::Int => v.is_i64() || v.is_u64(),
         ConfigType::Float => v.is_number(),
@@ -1079,14 +1079,14 @@ fn type_ok(f: &ConfigField, v: &serde_json::Value) -> bool {
     }
 }
 
-fn json_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+pub(crate) fn json_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     match (a.as_f64(), b.as_f64()) {
         (Some(x), Some(y)) => x == y,
         _ => a == b,
     }
 }
 
-fn range_error(f: &ConfigField, v: &serde_json::Value) -> Option<String> {
+pub(crate) fn range_error(f: &ConfigField, v: &serde_json::Value) -> Option<String> {
     let x = v.as_f64()?;
     if f.min.is_some_and(|lo| x < lo) {
         return Some(format!("{v} is below min {}", f.min.unwrap_or_default()));

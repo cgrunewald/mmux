@@ -120,10 +120,12 @@ struct Planned {
     job: Option<mmux_fleet::Schedule>,
 }
 
-/// One instance reconcile started: its bundle version and its bound app socket.
+/// One instance reconcile started: its bundle version, `[config]` values and bound app socket.
 struct Placed {
     version: String,
-    _socket: appsock::AppSocket,
+    /// The values it was started with (`MMUX_CONFIG_*`, `app.hello`): a change restarts a service.
+    config: serde_json::Value,
+    socket: appsock::AppSocket,
 }
 
 /// The apps registry: one per daemon (`Daemon.apps`).
@@ -301,7 +303,27 @@ impl Apps {
         let node = self.bus.node();
         let want = if node.is_empty() { BTreeMap::new() } else { self.planned(&node) };
         tracing::debug!(node = %node, wanted = want.len(), placed = placed.len(), "apps: reconcile");
-        let gone: Vec<InstanceKey> = placed.iter().filter(|(k, p)| want.get(*k).is_none_or(|w| w.spec.version != p.version)).map(|(k, _)| k.clone()).collect();
+        // live settings (`mmux apps config`): a job takes new values at its next run (its spec and its
+        // socket's hello now); a service restarts with them (below: stopped here, started again).
+        // Instances whose values are the same are left alone.
+        let mut reconfigured: BTreeSet<InstanceKey> = BTreeSet::new();
+        for (key, p) in placed.iter_mut() {
+            let Some(w) = want.get(key).filter(|w| w.spec.version == p.version && w.ident.config != p.config) else { continue };
+            let (old, new) = (p.config.as_object().cloned().unwrap_or_default(), w.ident.config.as_object().cloned().unwrap_or_default());
+            let changed = mmux_fleet::config::changes(&old, &new).join(", ");
+            if let Some(sch) = w.job.clone().filter(|_| self.jobs.has(&key.0, &key.1)) {
+                tracing::info!(app = %key.0, role = %key.1, %changed, "apps: settings changed; the job uses them from its next run");
+                self.jobs.note(&key.0, &key.1, &format!("settings changed: {changed} (from the next run)"));
+                p.socket.set_config(w.ident.config.clone());
+                p.config = w.ident.config.clone();
+                self.jobs.ensure(w.spec.clone(), sch);
+                continue;
+            }
+            tracing::info!(app = %key.0, role = %key.1, %changed, "apps: settings changed; restarting");
+            self.supervisor.note(&key.0, &key.1, &format!("settings changed: {changed}; restarting"));
+            reconfigured.insert(key.clone());
+        }
+        let gone: Vec<InstanceKey> = placed.iter().filter(|(k, p)| reconfigured.contains(*k) || want.get(*k).is_none_or(|w| w.spec.version != p.version)).map(|(k, _)| k.clone()).collect();
         for key in gone {
             if self.jobs.has(&key.0, &key.1) {
                 if want.contains_key(&key) {
@@ -313,7 +335,9 @@ impl Apps {
                 placed.remove(&key);
                 continue;
             }
-            tracing::info!(app = %key.0, role = %key.1, "apps: stopping (no longer placed here)");
+            if !reconfigured.contains(&key) {
+                tracing::info!(app = %key.0, role = %key.1, "apps: stopping (no longer placed here)");
+            }
             if let Err(e) = self.supervisor.stop(&key.0, &key.1).await {
                 tracing::debug!(app = %key.0, role = %key.1, err = %e, "apps: stop");
             }
@@ -332,14 +356,14 @@ impl Apps {
                 continue;
             }
             if !placed.contains_key(&key) {
-                let socket = match appsock::AppSocket::bind(Arc::downgrade(d), plan.ident, &plan.spec.socket) {
+                let socket = match appsock::AppSocket::bind(Arc::downgrade(d), plan.ident.clone(), &plan.spec.socket) {
                     Ok(s) => s,
                     Err(e) => {
                         tracing::warn!(app = %key.0, role = %key.1, socket = %plan.spec.socket.display(), err = %e, "apps: app socket bind failed");
                         continue;
                     }
                 };
-                placed.insert(key.clone(), Placed { version: plan.spec.version.clone(), _socket: socket });
+                placed.insert(key.clone(), Placed { version: plan.spec.version.clone(), config: plan.ident.config.clone(), socket });
             }
             if let Some(sch) = plan.job {
                 tracing::info!(app = %key.0, role = %key.1, version = %plan.spec.version, "apps: scheduling job");
@@ -384,7 +408,8 @@ impl Apps {
                 }
             };
             let version = tree[..8].to_owned();
-            let config: serde_json::Map<String, serde_json::Value> = manifest.config.iter().filter_map(|(k, f)| Some((k.clone(), f.default.clone()?))).collect();
+            // the bundle's values under the placement's live settings (`mmux apps config`), for this machine
+            let config = mmux_fleet::config::effective(&manifest, Some(ap), node);
             let grants: Vec<String> = consent
                 .get(app)
                 .map(|c| c.grants.get(node).into_iter().flatten().filter(|g| !c.revoked.contains(&(node.to_owned(), (*g).clone()))).map(ToString::to_string).collect())

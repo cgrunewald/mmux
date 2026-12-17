@@ -123,6 +123,8 @@ pub struct Args {
     pub dir: Option<PathBuf>,
     /// `--template cli-tool` (`apps new`). // f61
     pub template: Option<String>, // f61
+    /// `--unset k` (repeatable, `apps config`): reset a live setting.
+    pub unsets: Vec<String>,
     /// `--set k=v` (repeatable, `apps install`): config overrides. // f43
     pub sets: Vec<(String, String)>, // f43
     /// `--fabric f` (repeatable, comma lists; `net wait`).
@@ -172,6 +174,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--fabric" => a.fabrics.extend(val("--fabric")?.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)),
             "--timeout" => a.timeout = Some(val("--timeout")?),
             "--set" => a.sets.push(mmux_fleetctl::stage::parse_set(&val("--set")?)?), // f43
+            "--unset" => a.unsets.push(val("--unset")?),
             "--history" => a.history = true,
             "--label" => a.label = Some(val("--label")?),
             "-n" => a.n = Some(val("-n")?.parse().map_err(|_| "-n wants a number of runs".to_owned())?),

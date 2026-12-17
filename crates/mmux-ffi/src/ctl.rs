@@ -319,10 +319,10 @@ pub fn approval_group(cmd: &str) -> &'static str {
 }
 
 /// The `apps.*` ctl verbs (`mmux apps|fleet|net …` while the app runs) that only read.
-const APPS_READ_VERBS: [&str; 8] = ["apps.plan", "apps.status", "apps.logs", "apps.jobs.history", "apps.jobs.log", "apps.net.status", "apps.net.path", "apps.fleet.docs"];
+const APPS_READ_VERBS: [&str; 9] = ["apps.plan", "apps.status", "apps.logs", "apps.jobs.history", "apps.jobs.log", "apps.net.status", "apps.net.path", "apps.fleet.docs", "apps.config"];
 
 /// Approval group of an `apps` / `apps.*` ctl command: `apps` for what changes the fleet or acts as an
-/// app (install, consent, restart, rollback, rm, rollout, stop/start, run, revoke, secret, fleet
+/// app (install, consent, restart, rollback, rm, rollout, stop/start, config.set, run, revoke, secret, fleet
 /// enroll/label/network, and `apps panel … call`: the panel's bridge, as the panel), `read` for the
 /// rest. Like every group it asks only when `[ctl] require_approval` lists it (or `act`): off by
 /// default. `apps panel … eval` has its own groups ([`EVAL_GROUPS`]).

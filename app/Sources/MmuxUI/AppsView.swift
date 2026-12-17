@@ -13,6 +13,18 @@
 //       0 restarts · 5f2c9a1e · 4 ms     Restart   Logs   insp.apps.action:<restart|logs>:<key>
 //       ┌ sup start pid 48211 …                     ┐     insp.apps.logs:<key> (tail, `sup` dimmed)
 //
+// Live settings (`mmux apps config`): an app with `[config]` has a Settings action; open, a box under its actions
+// is the form core generates from the schema (`SettingsView`): a scope popup (All machines / each machine),
+// then one row per key: the key, its control (int/float/string: a field; a click asks for the value through
+// core's prompt; bool: a switch; enum: a popup), Reset when the value is set at this scope, the description and
+// where the value comes from. Every edit is a core command (`apps set|unset|scope`); the popups list core's
+// commands and report `insp.apps.menu` as the click so core runs nothing else.
+//
+//       ┌ Settings  [All machines ▾] ──────────────────┐   insp.apps.settings:<app> · insp.apps.settings.scope:<app>
+//       │ max_agents                   [ 3        ] Reset│ insp.apps.setting:<app>/<key> · insp.apps.setting.reset:…
+//       │ Agents this machine runs at once               │ help (description)
+//       │ set for all machines · int 1–8                 │ source · detail
+//
 // f43: selection, collapsed apps and the inline confirm are core state (AppsModel.selected/collapsed/
 // confirming), so a click, `ctl click --el` and a key all drive the same thing. Remove and Roll back
 // confirm inline: the first click arms (core `apps ask`), the box's buttons are `insp.apps.confirm:*` /
@@ -74,6 +86,48 @@ public struct AppsViewModel: Codable, Equatable, Sendable {
         public var collapsed: Bool? = nil
         /// f43: core: the armed Remove / Roll back's inline confirm.
         public var confirm: Confirm? = nil
+        /// Live settings: the open Settings form (core `SettingsView`).
+        public var settings: Settings? = nil
+    }
+    /// Core `SettingsView`: an app's open Settings form.
+    public struct Settings: Codable, Equatable, Sendable {
+        public var id: String
+        public var scope: Scope?
+        public var fields: [Field]?
+    }
+    /// Core `ScopeView`: which machine the form shows and edits.
+    public struct Scope: Codable, Equatable, Sendable {
+        public var id: String
+        public var label: String?
+        /// `*` = all machines.
+        public var value: String?
+        public var options: [ScopeOption]?
+    }
+    public struct ScopeOption: Codable, Equatable, Sendable {
+        public var value: String
+        public var label: String?
+        /// The core command choosing it (`apps scope <app> <value>`).
+        public var command: String?
+        public var selected: Bool?
+    }
+    /// Core `SettingView`: one `[config]` key.
+    public struct Field: Codable, Equatable, Sendable {
+        public var id: String
+        public var key: String
+        /// int | float | bool | enum | string
+        public var kind: String?
+        /// The value at this scope as text (empty: none).
+        public var value: String?
+        /// default | all machines | this machine
+        public var source: String?
+        public var overridden: Bool?
+        public var reset_id: String?
+        public var help: String?
+        public var detail: String?
+        public var choices: [String]?
+        /// Core commands, one per choice (`apps set …`).
+        public var choice_commands: [String]?
+        public var per_machine: Bool?
     }
     /// f43: `ConfirmView` (core).
     public struct Confirm: Codable, Equatable, Sendable {
@@ -121,12 +175,61 @@ struct AppsView {
 
     static func redraw() { view?.needsDisplay = true }
 
+    /// The id reported for a click that opened a settings popup: core runs nothing for it (registry ALLOWED).
+    static let menuId = "insp.apps.menu"
+
     /// f43: a click on an Apps element goes to core as is (its route: `apps toggle|select|ask|cancel|…`).
+    /// Live settings: the scope and an enum field pop up their choices here (each item a core command);
+    /// the click is then reported as `insp.apps.menu`.
     @discardableResult
     static func click(_ id: String?, model: AppsViewModel?, sink: CoreSink?) -> String? {
-        _ = (model, sink)
-        if id?.hasPrefix("insp.apps.") == true { redraw() }
+        guard let id, id.hasPrefix("insp.apps.") else { return nil }
+        redraw()
+        guard let items = AppsView.menuItems(id, model: model), !items.isEmpty else { return nil }
+        let shown = MainActor.assumeIsolated { AppsView.popup(id, items: items, sink: sink) }
+        return shown ? AppsView.menuId : nil
+    }
+
+    /// The popup of a settings scope or enum field: (label, core command, checked); nil = not one.
+    static func menuItems(_ id: String, model: AppsViewModel?) -> [(String, String, Bool)]? {
+        for r in model?.rows ?? [] {
+            guard let st = r.settings else { continue }
+            if let sc = st.scope, sc.id == id {
+                return (sc.options ?? []).compactMap { o in o.command.map { (o.label ?? o.value, $0, o.selected == true) } }
+            }
+            if let f = st.fields?.first(where: { $0.id == id }), f.kind == "enum" {
+                let cmds = f.choice_commands ?? []
+                return zip(f.choices ?? [], cmds).map { ($0.0, $0.1, $0.0 == f.value) }
+            }
+        }
         return nil
+    }
+
+    /// Pops a menu under the element; the chosen item's command goes to core. false = nothing to show at.
+    @MainActor
+    static func popup(_ id: String, items: [(String, String, Bool)], sink: CoreSink?) -> Bool {
+        guard let v = view, let r = (v as? ChromeView)?.elements.first(where: { $0.0 == id })?.1 else { return false }
+        let menu = NSMenu()
+        let target = MenuTarget(sink: sink)
+        for (label, cmd, on) in items {
+            let it = NSMenuItem(title: label, action: #selector(MenuTarget.pick(_:)), keyEquivalent: "")
+            it.target = target
+            it.representedObject = cmd
+            it.state = on ? .on : .off
+            menu.addItem(it)
+        }
+        menu.popUp(positioning: nil, at: CGPoint(x: r.minX, y: r.maxY + 2), in: v)
+        _ = target   // alive until the menu closed (popUp returns then)
+        return true
+    }
+
+    final class MenuTarget: NSObject {
+        weak var sink: CoreSink?
+        init(sink: CoreSink?) { self.sink = sink }
+        @objc func pick(_ item: NSMenuItem) {
+            guard let cmd = item.representedObject as? String else { return }
+            sink?.dispatch(Intents.command(cmd))
+        }
     }
 
     /// f43: the keys are core's (`[mode.apps.binding]`): never taken here.
@@ -293,11 +396,20 @@ struct AppsView {
                 let bw = Draw.width(label, bf)
                 if x > x1, x + bw > right { x = x1; mid += 22; y += 22 }   // f43 (Diptych P1): a narrow inspector wraps the actions, never drops them
                 let br = CGRect(x: x - 5, y: mid - 10, width: bw + 10, height: 20)
-                if draw { Draw.text(label, x: x, midY: mid, font: bf, color: a.id.hasPrefix("insp.apps.action:panel:") ? t["fn"] : t["muted"]) }
+                let on = a.id.hasPrefix("insp.apps.action:settings:") && r.settings != nil
+                if draw {
+                    if on { Draw.fill(br, t["sel"], radius: 5) }
+                    Draw.text(label, x: x, midY: mid, font: bf, color: a.id.hasPrefix("insp.apps.action:panel:") ? t["fn"] : on ? t["fg"] : t["muted"])
+                }
                 els.append((a.id, br))
                 x += bw + 16
             }
             y += 24
+        }
+
+        // live settings: the form core built from the app's [config]
+        if let st = r.settings {
+            y = layoutSettings(st, y: y, x1: x1, right: right, t: t, draw: draw, els: &els)
         }
 
         // instances
@@ -307,6 +419,104 @@ struct AppsView {
         }
         els.append((r.id, CGRect(x: p - 8, y: y0, width: right - p + 16, height: y - y0)))
         return y
+    }
+
+    /// The Settings form: a box like the log viewer's, the scope popup in its header, one row per key.
+    private func layoutSettings(_ st: AppsViewModel.Settings, y y0: CGFloat, x1: CGFloat, right: CGFloat, t: UITheme, draw: Bool,
+                                els: inout [(String, CGRect)]) -> CGFloat {
+        let box = CGRect(x: x1 - 8, y: y0 + 2, width: right - x1 + 8, height: 0)
+        let inL = box.minX + 10, inR = box.maxX - 10
+        var y = box.minY + 6
+        let bf = UITheme.sans(11.5, .medium)
+        let fields = st.fields ?? []
+        // measure first: the box is drawn under the rows
+        var rows: [(AppsViewModel.Field, CGFloat)] = []
+        var h: CGFloat = 26
+        for f in fields {
+            var rh: CGFloat = 24
+            if let help = f.help, !help.isEmpty { rh += 15 }
+            rh += 15
+            rows.append((f, rh))
+            h += rh + 4
+        }
+        let frame = CGRect(x: box.minX, y: box.minY, width: box.width, height: h + 6)
+        if draw {
+            Draw.fill(frame, t["hover"], radius: 6)
+            Draw.stroke(frame, t["line"], radius: 6)
+        }
+        els.append((st.id, frame))
+
+        // header: Settings · [scope ▾]
+        let mid = y + 10
+        if draw { Draw.text("Settings", x: inL, midY: mid, font: UITheme.sans(12, .semibold), color: t["fg"]) }
+        if let sc = st.scope {
+            let label = (sc.label ?? "All machines") + "  ▾"
+            let sx = inL + Draw.width("Settings", UITheme.sans(12, .semibold)) + 12
+            let sw = Draw.width(label, bf) + 16
+            let sr = CGRect(x: sx, y: mid - 10, width: min(sw, max(0, inR - sx)), height: 20)
+            if draw {
+                Draw.stroke(sr, t.input, radius: 5)
+                Draw.text(label, x: sr.minX + 8, midY: sr.midY, font: bf, color: sc.value == "*" ? t["muted"] : t["fn"], maxWidth: max(0, sr.width - 12))
+            }
+            els.append((sc.id, sr))
+        }
+        y += 26
+
+        let resetW = Draw.width("Reset", bf) + 10
+        let ctlR = inR - resetW - 6
+        for (f, rh) in rows {
+            let m1 = y + 11
+            let kind = f.kind ?? "string"
+            let value = f.value ?? ""
+            // the control, right-aligned before the reset column
+            let cw: CGFloat = kind == "bool" ? 30 : min(150, max(60, (ctlR - inL) * 0.45))
+            let cr = CGRect(x: ctlR - cw, y: m1 - 10, width: cw, height: 20)
+            if draw {
+                Draw.text(f.key, x: inL, midY: m1, font: UITheme.mono(11.5), color: t["fg"], maxWidth: max(0, cr.minX - 8 - inL))
+                switch kind {
+                case "bool":
+                    let on = value == "true"
+                    let sw = CGRect(x: cr.minX + 2, y: m1 - 7, width: 26, height: 14)
+                    if on { Draw.fill(sw, t["ok"].withAlphaComponent(0.85), radius: 7) } else { Draw.stroke(sw, t.input, radius: 7) }
+                    let k: CGFloat = 10
+                    let kx = on ? sw.maxX - k - 2 : sw.minX + 2
+                    Draw.fill(CGRect(x: kx, y: sw.midY - k / 2, width: k, height: k), on ? t["insp"] : t["muted"], radius: k / 2)
+                case "enum":
+                    Draw.stroke(cr, t.input, radius: 5)
+                    let ax = Draw.textRight("▾", right: cr.maxX - 7, midY: cr.midY, font: UITheme.sans(10), color: t["muted"])
+                    Draw.text(value, x: cr.minX + 8, midY: cr.midY, font: UITheme.mono(11), color: t["text"], maxWidth: max(0, ax - 6 - cr.minX - 8))
+                default:
+                    Draw.fill(cr, t["insp"].withAlphaComponent(0.5), radius: 5)
+                    Draw.stroke(cr, t.input, radius: 5)
+                    let font = kind == "string" ? UITheme.mono(11) : AppsView.num(11.5)
+                    if value.isEmpty { Draw.text("not set", x: cr.minX + 8, midY: cr.midY, font: UITheme.sans(11), color: t["muted"]) }
+                    else { Draw.text(value, x: cr.minX + 8, midY: cr.midY, font: font, color: t["text"], maxWidth: max(0, cr.width - 16)) }
+                }
+            }
+            els.append((f.id, cr))
+            if let rid = f.reset_id {
+                let rr = CGRect(x: inR - resetW, y: m1 - 10, width: resetW, height: 20)
+                if draw { Draw.text("Reset", x: rr.minX + 5, midY: rr.midY, font: bf, color: t["muted"]) }
+                els.append((rid, rr))
+            }
+            var ly = y + 24 + 7
+            if let help = f.help, !help.isEmpty {
+                if draw { Draw.text(help, x: inL, midY: ly, font: UITheme.sans(11.5), color: t["text"], maxWidth: max(0, inR - inL)) }
+                ly += 15
+            }
+            if draw {
+                let src: String
+                switch f.source {
+                case "this machine": src = "set on this machine"
+                case "all machines": src = "set for all machines"
+                default: src = "default"
+                }
+                let line = [src, f.detail ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                Draw.text(line, x: inL, midY: ly, font: UITheme.sans(10.5), color: f.overridden == true ? t["fn"] : t["muted"], maxWidth: max(0, inR - inL))
+            }
+            y += rh + 4
+        }
+        return frame.maxY + 6
     }
 
     private func layoutInstance(_ i: AppsViewModel.Instance, y y0: CGFloat, x1: CGFloat, p: CGFloat, right: CGFloat, t: UITheme, draw: Bool,

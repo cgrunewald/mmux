@@ -313,6 +313,9 @@ type Out = mpsc::UnboundedSender<Vec<u8>>;
 /// bucket and `health.ok` (f43: `log` lines go to the supervisor's instance ring).
 pub struct AppSink {
     ident: AppIdent,
+    /// `app.hello`'s `config`: `ident.config` until live settings change it for a job role
+    /// (a service restarts with a new socket instead).
+    config: Mutex<Json>,
     /// Live connections' writers.
     conns: Mutex<HashMap<u64, Out>>,
     /// `bus.serve`: (connection, patterns).
@@ -331,6 +334,7 @@ pub struct AppSink {
 impl AppSink {
     fn new(ident: AppIdent) -> Arc<AppSink> {
         Arc::new(AppSink {
+            config: Mutex::new(ident.config.clone()),
             ident,
             conns: Mutex::default(),
             serve: Mutex::default(),
@@ -343,6 +347,9 @@ impl AppSink {
     }
 
     pub fn ident(&self) -> &AppIdent { &self.ident }
+
+    /// The `[config]` values `app.hello` hands out now.
+    pub fn config(&self) -> Json { self.config.lock().unwrap().clone() }
 
     /// Inbound requests waiting on the service.
     pub fn in_flight(&self) -> usize { self.pending.lock().unwrap().len() }
@@ -500,6 +507,9 @@ impl AppSocket {
     pub fn ident(&self) -> &AppIdent { &self.sink.ident }
 
     pub fn sink(&self) -> &Arc<AppSink> { &self.sink }
+
+    /// Live settings changed for a job role: its next run's `app.hello` gets `config`.
+    pub fn set_config(&self, config: Json) { *self.sink.config.lock().unwrap() = config; }
 }
 
 impl Drop for AppSocket {
@@ -708,7 +718,7 @@ pub(crate) async fn handle(daemon: &Weak<Daemon>, sink: &Arc<AppSink>, conn: u64
         "app.hello" => {
             d.apps.supervisor.hello(&ident.app, &ident.role); // f43: the ready_wait fallback counts from here
             let grants: Vec<String> = current_grants(&d, ident).iter().map(|g| g.to_string()).collect();
-            Ok(json!({"app": ident.app, "role": ident.role, "node": node_of(&d, ident), "version": ident.version, "config": ident.config, "grants": grants}))
+            Ok(json!({"app": ident.app, "role": ident.role, "node": node_of(&d, ident), "version": ident.version, "config": sink.config(), "grants": grants}))
         }
         "bus.request" | "bus.signal" => {
             let kind = if method == "bus.request" { BusKind::Request } else { BusKind::Signal };

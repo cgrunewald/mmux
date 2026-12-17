@@ -149,6 +149,8 @@ pub struct FakeFleet {
     /// The signed network doc as pushed (live URLs).
     network: Option<NetworkConfig>,
     feed: Arc<Mutex<Vec<FeedItem>>>,
+    /// Fabric tokens the daemons read (kept for [`FakeFleet::restart_node`]).
+    tokens: Tokens,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
     startup: Duration,
     closed: AtomicBool,
@@ -396,6 +398,7 @@ impl FakeFleet {
             hubs: Vec::new(),
             network: None,
             feed: Arc::default(),
+            tokens: tokens.clone(),
             tasks: Mutex::new(Vec::new()),
             startup: Duration::ZERO,
             closed: AtomicBool::new(false),
@@ -546,6 +549,47 @@ impl FakeFleet {
             bail!("install {} on {n}: {} (report {report:?})", report.app, o.error.as_deref().unwrap_or_default());
         }
         Ok(report)
+    }
+
+    /// Restart `node`'s mmuxd on the same dirs (its signed docs, bundles and app state stay on
+    /// disk): the old daemon shuts down (its instances stop), its links are cut so the relay and
+    /// the controller redial, a new daemon boots and reconciles from what it holds. Waits until
+    /// every link is up again. Nodes the Mac relay dials only (their links go through a
+    /// forwarder the restart cuts): a fleet without a network doc.
+    pub async fn restart_node(&mut self, name: &str) -> Result<()> {
+        if !self.mac_nodes.iter().any(|n| n == name) {
+            bail!("restart_node {name}: only nodes the Mac relay dials (relay-mac) can be restarted");
+        }
+        let old = self.nodes.remove(name).ok_or_else(|| anyhow!("no node {name}"))?;
+        old.daemon.shutdown().await;
+        old.server.abort();
+        let links: Vec<(String, String)> = self.links.keys().into_iter().filter(|(n, _)| n == name).collect();
+        for (n, f) in &links {
+            if let Some(l) = self.links.get(n, f) {
+                l.gate.block();
+                l.gate.cut();
+            }
+        }
+        let root = self.root().to_owned();
+        let mut started = None;
+        let end = tokio::time::Instant::now() + T;
+        while started.is_none() {
+            // the old listener goes away with its aborted task
+            match start_node(&root, name, &self.tokens, &self.links).await {
+                Ok(n) => started = Some(n),
+                Err(e) if tokio::time::Instant::now() >= end => bail!("restart {name}: {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        let node = started.expect("started");
+        self.daemons.insert(name.to_owned(), node.daemon.clone());
+        self.nodes.insert(name.to_owned(), node);
+        for (n, f) in &links {
+            if let Some(l) = self.links.get(n, f) {
+                l.gate.heal();
+            }
+        }
+        self.wait_links_up(LINKS_UP).await
     }
 
     /// `app.status` on `node`.

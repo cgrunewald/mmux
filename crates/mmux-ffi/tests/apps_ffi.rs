@@ -484,6 +484,21 @@ fn live_install_consent_and_panel_bridge() {
     let rep = ctl(&mut c, words(&["consent", "approve"])).unwrap();
     assert_eq!(rep["nodes"]["atlas"]["ok"], true, "{rep}");
     assert_eq!(placed_tree(&mut c, "echo-d").as_deref(), Some(want_tree.as_str()), "the sheet installs the headless bundle");
+    // live settings while the app runs (`mmux apps config` = apps.config / apps.config.set; the Apps tab's
+    // Settings form = core's `apps set` → AppAction config): in the signed placement, on top of the bundle's values
+    let v = verb(&mut c, "apps.config", json!({"app": "echo-c"})).unwrap();
+    let workers = v["fields"].as_array().unwrap().iter().find(|f| f["key"] == "workers").cloned().unwrap();
+    assert_eq!((&workers["default"], &workers["effective"]["atlas"], &v["machines"]), (&json!(5), &json!(5), &json!(["atlas"])), "{v}");
+    let ch = verb(&mut c, "apps.config.set", json!({"app": "echo-c", "on": "atlas", "set": ["workers=7"]})).unwrap();
+    assert_eq!((&ch["changed"], &ch["applies"]["atlas"]), (&json!(true), &json!(["workers 5 → 7"])), "{ch}");
+    let e = verb(&mut c, "apps.config.set", json!({"app": "echo-c", "set": ["workers=99", "loud=false"]})).unwrap_err();
+    assert!(e.starts_with("invalid:") && e.contains("above max 8"), "{e}");
+    let cfg = |h: &H, k: &str| h.core.with_state(|s| s.apps.app("echo-c").and_then(|a| a.config.clone()).and_then(|c| c.fields.into_iter().find(|f| f.key == k)));
+    until("the model has atlas's value", Duration::from_secs(10), || cfg(&h, "workers").is_some_and(|f| f.on.get("atlas") == Some(&json!(7))));
+    assert!(cfg(&h, "loud").is_some_and(|f| f.app.is_none()), "a refused change keeps nothing");
+    h.core.dispatch(mmux_model::store::Intent::Command { text: "apps set echo-c '*' loud false".into() });
+    until("the form's change reached the controller", Duration::from_secs(10), || cfg(&h, "loud").is_some_and(|f| f.app == Some(json!(false))));
+    assert_eq!(verb(&mut c, "apps.fleet.docs", json!({})).unwrap()["placement"]["apps"]["echo-c"]["config"], json!({"loud": false}));
     verb(&mut c, "apps.rm", json!({"app": "echo-c"})).unwrap();
     verb(&mut c, "apps.rm", json!({"app": "echo-d"})).unwrap();
 

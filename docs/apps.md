@@ -343,7 +343,7 @@ field's type (`int`, `float`, `bool` = `true`/`false`, `string`) and checked aga
 `min`/`max`/`enum`; any mistake exits `2` and nothing is staged. The values go into the staged copy
 of app.toml, never your source, so the tree sha and consent plan show them, and every instance
 gets them as `MMUX_CONFIG_<NAME>` and in `app.hello`'s `config`. A later install without `--set`
-goes back to the defaults. `--set` works the same whether the running app's controller or the
+goes back to the defaults (live settings, below, stay). `--set` works the same whether the running app's controller or the
 headless one installs: through the app, the plan it shows (and the consent sheet, for `ctl apps
 install <dir> --set k=v`) has the values and the tree they make, and the install is refused
 (`consent_required`) if the bundle is no longer the tree that was approved.
@@ -351,6 +351,56 @@ install <dir> --set k=v`) has the values and the tree they make, and the install
 | ![consent sheet](img/apps/consent.png) | ![Apps tab](img/apps/apps-view.png) |
 |---|---|
 | The consent sheet for an update: new grants and agent tools are marked `new` | The Apps tab: each app, its instances, Restart / Logs; old daemons get a banner |
+
+### Settings: `mmux apps config`
+
+`--set` bakes values into the bundle. To change them on a running app, app-wide or on one machine, without a
+re-install, use live settings:
+
+```text
+mmux apps config cfgshow                     the table (--json: schema, values, value and source per machine)
+cfgshow: 2 settings · runs on atlas, forge
+KEY      TYPE               DEFAULT  ALL MACHINES  PER MACHINE  VALUE                  DESCRIPTION
+mode     string: fast|safe  fast     -             forge=safe   atlas=fast forge=safe
+workers  int 1–8            2        5             forge=7      atlas=5 forge=7        Parallel jobs (usually set per machine)
+
+mmux apps config cfgshow workers=5           every machine
+cfgshow: settings for every machine saved (placement v2)
+  atlas: workers 2 → 5
+  forge: workers 2 → 5
+  services restart where their values changed; jobs use them from their next run
+mmux apps config cfgshow workers=7 mode=safe --on forge     one machine (wins over the app-wide value there)
+mmux apps config cfgshow --unset workers [--on forge]       back to the app-wide value / the bundle's
+```
+
+- **The value an instance on machine N gets** (`MMUX_CONFIG_<NAME>`, `app.hello`'s `config`): the manifest
+  default ← install `--set` (both in the bundle) ← the app-wide value ← N's own value. Only keys `[config]`
+  declares; each value is checked like `--set` (type, `min`/`max`, `enum`). Any bad key, value or machine exits
+  `2` and nothing changes (one edit is all or nothing). Setting a value it already has changes nothing.
+- **Any key can be set per machine.** `per_machine = true` in `[config]` is a hint: the table and the app's form
+  say "usually set per machine".
+- **Where they live:** in the signed placement, next to the `apps stop` holds (`config` and `config_on` of the
+  app's entry), so they survive daemon and controller restarts, failover and re-installs. A new version that no
+  longer declares a key, or whose type/`min`/`max`/`enum` no longer accepts a value, drops that override.
+- **What restarts:** each mmuxd computes its instances' values from the doc it holds. A service whose values
+  changed restarts with them (its log: `settings changed: mode fast → safe, workers 5 → 7; restarting`; values longer than
+  80 chars are named, not shown); the others keep running. A scheduled job is not interrupted: its next run gets
+  the new values (`settings changed: … (from the next run)`).
+- **No consent.** Config is not a permission: `apps config` is authorized like `apps stop` (the fleet key; through
+  the running app, ctl's `apps` approval group when `[ctl] require_approval` lists it).
+- **Older mmuxd** (no `app-config` cap) ignores the settings: its instances keep the bundle's values, and
+  `apps config` warns `forge: its mmuxd is too old for live settings and keeps the bundle values`.
+- A machine the app does not run on now can be given a value (a warning says so): it applies when the app is
+  placed there.
+
+In the app, the Apps tab's **Settings** action (an app with `[config]`) opens a form generated from the schema:
+a scope popup (All machines / each machine the app runs on), and per key its control (a number or text field,
+asked for through the prompt; a switch for a bool; a popup for an `enum`), **Reset** when the value is set at that
+scope, the description as help, and where the value comes from (default, set for all machines, set on this
+machine). Edits go through core (`apps set|unset|scope <app> …`, element ids `insp.apps.settings:<app>`,
+`insp.apps.settings.scope:<app>`, `insp.apps.setting:<app>/<key>`, `insp.apps.setting.reset:<app>/<key>`) to the
+same controller call. Fixture: `crates/mmux-ffi/fixtures/apps-settings.json`. Tests: `mmux-fleet/tests/config.rs`,
+`mmux-fakefleet/tests/app_config.rs`, `mmux-cli/tests/apps_cli.rs` (`apps_config_*`).
 
 ## 6. State: KV and queues
 
@@ -540,6 +590,7 @@ mmux apps jobs backup --history [--role R] [--on N] [-n 20] [--json]   stored ru
 mmux apps jobs backup.nightly --log [<run-id>|last] [--on N]           one run's stored output (§15)
 mmux apps new backup --template job      → app.toml (schedule + run), job.sh, README.md
 mmux apps stop demo/worker [--node forge] · mmux apps start demo/worker [--node forge]   held in the placement (§2)
+mmux apps config demo [k=v…] [--unset k] [--on forge] [--json]   live settings, no re-install (§5 "Settings")
 mmux apps rollout echo --on atlas [--yes] · mmux apps rollback echo · mmux apps rm demo
 mmux apps secret set echo TOKEN < value
 mmux apps revoke echo pane.write --on atlas

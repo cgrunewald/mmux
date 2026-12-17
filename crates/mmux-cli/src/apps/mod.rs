@@ -13,6 +13,7 @@
 //!  rollout / rollback / rm / revoke / secret set     Controller (f28) / update_docs (f27) / FileSecrets (f26)
 //!  stop / start <app>/<role> [--node N]   GH #13: Controller::hold: an operator hold in the signed placement
 //!                 (survives daemon restarts, re-installs, failover) ─► the role placed again
+//!  config <app> [k=v…] [--unset k] [--on N]   live [config] values in the signed placement (settings.rs)
 //!  new <name>     templates/ (embedded) ─► app.toml + service in an empty dir (scaffold.rs)
 //!  dev <dir>      install (auto-approve) on --on nodes, re-push on change ≤ 1/s, stream logs (dev.rs)
 //! ```
@@ -20,6 +21,7 @@
 pub mod ctx;
 mod dev;
 mod scaffold;
+mod settings;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -39,7 +41,7 @@ use mmux_proto::fleet::{exit, InstanceState, InstanceStatus};
 use serde_json::{json, Value};
 
 /// The verbs, in usage order.
-pub const VERBS: &[&str] = &["new", "dev", "install", "status", "jobs", "run", "logs", "stop", "start", "rollout", "rollback", "rm", "revoke", "secret"];
+pub const VERBS: &[&str] = &["new", "dev", "install", "status", "jobs", "run", "logs", "stop", "start", "config", "rollout", "rollback", "rm", "revoke", "secret"];
 
 /// Usage text (`mmux apps --help`).
 pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed on machines, supervised services and scheduled jobs
@@ -61,6 +63,9 @@ pub const USAGE: &str = "usage: mmux apps <verb> …   fleet apps: roles placed 
   stop <app>/<role> [--node N] [--json]          stop that role on N (else everywhere) and keep it stopped: restarts,
                                                  re-installs and failover leave it so; status shows `stopped (held)`
   start <app>/<role> [--node N] [--json]         undo stop: the role is placed there again
+  config <app> [--json]                          live settings: each [config] key, its default, overrides, value per machine
+  config <app> k=v… [--unset k]… [--on N]        change them (app-wide, or on machine N): only instances whose values
+                                                 change restart; jobs use them from their next run. No re-install
   rollout <app> --on a,b [<src>] [--yes]         canary the newest staged version (or <src>) on those machines
   rollback <app> [<tree>]                        activate an earlier version (default: the one before)
   rm <app>                                       stop it and remove its bundles everywhere
@@ -144,6 +149,11 @@ fn check_args(verb: &str, a: &Args) -> Result<(), String> {
         "rollback" if !(1..=2).contains(&n) => bad("apps rollback <app> [<tree>]"),
         "stop" | "start" if n != 1 || split_job(&a.pos[1]).is_none() => bad(&format!("apps {verb} <app>/<role> [--node N]   (e.g. apps {verb} demo/worker --node forge)")),
         "stop" | "start" if a.on.len() > 1 => bad(&format!("apps {verb}: one --node at a time (or none: every machine)")),
+        "config" if n < 1 || split_job(&a.pos[1]).is_some() => bad("apps config <app> [k=v…] [--unset k]… [--on <machine>] [--json]"),
+        "config" if a.pos[2..].iter().any(|kv| !kv.contains('=') || kv.starts_with('=')) => bad(&format!("apps config {}: want key=value, got {:?}", a.pos[1], a.pos[2..].iter().find(|kv| !kv.contains('=') || kv.starts_with('=')).cloned().unwrap_or_default())),
+        "config" if a.on.len() > 1 => bad("apps config: one --on machine at a time (or none: every machine)"),
+        "config" if a.on.len() == 1 && n == 1 && a.unsets.is_empty() => bad("apps config: --on goes with k=v or --unset k (the table shows every machine)"),
+        v if v != "config" && !a.unsets.is_empty() => bad("--unset applies to `apps config` only"),
         "rm" if n != 1 => bad("apps rm <app>"),
         "rm" if a.purge => bad("apps rm --purge: deleting app state on the machines is not supported by mmuxd yet; `apps rm <app>` keeps it"),
         "revoke" if n != 2 || a.on.len() != 1 => bad("apps revoke <app> <grant> --on <node>"),
@@ -230,6 +240,7 @@ async fn headless(verb: &str, a: &Args, h: &Headless) -> i32 {
             hold(&h.ctl, verb, p(1), a.on.first().map(String::as_str), a.json).await
         }
         "secret" => secret_set(&h.ctl, p(2), p(3)),
+        "config" => settings::headless(h, a).await,
         _ => usage(NOUN, USAGE, ""),
     }
 }
@@ -1072,6 +1083,7 @@ fn run_ctl(verb: &str, a: &Args, sock: &std::path::Path) -> i32 {
         "rollback" => ctx::ctl_print(NOUN, sock, "apps.rollback", json!({"app": p(1), "tree": a.pos.get(2)}), a.json),
         "rm" => ctx::ctl_print(NOUN, sock, "apps.rm", json!({"app": p(1)}), a.json),
         "stop" | "start" => ctx::ctl_print(NOUN, sock, &format!("apps.{verb}"), json!({"target": p(1), "node": a.on.first()}), a.json), // GH #13
+        "config" => settings::ctl(sock, a),
         "revoke" => ctx::ctl_print(NOUN, sock, "apps.revoke", json!({"app": p(1), "grant": p(2), "on": a.on[0]}), a.json),
         "secret" => {
             let value = match ctx::read_secret(&format!("value for {} secret {}: ", p(2), p(3))) {

@@ -9,6 +9,7 @@
 //! | [`stage`], [`install`], [`push`] | f28 |
 //! | [`status`] | f29 |
 //! | [`secrets`] | f26 |
+//! | [`settings`] | live app settings (`mmux apps config`) |
 
 pub mod api;
 pub mod docs;
@@ -17,6 +18,7 @@ pub mod keys;
 pub mod link;
 pub mod push;
 pub mod secrets;
+pub mod settings;
 pub mod stage;
 pub mod status;
 

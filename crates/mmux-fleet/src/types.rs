@@ -428,6 +428,15 @@ pub struct AppPlacement {
     /// start` removes them. Not serialized when empty (older docs decode unchanged).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub held: BTreeMap<String, BTreeSet<String>>,
+    /// Live settings (`mmux apps config <app> k=v`): `[config]` overrides for every machine, on top
+    /// of the bundle's values (manifest default, install `--set`). Not part of the bundle: a change
+    /// restarts only the instances whose values change ([`crate::config::effective`]). Not
+    /// serialized when empty; an older mmuxd ignores it (its instances keep the bundle values).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, serde_json::Value>,
+    /// `mmux apps config <app> k=v --on <machine>`: machine → overrides that win over [`config`](Self::config) there.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub config_on: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 }
 
 /// [`AppPlacement::held`] entry: the whole role is stopped, on every machine.

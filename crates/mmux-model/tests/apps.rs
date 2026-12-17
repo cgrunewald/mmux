@@ -67,6 +67,7 @@ fn fixture_snapshot() -> AppsSnapshot {
             status_text: a["status_text"].as_str().map(str::to_owned),
             needs_consent: a["needs_consent"].as_bool().unwrap_or(false),
             ui: AppUi::default(),
+            config: serde_json::from_value(a["config"].clone()).ok(),
         });
     }
     snap
@@ -1095,4 +1096,106 @@ fn consent_sheet_shows_blob_storage() {
     let c = h.s.view().consent.expect("sheet");
     assert_eq!(c.blobs.as_ref().map(|b| b.text.as_str()), Some("blobs: up to 256 MB per machine · unpinned blobs kept 7d after last use"));
     assert!(h.ids().contains(&"sheet.consent.blobs".to_owned()), "{:?}", h.ids());
+}
+
+// ------------------------------------------------------------------ live settings (`mmux apps config`)
+
+/// The fixture plus beads-fleet's `[config]` (as the ffi builds it from fleetctl's `ConfigView`).
+fn with_settings() -> H {
+    let mut h = H::new();
+    let mut snap = fixture_snapshot();
+    snap.apps[0].config = serde_json::from_value(json!({
+        "machines": ["atlas", "forge"],
+        "fields": [
+            {"key": "workers", "type": "int", "default": 2, "min": 1.0, "max": 8.0, "per_machine": true, "description": "Parallel claims", "app": 3, "on": {"forge": 6}, "effective": {"atlas": 3, "forge": 6}},
+            {"key": "mode", "type": "string", "default": "fast", "enum": ["fast", "safe"]},
+            {"key": "loud", "type": "bool", "default": false},
+            {"key": "repo", "type": "string"}
+        ]
+    }))
+    .unwrap();
+    h.run(Intent::AppsStatus { status: snap });
+    h.open_apps();
+    h
+}
+
+fn settings(h: &H) -> Option<SettingsView> { h.row(BF).settings }
+fn field(h: &H, k: &str) -> SettingView { settings(h).expect("settings open").fields.into_iter().find(|f| f.key == k).unwrap_or_else(|| panic!("no field {k}")) }
+fn config_target(fx: &[Effect]) -> Value {
+    let a = actions(fx);
+    assert_eq!(a.len(), 1, "{fx:?}");
+    assert_eq!((a[0].0.as_str(), a[0].1.as_str()), (BF, "config"));
+    serde_json::from_str(a[0].2.as_deref().unwrap()).unwrap()
+}
+
+/// An app with `[config]` gets a Settings action; it opens a form generated from the schema at a
+/// scope (all machines / one), with the value and where it comes from, help text and resets; a
+/// click edits (bool flips, enum: next value, else a prompt for `apps set …`); every change is an
+/// `AppAction config` for the controller (= `mmux apps config`), nothing changes in core itself.
+#[test]
+fn settings_form_from_config_and_its_edits() {
+    let mut h = with_settings();
+    let acts: Vec<String> = h.row(BF).actions.iter().map(|a| a.id.clone()).collect();
+    assert!(acts.contains(&"insp.apps.action:settings:beads-fleet".to_owned()), "{acts:?}");
+    assert!(!h.row("fleet-health").actions.iter().any(|a| a.id.contains(":settings:")), "no [config], no Settings");
+    assert!(settings(&h).is_none());
+    assert!(actions(&click(&mut h, "insp.apps.action:settings:beads-fleet")).is_empty());
+    let st = settings(&h).expect("open");
+    assert_eq!((st.id.as_str(), st.scope.id.as_str(), st.scope.label.as_str(), st.scope.value.as_str()), ("insp.apps.settings:beads-fleet", "insp.apps.settings.scope:beads-fleet", "All machines", "*"));
+    assert_eq!(st.scope.options.iter().map(|o| (o.value.as_str(), o.selected)).collect::<Vec<_>>(), vec![("*", true), ("atlas", false), ("forge", false)]);
+    assert_eq!(st.scope.options[2].command, "apps scope beads-fleet forge");
+
+    // all machines: the app-wide value, its reset, the per-machine note; kinds by schema
+    let w = field(&h, "workers");
+    assert_eq!((w.kind.as_str(), w.value.as_str(), w.source.as_str(), w.overridden), ("int", "3", "all machines", true));
+    assert_eq!((w.reset_id.as_deref(), w.help.as_str(), w.detail.as_str()), (Some("insp.apps.setting.reset:beads-fleet/workers"), "Parallel claims", "int 1–8 · set per machine on forge: 6"));
+    let m = field(&h, "mode");
+    assert_eq!((m.kind.as_str(), m.value.as_str(), m.source.as_str(), m.reset_id.clone(), m.choices.clone()), ("enum", "fast", "default", None, vec!["fast".to_owned(), "safe".to_owned()]));
+    assert_eq!(m.choice_commands[1], "apps set beads-fleet '*' mode safe");
+    assert_eq!((field(&h, "loud").kind.as_str(), field(&h, "repo").value.as_str()), ("bool", ""));
+    let ids = h.ids();
+    for id in ["insp.apps.settings:beads-fleet", "insp.apps.settings.scope:beads-fleet", "insp.apps.setting:beads-fleet/workers", "insp.apps.setting.reset:beads-fleet/workers"] {
+        assert!(ids.contains(&id.to_owned()), "{id} is an element: {ids:?}");
+    }
+
+    // edits at all machines: bool flips, enum steps, reset drops the app-wide value
+    assert_eq!(config_target(&click(&mut h, "insp.apps.setting:beads-fleet/loud")), json!({"on": null, "set": {"loud": "true"}, "unset": []}));
+    assert_eq!(config_target(&click(&mut h, "insp.apps.setting:beads-fleet/mode")), json!({"on": null, "set": {"mode": "safe"}, "unset": []}));
+    assert_eq!(config_target(&click(&mut h, "insp.apps.setting.reset:beads-fleet/workers")), json!({"on": null, "set": {}, "unset": ["workers"]}));
+    // a number asks for the value: the palette prompt runs `apps set … workers <text>`
+    assert!(actions(&click(&mut h, "insp.apps.setting:beads-fleet/workers")).is_empty());
+    let p = h.s.palette.prompt.clone().expect("prompt open");
+    assert_eq!((p.title.as_str(), p.command.as_str(), p.placeholder.as_str()), ("beads-fleet workers on all machines", "apps set beads-fleet '*' workers", "int 1–8 · now 3"));
+    h.run(Intent::PaletteClose);
+    assert_eq!(config_target(&h.run(Intent::Command { text: "apps set beads-fleet '*' repo 'acme/web api'".into() })), json!({"on": null, "set": {"repo": "acme/web api"}, "unset": []}));
+
+    // scope: a click cycles all → atlas → forge; atlas shows the app-wide value (not set there), forge its own
+    click(&mut h, "insp.apps.settings.scope:beads-fleet");
+    let w = field(&h, "workers");
+    assert_eq!((settings(&h).unwrap().scope.label.as_str(), w.value.as_str(), w.source.as_str(), w.overridden, w.reset_id), ("atlas", "3", "all machines", false, None));
+    assert_eq!(config_target(&click(&mut h, "insp.apps.setting:beads-fleet/loud")), json!({"on": "atlas", "set": {"loud": "true"}, "unset": []}));
+    click(&mut h, "insp.apps.settings.scope:beads-fleet");
+    let w = field(&h, "workers");
+    assert_eq!((w.value.as_str(), w.source.as_str(), w.overridden, w.detail.as_str()), ("6", "this machine", true, "int 1–8"));
+    assert_eq!(config_target(&click(&mut h, "insp.apps.setting.reset:beads-fleet/workers")), json!({"on": "forge", "set": {}, "unset": ["workers"]}));
+    click(&mut h, "insp.apps.setting:beads-fleet/repo");
+    assert_eq!(h.s.palette.prompt.clone().unwrap().command, "apps set beads-fleet forge repo");
+    h.run(Intent::PaletteClose);
+    click(&mut h, "insp.apps.settings.scope:beads-fleet");
+    assert_eq!(settings(&h).unwrap().scope.value, "*", "back to all machines");
+
+    // typed commands: an unknown key / machine is a toast, nothing sent; the commands round-trip
+    assert!(actions(&h.run(Intent::Command { text: "apps set beads-fleet '*' nope 1".into() })).is_empty());
+    assert!(h.s.toasts.iter().any(|t| t.text.contains("has no setting `nope`")), "{:?}", h.s.toasts);
+    h.run(Intent::Command { text: "apps scope beads-fleet nowhere".into() });
+    assert!(h.s.toasts.iter().any(|t| t.text.contains("does not run on nowhere")));
+    assert!(actions(&h.run(Intent::Command { text: "apps settings fleet-health".into() })).is_empty());
+    assert!(h.s.toasts.iter().any(|t| t.text.contains("fleet-health has no settings")));
+    for c in ["apps set beads-fleet forge repo 'a b'", "apps unset beads-fleet '*' workers", "apps scope beads-fleet next", "apps edit beads-fleet/mode", "apps settings beads-fleet"] {
+        let parsed = mmux_model::command::parse_chain(c).unwrap();
+        assert_eq!(parsed.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("; "), c, "round trip");
+    }
+    // the Settings action closes it again
+    click(&mut h, "insp.apps.action:settings:beads-fleet");
+    assert!(settings(&h).is_none());
 }

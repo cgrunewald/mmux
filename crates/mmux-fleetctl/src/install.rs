@@ -86,7 +86,7 @@ pub mod warn {
 /// f28's controller state: installs are serialized; the running wait is tunable.
 #[derive(Debug)]
 pub struct InstallState {
-    op: tokio::sync::Mutex<()>,
+    pub(crate) op: tokio::sync::Mutex<()>,
     wait_ms: AtomicU64,
 }
 
@@ -94,7 +94,7 @@ impl Default for InstallState {
     fn default() -> Self { Self { op: tokio::sync::Mutex::new(()), wait_ms: AtomicU64::new(WAIT_RUNNING.as_millis() as u64) } }
 }
 
-fn invalid(msg: impl Into<String>) -> CtlError { CtlError::Invalid(vec![Diag::whole(msg)]) }
+pub(crate) fn invalid(msg: impl Into<String>) -> CtlError { CtlError::Invalid(vec![Diag::whole(msg)]) }
 
 fn wall_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 

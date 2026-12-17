@@ -41,6 +41,9 @@ pub mod caps {
     pub const BUNDLES2: &str = "bundles2";
     /// Link layer status (`net.*`, `bus.forward`; CONTRACTS §5, §6.6).
     pub const NET: &str = "net";
+    /// Live app settings: the daemon applies `config` / `config_on` of the Placement doc
+    /// (docs/apps.md "Settings"); without it a machine keeps the bundle's `[config]` values.
+    pub const APP_CONFIG: &str = "app-config";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

@@ -242,6 +242,17 @@ pub enum AppsCmd {
     RmUndoable(String),
     /// fu-ui: `apps undo [<app>]`: cancel a Remove still in its undo window (empty = every one pending).
     Undo(String),
+    /// `apps settings <app>`: open / close the app's Settings section (live `[config]`).
+    Settings(String),
+    /// `apps scope <app> <*|machine|next>`: the machine the Settings form shows and edits.
+    Scope(String, String),
+    /// `apps edit <app>/<key>`: a click on a setting: a bool flips, an enum takes its next value,
+    /// anything else asks for the value (`apps set …`).
+    Edit(String),
+    /// `apps set <app> <*|machine> <key> <value>`: a live setting (`mmux apps config <app> k=v [--on m]`).
+    Set(String, String, String, String),
+    /// `apps unset <app> <*|machine> <key>`: drop that override.
+    Unset(String, String, String),
 }
 
 /// `paste image` · `paste clipboard-bridge on|off` (harness/agents/CONTRACTS.md §8, §11).
@@ -1209,7 +1220,12 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["back"] => Command::Apps(AppsCmd::Back), // f43
             ["restart"] => Command::Apps(AppsCmd::Restart(String::new())), // f43: the selected row
             ["logs"] => Command::Apps(AppsCmd::Logs(String::new())), // f43: the selected row
-            _ => return cerr("usage: apps open | apps restart|logs [<app>[/<role>@<node>]] | apps rollback|rm <app> | apps panel <app>[/<panel>] | apps consent approve|cancel|toggle <node>:<grant> | apps select +n|-n|<target> | apps toggle <app> | apps enter | apps ask rm|rollback <app> | apps cancel | apps back | apps rm --undoable <app> | apps undo [<app>]"), // f43: + select/toggle/enter/ask/cancel/back
+            ["settings", a] => Command::Apps(AppsCmd::Settings(a.to_owned())),
+            ["scope", a, s] => Command::Apps(AppsCmd::Scope(a.to_owned(), s.to_owned())),
+            ["edit", t] if t.contains('/') => Command::Apps(AppsCmd::Edit(t.to_owned())),
+            ["set", a, s, k, ref v @ ..] if !v.is_empty() => Command::Apps(AppsCmd::Set(a.to_owned(), s.to_owned(), k.to_owned(), v.join(" "))),
+            ["unset", a, s, k] => Command::Apps(AppsCmd::Unset(a.to_owned(), s.to_owned(), k.to_owned())),
+            _ => return cerr("usage: apps open | apps restart|logs [<app>[/<role>@<node>]] | apps rollback|rm <app> | apps panel <app>[/<panel>] | apps consent approve|cancel|toggle <node>:<grant> | apps select +n|-n|<target> | apps toggle <app> | apps enter | apps ask rm|rollback <app> | apps cancel | apps back | apps rm --undoable <app> | apps undo [<app>] | apps settings <app> | apps scope <app> <*|machine|next> | apps edit <app>/<key> | apps set <app> <*|machine> <key> <value> | apps unset <app> <*|machine> <key>"), // f43: + select/toggle/enter/ask/cancel/back
         },
         "paste" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["image"] => Command::Paste(PasteCmd::Image),
@@ -1554,6 +1570,11 @@ impl fmt::Display for Command {
             Apps(AppsCmd::RmUndoable(a)) => write!(f, "apps rm --undoable {}", quote(a)), // fu-ui
             Apps(AppsCmd::Undo(a)) if a.is_empty() => f.write_str("apps undo"), // fu-ui
             Apps(AppsCmd::Undo(a)) => write!(f, "apps undo {}", quote(a)), // fu-ui
+            Apps(AppsCmd::Settings(a)) => write!(f, "apps settings {}", quote(a)),
+            Apps(AppsCmd::Scope(a, s)) => write!(f, "apps scope {} {}", quote(a), quote(s)),
+            Apps(AppsCmd::Edit(t)) => write!(f, "apps edit {}", quote(t)),
+            Apps(AppsCmd::Set(a, s, k, v)) => write!(f, "apps set {} {} {} {}", quote(a), quote(s), quote(k), quote(v)),
+            Apps(AppsCmd::Unset(a, s, k)) => write!(f, "apps unset {} {} {}", quote(a), quote(s), quote(k)),
             Paste(PasteCmd::Image) => f.write_str("paste image"),
             Paste(PasteCmd::ClipboardBridge(true)) => f.write_str("paste clipboard-bridge on"),
             Paste(PasteCmd::ClipboardBridge(false)) => f.write_str("paste clipboard-bridge off"),
@@ -1856,6 +1877,11 @@ impl Command {
             Apps(AppsCmd::RmUndoable(a)) => format!("Apps: remove {a} (with undo)"), // fu-ui
             Apps(AppsCmd::Undo(a)) if a.is_empty() => "Apps: undo remove".into(), // fu-ui
             Apps(AppsCmd::Undo(a)) => format!("Apps: undo remove of {a}"), // fu-ui
+            Apps(AppsCmd::Settings(a)) => format!("Apps: settings of {a}"),
+            Apps(AppsCmd::Scope(a, sc)) => format!("Apps: {a} settings on {}", if sc == "*" { "all machines" } else { sc }),
+            Apps(AppsCmd::Edit(t)) => format!("Apps: edit setting {t}"),
+            Apps(AppsCmd::Set(a, sc, k, v)) => format!("Apps: set {a} {k} = {v}{}", if sc == "*" { String::new() } else { format!(" on {sc}") }),
+            Apps(AppsCmd::Unset(a, sc, k)) => format!("Apps: reset {a} {k}{}", if sc == "*" { String::new() } else { format!(" on {sc}") }),
             Paste(PasteCmd::Image) => "Paste image".into(),
             Paste(PasteCmd::ClipboardBridge(true)) => "Paste: clipboard bridge on".into(),
             Paste(PasteCmd::ClipboardBridge(false)) => "Paste: clipboard bridge off".into(),

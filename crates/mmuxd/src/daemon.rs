@@ -362,7 +362,7 @@ impl Daemon {
 
     pub fn caps() -> Vec<String> {
         let paste = [(crate::files::IMPLEMENTED, caps::FILES), (crate::clip::IMPLEMENTED, caps::CLIP)].into_iter().filter_map(|(on, c)| on.then_some(c));
-        let fleet = [caps::FLEET, caps::APPS, caps::BUNDLES2, caps::NET];
+        let fleet = [caps::FLEET, caps::APPS, caps::BUNDLES2, caps::NET, caps::APP_CONFIG];
         [caps::RESUME, caps::NVIM, caps::GIT, caps::RESOURCES, caps::FETCH, caps::PORTFWD, caps::PLUGINS, caps::RELAY, caps::AGENTS, caps::AGENTS_ICASE].into_iter().chain(paste).chain(fleet).map(|s| s.to_owned()).collect()
     }
 
@@ -370,7 +370,7 @@ impl Daemon {
     pub fn advertised_caps(&self) -> Vec<String> {
         let mut c = Self::caps();
         if !self.apps.enabled() {
-            c.retain(|c| ![caps::FLEET, caps::APPS, caps::BUNDLES2, caps::NET].contains(&c.as_str()));
+            c.retain(|c| ![caps::FLEET, caps::APPS, caps::BUNDLES2, caps::NET, caps::APP_CONFIG].contains(&c.as_str()));
         }
         c
     }

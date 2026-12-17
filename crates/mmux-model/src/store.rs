@@ -3025,6 +3025,7 @@ impl AppState {
                 }
                 AppsCmd::Rm(_) | AppsCmd::Panel(_) | AppsCmd::Consent(_) => {} // f62: run_f62
                 AppsCmd::Select(_) | AppsCmd::Toggle(_) | AppsCmd::Enter | AppsCmd::Ask(..) | AppsCmd::Cancel | AppsCmd::Back | AppsCmd::RmUndoable(_) | AppsCmd::Undo(_) => {} // f43: run_f62 (fu-ui: + RmUndoable, Undo)
+                AppsCmd::Settings(_) | AppsCmd::Scope(..) | AppsCmd::Edit(_) | AppsCmd::Set(..) | AppsCmd::Unset(..) => {} // live settings: run_f62
             },
             Command::Paste(PasteCmd::Image) => fx.push(Effect::PasteImage { pane: self.focused_pane() }),
             Command::Paste(PasteCmd::ClipboardBridge(on)) => {
@@ -5886,6 +5887,26 @@ impl AppState {
                 let t = if t.is_empty() { self.apps.selected_target().map(|t| t.split('/').next().unwrap_or_default().to_owned()).unwrap_or_default() } else { t }; // f43
                 fx.extend(self.apps.click(&format!("insp.apps.action:panel:{t}"))) // f43
             } // f43
+            // live settings (`mmux apps config`): the Settings section, its scope, one field's edit
+            Command::Apps(AppsCmd::Settings(a)) => {
+                if let Err(e) = self.apps.toggle_settings(&a) { self.toast(e, "error") }
+            }
+            Command::Apps(AppsCmd::Scope(a, sc)) => {
+                if let Err(e) = self.apps.set_scope(&a, &sc) { self.toast(e, "error") }
+            }
+            Command::Apps(AppsCmd::Edit(t)) => match self.apps.setting_edit(&t) {
+                Ok(crate::apps::SettingEdit::Effect(e)) => fx.push(e),
+                Ok(crate::apps::SettingEdit::Prompt { title, command, placeholder }) => self.open_prompt(&title, &command, &placeholder),
+                Err(e) => self.toast(e, "error"),
+            },
+            Command::Apps(AppsCmd::Set(a, sc, k, v)) => match self.apps.setting_set(&a, &sc, &k, &v) {
+                Ok(e) => fx.push(e),
+                Err(e) => self.toast(e, "error"),
+            },
+            Command::Apps(AppsCmd::Unset(a, sc, k)) => match self.apps.setting_unset(&a, &sc, &k) {
+                Ok(e) => fx.push(e),
+                Err(e) => self.toast(e, "error"),
+            },
             Command::Apps(AppsCmd::Consent(ConsentCmd::Approve)) => fx.extend(self.apps.consent_answer("", true, Vec::new())),
             Command::Apps(AppsCmd::Consent(ConsentCmd::Cancel)) => fx.extend(self.apps.consent_answer("", false, Vec::new())),
             Command::Apps(AppsCmd::Consent(ConsentCmd::Toggle(ng))) => _ = self.apps.toggle_consent_grant(&ng),

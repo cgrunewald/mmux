@@ -286,7 +286,10 @@ fn solve_app(input: &SolveInput<'_>, app: &str, m: &AppManifest, tree: &str, loa
     let bundle_by_node = cur_app
         .map(|a| a.bundle_by_node.iter().filter(|(n, _)| placed.contains(n)).map(|(n, t)| (n.clone(), t.clone())).collect())
         .unwrap_or_default();
-    Ok(AppPlacement { bundle: tree.to_owned(), bundle_by_node, roles, held })
+    // live settings carry over like holds; overrides this version no longer accepts are dropped
+    let mut out = AppPlacement { bundle: tree.to_owned(), bundle_by_node, roles, held, config: cur_app.map(|a| a.config.clone()).unwrap_or_default(), config_on: cur_app.map(|a| a.config_on.clone()).unwrap_or_default() };
+    crate::config::retain_valid(m, &mut out);
+    Ok(out)
 }
 
 /// Nodes for `role:<app>/<role>`: placement order, with `from` first if it

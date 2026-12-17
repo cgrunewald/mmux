@@ -511,6 +511,7 @@ fn apps_action(rest: &str) -> Option<Vec<Command>> {
         "logs" => AppsCmd::Logs(t),
         "rollback" | "rm" => AppsCmd::Ask(kind.to_owned(), t), // f43: the first click arms the inline confirm
         "panel" => AppsCmd::Panel(t),
+        "settings" => AppsCmd::Settings(t),
         _ => return None,
     })])
 }
@@ -712,6 +713,13 @@ pub static ROUTES: &[Route] = &[
     Route { prefix: "toast.undo:apps.rm:", exact: false, commands: &["apps"], sample: "toast.undo:apps.rm:beads-fleet", history: false, resolve: |_, a, _| Some(vec![Command::Apps(command::AppsCmd::Undo(a.to_owned()))]) }, // fu-ui: the undo toast's button
     Route { prefix: "insp.apps.cancel:", exact: false, commands: &["apps"], sample: "insp.apps.cancel:rm:beads-fleet", history: false, resolve: |_, _, _| Some(vec![Command::Apps(command::AppsCmd::Cancel)]) }, // f43
     Route { prefix: "insp.apps.row:", exact: false, commands: &["apps"], sample: "insp.apps.row:beads-fleet", history: false, resolve: |_, a, _| Some(vec![Command::Apps(command::AppsCmd::Toggle(a.to_owned()))]) }, // f43
+    // live settings: the scope cycles (Swift pops up the list), a field edits, its reset drops the override at the scope shown
+    Route { prefix: "insp.apps.settings.scope:", exact: false, commands: &["apps"], sample: "insp.apps.settings.scope:beads-fleet", history: false, resolve: |_, a, _| Some(vec![Command::Apps(command::AppsCmd::Scope(a.to_owned(), "next".into()))]) },
+    Route { prefix: "insp.apps.setting:", exact: false, commands: &["apps"], sample: "insp.apps.setting:beads-fleet/workers", history: false, resolve: |_, t, _| Some(vec![Command::Apps(command::AppsCmd::Edit(t.to_owned()))]) },
+    Route { prefix: "insp.apps.setting.reset:", exact: false, commands: &["apps"], sample: "insp.apps.setting.reset:beads-fleet/workers", history: true, resolve: |s, t, _| {
+        let (app, key) = t.split_once('/')?;
+        Some(vec![Command::Apps(command::AppsCmd::Unset(app.to_owned(), s.apps.scope(app).unwrap_or("*").to_owned(), key.to_owned()))])
+    } },
     Route { prefix: "insp.apps.instance:", exact: false, commands: &["apps"], sample: "insp.apps.instance:beads-fleet/server@atlas", history: false, resolve: |_, k, _| Some(vec![Command::Apps(command::AppsCmd::Select(k.to_owned()))]) }, // f43
     Route { prefix: "sheet.consent.grant:", exact: false, commands: &["apps"], sample: "sheet.consent.grant:forge:pane.spawn", history: true, resolve: |_, ng, _| Some(vec![Command::Apps(command::AppsCmd::Consent(command::ConsentCmd::Toggle(ng.to_string())))]) },
     Route { prefix: "sheet.consent.approve", exact: true, commands: &["apps"], sample: "sheet.consent.approve", history: true, resolve: |_, _, _| p("apps consent approve") },
@@ -787,6 +795,7 @@ pub struct Allowed {
 /// dependent drags, Swift-local view state, and the transports commands ride on.
 pub static ALLOWED: &[Allowed] = &[
     // ---- element ids the router does not run (Swift-owned or inert)
+    Allowed { what: "insp.apps.menu", reason: "Swift's popup of an app setting's choices / the Settings scope (the click opened it): the chosen item dispatches `apps set …` / `apps scope …` itself", equivalent: Some("apps set") },
     Allowed { what: "sheet.connect.submit", reason: "the answer is the Swift field's text: Swift dispatches `connect submit <text>` itself", equivalent: Some("connect submit") },
     Allowed { what: "sheet.connect.cancel", reason: "a Swift control over the panes: Swift dispatches `connect cancel` itself", equivalent: Some("connect cancel") },
     Allowed { what: "sheet.connect.remember", reason: "a Swift control over the panes: Swift dispatches `connect remember on|off` itself", equivalent: Some("connect remember") },

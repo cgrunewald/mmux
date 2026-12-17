@@ -1,0 +1,25 @@
+{
+  "base": "three-hosts.json",
+  "apps": [
+    {
+      "name": "agent-farm",
+      "version": "0.2.0",
+      "tree8": "7c1d0e42",
+      "installed_ms": 1767225600000,
+      "instances": [
+        {"role": "runner", "node": "atlas", "state": "running", "health_ms": 3, "restarts": 0, "since_ms": 1767225600000},
+        {"role": "runner", "node": "forge", "state": "running", "health_ms": 9, "restarts": 1, "since_ms": 1767229200000}
+      ],
+      "config": {
+        "machines": ["atlas", "forge"],
+        "fields": [
+          {"key": "max_agents", "type": "int", "default": 2, "min": 1, "max": 8, "per_machine": true, "description": "Agents this machine runs at once", "app": 3, "on": {"forge": 6}},
+          {"key": "model", "type": "string", "default": "sonnet", "enum": ["sonnet", "opus", "haiku"], "description": "Model new sessions start with"},
+          {"key": "auto_merge", "type": "bool", "default": false, "description": "Merge green PRs without asking"},
+          {"key": "budget_usd", "type": "float", "default": 20.0, "min": 0.0, "description": "Daily spend cap"},
+          {"key": "repo", "type": "string", "default": "acme/web", "description": "Repository the agents work in"}
+        ]
+      }
+    }
+  ]
+}

@@ -540,3 +540,149 @@ async fn scheduled_job_run_jobs_history_and_log() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// Live settings through the built binary (headless, two machines): `apps config` prints the
+/// table, `k=v` changes every machine, `--on` one, `--unset` resets; only the machines whose
+/// values change restart; a bad key or value exits 2 and signs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apps_config_table_set_unset_and_errors() {
+    isolate_process_home();
+    let names = ["atlas", "forge"];
+    let mut nodes = Vec::new();
+    for n in names {
+        nodes.push(start_node(n).await);
+    }
+    let set = StaticNodes::new();
+    for (n, node) in names.iter().zip(&nodes) {
+        set.insert(n, node.conn.clone());
+    }
+    let _relay = Relay::start(Arc::new(set) as Arc<dyn Nodes>, mmux_relay::RelayConfig::default(), "mac");
+    for (n, node) in names.iter().zip(&nodes) {
+        let end = tokio::time::Instant::now() + LOAD;
+        while node.daemon.bus.node() != *n {
+            assert!(tokio::time::Instant::now() < end, "{n} never attached to the relay");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let home = Arc::new(Home::new());
+    let cfg: String = names.iter().zip(&nodes).map(|(n, node)| host_toml(n, &node.sock)).collect();
+    std::fs::write(home.p().join("config.toml"), cfg).unwrap();
+    let (c, out, err) = cli(&home, &["fleet", "enroll", "atlas", "forge"], None).await;
+    assert_eq!(c, 0, "{out}{err}");
+
+    let app = tmp("mfcfg");
+    std::fs::write(
+        app.path().join("app.toml"),
+        "name = \"cfgshow\"\nversion = \"0.1.0\"\n\n[roles.show]\nplace = { every = true }\nservice = { exec = [\"sh\", \"show.sh\"] }\n\n[config]\nworkers = { type = \"int\", default = 2, min = 1, max = 8, per_machine = true, description = \"Parallel jobs\" }\nmode = { type = \"string\", default = \"fast\", enum = [\"fast\", \"safe\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(app.path().join("show.sh"), "echo \"cfg workers=$MMUX_CONFIG_WORKERS mode=$MMUX_CONFIG_MODE\"\nexec sleep 600\n").unwrap();
+    let (c, out, err) = cli(&home, &["apps", "install", &app.path().display().to_string(), "--yes"], None).await;
+    assert_eq!(c, 0, "{out}{err}");
+
+    // the table: every key, its default, no overrides, the same value everywhere
+    let (c, out, _) = cli(&home, &["apps", "config", "cfgshow"], None).await;
+    assert_eq!(c, 0);
+    assert!(out.starts_with("cfgshow: 2 settings · runs on atlas, forge\nKEY "), "{out}");
+    let row = |out: &str, k: &str| out.lines().find(|l| l.starts_with(&format!("{k} "))).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(row(&out, "workers"), "workers int 1–8 2 - - 2 (all) Parallel jobs (usually set per machine)", "{out}");
+    assert_eq!(row(&out, "mode"), "mode string: fast|safe fast - - fast (all)", "{out}");
+
+    // app-wide, then one machine
+    let (c, out, err) = cli(&home, &["apps", "config", "cfgshow", "workers=5"], None).await;
+    assert_eq!(c, 0, "{err}");
+    assert!(out.contains("cfgshow: settings for every machine saved (placement v") && out.contains("  atlas: workers 2 → 5\n") && out.contains("  forge: workers 2 → 5"), "{out}");
+    let (c, out, err) = cli(&home, &["apps", "config", "cfgshow", "workers=7", "mode=safe", "--on", "forge"], None).await;
+    assert_eq!(c, 0, "{err}");
+    assert!(out.contains("settings for forge saved") && out.contains("  forge: mode fast → safe, workers 5 → 7") && !out.contains("atlas:"), "{out}");
+    let (_, out, _) = cli_until(&home, &["apps", "logs", "cfgshow/show", "--on", "forge"], "cfg workers=7 mode=safe").await;
+    assert!(out.contains("settings changed: mode fast → safe, workers 5 → 7; restarting"), "{out}");
+    let (_, out, _) = cli_until(&home, &["apps", "logs", "cfgshow/show", "--on", "atlas"], "cfg workers=5 mode=fast").await;
+    assert!(!out.contains("mode fast → safe"), "atlas did not restart for forge's values: {out}");
+    let (_, out, _) = cli(&home, &["apps", "config", "cfgshow"], None).await;
+    assert_eq!(row(&out, "workers"), "workers int 1–8 2 5 forge=7 atlas=5 forge=7 Parallel jobs (usually set per machine)", "{out}");
+    let (_, out, _) = cli(&home, &["apps", "config", "cfgshow", "--json"], None).await;
+    let v = json(&out);
+    assert_eq!((v["machines"].clone(), v["fields"][1]["key"].clone(), v["fields"][1]["app"].clone(), v["fields"][1]["on"]["forge"].clone(), v["fields"][1]["source"]["forge"].clone()), (serde_json::json!(["atlas", "forge"]), serde_json::json!("workers"), serde_json::json!(5), serde_json::json!(7), serde_json::json!("machine")), "{out}");
+
+    // refused: exit 2, nothing signed
+    let version = || nodes[0].daemon.apps.fleetdocs.placement().map_or(0, |p| p.0);
+    let v0 = version();
+    for (args, want) in [
+        (vec!["nope=1"], "app cfgshow has no config `nope` (config: mode, workers)"),
+        (vec!["workers=9"], "above max 8"),
+        (vec!["mode=turbo"], "not one of"),
+        (vec!["workers=3", "--on", "nowhere"], "nowhere is not enrolled"),
+        (vec!["workers"], "want key=value"),
+        (vec!["--on", "forge"], "--on goes with k=v or --unset k"),
+    ] {
+        let mut a = vec!["apps", "config", "cfgshow"];
+        a.extend(args.iter().copied());
+        let (c, out, err) = cli(&home, &a, None).await;
+        assert_eq!(c, 2, "{args:?}: {out}{err}");
+        assert!(err.contains(want), "{args:?}: {err}");
+    }
+    assert_eq!(cli(&home, &["apps", "stop", "cfgshow/show", "--unset", "x"], None).await.0, 2);
+    assert_eq!(version(), v0, "nothing signed");
+    let (c, out, _) = cli(&home, &["apps", "config", "cfgshow", "workers=5"], None).await;
+    assert_eq!((c, out.trim()), (0, "cfgshow: nothing changed on every machine (the values were already so)"));
+
+    // unset: forge back to the app-wide value, then the default everywhere
+    let (c, out, _) = cli(&home, &["apps", "config", "cfgshow", "--unset", "workers", "--unset", "mode", "--on", "forge", "--json"], None).await;
+    assert_eq!(c, 0);
+    let ch = json(&out);
+    assert_eq!((ch["changed"].clone(), ch["applies"]["forge"].clone(), ch["applies"].get("atlas")), (serde_json::json!(true), serde_json::json!(["mode safe → fast", "workers 7 → 5"]), None), "{out}");
+    let (c, out, _) = cli(&home, &["apps", "config", "cfgshow", "--unset", "workers"], None).await;
+    assert_eq!(c, 0);
+    assert!(out.contains("  atlas: workers 5 → 2") && out.contains("  forge: workers 5 → 2"), "{out}");
+    cli_until(&home, &["apps", "logs", "cfgshow/show", "--on", "forge"], "settings changed: workers 5 → 2").await;
+}
+
+/// `apps config` through the running app: the table from `apps.config`, a change as
+/// `apps.config.set {app, on, set: ["k=v"], unset}`, and the app's `invalid:` refusal exits 2.
+#[test]
+fn apps_config_through_the_running_app() {
+    use std::io::{BufRead, BufReader, Write as _};
+    let t = tmp("mfcc");
+    let sock = t.path().join("ctl.sock");
+    let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(c) = c else { return };
+            let mut line = String::new();
+            if BufReader::new(&c).read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            s2.lock().unwrap().push(req.clone());
+            let reply = match (req["cmd"].as_str(), req["args"]["set"][0].as_str()) {
+                (Some("apps.config"), _) => serde_json::json!({"id": 1, "ok": true, "result": {"app": "cfgshow", "machines": ["atlas"], "fields": [{"key": "workers", "type": "int", "default": 2, "per_machine": false, "effective": {"atlas": 4}, "source": {"atlas": "app"}, "app": 4}]}}),
+                (_, Some("workers=99")) => serde_json::json!({"id": 1, "ok": false, "error": "invalid: `workers`: 99 is above max 8"}),
+                _ => serde_json::json!({"id": 1, "ok": true, "result": {"app": "cfgshow", "on": "atlas", "changed": true, "version": 9, "applies": {"atlas": ["workers 4 → 6"]}}}),
+            };
+            let mut w = &c;
+            let _ = writeln!(w, "{reply}");
+        }
+    });
+    let home = Home::new();
+    let run = |args: &[&str]| {
+        let mut c = home.cmd(args);
+        c.env("MMUX_CTL", &sock);
+        let o = c.output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let (c, out, err) = run(&["apps", "config", "cfgshow"]);
+    assert_eq!(c, 0, "{err}");
+    assert!(out.contains("workers  int   2        4             -            4 (all)"), "{out}");
+    let (c, out, err) = run(&["apps", "config", "cfgshow", "workers=6", "--on", "atlas"]);
+    assert_eq!(c, 0, "{err}");
+    assert!(out.contains("cfgshow: settings for atlas saved (placement v9)\n  atlas: workers 4 → 6"), "{out}");
+    let (c, _, err) = run(&["apps", "config", "cfgshow", "workers=99"]);
+    assert_eq!(c, 2, "{err}");
+    assert!(err.contains("above max 8"), "{err}");
+    let seen = seen.lock().unwrap().clone();
+    let set = seen.iter().find(|r| r["cmd"] == "apps.config.set").expect("apps.config.set sent");
+    assert_eq!(set["args"], serde_json::json!({"app": "cfgshow", "on": "atlas", "set": ["workers=6"], "unset": []}), "{seen:?}");
+}

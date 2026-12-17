@@ -400,6 +400,13 @@ impl Jobs {
     /// A job `app`/`role` is set up here.
     pub fn has(&self, app: &str, role: &str) -> bool { self.get(app, role).is_some() }
 
+    /// A supervisor line in the job's log (`mmux apps logs`); unknown job: nothing.
+    pub fn note(&self, app: &str, role: &str, text: &str) {
+        if let Some(j) = self.get(app, role) {
+            j.log(text);
+        }
+    }
+
     /// The bundle version (sha8) the job `app`/`role` runs.
     pub fn version(&self, app: &str, role: &str) -> Option<String> { Some(self.get(app, role)?.spec.lock().unwrap().version.clone()) }
 

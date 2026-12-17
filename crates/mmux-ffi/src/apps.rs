@@ -17,10 +17,11 @@
 //!                       bus.inbound (app signal to the Mac) ─► Intent::AppSignal + panel subscriptions
 //!    watch() Snapshot ─► AppsSnapshot (manifest panels + [ui], wall_ms) ─► Intent::AppsStatus
 //!                     ─► [ui] status polls: app.ui.request every every_ms ─► Intent::AppStatus (`{text, attention}` or a string)
-//!    Effect::AppAction restart|logs|rollback|rm|command|consent|open_panel ─► controller / daemon
+//!    Effect::AppAction restart|logs|rollback|rm|command|consent|open_panel|config ─► controller / daemon
+//!        config: the Settings form's `apps set|unset` ─► Controller::set_app_config (= `mmux apps config`)
 //!    ctl apps install <src> [--yes] ─► stage ─► plan ─► Intent::AppConsent (sheet) ─► pending plan
 //!        sheet / `ctl apps consent approve|cancel` ─► AppAction consent ─► Controller::apply
-//!    ctl apps.plan|install|status|logs|rollout|rollback|rm|revoke|secret.set|net.*|fleet.* ─► ctl_verb
+//!    ctl apps.plan|install|status|logs|rollout|rollback|rm|revoke|secret.set|config|config.set|net.*|fleet.* ─► ctl_verb
 //!        (f30's `mmux apps|net|fleet` while the app runs; apps.install applies only with approve:true)
 //!  fixture: "apps" list ─► the same intents; per app `script` (after_ms instance changes),
 //!           `replies` answer panel requests, `files` = the panel's bundle dir
@@ -42,7 +43,9 @@
 //!            logs?: {"<role>@<node>": ["<stream> <line>", ..]},     // `apps logs` / insp.apps.logs:*
 //!            replies?: {"<role> <topic>": <json>},                  // panel bridge `request` answers
 //!            script?: [{after_ms, role, node, state, restarts?, reason?, health_ms?}],
-//!            consent?: <ConsentPlan JSON, CONTRACTS §9.4> }]        // shown by apps-consent
+//!            consent?: <ConsentPlan JSON, CONTRACTS §9.4>,          // shown by apps-consent
+//!            config?: {machines, fields: [{key, type, default?, min?, max?, enum?, per_machine?,
+//!                      description?, app?, on?: {"<node>": value}}]} }]  // Settings (apps-settings.json)
 //! ```
 //! Nodes are fixture host names (`mbp` is the Mac). The fixture's wall clock is the newest
 //! instance `since_ms` + 2 h, so ages are stable in screenshots.
@@ -128,6 +131,8 @@ pub struct FxApp {
     pub consent: Option<Value>,
     /// f63: the app's grants on the Mac (`ui.commands`, `ui.commands:<verb>`) for panel command runs.
     pub grants: Vec<String>, // f63
+    /// Live settings: `[config]` + values (`mmux apps config --json` shape); the Settings form edits them in memory.
+    pub config: Option<mmux_model::apps::AppConfig>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -204,6 +209,7 @@ pub fn fixture_snapshot(apps: &[FxApp]) -> AppsSnapshot {
             status_text: a.status_text.clone(),
             needs_consent: a.needs_consent,
             ui: a.ui.clone(),
+            config: a.config.clone(),
         })
         .collect();
     AppsSnapshot { apps: rows, old_daemons: old.into_iter().collect(), wall_ms: fixture_wall_ms(apps) }
@@ -567,8 +573,16 @@ pub fn model_ui(m: &AppManifest) -> (Vec<PanelDecl>, AppUi) {
     (panels, ui)
 }
 
-/// `Controller::status` + manifests (+ apps waiting for consent) → the model's snapshot.
-pub fn live_snapshot(s: &FleetStatus, manifests: &BTreeMap<String, AppManifest>, pending: &BTreeSet<String>, wall_ms: u64) -> AppsSnapshot {
+/// An app's live settings for the model (`None`: no `[config]`).
+pub fn model_config(app: &str, m: &AppManifest, ap: &mmux_fleet::AppPlacement) -> Option<mmux_model::apps::AppConfig> {
+    if m.config.is_empty() {
+        return None;
+    }
+    serde_json::to_value(mmux_fleetctl::settings::view(app, m, ap)).ok().and_then(|v| serde_json::from_value(v).ok())
+}
+
+/// `Controller::status` + manifests + placement (live settings) (+ apps waiting for consent) → the model's snapshot.
+pub fn live_snapshot(s: &FleetStatus, manifests: &BTreeMap<String, AppManifest>, placement: &mmux_fleet::Placement, pending: &BTreeSet<String>, wall_ms: u64) -> AppsSnapshot {
     let apps = s
         .apps
         .iter()
@@ -593,7 +607,8 @@ pub fn live_snapshot(s: &FleetStatus, manifests: &BTreeMap<String, AppManifest>,
                 instances.push(InstanceRow { node: node.clone(), role: role.clone(), state: "unknown".into(), reason: Some("placed, not reported".into()), ..Default::default() });
             }
             let (panels, ui) = manifests.get(&a.name).map(model_ui).unwrap_or_default();
-            AppRow { name: a.name.clone(), version: a.version.clone(), tree: a.tree.clone(), tree8: a.tree.chars().take(8).collect(), installed_ms: 0, instances, panels, status_text: None, needs_consent: pending.contains(&a.name), ui }
+            let config = manifests.get(&a.name).zip(placement.apps.get(&a.name)).and_then(|(m, ap)| model_config(&a.name, m, ap));
+            AppRow { name: a.name.clone(), version: a.version.clone(), tree: a.tree.clone(), tree8: a.tree.chars().take(8).collect(), installed_ms: 0, instances, panels, status_text: None, needs_consent: pending.contains(&a.name), ui, config }
         })
         .collect();
     let old = s.nodes.iter().filter(|n| n.old_daemon).map(|n| n.name.clone()).collect();
@@ -602,7 +617,7 @@ pub fn live_snapshot(s: &FleetStatus, manifests: &BTreeMap<String, AppManifest>,
 
 fn apply_snapshot(i: &Arc<Inner>, live: &Live, s: &FleetStatus) {
     let pending: BTreeSet<String> = live.pending.lock().unwrap().keys().cloned().collect();
-    let status = live_snapshot(s, &live.manifests(), &pending, now_wall());
+    let status = live_snapshot(s, &live.manifests(), &live.ctl.placement().map(|p| p.1).unwrap_or_default(), &pending, now_wall());
     i.apply(Intent::AppsStatus { status });
     sync_polls(i);
 }
@@ -979,6 +994,17 @@ async fn live_action(i: &Arc<Inner>, live: &Live, app: &str, action: &str, targe
             ctl.remove(app).await.map_err(|e| e.to_string())?;
             Ok(format!("{app} removed"))
         }
+        // the Settings form (core's `apps set|unset`): the same change as `mmux apps config`
+        "config" => {
+            let edit = config_edit(target)?;
+            let c = ctl.set_app_config(app, &edit).await.map_err(cerr)?;
+            let on = c.on.as_deref().map_or_else(|| "all machines".to_owned(), |n| n.to_owned());
+            let mut t = if c.changed { format!("{app} settings saved for {on}") } else { format!("{app}: nothing changed on {on}") };
+            if let Some(w) = c.warnings.first() {
+                t.push_str(&format!(" · {w}"));
+            }
+            Ok(t)
+        }
         other => Err(format!("unknown action {other}")),
     };
     live.sync(i).await;
@@ -998,8 +1024,43 @@ fn fixture_action(i: &Arc<Inner>, r: &Rt, app: &str, action: &str, target: Optio
             Ok(String::new())
         }
         "restart" | "rollback" | "rm" => Ok(format!("{app} {action} (fixture)")),
+        // fixture: the change lands in the model's values at once (no controller to check it)
+        "config" => {
+            let edit = config_edit(target)?;
+            i.mutate(|s| {
+                let Some(c) = s.apps.apps.iter_mut().find(|a| a.name == app).and_then(|a| a.config.as_mut()) else { return };
+                for f in c.fields.iter_mut() {
+                    if edit.unset.contains(&f.key) {
+                        match &edit.on {
+                            Some(n) => _ = f.on.remove(n),
+                            None => f.app = None,
+                        }
+                    }
+                    if let Some((_, text)) = edit.set.iter().find(|(k, _)| *k == f.key) {
+                        let v = match f.ty.as_str() {
+                            "int" => text.trim().parse::<i64>().map(Value::from).unwrap_or_else(|_| json!(text)),
+                            "float" => text.trim().parse::<f64>().ok().map(Value::from).unwrap_or_else(|| json!(text)),
+                            "bool" => json!(text.trim() == "true"),
+                            _ => json!(text),
+                        };
+                        match &edit.on {
+                            Some(n) => _ = f.on.insert(n.clone(), v),
+                            None => f.app = Some(v),
+                        }
+                    }
+                }
+            });
+            Ok(format!("{app} settings saved (fixture)"))
+        }
         other => Err(format!("unknown action {other}")),
     }
+}
+
+/// `Effect::AppAction{action: "config"}`'s target (`{"on", "set": {k: text}, "unset": [k]}`) → the edit.
+fn config_edit(target: Option<&str>) -> Result<mmux_fleet::config::Edit, String> {
+    let t: Value = target.and_then(|t| serde_json::from_str(t).ok()).ok_or("config: no change given")?;
+    let set = t.get("set").and_then(Value::as_object).map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned))).collect()).unwrap_or_default();
+    Ok(mmux_fleet::config::Edit { on: t.get("on").and_then(Value::as_str).map(str::to_owned), set, unset: arg_list(&t, "unset") })
 }
 
 /// A click on an apps element (`insp.apps.*`, `status.app:*`, `sheet.consent*`).
@@ -1885,6 +1946,20 @@ pub async fn ctl_verb(i: &Arc<Inner>, cmd: &str, a: &Value) -> Result<Value, Str
             let how = if cmd == "apps.stop" { mmux_fleetctl::install::Hold::Stop } else { mmux_fleetctl::install::Hold::Start };
             let rep = ctl.hold(app, role, node.as_deref(), how).await.map_err(cerr)?;
             json!({"app": app, "role": role, "node": node, "held": how == mmux_fleetctl::install::Hold::Stop, "replaced": serde_json::to_value(rep).unwrap_or_default()})
+        }
+        // live settings (`mmux apps config`): the table, and a change in the signed placement
+        "apps.config" => return Ok(serde_json::to_value(ctl.app_config(&need("app")?).map_err(cerr)?).unwrap_or_default()),
+        "apps.config.set" => {
+            let app = need("app")?;
+            let mut set = Vec::new();
+            for kv in arg_list(a, "set") {
+                let (k, v) = kv.split_once('=').ok_or_else(|| format!("invalid: {kv:?}: want key=value"))?;
+                set.push((k.trim().to_owned(), v.to_owned()));
+            }
+            let edit = mmux_fleet::config::Edit { on: arg_str(a, "on"), set, unset: arg_list(a, "unset") };
+            let c = ctl.set_app_config(&app, &edit).await.map_err(cerr)?;
+            live.refresh().await; // the Apps tab's settings show the new values
+            serde_json::to_value(c).unwrap_or_default()
         }
         "apps.rm" => {
             let app = need("app")?;

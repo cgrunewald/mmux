@@ -253,6 +253,50 @@ pub struct AppRow {
     pub needs_consent: bool,
     #[serde(skip_serializing_if = "AppUi::is_empty")]
     pub ui: AppUi,
+    /// Live settings (`[config]` + its values, `mmux apps config`); `None` = no `[config]` or not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<AppConfig>,
+}
+
+/// An app's `[config]` and its live values: fleetctl `settings::ConfigView` (extra fields ignored).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    /// Machines the app runs on.
+    pub machines: Vec<String>,
+    pub fields: Vec<SettingDecl>,
+}
+
+/// One `[config]` key: its schema, the bundle's value and the overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingDecl {
+    pub key: String,
+    /// `int | float | bool | string`.
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// The bundle's value (manifest default, or install `--set`).
+    pub default: Option<Value>,
+    pub min: Option<Value>,
+    pub max: Option<Value>,
+    #[serde(rename = "enum")]
+    pub choices: Vec<Value>,
+    /// The manifest's hint: usually set per machine (every key can be).
+    pub per_machine: bool,
+    pub description: Option<String>,
+    /// App-wide override.
+    pub app: Option<Value>,
+    /// Machine → override there.
+    pub on: BTreeMap<String, Value>,
+}
+
+/// What a click on a setting does ([`AppsModel::setting_edit`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingEdit {
+    /// A bool flipped, an enum's next value: the change, now.
+    Effect(Effect),
+    /// Ask for the text: the palette prompt runs `<command> <text>`.
+    Prompt { title: String, command: String, placeholder: String },
 }
 
 /// `Intent::AppsStatus` payload: the fleet's apps as the control plane sees them
@@ -331,6 +375,12 @@ pub struct AppsModel {
     /// the confirm puts it on the real clock). In memory only: a quit drops (cancels) them.
     #[serde(skip)]
     pub pending_rm: BTreeMap<String, Option<u64>>,
+    /// Apps whose Settings section is open (`apps settings <app>`).
+    #[serde(skip)]
+    pub settings_open: BTreeSet<String>,
+    /// The Settings section's scope per app: a machine; absent = all machines (`apps scope`).
+    #[serde(skip)]
+    pub settings_scope: BTreeMap<String, String>,
     /// (app, host, pane) → badge.
     #[serde(skip)]
     badges: BTreeMap<(String, String, String), BadgeEntry>,
@@ -859,6 +909,151 @@ impl AppsModel {
     /// Close the inline confirm; false when none was open. // f43
     pub fn cancel_confirm(&mut self) -> bool { self.confirming.take().is_some() } // f43
 
+    // ------------------------------------------------------------ live settings (`mmux apps config`)
+
+    fn config_of(&self, app: &str) -> Result<&AppConfig, String> {
+        let a = self.app(app).ok_or_else(|| format!("apps: {app} is not installed"))?;
+        a.config.as_ref().filter(|c| !c.fields.is_empty()).ok_or_else(|| format!("apps: {app} has no settings ([config])"))
+    }
+
+    fn field(&self, app: &str, key: &str) -> Result<&SettingDecl, String> {
+        let c = self.config_of(app)?;
+        c.fields.iter().find(|f| f.key == key).ok_or_else(|| format!("apps: {app} has no setting `{key}` (settings: {})", c.fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>().join(", ")))
+    }
+
+    /// `apps settings <app>`: open / close the app's Settings section (and select its row).
+    pub fn toggle_settings(&mut self, app: &str) -> Result<(), String> {
+        self.config_of(app)?;
+        if !self.settings_open.remove(app) {
+            self.settings_open.insert(app.to_owned());
+            self.collapsed.remove(&format!("insp.apps.row:{app}"));
+        }
+        self.selected = Some(format!("insp.apps.row:{app}"));
+        Ok(())
+    }
+
+    /// The Settings scope of `app`: `None` = all machines.
+    pub fn scope(&self, app: &str) -> Option<&str> { self.settings_scope.get(app).map(String::as_str) }
+
+    /// `apps scope <app> <*|machine|next>`: the machine the form shows and edits (`*`: all).
+    pub fn set_scope(&mut self, app: &str, what: &str) -> Result<(), String> {
+        let c = self.config_of(app)?;
+        let mut opts: Vec<String> = vec!["*".into()];
+        opts.extend(c.machines.iter().cloned());
+        let to = match what {
+            "next" => {
+                let cur = self.scope(app).unwrap_or("*");
+                let i = opts.iter().position(|o| o == cur).map_or(0, |i| (i + 1) % opts.len());
+                opts[i].clone()
+            }
+            "*" | "all" => "*".into(),
+            n if opts.iter().any(|o| o == n) || c.fields.iter().any(|f| f.on.contains_key(n)) => n.to_owned(),
+            n => return Err(format!("apps: {app} does not run on {n} (machines: {})", c.machines.join(", "))),
+        };
+        self.settings_open.insert(app.to_owned());
+        match to.as_str() {
+            "*" => self.settings_scope.remove(app),
+            _ => self.settings_scope.insert(app.to_owned(), to),
+        };
+        Ok(())
+    }
+
+    /// The value `f` has at `scope` (`None` = all machines) and where it comes from.
+    fn value_at<'a>(f: &'a SettingDecl, scope: Option<&str>) -> (Option<&'a Value>, &'static str, bool) {
+        if let Some(v) = scope.and_then(|n| f.on.get(n)) {
+            return (Some(v), "this machine", true);
+        }
+        match &f.app {
+            Some(v) => (Some(v), "all machines", scope.is_none()),
+            None => (f.default.as_ref(), "default", false),
+        }
+    }
+
+    /// `apps set <app> <*|machine> <key> <value…>`: the change for the controller (it checks the
+    /// value against `[config]`; a refusal comes back as an error toast, nothing changed).
+    pub fn setting_set(&self, app: &str, scope: &str, key: &str, value: &str) -> Result<Effect, String> {
+        self.field(app, key)?;
+        Ok(config_effect(app, scope, json!({ key: value }), json!([])))
+    }
+
+    /// `apps unset <app> <*|machine> <key>`: back to the app-wide value (a machine) or the default.
+    pub fn setting_unset(&self, app: &str, scope: &str, key: &str) -> Result<Effect, String> {
+        self.field(app, key)?;
+        Ok(config_effect(app, scope, json!({}), json!([key])))
+    }
+
+    /// A click on `insp.apps.setting:<app>/<key>` (`apps edit <app>/<key>`) at the app's scope.
+    pub fn setting_edit(&self, target: &str) -> Result<SettingEdit, String> {
+        let (app, key) = target.split_once('/').ok_or_else(|| format!("apps edit: want <app>/<key>, got `{target}`"))?;
+        let f = self.field(app, key)?;
+        let scope = self.scope(app);
+        let sc = scope.unwrap_or("*");
+        let (v, _, _) = Self::value_at(f, scope);
+        if f.ty == "bool" {
+            let on = v.and_then(Value::as_bool).unwrap_or(false);
+            return self.setting_set(app, sc, key, if on { "false" } else { "true" }).map(SettingEdit::Effect);
+        }
+        if !f.choices.is_empty() {
+            let i = v.and_then(|v| f.choices.iter().position(|c| c == v)).map_or(0, |i| (i + 1) % f.choices.len());
+            return self.setting_set(app, sc, key, &value_text(&f.choices[i])).map(SettingEdit::Effect);
+        }
+        let on = scope.map_or_else(|| "all machines".to_owned(), str::to_owned);
+        let now = v.map(value_text).filter(|t| !t.is_empty()).map(|t| format!(" · now {t}")).unwrap_or_default();
+        Ok(SettingEdit::Prompt {
+            title: format!("{app} {key} on {on}"),
+            command: format!("apps set {} {} {}", crate::command::quote_arg(app), crate::command::quote_arg(sc), crate::command::quote_arg(key)),
+            placeholder: format!("{}{now}", type_text(f)),
+        })
+    }
+
+    fn settings_view(&self, a: &AppRow) -> Option<SettingsView> {
+        let c = a.config.as_ref().filter(|c| !c.fields.is_empty() && self.settings_open.contains(&a.name))?;
+        let n = &a.name;
+        let scope = self.scope(n);
+        let sc = scope.unwrap_or("*");
+        let mut options = vec![ScopeOption { value: "*".into(), label: "All machines".into(), command: format!("apps scope {} '*'", crate::command::quote_arg(n)), selected: scope.is_none() }];
+        let mut machines = c.machines.clone();
+        if let Some(s) = scope.filter(|s| !machines.iter().any(|m| m == s)) {
+            machines.push(s.to_owned());
+        }
+        options.extend(machines.iter().map(|m| ScopeOption { value: m.clone(), label: m.clone(), command: format!("apps scope {} {}", crate::command::quote_arg(n), crate::command::quote_arg(m)), selected: scope == Some(m.as_str()) }));
+        let fields = c
+            .fields
+            .iter()
+            .map(|f| {
+                let (v, source, overridden) = Self::value_at(f, scope);
+                let kind = if f.ty == "bool" { "bool" } else if !f.choices.is_empty() { "enum" } else { f.ty.as_str() };
+                let mut detail = vec![type_text(f)];
+                if scope.is_none() {
+                    let differs: Vec<String> = f.on.iter().map(|(m, x)| format!("{m}: {}", value_text(x))).collect();
+                    if !differs.is_empty() {
+                        detail.push(format!("set per machine on {}", differs.join(", ")));
+                    } else if f.per_machine {
+                        detail.push("usually set per machine".into());
+                    }
+                }
+                let id = format!("insp.apps.setting:{n}/{}", f.key);
+                let choices: Vec<String> = f.choices.iter().map(value_text).collect();
+                SettingView {
+                    reset_id: overridden.then(|| format!("insp.apps.setting.reset:{n}/{}", f.key)),
+                    choice_commands: choices.iter().map(|x| format!("apps set {} {} {} {}", crate::command::quote_arg(n), crate::command::quote_arg(sc), crate::command::quote_arg(&f.key), crate::command::quote_arg(x))).collect(),
+                    choices,
+                    id,
+                    key: f.key.clone(),
+                    kind: kind.into(),
+                    value: v.map(value_text).unwrap_or_default(),
+                    source: source.into(),
+                    overridden,
+                    help: f.description.clone().unwrap_or_default(),
+                    detail: detail.join(" · "),
+                    per_machine: f.per_machine,
+                }
+            })
+            .collect();
+        let label = scope.map_or_else(|| "All machines".to_owned(), str::to_owned);
+        Some(SettingsView { id: format!("insp.apps.settings:{n}"), scope: ScopeView { id: format!("insp.apps.settings.scope:{n}"), label, value: sc.into(), options }, fields })
+    }
+
     fn row_view(&self, a: &AppRow, wall: u64) -> AppRowView {
         let state = Self::health(a);
         let live = a.instances.iter().filter(|i| !i.old_daemon).count();
@@ -882,6 +1077,9 @@ impl AppsModel {
             // the first panel is `panel:<app>`, others `panel:<app>/<panel>`
             let id = if i == 0 { format!("insp.apps.action:panel:{n}") } else { format!("insp.apps.action:panel:{n}/{}", p.name) };
             actions.push(ActionView { id, label, command: String::new() });
+        }
+        if a.config.as_ref().is_some_and(|c| !c.fields.is_empty()) {
+            actions.push(act("settings", "Settings", format!("apps settings {n}")));
         }
         actions.push(act("restart", "Restart", format!("apps restart {n}")));
         actions.push(act("rollback", "Roll back", format!("apps rollback {n}")));
@@ -908,6 +1106,7 @@ impl AppsModel {
             version: a.version.clone(),
             tree8: a.tree8.clone(),
             status_text: a.status_text.clone(),
+            settings: self.settings_view(a),
         }
     }
 
@@ -1097,6 +1296,10 @@ impl AppsModel {
                 }
                 fx(app, "restart", at)
             }
+            "settings" => {
+                let _ = self.toggle_settings(target);
+                Vec::new()
+            }
             "rollback" | "rm" => match self.app(target) {
                 Some(_) => fx(target, kind, None),
                 None => Vec::new(),
@@ -1115,6 +1318,34 @@ impl AppsModel {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+/// `Effect::AppAction{action: "config"}`: `target` = `{"on": machine|null, "set": {key: text}, "unset": [key]}`.
+fn config_effect(app: &str, scope: &str, set: Value, unset: Value) -> Effect {
+    let on = if scope == "*" { Value::Null } else { json!(scope) };
+    Effect::AppAction { app: app.to_owned(), action: "config".into(), target: Some(json!({"on": on, "set": set, "unset": unset}).to_string()) }
+}
+
+/// A value as the form shows it: strings bare, whole floats without `.0`.
+pub fn value_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) if n.as_f64().is_some_and(|f| f.fract() == 0.0 && f.abs() < 1e15) && !n.is_i64() && !n.is_u64() => format!("{}", n.as_f64().unwrap_or_default() as i64),
+        v => v.to_string(),
+    }
+}
+
+/// `int 1–8`, `float ≥ 0`, `one of fast, safe`, `bool`, `string`.
+fn type_text(f: &SettingDecl) -> String {
+    if !f.choices.is_empty() {
+        return format!("one of {}", f.choices.iter().map(value_text).collect::<Vec<_>>().join(", "));
+    }
+    match (f.min.as_ref().map(value_text), f.max.as_ref().map(value_text)) {
+        (Some(lo), Some(hi)) => format!("{} {lo}–{hi}", f.ty),
+        (Some(lo), None) => format!("{} ≥ {lo}", f.ty),
+        (None, Some(hi)) => format!("{} ≤ {hi}", f.ty),
+        _ => f.ty.clone(),
     }
 }
 
@@ -1201,6 +1432,72 @@ pub struct AppRowView {
     /// f43: the armed Remove / Roll back's inline confirm. // f43
     #[serde(skip_serializing_if = "Option::is_none")] // f43
     pub confirm: Option<ConfirmView>, // f43
+    /// The open Settings section (`apps settings <app>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SettingsView>,
+}
+
+/// `insp.apps.settings:<app>`: the open Settings section of an app (a form from its `[config]`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsView {
+    pub id: String,
+    pub scope: ScopeView,
+    pub fields: Vec<SettingView>,
+}
+
+/// `insp.apps.settings.scope:<app>`: which values the form shows and edits.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScopeView {
+    pub id: String,
+    /// `All machines` or the machine.
+    pub label: String,
+    /// `*` (all machines) or the machine.
+    pub value: String,
+    /// `*` first, then each machine the app runs on; a click on the scope cycles through them.
+    pub options: Vec<ScopeOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScopeOption {
+    pub value: String,
+    pub label: String,
+    /// The command choosing it (`apps scope <app> <value>`).
+    pub command: String,
+    pub selected: bool,
+}
+
+/// `insp.apps.setting:<app>/<key>`: one field. A click edits it (bool flips, enum: next value or
+/// Swift's popup of `choices`, else a prompt); `insp.apps.setting.reset:<app>/<key>` drops the
+/// override at this scope.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingView {
+    pub id: String,
+    pub key: String,
+    /// `int | float | bool | enum | string`: the control to draw.
+    pub kind: String,
+    /// The value at this scope as text (`""` = none).
+    pub value: String,
+    /// Where it comes from: `default` | `all machines` | `this machine`.
+    pub source: String,
+    /// The value is set at this scope (the reset applies).
+    pub overridden: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_id: Option<String>,
+    /// The description (help text).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub help: String,
+    /// Type and range (`int 1–8`), and where it differs per machine (`forge: 6`).
+    pub detail: String,
+    /// Enum values as text; Swift's popup runs `choice_commands[i]`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choice_commands: Vec<String>,
+    pub per_machine: bool,
 }
 
 /// `insp.apps.instance:<app>/<role>@<node>`.

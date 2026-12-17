@@ -309,6 +309,18 @@ pub fn build(vm: &ViewModel, window: u64, frames: &BTreeMap<String, RectF>) -> E
                     rk.push(Element::new(&c.confirm_id, "button", c.label.clone()).at(f(&c.confirm_id, None)));
                     rk.push(Element::new(&c.cancel_id, "button", "Cancel").at(f(&c.cancel_id, None)));
                 }
+                if let Some(st) = &r.settings {
+                    // live settings: the scope picker, one field per `[config]` key (value = its label), resets
+                    let mut sk = vec![Element::new(&st.scope.id, "popup", st.scope.label.clone()).at(f(&st.scope.id, None))];
+                    for x in &st.fields {
+                        let mut fk = Vec::new();
+                        if let Some(rid) = &x.reset_id {
+                            fk.push(Element::new(rid, "button", "Reset").at(f(rid, None)));
+                        }
+                        sk.push(Element::new(&x.id, &format!("setting-{}", x.kind), format!("{} = {}", x.key, x.value)).at(f(&x.id, None)).st(x.overridden, "overridden").kids(fk));
+                    }
+                    rk.push(Element::new(&st.id, "form", format!("{} settings", r.app)).at(f(&st.id, None)).kids(sk));
+                }
                 for inst in &r.instances {
                     let mut ik: Vec<Element> = inst.actions.iter().map(btn).collect();
                     if let Some(l) = &inst.logs {

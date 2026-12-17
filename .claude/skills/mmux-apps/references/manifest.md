@@ -68,7 +68,12 @@ title = "Beads"
 ## `[config]`
 
 `<name> = { type = "int"|"float"|"bool"|"string", default, min?, max?, enum?, per_machine?, description }`.
-Service gets `app.config.<name>` and `MMUX_CONFIG_<NAME>`. Install-time override: `--set k=v` (validated).
+Service gets `app.config.<name>` and `MMUX_CONFIG_<NAME>`. Install-time override: `--set k=v` (validated; part of the bundle).
+Live, without a re-install: `mmux apps config <app> k=v [--on <machine>]` / `--unset k` (same checks; kept in the
+signed placement; only instances whose values change restart; jobs take them at their next run). Effective value on
+machine N: default ← `--set` ← app-wide ← N's own. `per_machine = true` is a hint, not a restriction: the Apps tab's
+Settings form and `apps config` mark the key "usually set per machine"; every key can be set per machine.
+`description` is the form's help text.
 
 ## `[blobs]` (docs/apps.md §16)
 

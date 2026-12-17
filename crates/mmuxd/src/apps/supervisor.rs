@@ -1229,6 +1229,13 @@ impl Supervisor {
         Ok(())
     }
 
+    /// A supervisor line in the instance's log (`mmux apps logs`); unknown instance: nothing.
+    pub fn note(&self, app: &str, role: &str, text: &str) {
+        if let Some(i) = self.get(app, role) {
+            i.log(LogStream::Sup, text);
+        }
+    }
+
     /// Every instance, sorted by (app, role).
     pub fn status(&self) -> Vec<InstanceStatus> { self.instances.lock().unwrap().values().map(|i| i.snapshot()).collect() }
 

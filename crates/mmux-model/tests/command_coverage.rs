@@ -49,6 +49,7 @@ const NOT_CONTROLS: &[(&str, &str)] = &[
     ("insp.agents.empty", "empty-state text"),
     ("insp.apps.empty", "empty-state text"),
     ("insp.apps.logs:", "the log viewer (text)"),
+    ("insp.apps.settings:", "an app's Settings section (container; its fields are insp.apps.setting:)"),
     ("insp.relay.bridge:", "a bridge row (label; its kill button is insp.relay.kill:)"),
     ("pane.agent:", "the pane header's agent badge (label)"),
     ("pane.agenthuman:", "the pane header's 'you have control' badge (label)"),
