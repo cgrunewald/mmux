@@ -98,6 +98,7 @@ default-filter = '''not (
     | (binary_id(mmux-core::login_env) & (test(=login_env_reaches_every_connector)))
     | (binary_id(mmux-core::review1) & (test(=remote_incompatible_reinstalls_and_verifies) | test(=session_ttl_refresh_pauses_while_reconnecting) | test(=session_ttl_refreshes_proactively)))
     | (binary_id(mmux-fakefleet::agent_fleet) & (test(=orphan_session_cannot_finish_another_bead) | test(=six_beads_three_nodes_claude_and_codex)))
+    | (binary_id(mmux-fakefleet::projects) & (test(=three_machines_two_enabled_two_projects_at_a_time)))
     | (binary_id(mmux-fakefleet::app_commands) & (test(=app_commands_register_run_and_go_with_the_app) | test(=ui_commands_are_checked_on_the_ui_node)))
     | (binary_id(mmux-fakefleet::blobs) & (test(=corrupt_holder_is_detected) | test(=gc_after_unpin_and_ttl) | test(=put_here_get_there_scoped_and_capped) | test(=shot_feed_example)))
     | (binary_id(mmux-fakefleet::busonly) & (test(=hub_only_devbox_is_installed_watched_and_restarted_over_the_bus)))

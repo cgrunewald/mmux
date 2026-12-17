@@ -465,8 +465,50 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             }
             Ok(json!({}))
         }
+        // `mmux tool` (users only): the tools of the agent session in a pane, and calling one. An agent
+        // someone started by hand has no MCP bridge; an app that attached to it gave it tools, and the
+        // agent reaches them through its shell. Same scoping, rate and routing as an MCP call.
+        "agents.tools.list" | "agents.tools.call" => {
+            if matches!(caller, Caller::App(_)) {
+                return Err(fleet_error(ErrorCode::PermissionDenied, reason::DENIED, format!("{method} is the user's (`mmux tool`); apps serve agent.tool.<name>")));
+            }
+            let p: PaneToolsParams = serde_json::from_value(p).map_err(|e| bad(format!("params: {e}")))?;
+            let id = match (p.session, p.pane) {
+                (Some(id), _) => id,
+                (None, Some(pane)) => d.agents.sessions.by_pane(d, pane).ok_or_else(|| rpc(ErrorCode::NotFound, format!("no agent session in pane {pane}: `mmux tool` works inside an agent's pane")))?,
+                (None, None) => return Err(bad(format!("{method} needs `session` or `pane`"))),
+            };
+            let list = tools.list(d, &id).await;
+            if method == "agents.tools.list" {
+                return Ok(json!({"session": id, "tools": list}));
+            }
+            let want = p.name.filter(|n| !n.is_empty()).ok_or_else(|| bad("agents.tools.call needs `name`"))?;
+            // the full name (mmux__<app>__<tool>) or the tool's own when only one app has it
+            let names: Vec<&str> = list.iter().filter_map(|t| t["name"].as_str()).collect();
+            let hits: Vec<&str> = names.iter().copied().filter(|n| *n == want || n.ends_with(&format!("__{want}"))).collect();
+            let name = match hits.as_slice() {
+                [one] => one.to_string(),
+                [] => return Err(rpc(ErrorCode::NotFound, format!("no tool {want} in agent session {id} (it has: {})", if names.is_empty() { "none".to_owned() } else { names.join(", ") }))),
+                many => return Err(bad(format!("{want} is ambiguous: {}", many.join(", ")))),
+            };
+            match tools.call_tool(d, &id, &name, p.args.unwrap_or_else(|| json!({}))).await {
+                CallOutcome::Ok(v) => Ok(json!({"session": id, "tool": name, "ok": true, "result": v})),
+                CallOutcome::ToolError(e) => Ok(json!({"session": id, "tool": name, "ok": false, "error": e})),
+                CallOutcome::Unknown => Err(rpc(ErrorCode::NotFound, format!("no tool {name} in agent session {id}"))),
+            }
+        }
         m => Err(rpc(ErrorCode::UnknownMethod, format!("{m} is not an agent tools method"))),
     }
+}
+
+/// `agents.tools.list` / `agents.tools.call` params (`mmux tool`).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PaneToolsParams {
+    session: Option<AgentSessionId>,
+    pane: Option<mmux_proto::ids::PaneId>,
+    name: Option<String>,
+    args: Option<Json>,
 }
 
 #[cfg(test)]

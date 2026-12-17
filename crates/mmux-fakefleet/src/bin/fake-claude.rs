@@ -12,7 +12,8 @@
 //!  env  FAKE_LOG=<file>       one line per thing that happened (start, hook, prompt, approved, …)
 //!       FAKE_SCRIPT=<steps>   each turn: `tool:Read,perm:Bash,sleep:500,msg:all done` (default `msg:ok`);
 //!                             f53: `mcp:<tool>[:<json>]` calls an MCP tool in the turn; a prompt
-//!                             holding `fake-script=<steps>` uses those steps for its turn
+//!                             holding `fake-script=<steps>` uses those steps for its turn; `%XX` in
+//!                             an mcp step's JSON decodes (`%2C` a comma, `%20` a space)
 //!       FAKE_MCP_CALL=<tool>:<json args>   after tools/list, call one tool
 //!       FAKE_VERSION=<text>   what --version prints
 //!       FAKE_START_DELAY_MS=<ms>  f43: wait this long before SessionStart and drop what was typed meanwhile
@@ -177,7 +178,10 @@ pub fn run(kind: Kind) -> ! {
         }
     }
     log_line("launch-read"); // f43: settings / overrides read (the `allow` lines are above)
-    let _ = Command::new("stty").args(["raw", "-echo"]).stdin(Stdio::inherit()).status();
+    let raw = Command::new("stty").args(["raw", "-echo"]).stdin(Stdio::inherit()).stderr(Stdio::piped()).output();
+    if !raw.as_ref().is_ok_and(|o| o.status.success()) {
+        log_line(&format!("stty raw failed: {}", raw.map(|o| String::from_utf8_lossy(&o.stderr).trim().to_owned()).unwrap_or_else(|e| e.to_string())));
+    }
     let mut keys = Keys::new(); // f43: reading from here on (was after SessionStart)
     if let Some(ms) = std::env::var("FAKE_START_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) { // f43: a slow TUI start
         std::thread::sleep(Duration::from_millis(ms)); // f43
@@ -404,6 +408,12 @@ impl Keys {
                         if self.starts(b"\x1b[201~") {
                             self.buf.drain(..6);
                             break;
+                        }
+                        // the end marker split across two reads (a ~1 KB paste: the tty hands over
+                        // TTYHOG at a time): wait for the rest before calling it text
+                        let part = self.buf.len().min(5);
+                        if part > 0 && self.buf.len() < 6 && self.buf.iter().eq(b"\x1b[201~"[..part].iter()) && Instant::now() <= end && self.fill(Duration::from_millis(100)) {
+                            continue;
                         }
                         if let Some(c) = self.buf.pop_front() {
                             text.push(c);
@@ -736,7 +746,7 @@ static MCP_CALLS: Mutex<Option<mpsc::Sender<McpCall>>> = Mutex::new(None); // f5
 /// f53: `mcp:<tool>[:<json args>]`: call the tool (exact name, or the listed name ending in
 /// `__<tool>`) on the first MCP server, wait ≤ 15 s for its result (logged by the server thread).
 fn mcp_step(arg: &str) { // f53
-    let (tool, args) = arg.split_once(':').map_or((arg, json!({})), |(t, a)| (t, serde_json::from_str(a).unwrap_or(json!({})))); // f53
+    let (tool, args) = arg.split_once(':').map_or((arg, json!({})), |(t, a)| (t, serde_json::from_str(&pct_decode(a)).unwrap_or(json!({})))); // f53; %XX: commas / spaces inside the JSON
     let end = Instant::now() + Duration::from_secs(10); // f53: the bridge may still be connecting
     let tx = loop { // f53
         if let Some(tx) = MCP_CALLS.lock().unwrap().clone() { break Some(tx) } // f53
@@ -749,6 +759,25 @@ fn mcp_step(arg: &str) { // f53
         log_line(&format!("mcp call {tool} no reply")); // f53
     } // f53
 } // f53
+
+/// `%2C` → `,`, `%20` → ` ` (any `%XX`): a step's JSON may hold what splits steps (`,`) and scripts (whitespace).
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && s.is_char_boundary(i + 3) {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 /// f53: a prompt that carries `fake-script=<steps>` (up to the next whitespace) runs those steps
 /// for its turn instead of `FAKE_SCRIPT` (tests give each bead its own behaviour).

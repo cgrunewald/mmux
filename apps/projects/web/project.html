@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Project</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  #where { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  #where strong { color: var(--fg); }
+  #where select { margin-left: auto; }
+  .pick { display: grid; gap: 6px; margin: 8px 0; }
+  .pick button { text-align: left; padding: 8px 10px; display: flex; gap: 8px; align-items: center; }
+  .pick button .grow { font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="where" aria-live="polite">Loading…</div>
+<p id="error" role="alert" hidden></p>
+<main id="page"></main>
+<script src="common.js"></script>
+<script src="project.js"></script>
+</body>
+</html>

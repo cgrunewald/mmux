@@ -1,0 +1,76 @@
+# projects: human-in-the-loop projects. A project is a markdown file with some metadata (status,
+# priority, dates, repo, tags), your notes, a todo list and a journal. A machine is pointed at one
+# project at a time; the agents on it work on that project and write their updates, follow-ups and
+# todos into it through MCP tools. The Projects panel is the overview (every project, every
+# machine); the Project panel, opened as a pane in a workspace, is the page of the project that
+# workspace's machine is on.
+name = "projects"
+version = "0.1.0"
+description = "Projects as markdown files; each machine works on one at a time and its agents journal into it"
+
+[roles.hub]                    # one machine keeps the files (prefers the label projects-hub)
+place    = { count = 1, prefer = ["label:projects-hub"] }
+service  = { exec = ["node", "hub.mjs"], restart = "always", health = "req:projects.ping" }
+serve    = ["projects.**"]
+failover = "none"              # the files stay where they are
+
+[roles.desk]                   # every machine: idle until you enable it in the Projects panel
+place   = { every = true }
+service = { exec = ["node", "desk.mjs"], restart = "always" }
+serve   = ["agent.tool.*"]     # the project_* tool handlers
+grants  = ["agents.read", "agents.spawn", "agents.control", "agents.tools", "agents.tag", "agents.approve", "ui.commands:agents"]
+# ui.commands:agents: the panels' "Show" opens an agent's pane in your workspace (`agents attach`; the
+# desk on the Mac carries it, the panels run there)
+
+[[roles.desk.agent_tools]]
+name        = "project_brief"
+description = "Read the project this machine is working on: status, notes, open todos and the recent journal. Call it first."
+
+[[roles.desk.agent_tools]]
+name        = "project_journal"
+description = "Write to the project's journal (shown to the people running the project). Use it for anything worth keeping: progress updates, follow-ups, decisions, questions, blockers, findings. `kind` is a short word you choose (update, followup, decision, question, blocker, finding, …); `text` is markdown."
+
+[[roles.desk.agent_tools]]
+name        = "project_todo"
+description = "Change the project's todo list: `add` new todos (text or list), mark ids `done`, `reopen` or `remove` them. Returns the open todos."
+
+[[roles.desk.agent_tools]]
+name        = "project_status"
+description = "Set the project's one-line current status (`summary`) and/or its `status` (idea, planned, active, paused, blocked, done, dropped). Also journaled."
+
+[talk]
+"desk -> hub" = ["topic:projects.desk.*"]
+"hub -> mac"  = ["topic:projects.changed"]
+"mac -> hub"  = ["topic:projects.list", "topic:projects.get", "topic:projects.markdown", "topic:projects.create", "topic:projects.update", "topic:projects.delete", "topic:projects.todo", "topic:projects.journal", "topic:projects.machine.set", "topic:projects.agent.start", "topic:projects.agent.result", "topic:projects.summary"]
+
+[network]
+needs = ["request"]
+
+[ui]
+status = { role = "hub", command = "projects.summary", every = "10s" }   # "2 working · 5 projects · 2 machines · 3 agents"
+
+[[ui.panel]]
+id    = "overview"
+kind  = "web"
+entry = "web/overview.html"
+title = "Projects"
+
+[[ui.panel]]
+id    = "project"
+kind  = "web"
+entry = "web/project.html"
+title = "Project"
+
+[[commands]]
+name  = "new"
+title = "projects: new project"
+role  = "hub"
+topic = "projects.create"
+args  = [{ name = "title", type = "string", required = true, rest = true }]
+
+[config]
+dir     = { type = "string", default = "", description = "Where the project files live on the hub machine (default: the app's state dir/projects). ~ is your home." }
+harness = { type = "string", default = "claude", description = "The agent a desk starts: claude or codex" }
+poll    = { type = "string", default = "20s", description = "How long a desk's check-in waits for news (changes reach it at once)" }
+stale   = { type = "string", default = "30s", description = "A machine not heard from in this long is shown offline (its project is not being worked on)" }
+rescan  = { type = "string", default = "3s", description = "How often the hub looks for project files edited by hand" }

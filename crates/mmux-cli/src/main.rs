@@ -18,6 +18,7 @@
 //! mmux open <path|url>                      (inside a pane) open it in the app's inspector (R-OPEN)
 //! mmux signal <topic> [json|-] [--to N] …     publish on the bus (docs/relay.html)
 //! mmux listen <pattern>… [--once] [--json]   print bus messages
+//! mmux tool [<name> [json|-]]             (inside an agent's pane) list / call the app tools it was given
 //! mmux relay … | bridge … | push …           the Mac-side relay, its rules, bridges and pushes
 //! mmux agents ls|watch|report|hooks …       coding agents on every machine (harness/agents/CONTRACTS.md)
 //! mmux apps new|dev|install|status|logs|rollout|rollback|rm|revoke …   fleet apps (harness/apps/CONTRACTS.md)
@@ -239,6 +240,7 @@ fn multi_call(args: &[String]) -> Option<i32> {
         "open" => Some(mmuxd::open::cli(&args[2..])),
         "signal" => Some(mmuxd::buscli::signal(&args[2..])),
         "listen" => Some(mmuxd::buscli::listen(&args[2..])),
+        "tool" => Some(mmuxd::toolcli::run(&args[2..])), // an agent's app tools from its pane (agents started by hand)
         // docs/relay.html: args start at the verb (`relay` | `bridge` | `push`)
         "relay" | "bridge" | "push" => Some(relay::run(&args[1..])),
         "herdr" => Some(herdr::cli(&args[2..])),

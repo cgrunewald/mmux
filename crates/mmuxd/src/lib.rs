@@ -31,6 +31,7 @@ pub mod apps;
 pub mod bridge;
 pub mod bus;
 pub mod buscli;
+pub mod toolcli; // `mmux tool`: an agent's app tools from its pane's shell
 pub mod buskeys;
 pub mod busplugins;
 pub mod busqueue;

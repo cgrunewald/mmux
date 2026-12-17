@@ -358,6 +358,9 @@ fn pane_status(d: &Daemon, id: PaneId) -> Result<(), Option<i32>> {
 }
 
 impl Sessions {
+    /// The live session whose agent runs in `pane`, if any (`mmux tool` from inside a pane).
+    pub(crate) fn by_pane(&self, d: &Daemon, pane: PaneId) -> Option<AgentSessionId> { self.lock(d).by_pane.get(&pane).cloned() }
+
     /// The registry, loaded from the store on first use.
     fn lock(&self, d: &Daemon) -> MutexGuard<'_, Inner> {
         let mut g = self.inner.lock().unwrap();
@@ -1242,7 +1245,7 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             ss.set_mode(d, &mut g, &p.session, Mode::Auto);
             to_json(&g.recs[&p.session].s)
         }
-        "agents.tools.add" | "agents.tools.remove" => super::tools::call(d, caller, method, p).await, // f54
+        "agents.tools.add" | "agents.tools.remove" | "agents.tools.list" | "agents.tools.call" => super::tools::call(d, caller, method, p).await, // f54; list / call: `mmux tool`
         m => Err(rpc(ErrorCode::UnknownMethod, format!("{m} is not an agent session method"))),
     }
 }

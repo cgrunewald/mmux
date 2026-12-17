@@ -69,7 +69,13 @@ pub const METHODS: &[&str] = &[
     "agents.tools.add",
     "agents.tools.remove",
     "agents.release",
+    "agents.tools.list",
+    "agents.tools.call",
 ];
+
+/// Methods only the user calls (control socket / control node), never an app: taking control back,
+/// and a pane's tools from its shell (`mmux tool`: an agent someone started by hand has no MCP bridge). */
+pub const USER_METHODS: &[&str] = &["agents.release", "agents.tools.list", "agents.tools.call"];
 
 /// Methods answered with a stream of events (a subscription).
 pub const STREAM_METHODS: &[&str] = &["agents.events", "agents.watch"];

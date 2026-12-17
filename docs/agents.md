@@ -297,7 +297,11 @@ mmux agents ls [--json] [--host H]… [--direct]   # blocked first; the app's vi
 mmux agents json                                 # = ls --json
 mmux agents watch [--json] [--host H]…           # one line per change, every machine, reconnects
 mmux agents report --from claude|codex [--state S] [--ended] [--event E] [--detail D] [JSON]
+mmux tool [<name> [<json>|-]] [--pane P | --session ID] [--json]   # inside an agent's pane: the app tools it was given
 ```
+
+`tool` lists (no name) or calls the tools an app gave the agent in this pane (`$MMUX_PANE`):
+an agent started by hand has no MCP bridge, so it reaches an app's tools this way (docs/apps.md §13).
 
 `report` is what hooks call: it reads `$MMUX_PANE` / `$MMUXD_SOCKET`, takes
 the hook JSON from stdin (Codex `notify`: the last argument) and never fails;

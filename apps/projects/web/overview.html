@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Projects</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  #summary { color: var(--muted); font-variant-numeric: tabular-nums; }
+  header .tools { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-size: 11px; font-weight: 600; color: var(--muted); padding: 4px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  tr.p { cursor: pointer; }
+  tr.p.sel td { background: var(--row); }
+  @media (hover: hover) and (pointer: fine) { tr.p:hover td { background: var(--row); } }
+  td.t { width: 100%; }
+  td.t .last { font-size: 11px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  td.nw { white-space: nowrap; }
+  .machines td { vertical-align: middle; }
+  #new { display: none; }
+  #new.open { display: flex; }
+  #detail { margin-top: 12px; border-top: 2px solid var(--rule); padding-top: 12px; }
+  .filters { display: flex; gap: 6px; align-items: center; }
+  @media (max-width: 520px) { .wide { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Projects</h1>
+  <span id="summary" aria-live="polite">Loading…</span>
+  <div class="tools">
+    <span class="filters"><label class="small muted" for="show">Show</label>
+      <select id="show"><option value="open">open</option><option value="all">all</option><option value="working">being worked on</option></select></span>
+    <button id="add" class="primary">New project</button>
+  </div>
+</header>
+<form id="new" class="row card" autocomplete="off">
+  <input id="new-title" class="grow" type="text" placeholder="Project title" aria-label="Project title" required>
+  <select id="new-prio" aria-label="Priority"><option>p0</option><option>p1</option><option selected>p2</option><option>p3</option></select>
+  <input id="new-repo" type="text" placeholder="repo (e.g. ~/src/app)" aria-label="Repository path">
+  <button class="primary">Create</button>
+  <button type="button" id="new-cancel">Cancel</button>
+</form>
+<p id="error" role="alert" hidden></p>
+<h2>Projects <span class="n" id="count"></span></h2>
+<table>
+  <thead><tr><th>Project</th><th>Status</th><th class="wide">Due</th><th>Machine</th><th class="wide">Todos</th></tr></thead>
+  <tbody id="projects"></tbody>
+</table>
+<h2>Machines <span class="n small" style="text-transform:none;letter-spacing:0">each works on one project at a time</span></h2>
+<table class="machines">
+  <thead><tr><th></th><th>Machine</th><th>Projects</th><th>Working on</th><th class="wide">Agents</th></tr></thead>
+  <tbody id="machines"></tbody>
+</table>
+<section id="detail" hidden></section>
+<script src="common.js"></script>
+<script src="overview.js"></script>
+</body>
+</html>

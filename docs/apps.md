@@ -774,6 +774,16 @@ mcp_servers.mmux.tools.<tool>.approval_mode="approve"` (read once at launch: a C
 someone else started and the app attached to keeps the prompts). `~/.claude` and `~/.codex` are
 never written.
 
+**Tools for agents started by hand.** An app that attaches to a session someone started
+(`app.agents.attach(pane, {tools})`) gives it tools too, but that agent has no MCP bridge: it
+calls them from its pane's shell. `mmux tool` lists what the agent in this pane (`$MMUX_PANE`)
+was given; `mmux tool <name> '<json args>'` calls one (the full `mmux__<app>__<tool>` name or
+just `<tool>`), with the same scoping, rate limit and routing as an MCP call, and prints the
+result (exit 1 when the tool fails, 6 when the pane has no agent session or no such tool). The
+daemon methods are `agents.tools.list` / `agents.tools.call {pane | session, name, args}`, for the
+user only (control socket or the control node; never apps). `apps/projects` adopts the Claude
+sessions you start on a project machine this way.
+
 Session handle: `events({since})`, `send`, `approve(id)`, `deny(id)`, `interrupt`, `stop`, `resume`,
 `tag({set, remove})`, `tools.add/remove`, `waitFor(state | predicate, {timeout})`, `waitDone`,
 `detach`, `refresh`. In Rust the same names are snake_case: `events(since)` returns an iterator,

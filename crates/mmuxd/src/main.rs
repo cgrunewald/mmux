@@ -11,6 +11,7 @@ fn main() {
             Some("open") => std::process::exit(mmuxd::open::cli(&args[2..])),
             Some("signal") => std::process::exit(mmuxd::buscli::signal(&args[2..])),
             Some("listen") => std::process::exit(mmuxd::buscli::listen(&args[2..])),
+            Some("tool") => std::process::exit(mmuxd::toolcli::run(&args[2..])),
             _ => {}
         }
     }
