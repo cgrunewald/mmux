@@ -117,12 +117,12 @@ public final class PaneView: ChromeView {
     /// A6 pane state (core's overlay line): plain text in its meaning colour in the header (no pill).
     var stateText: String? { model.overlay ?? (model.exited ? "exited" : nil) }
 
-    /// Header text line: centred on the window's top chrome line, the inspector tab labels'
-    /// (`InspectorView.tabsH / 2` = 22), for panes in the top row; same offset inside every other header.
-    static let headerMid: CGFloat = InspectorView.tabsH / 2
-
-    static func headerCenter(_ rect: CGRect, web: Bool) -> CGFloat {
-        web ? rect.midY : min(rect.minY + headerMid, rect.maxY + 2)
+    /// GH #26: the header text line, in this pane's coordinates. Core decides it (`header_mid`, one
+    /// rule for terminal and web panes: the window's top chrome line, the inspector tab labels', for
+    /// panes in the top row; the same offset in every other header), so neighbours in a split line up.
+    /// No `header_mid` (an old core / a hand-made model): the header's middle.
+    static func headerCenter(_ rect: CGRect, paneY: Double, headerMid: Double?) -> CGFloat {
+        headerMid.map { CGFloat($0 - paneY) } ?? rect.midY
     }
 
     /// What fits in the header, right to left: state (always), diagnostics, zoom, branch (dropped first),
@@ -154,7 +154,7 @@ public final class PaneView: ChromeView {
         let hr = CGRect(x: model.header_rect.x - model.rect.x, y: model.header_rect.y - model.rect.y,
                         width: model.header_rect.w, height: model.header_rect.h)
         if dirty.intersects(hr) {
-            let mid = PaneView.headerCenter(hr, web: model.web != nil)
+            let mid = PaneView.headerCenter(hr, paneY: model.rect.y, headerMid: model.header_mid)
             let mc = CSSColor.parse(h.machine_color)
             var x = hr.minX + 14
             // core dims machine_color itself when the host isn't connected (one source, ffi-api §7.1 #1)

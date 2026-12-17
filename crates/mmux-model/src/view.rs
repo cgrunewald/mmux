@@ -19,6 +19,11 @@ pub mod metrics {
     pub const STATUS_H: f64 = 26.0;
     /// Pane header line (mock: 26pt, 11.5pt text).
     pub const PANE_HEADER_H: f64 = 26.0;
+    /// The inspector's tab strip (its labels sit on the window's top chrome line, at half of it).
+    pub const INSPECTOR_TABS_H: f64 = 44.0;
+    /// GH #26: where a pane's header text line sits below the header's top: the window's top chrome
+    /// line (the inspector tab labels'), the same for every pane kind, so neighbours line up.
+    pub const PANE_HEADER_TEXT_Y: f64 = INSPECTOR_TABS_H / 2.0;
     /// Terminal grid padding inside a pane (mock: 14pt sides, 6pt under the header).
     pub const PANE_PAD_X: f64 = 14.0;
     pub const PANE_PAD_TOP: f64 = 6.0;
@@ -85,6 +90,10 @@ pub struct DiagBadge {
     pub hint: u32,
 }
 
+/// GH #26: the y of the header text line for a header at `header`: [`metrics::PANE_HEADER_TEXT_Y`]
+/// below its top (clamped to 2pt past its bottom for short headers).
+pub fn header_mid(header: &RectF) -> f64 { header.y + metrics::PANE_HEADER_TEXT_Y.min(header.h + 2.0) }
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneView {
     /// Element id `pane:<host>/<pane-id>`.
@@ -94,6 +103,10 @@ pub struct PaneView {
     pub rect: RectF,
     /// Header line (one cell row).
     pub header_rect: RectF,
+    /// GH #26: the y (window points) of the header's text line: one rule for terminal and web
+    /// panes ([`header_mid`]), so headers side by side line up.
+    #[serde(default)]
+    pub header_mid: f64,
     /// Terminal grid area.
     pub term_rect: RectF,
     pub cols: u16,

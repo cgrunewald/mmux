@@ -54,6 +54,8 @@ public struct PaneModel: Codable, Equatable, Sendable {
     public var pane: PaneRefModel
     public var rect: Rect
     public var header_rect: Rect
+    /// GH #26: the header text line's y in window points (core's one rule for every pane kind).
+    public var header_mid: Double? = nil
     public var term_rect: Rect
     public var cols: Int, rows: Int
     public var focused: Bool

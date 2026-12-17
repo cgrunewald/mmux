@@ -214,3 +214,24 @@ fn session_rows_keep_their_json_and_web_rows_add_fields() {
     assert_eq!(old.kind, SidebarRowKind::Session);
     assert_eq!(serde_json::from_value::<SessionRow>(web).unwrap(), rows[1]);
 }
+
+/// GH #26: a terminal and a web pane side by side get the same header text line (core's one rule),
+/// in the top row and in a lower row.
+#[test]
+fn terminal_and_web_headers_line_up_in_a_split() {
+    let (mut s, _) = state();
+    run(&mut s, "open app:factory/board --split right");
+    let v = s.view();
+    let top: Vec<(bool, f64, f64)> = v.windows[0].panes.iter().map(|p| (p.pane.is_web(), p.header_rect.y, p.header_mid)).collect();
+    assert!(top.iter().any(|t| t.0) && top.iter().any(|t| !t.0), "a terminal and a web pane: {top:?}");
+    let y0 = top[0].1;
+    assert!(top.iter().all(|t| t.1 == y0), "all in the top row: {top:?}");
+    assert!(top.iter().all(|t| t.2 == y0 + mmux_model::view::metrics::PANE_HEADER_TEXT_Y), "one header line: {top:?}");
+    // a lower row: split the web pane down, then the web pane below a terminal
+    run(&mut s, "split down");
+    let v = s.view();
+    for p in &v.windows[0].panes {
+        assert_eq!(p.header_mid, mmux_model::view::header_mid(&p.header_rect), "{:?}", p.pane);
+        assert!(p.header_mid > p.header_rect.y && p.header_mid <= p.header_rect.y + p.header_rect.h + 2.0);
+    }
+}

@@ -28,8 +28,9 @@ extension WebPaneTests {
         }
         XCTAssertEqual(labels([pane("factory")]), ["Factory"])
         XCTAssertEqual(labels([pane("factory"), pane("other")]), ["Factory · factory/board", "Factory · other/board"])
-        let row = CGRect(x: 0, y: 100, width: 300, height: 26)
-        XCTAssertEqual(PaneView.headerCenter(row, web: true), row.midY)
-        XCTAssertEqual(PaneView.headerCenter(row, web: false), 100 + PaneView.headerMid)
+        // GH #26: one rule for every pane kind, from core's header_mid (pane at y 300, header line at 322)
+        let row = CGRect(x: 0, y: 0, width: 300, height: 26)
+        XCTAssertEqual(PaneView.headerCenter(row, paneY: 300, headerMid: 322), 22)
+        XCTAssertEqual(PaneView.headerCenter(row, paneY: 300, headerMid: nil), row.midY)
     }
 }

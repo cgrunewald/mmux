@@ -20,6 +20,8 @@ public struct PaneView: Codable, Equatable, Sendable {
     public var pane: PaneRef
     public var rect: RectF
     public var header_rect: RectF
+    /// GH #26: the header text line's y (window points), the same rule for terminal and web panes.
+    public var header_mid: Double?
     public var term_rect: RectF
     public var cols: UInt16, rows: UInt16
     public var focused: Bool
