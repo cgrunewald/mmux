@@ -6134,8 +6134,13 @@ impl AppState {
             wss.sort_by_key(|w| ws_order(&w.index));
             wss.iter().find(|w| w.tabs.iter().any(|t| t.layout.leaves().iter().any(|l| l.host_id == host && !l.is_web()))).map(|w| w.index.clone()).unwrap_or_else(|| self.ws_index())
         });
-        // --split: beside the focused pane (in its tab), when there is one
-        let beside = split.and_then(|d| self.focused_pane().map(|f| (f, d)));
+        // --split: in the focused pane's tab, beside its roomiest pane (often the page that asked; from the
+        // inspector, never a narrow terminal squeezed to a sliver)
+        let beside = split.and_then(|d| {
+            let f = self.focused_pane()?;
+            let room = self.workspaces.values().flat_map(|w| w.tabs.iter()).find(|t| t.layout.contains(f)).map_or(f, |t| t.layout.roomiest());
+            Some((room, d))
+        });
         self.pending_attach.insert(p, PendingAttach { ws, background, beside });
         fx.push(Effect::SessionAttach { host_id: host, name: format!("pane:{}", rec.pane) });
     }

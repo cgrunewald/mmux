@@ -548,6 +548,18 @@ impl LayoutNode {
         }
     }
 
+    /// The pane with the most room (largest share of the tab's area; the first on a tie): where something new
+    /// goes beside without squeezing it (`agents attach --split`).
+    pub fn roomiest(&self) -> PaneRef {
+        // a nominal 1600×900 area: only the shares matter (ratios), not the window's size
+        let rs = self.rects(Rect::new(0, 0, 1600, 900));
+        rs.iter().fold(None::<(PaneRef, i64)>, |best, (p, r)| match best {
+            Some((_, a)) if a >= r.area() => best,
+            _ => Some((*p, r.area())),
+        })
+        .map_or_else(|| self.first_leaf(), |(p, _)| p)
+    }
+
     /// Insert `new` next to `target`. Returns false if target isn't in the tree.
     pub fn split_pane(&mut self, target: PaneRef, new: PaneRef, sd: SplitDir) -> bool { self.split_with(target, LayoutNode::leaf(new), sd) }
 

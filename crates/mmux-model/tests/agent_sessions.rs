@@ -231,3 +231,30 @@ fn attach_split_puts_the_agent_beside_the_focused_pane_in_its_tab() {
     // parse/print round trip
     assert_eq!(mmux_model::command::parse(&format!("agents attach {sid} --split down")).unwrap().to_string(), format!("agents attach {sid} --split down"));
 }
+
+/// `agents attach --split` from the inspector's overview: the focused pane is a narrow terminal; the agent
+/// goes beside the tab's roomiest pane (the page), never squeezed beside the sliver.
+#[test]
+fn attach_split_goes_beside_the_roomiest_pane_not_a_narrow_focused_one() {
+    use mmux_model::layout::{Axis, LayoutNode};
+    let mut s = state();
+    let page = PaneRef::new(ATLAS, PaneId::from_u128(1));
+    show(&mut s, ATLAS, 10, page);
+    let term = PaneRef::new(ATLAS, PaneId::from_u128(2));
+    let ws = s.ws_index();
+    {
+        let t = s.workspaces.get_mut(&ws).unwrap().tabs.iter_mut().find(|t| t.layout.contains(page)).unwrap();
+        t.layout = LayoutNode::Split { dir: Axis::H, ratios: vec![0.2, 0.8], children: vec![LayoutNode::leaf(term), LayoutNode::leaf(page)], accordion: false };
+        t.focused = term;
+    }
+    assert_eq!(s.focused_pane(), Some(term));
+    let sid = "as-01JFXA0000000000000000SPT2";
+    let agent = PaneRef::new(FORGE, PaneId::from_u128(402));
+    reduce(&mut s, Intent::AgentSessions { host_id: FORGE, sessions: vec![rec(sid, 402, Mode::Auto, Some("projects"), &[])] });
+    reduce(&mut s, Intent::Command { text: format!("agents attach {sid} --split right") });
+    show(&mut s, FORGE, 14, agent);
+    let t = s.tab().expect("tab");
+    assert_eq!(t.layout.leaves(), vec![term, page, agent], "beside the page (the roomiest), not the narrow terminal");
+    let LayoutNode::Split { ratios, .. } = &t.layout else { panic!("{:?}", t.layout) };
+    assert_eq!(ratios[0], 0.2, "the terminal keeps its width: {ratios:?}");
+}
