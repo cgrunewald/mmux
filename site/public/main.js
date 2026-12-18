@@ -56,7 +56,7 @@ const films = {
   parcel: "The journey of a render",
   projects: "Agents keep the project current",
 };
-const lengths = { skins: "0:34", pinboard: "0:35", sonar: "0:40", parcel: "0:30", projects: "0:51" };
+const lengths = { skins: "0:34", pinboard: "0:35", sonar: "0:40", parcel: "0:30", projects: "0:56" };
 const viewer = $("#viewer"),
   guide = $("#guide"),
   reduce = matchMedia("(prefers-reduced-motion: reduce)");

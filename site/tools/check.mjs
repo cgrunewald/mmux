@@ -78,7 +78,7 @@ try {
     await shot("details");
     await page.click(".hero .light");
     await shot("download");
-    assert.match(await page.getAttribute("#download .button", "href"), /0\.6\.1\.dmg$/);
+    assert.match(await page.getAttribute("#download .button", "href"), /0\.6\.6\.dmg$/);
     // films play inline, in place of the still
     await page.click("#app-film");
     await page.waitForFunction(() => document.querySelector(".app-preview video")?.currentTime > 0.1);
@@ -100,7 +100,7 @@ try {
         const v = document.querySelector("video");
         return [v.videoWidth, v.videoHeight, Math.round(v.duration)];
       });
-      assert.deepEqual(info, [1920, 1080, { skins: 34, pinboard: 35, sonar: 40, parcel: 30, projects: 51 }[name]]);
+      assert.deepEqual(info, [1920, 1080, { skins: 34, pinboard: 35, sonar: 40, parcel: 30, projects: 56 }[name]]);
       console.log(name, "played to end");
       await page.close();
     }

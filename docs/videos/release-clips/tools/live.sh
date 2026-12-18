@@ -367,12 +367,15 @@ take_projects_real() {
   for i in $(seq 1 600); do [[ -z "$(page_has Working)" && -n "$(page_has Idle)" ]] && break; sleep 0.5; done
   beat "Mac: the page: its status, the todo done, the journal entry"
   hold 4
-  # down the page to the todos and the journal: the wheel, over the page (it is narrow beside the agent)
-  for i in 1 2 3 4 5 6; do ctl --os scroll $((WEB_X + 120)) 420 0 -120 >/dev/null; sleep 0.12; done
-  hold 5
+  # down the page to the todos and the journal: give the page the keys (its title bar), then PageDown
+  web_click; ctl --os keys '<PageDown>' >/dev/null; hold 2.5; ctl --os keys '<PageDown>' >/dev/null
+  hold 4
   beat "Mac: the overview: devbox-7 and atlas each on a project"
+  # its own pane, zoomed to the whole window: every project and both machines, not a corner under the agent
   ctl run "open app:projects/overview --split down"; echo
-  wait_text "Machines"; hold 5
+  sleep 1; ctl run zoom; echo; WEB_X=0   # zoomed: the page starts at the sidebar now
+  wait_text "Search relevance"; hold 4
+  ctl --os keys '<PageDown>' >/dev/null; hold 4
   stop_rec
 }
 take_$APPNAME
