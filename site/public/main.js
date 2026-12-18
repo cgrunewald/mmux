@@ -44,7 +44,7 @@ const apps = {
     "Point a workspace at a project. Agents started there get its brief and write their updates, follow-ups and todos back into it.",
     "Agent tools · Start context · Live settings",
     "project",
-    "A project page in an mmux pane: the update, follow-up and todos an agent on devbox-7 just wrote into it",
+    "A project page in an mmux pane beside Claude Code on devbox-7: the status, update and todo it just wrote into the project",
   ],
 };
 // where each app lives in the repository
