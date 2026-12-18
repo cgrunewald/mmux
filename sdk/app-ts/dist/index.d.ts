@@ -422,7 +422,9 @@ export declare const BACKOFF_MS: readonly [200, 5000];
 export declare const DEFAULT_TIMEOUT_MS = 30000;
 /** `loop`: pause after a failed iteration; how long SIGTERM waits for the current one. */
 export declare const LOOP_PAUSE_MS = 1000;
-export declare const STOP_GRACE_MS = 5000;
+/** Under mmuxd's own stop grace (5 s, apps/supervisor.rs): a loop caught in a long request still exits by
+ *  itself (exit 0), not by SIGKILL. */
+export declare const STOP_GRACE_MS = 4000;
 export interface AppOpts {
     /** Called instead of `process.exit` when `loop`/`run` stop (tests). */
     exit?: (code: number) => void;
@@ -551,7 +553,7 @@ export declare class App {
     private incoming;
     /**
      * Run `fn` for ever. A throw is logged and the next run starts after 1 s. SIGTERM / SIGINT: the
-     * current run may finish (≤ 5 s, sleeps wake early), then the process exits 0.
+     * current run may finish (≤ 4 s, sleeps wake early), then the process exits 0.
      */
     loop(fn: () => Promise<unknown> | unknown): Promise<never>;
     /** For serve/on-only services: connect, then wait for SIGTERM / SIGINT and exit 0. */

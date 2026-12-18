@@ -395,7 +395,7 @@ test("loop + SIGTERM: the current run finishes, then exit 0 well within 5 s", as
   }
 });
 
-test("loop + SIGTERM: a run that never ends is cut at 5 s, exit 0", async () => {
+test("loop + SIGTERM: a run that never ends is cut at 4 s (before mmuxd's 5 s SIGKILL), exit 0", async () => {
   const d = await fakeDaemon();
   try {
     const c = child(path.join(here, "fixtures/loop-child.mjs"), d.env({ MODE: "hang" }));
@@ -405,7 +405,7 @@ test("loop + SIGTERM: a run that never ends is cut at 5 s, exit 0", async () => 
     const r = await c.exited;
     const took = Date.now() - t0;
     assert.equal(r.code, 0, r.out);
-    assert.ok(took >= 4_800 && took < 6_500, `grace ${took} ms`);
+    assert.ok(took >= 3_800 && took < 4_900, `grace ${took} ms`);
   } finally {
     d.close();
   }

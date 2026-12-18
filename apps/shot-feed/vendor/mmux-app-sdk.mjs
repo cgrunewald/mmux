@@ -144,7 +144,7 @@ export function statusReply(text, attention = false) {
 //      request: key minted once, retried on relay_down / timeout / busy (200 ms → 5 s) until timeout
 //      serve/on: patterns re-sent after every reconnect (the daemon forgets them with the conn)
 //      socket closed: reconnect 200 ms → 5 s, app.hello, bus.serve, bus.on, kv.watch again
-//      loop(fn): fn forever; error → log + 1 s; SIGTERM → current iteration (≤ 5 s) → exit 0
+//      loop(fn): fn forever; error → log + 1 s; SIGTERM → current iteration (≤ 4 s) → exit 0
 
 // ------------------------------------------------------------------ framing
 const MAX_BODY = 64 * 1024 * 1024;
@@ -366,7 +366,9 @@ export const BACKOFF_MS = [200, 5_000];
 export const DEFAULT_TIMEOUT_MS = 30_000;
 /** `loop`: pause after a failed iteration; how long SIGTERM waits for the current one. */
 export const LOOP_PAUSE_MS = 1_000;
-export const STOP_GRACE_MS = 5_000;
+/** Under mmuxd's own stop grace (5 s, apps/supervisor.rs): a loop caught in a long request still exits by
+ *  itself (exit 0), not by SIGKILL. */
+export const STOP_GRACE_MS = 4_000;
 /** The daemon caps one `agents.wait` at 1 h; `waitDone` re-asks. */
 const MAX_WAIT_MS = 3_600_000;
 const ULID = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -928,7 +930,7 @@ export class App {
     // ------------------------------------------------------------- lifecycle
     /**
      * Run `fn` for ever. A throw is logged and the next run starts after 1 s. SIGTERM / SIGINT: the
-     * current run may finish (≤ 5 s, sleeps wake early), then the process exits 0.
+     * current run may finish (≤ 4 s, sleeps wake early), then the process exits 0.
      */
     async loop(fn) {
         this.installSignals();
