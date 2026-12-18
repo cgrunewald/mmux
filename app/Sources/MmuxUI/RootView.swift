@@ -326,9 +326,10 @@ public final class RootView: NSView {
         if sink?.key(k) == .passthrough { _ = deliverToWebPane(e) }
     }
 
-    /// Web panes: points inside the focused web pane's page go to its web view (WebPane.swift); the rest here.
+    /// Web panes: points inside the focused web pane's page go to its web view, points inside the inspector's app
+    /// panel to its page (WebPane.swift); the rest here.
     public override func hitTest(_ point: NSPoint) -> NSView? {
-        webPaneHit(point) ?? super.hitTest(point)
+        webPaneHit(point) ?? inspectorWebHit(point) ?? super.hitTest(point)
     }
 
     // Native text inputs (ffi-api.md §KeyEvent): the palette field and the connect-sheet prompt are
@@ -688,7 +689,23 @@ public final class RootView: NSView {
         // the form submit is Swift's (it carries the values): tell core the hit so it doesn't run it again bare
         let isSubmit = hit != nil && hit == model?.inspector.content?.pmodel?.body.submit
             && model?.inspector.content?.pmodel?.body.kind == "form"
+        // a click on an unfocused web pane's page: core focuses the pane (sendMouse), then the page gets the click
+        // too, so a button works on the first click (a page is buttons, not a shell: a click that only focused it
+        // was lost). Down and up at once, as ctl clicks do (EventSynth, GH #8): once the pane has the focus the
+        // web view owns the mouse and this view never sees the matching mouse-up. Looked up before core runs (core
+        // focuses the pane at once). In-process ctl clicks do this themselves (EventSynth.sending); `ctl --os`
+        // clicks are real window-server events like a hand's, and take this path.
+        let page = EventSynth.sending ? nil : webPage(at: convert(e.locationInWindow, from: nil))
         sendMouse(e, .down, button: 1, element: isSubmit ? InspectorContentView.formSubmitId : appsHit)   // f35: appsHit
+        if ProcessInfo.processInfo.environment["MMUX_DEBUG_INPUT"] != nil {
+            fputs("mouseDown page=\(page.map { "\($0.local) focused=\($0.focused)" } ?? "-")\n", stderr)
+        }
+        if let pg = page, !pg.focused {
+            let n = max(1, e.clickCount)
+            pg.view.pageMouse(.mouseMoved, at: pg.local, flags: e.modifierFlags, count: 0)
+            pg.view.pageMouse(.leftMouseDown, at: pg.local, flags: e.modifierFlags, count: n)
+            pg.view.pageMouse(.leftMouseUp, at: pg.local, flags: e.modifierFlags, count: n)
+        }
     }
     // Selection is core-owned (PaneFrame.selection): raw drags (with shift for mouse-reporting apps) go to core.
     public override func mouseUp(with e: NSEvent) { sendMouse(e, .up, button: 1) }

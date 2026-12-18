@@ -89,7 +89,8 @@ mkdir -p "$T/cfg" "$T/keys"
 } > "$T/cfg/config.toml"
 
 log "app"
-open -n "$APP" --stdout "$T/app.log" --stderr "$T/app.log" \
+DBG=(); [[ -n ${MMUX_DEBUG_INPUT:-} ]] && DBG=(--env MMUX_DEBUG_INPUT=1)   # the app logs each click (app.log)
+open -n "$APP" --stdout "$T/app.log" --stderr "$T/app.log" ${DBG[@]+"${DBG[@]}"} \
   --env "MMUX_CONFIG=$T/cfg/config.toml" --env "MMUX_SOCKET=$T/mac/d.sock" --env "HOME=$T/mac/home" \
   --env "MMUX_KEYS=file:$T/keys" --env MMUX_ALERTS=log --env "MMUX_ALERT_LOG=$T/alerts.log" --env MMUX_WEBPANEL_LOG=1 \
   --env "PATH=$BASE_PATH" \

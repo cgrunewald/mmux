@@ -112,10 +112,15 @@ public enum EventSynth {
                                   pressure: type == .leftMouseDown || type == .rightMouseDown ? 1 : 0)
     }
 
+    /// True while `send` delivers an in-process event: a click's page part is EventSynth's own (GH #8), so
+    /// RootView.mouseDown does not hand it to the page again.
+    static var sending = false
+
     static func send(_ w: NSWindow, _ e: NSEvent?) {
         guard let e else { return }
         RootView.synthesizing = true
-        defer { RootView.synthesizing = false }
+        sending = true
+        defer { RootView.synthesizing = false; sending = false }
         // A window that was never ordered in (--offscreen) drops mouse events in sendEvent; deliver
         // them to the hit view's responder methods directly — the same handlers a real click runs.
         if !w.isVisible, e.type != .keyDown, e.type != .keyUp, let cv = w.contentView {

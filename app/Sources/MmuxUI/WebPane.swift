@@ -7,8 +7,11 @@
 //      KeyedWebView first responder; any other focus (another pane, palette, sheet, inspector) takes it back
 //   keys: KeyedWebView.keyDown/keyUp/performKeyEquivalent ─► RootView.routeWebKey ─► core key_event
 //      consumed / pending (⌃S prefix, global bindings) ─► mmux; passthrough (no binding) ─► the page
+//   inspector panels: RootView.hitTest gives points inside the inspector's app panel to its page (inspectorWebHit);
+//      a field clicked there keeps the keyboard until a click elsewhere (syncWebFocus leaves it alone)
 //   mouse: RootView.hitTest gives points inside the focused web pane's web view to it; a click on an
-//      unfocused web pane goes to core first (focuses it), like a terminal pane
+//      unfocused web pane goes to core first (focuses it), then to the page too (RootView.mouseDown/Up:
+//      a button works on the first click)
 //   close: the pane leaves the layout ─► RootView.syncPanes ─► WebPanelView.close() (pending promises reject)
 //   offscreen shots: prepareWebPaneSnapshots ─► WebPanelView.prepareSnapshot for each web pane
 //   GH #8 ctl (EventSynth): `ctl click` at a web pane's page: an unfocused pane's click goes to the root view first
@@ -197,7 +200,7 @@ extension RootView {
 
     /// After each model: the focused web pane's web view has the keyboard; otherwise the root view takes it back.
     func syncWebFocus() {
-        guard let w = window else { return }
+        guard let w = window, !(inspectorPageHasKeys && !webKeysBlocked) else { return }
         let target = webKeysBlocked ? nil : focusedWebView
         if let t = target, t.window === w {
             if w.firstResponder !== t { w.makeFirstResponder(t) }
@@ -252,6 +255,24 @@ extension RootView {
         let p = sv.convert(point, from: superview)
         guard v.frame.contains(p) else { return nil }
         return v.hitTest(p)
+    }
+
+    /// Mouse in the inspector's app panel (an overview beside the panes): its page gets it — hover, clicks, scroll,
+    /// text selection — as in any browser view. The inspector's chrome views leave every point to the root view
+    /// (ChromeView.hitTest), so without this the page never saw a real click.
+    func inspectorWebHit(_ point: NSPoint) -> NSView? {
+        guard !webKeysBlocked, !inspector.isHidden, let panel = WebPanelView.find(in: inspector.content), panel.pageVisible,
+              let v = panel.web, v.window === window, let sv = v.superview else { return nil }
+        let p = sv.convert(point, from: superview)
+        guard v.frame.contains(p) else { return nil }
+        return v.hitTest(p)
+    }
+
+    /// The inspector's app panel page has the keyboard (its field was clicked): typing goes to it until a click
+    /// elsewhere (RootView.mouseDown takes the keyboard back).
+    var inspectorPageHasKeys: Bool {
+        guard let fr = window?.firstResponder as? NSView, let v = WebPanelView.find(in: inspector.content)?.web else { return false }
+        return fr === v || fr.isDescendant(of: v)
     }
 
     /// Offscreen shots: every visible web pane takes its WKWebView snapshot first.
