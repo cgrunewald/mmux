@@ -26,6 +26,9 @@ use tokio::{
 };
 use tokio_util::codec::Framed;
 
+/// How long a call (and a chunked snapshot after it) may take, start to finish.
+const CALL_DEADLINE: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Default, Clone)]
 pub struct ChanBuf {
     pub data: Vec<u8>,
@@ -182,10 +185,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TestClient<S> {
         let id = self.next_id;
         self.next_id += 1;
         self.send(Frame::ctrl(&Envelope::Request(Request { id, method: method.into(), params }))?).await?;
+        // one deadline for the whole call: events keep arriving while a handler hangs, so a
+        // per-frame timeout would never fire (#30)
+        let deadline = tokio::time::Instant::now() + CALL_DEADLINE;
         loop {
-            let f = tokio::time::timeout(Duration::from_secs(20), self.recv())
+            let f = tokio::time::timeout_at(deadline, self.recv())
                 .await
-                .map_err(|_| ProtoError::Unexpected(format!("timeout waiting for {method}")))??;
+                .map_err(|_| ProtoError::Unexpected(format!("no reply to {method} in {}s", CALL_DEADLINE.as_secs())))??;
             if let Some(r) = self.pump(f).await? {
                 if r.id == id {
                     return match r.result {
@@ -213,8 +219,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TestClient<S> {
             snap = map_get_mut(snap, k).expect("path");
         }
         let id = has(snap).unwrap_or(0);
+        let deadline = tokio::time::Instant::now() + CALL_DEADLINE;
         while !self.chunks.get(&id).is_some_and(|c| c.1) {
-            let f = tokio::time::timeout(Duration::from_secs(20), self.recv())
+            let f = tokio::time::timeout_at(deadline, self.recv())
                 .await
                 .map_err(|_| ProtoError::Unexpected("timeout waiting for snapshot chunks".into()))??;
             self.pump(f).await?;

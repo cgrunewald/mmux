@@ -79,9 +79,11 @@ impl tracing::field::Visit for Fields<'_> {
     fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) { let _ = write!(self.0, "{}={v:?} ", f.name()); }
 }
 
+// mmux's own events at debug and up: every rustls/tungstenite/tokio trace event behind this one
+// lock, rescanned by `logged` every 20 ms, starved a loaded run (#30)
 impl tracing::Subscriber for Capture {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool { true }
-    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> { Some(tracing::level_filters::LevelFilter::TRACE) }
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool { m.target().starts_with("mmux") && *m.level() <= tracing::Level::DEBUG }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> { Some(tracing::level_filters::LevelFilter::DEBUG) }
     fn new_span(&self, a: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         a.record(&mut Fields(&mut self.0.lock().unwrap()));
         tracing::span::Id::from_u64(1)
@@ -95,6 +97,30 @@ impl tracing::Subscriber for Capture {
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+// ------------------------------------------------------------------ watchdog
+
+/// A test (process: nextest runs one per process) still running after `WATCHDOG`, its teardown
+/// included, prints the captured log's tail and aborts: a hang fails fast with a trail instead of
+/// a silent runner kill (#30). Never cancelled: the process ends with the test.
+const WATCHDOG: Duration = Duration::from_secs(240);
+
+fn watchdog() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        let name = std::thread::current().name().unwrap_or("?").to_owned();
+        std::thread::spawn(move || {
+            std::thread::sleep(WATCHDOG);
+            // try_lock: the hang may be someone holding it
+            let tail = match log().try_lock() {
+                Ok(l) => l.lines().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"),
+                Err(_) => "(the log lock is held)".to_owned(),
+            };
+            eprintln!("watchdog: {name} still running after {}s; last log lines:\n{tail}", WATCHDOG.as_secs());
+            std::process::abort();
+        });
+    });
 }
 
 // ------------------------------------------------------------------ helpers
@@ -309,6 +335,7 @@ impl World {
     /// and (when `mac_relay`) the Mac relay up.
     async fn start(names: &[&str], mac_relay: bool) -> World {
         log();
+        watchdog();
         // the hub's cert and port, before the doc that pins them
         let tls = tmpdir();
         let probe = WsListener::bind("wss://127.0.0.1:0/bus", ServerTls::SelfSigned { dir: tls.path().to_owned() }).await.unwrap();
@@ -652,6 +679,7 @@ async fn network_doc_removing_the_fabric_closes_the_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn net_path_and_status_text_for_the_design_topology() {
     log();
+    watchdog();
     let fleet = FleetKey::generate().unwrap();
     let d = daemon("omarchy").await;
     let mut c = d.client().await;
