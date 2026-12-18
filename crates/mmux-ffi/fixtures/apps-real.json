@@ -323,7 +323,7 @@
       "version": "0.1.0",
       "tree8": "9b3e61d2",
       "installed_ms": 1767225600000,
-      "status_text": "1 needs you · 3 agents working · 5 projects · 2 machines",
+      "status_text": "5 need you · 1 agent working · 5 projects · 2 machines",
       "panels": [
         {
           "name": "overview",
@@ -987,7 +987,7 @@
           ]
         },
         "hub projects.summary": {
-          "text": "1 needs you · 3 agents working · 5 projects · 2 machines",
+          "text": "5 need you · 1 agent working · 5 projects · 2 machines",
           "attention": true
         }
       }
