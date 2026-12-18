@@ -78,6 +78,8 @@ impl Harness for Claude {
 
     /// "No, and tell Claude what to do differently (esc)".
     fn deny(&self, _id: &str) -> Option<Vec<u8>> { Some(vec![0x1b]) }
+    /// "trust this folder?": ❯ No, exit / Yes, I trust this folder → down to Yes, Enter.
+    fn trust(&self) -> Option<Vec<u8>> { Some(b"\x1b[B\r".to_vec()) }
 
     fn interrupt(&self) -> Vec<u8> { vec![0x1b] }
 

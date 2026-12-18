@@ -17,6 +17,9 @@
 //!       FAKE_MCP_CALL=<tool>:<json args>   after tools/list, call one tool
 //!       FAKE_VERSION=<text>   what --version prints
 //!       FAKE_START_DELAY_MS=<ms>  f43: wait this long before SessionStart and drop what was typed meanwhile
+//!       FAKE_TRUST=1          draw Claude Code's "trust this folder?" dialog first (real text; no hooks
+//!                             until it is answered): ↓ selects Yes, ↑ No, Enter confirms (default No:
+//!                             exits 1, as the real one), a lone Esc cancels (exits); logs `trust yes|no`
 //!       FAKE_DROP_PROMPTS=<n>  #23: ignore the first n submitted prompts (no turn, no hook; logs `dropped-prompt len=N`)
 //!       FAKE_NO_HOOKS=1       #23: run no hooks at all (as if they were not installed)
 //!  log  fu-agents: `settings-reload` + its `allow <rule>` lines when the --settings file changes
@@ -188,6 +191,11 @@ pub fn run(kind: Kind) -> ! {
         let dropped: usize = std::iter::from_fn(|| keys.rx.try_recv().ok()).map(|b| b.len()).sum(); // f43: a TUI not ready yet loses what was typed
         log_line(&format!("dropped-early bytes={dropped}")); // f43
     } // f43
+    if std::env::var("FAKE_TRUST").is_ok_and(|v| v == "1") && !trust_dialog(&mut keys) {
+        log_line("exit");
+        let _ = Command::new("stty").arg("sane").stdin(Stdio::inherit()).status();
+        std::process::exit(1);
+    }
     for (name, cmd, args) in servers {
         let ch = f.children.clone();
         std::thread::spawn(move || mcp_client(&name, &cmd, &args, &ch));
@@ -627,6 +635,47 @@ impl Fake {
         self.hook("PreToolUse", json!({"tool_name": name, "tool_input": input, "tool_use_id": id}));
         out(&format!("⏺ {name}(…)\n"));
         self.hook("PostToolUse", json!({"tool_name": name, "tool_input": input, "tool_response": {"type": "text", "file": {"numLines": 3}}, "tool_use_id": id, "duration_ms": 3}));
+    }
+}
+
+/// Claude Code's first-run folder dialog (text of the real CLI, 2.1), before any hook runs. Raw bytes:
+/// `ESC [ B` / `ESC [ A` move, `\r` confirms the selection, a lone ESC cancels. → trusted.
+fn trust_dialog(keys: &mut Keys) -> bool {
+    let cwd = std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default();
+    let draw = |yes: bool| {
+        out(&format!(
+            "\x1b[2J\x1b[H────────────────────────────────────────\n Accessing workspace:\n\n {cwd}\n\n Quick safety check: Is this a project you created or one you trust? (Like your own code, a\n well-known open source project, or work from your team). If not, take a moment to review\n what's in this folder first.\n\n Claude Code'll be able to read, edit, and execute files here.\n\n Security guide\n\n {} No, exit\n {} Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n",
+            if yes { " " } else { "❯" },
+            if yes { "❯" } else { " " },
+        ))
+    };
+    let mut yes = false;
+    draw(yes);
+    log_line("trust dialog");
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let Ok(chunk) = keys.rx.recv() else { return false };
+        pending.extend_from_slice(&chunk);
+        while !pending.is_empty() {
+            if pending.starts_with(b"\x1b[B") {
+                pending.drain(..3);
+                if !yes { yes = true; draw(yes); }
+            } else if pending.starts_with(b"\x1b[A") {
+                pending.drain(..3);
+                if yes { yes = false; draw(yes); }
+            } else if pending == b"\x1b" {
+                log_line("trust no (esc)");
+                return false;
+            } else if pending[0] == b'\r' {
+                log_line(if yes { "trust yes" } else { "trust no" });
+                if !yes {
+                    out("\nClaude Code didn't start because this folder isn't trusted.\nRun claude again and choose Yes, or run it in another folder.\n");
+                }
+                return yes;
+            } else {
+                pending.remove(0); // anything else (a pasted prompt's text) does nothing here
+            }
+        }
     }
 }
 

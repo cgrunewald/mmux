@@ -83,6 +83,8 @@ pub trait Harness: Send + Sync + 'static {
     fn approve(&self, id: &str) -> Option<Vec<u8>>;
     /// Bytes that deny permission request `id`; `None` = not supported.
     fn deny(&self, id: &str) -> Option<Vec<u8>>;
+    /// Keys that answer "trust this folder?" Yes (`agents.approve` id `trust`), if the harness has the dialog.
+    fn trust(&self) -> Option<Vec<u8>> { None }
     /// Bytes that interrupt the current turn.
     fn interrupt(&self) -> Vec<u8>;
     /// A launch that resumes `harness_session`; `None` = not supported.

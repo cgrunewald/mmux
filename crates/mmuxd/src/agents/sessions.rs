@@ -260,6 +260,9 @@ enum Note {
     Record(Box<SessionChange>),
 }
 
+/// How long a start prompt waits for the human while the agent is blocked before its first prompt.
+const START_BLOCKED_WAIT_MS: u64 = 60 * 60 * 1000;
+
 struct Rec {
     s: AgentSession,
     ring: VecDeque<AgentEvent>,
@@ -477,6 +480,7 @@ impl Sessions {
             } else {
                 tracing::debug!(session = %id, pane = %pane, from = r.s.state.as_str(), to = ev.agent.state.as_str(), source = src.as_str(), "agent session state");
                 r.s.state = ev.agent.state;
+                r.s.detail = (ev.agent.state == AgentState::Blocked).then(|| ev.agent.detail.clone()).flatten();
                 r.state_src = Some((src, now));
                 self.emit(d, g, &id, src, EventKind::State { state: ev.agent.state, detail: ev.agent.detail.clone() });
                 dirty = true;
@@ -626,6 +630,7 @@ impl Daemon {
             }
             if r.s.state == *state && r.state_src.is_some_and(|(last, _)| last == source) { r.state_src = Some((source, now)); return None; } // f50: the same state confirmed (hooks repeat it): the window restarts, no event
             r.s.state = *state;
+            r.s.detail = if let EventKind::State { state: AgentState::Blocked, detail } = &kind { detail.clone() } else { None };
             r.state_src = Some((source, now));
         }
         if let (EventKind::Started { harness_session: Some(h) }, Some(r)) = (&kind, g.recs.get_mut(&sid)) { r.s.harness_session = Some(h.clone()); } // f50: SessionStart / notify name the harness session (resume)
@@ -836,7 +841,39 @@ impl Sessions {
         let ss = &d.agents.sessions;
         let cfg = d.cfg.daemon.agent_sessions;
         let ms = std::time::Duration::from_millis;
-        let Some(ready) = ss.until(&d, &id, ms(cfg.start_ready_ms), |r| r.hook_ready_ms.is_some() || r.start_prompt.is_none()).await else { return };
+        let Some(mut ready) = ss.until(&d, &id, ms(cfg.start_ready_ms), |r| r.hook_ready_ms.is_some() || r.start_prompt.is_none()).await else { return };
+        // a dialog before the prompt box (Claude Code's "trust this folder?", default "No, exit"): it waits
+        // for the human, and so does the prompt; typed into the dialog, its Enter would answer it
+        // (lock order: the engine before the registry, so never the engine inside `ss.lock`)
+        let blocked = |d: &Daemon| {
+            let rec = ss.lock(d).recs.get(&id).filter(|r| r.start_prompt.is_some()).map(|r| (r.s.state, r.s.pane));
+            rec.is_some_and(|(st, pane)| st == AgentState::Blocked || d.agents.engine.lock().unwrap().screen_blocked(pane))
+        };
+        while !ready && blocked(&d) {
+            tracing::info!(session = %id, "start prompt: the agent is blocked before its first prompt; waiting for the human");
+            let end = tokio::time::Instant::now() + ms(START_BLOCKED_WAIT_MS);
+            let hook = loop {
+                let (live, hook, waiting) = {
+                    let g = ss.lock(&d);
+                    let r = g.recs.get(&id).filter(|r| r.s.exited.is_none());
+                    (r.is_some(), r.is_some_and(|r| r.hook_ready_ms.is_some()), r.is_some_and(|r| r.start_prompt.is_some()))
+                };
+                if !live {
+                    return;
+                }
+                if hook || !waiting || !blocked(&d) || tokio::time::Instant::now() >= end {
+                    break hook;
+                }
+                tokio::time::sleep(ms(50)).await;
+            };
+            if hook || tokio::time::Instant::now() >= end {
+                ready = hook;
+                break;
+            }
+            // answered (no longer blocked) but no ready hook yet: give the harness its usual wait again
+            let Some(r) = ss.until(&d, &id, ms(cfg.start_ready_ms), |r| r.hook_ready_ms.is_some() || r.start_prompt.is_none()).await else { return };
+            ready = r;
+        }
         let how = if ready { delivery::HOOK } else { delivery::TIMEOUT };
         let (text, seq) = {
             let mut g = ss.lock(&d);
@@ -1187,7 +1224,8 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
                 caller,
                 |r| {
                     let a = adapter_of(r);
-                    let b = if allow { a.approve(&id) } else { a.deny(&id) };
+                    let trust = id == crate::agents::fingerprint::TRUST_ID; // "trust this folder?" (before the first prompt)
+                    let b = match (allow, trust) { (true, true) => a.trust(), (true, false) => a.approve(&id), (false, _) => a.deny(&id) };
                     b.ok_or_else(|| fleet_error(ErrorCode::InvalidParams, why::NOT_SUPPORTED, format!("harness {} has no {decision} key", a.name())))
                 },
                 Some(EventKind::PermissionResolved { id: p.id.clone(), decision: decision.into(), by }),

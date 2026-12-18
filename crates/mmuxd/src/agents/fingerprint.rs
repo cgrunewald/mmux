@@ -117,6 +117,18 @@ pub fn busy(app: &str, tail: &[String]) -> bool {
 /// nothing started: a redraw).
 pub fn ready(app: &str, tail: &[String]) -> bool { shows(app, tail) && !busy(app, tail) }
 
+/// `detail` of an agent blocked on Claude Code's "trust this folder?" dialog (before its first prompt,
+/// default "No, exit"); `agents.approve` with id [`TRUST_ID`] answers it Yes.
+pub const TRUST: &str = "trust folder";
+/// The permission id that answers [`TRUST`].
+pub const TRUST_ID: &str = "trust";
+
+/// What a known UI blocked on screen asks that a key answers: [`TRUST`], else `None`. The option line
+/// of the real CLI's dialog (Claude Code 2.1), the menu that follows the folder it names.
+pub fn asks(app: &str, tail: &[String]) -> Option<&'static str> {
+    (app == "claude" && tail.iter().any(|l| l.contains("Yes, I trust this folder"))).then_some(TRUST)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

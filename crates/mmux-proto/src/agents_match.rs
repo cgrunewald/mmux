@@ -9,7 +9,7 @@ use crate::agents::{AgentState, AgentTable, AgentTiming, ProgramRule, MAX_PATTER
 /// all ignoring case (Codex prints "Press enter"); `Allow ` only at a line's
 /// start, so prose that says "allow" isn't a prompt. App-specific strings are
 /// added only when confirmed from public docs.
-pub const GENERIC_BLOCKED: &[&str] = &["(?i)(y/n)", "(?i)[Y/n]", "(?i)Do you want to", "(?i)^Allow ", "(?i)Press Enter"];
+pub const GENERIC_BLOCKED: &[&str] = &["(?i)(y/n)", "(?i)[Y/n]", "(?i)Do you want to", "(?i)^Allow ", "(?i)Press Enter", "(?i)Enter to confirm"];
 
 /// Pattern prefix: ignore ASCII case.
 pub const IGNORE_CASE: &str = "(?i)";

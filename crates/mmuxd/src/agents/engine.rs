@@ -229,6 +229,12 @@ impl Engine {
     /// The agent's current state (emission may still be coalescing).
     pub fn get(&self, pane: PaneId) -> Option<&Agent> { self.panes.get(&pane)?.agent.as_ref() }
 
+    /// The agent's screen shows a blocking prompt now (its rule's `blocked` patterns), quiet or not:
+    /// a start prompt must not be typed into it (its Enter would answer it).
+    pub fn screen_blocked(&self, pane: PaneId) -> bool {
+        self.panes.get(&pane).is_some_and(|p| p.agent.is_some() && screen_match(&rule(&self.table, p.agent.as_ref()), &p.tail) == Some(AgentState::Blocked))
+    }
+
     /// Panes whose foreground program is `app` by the process scan (the agent
     /// is really there, not only reported; also while it waits out `appear_ms`).
     pub fn running(&self, app: &str) -> Vec<PaneId> {
@@ -413,7 +419,9 @@ impl Engine {
                 if redraw {
                 } else if prompt && (trickle || unanswered) {
                     // a prompt on screen and only a trickle of output (a blinking glyph): blocked
-                    p.speak(AgentState::Blocked, AgentSource::Screen, now_ms);
+                    if p.speak(AgentState::Blocked, AgentSource::Screen, now_ms) {
+                        asks(p);
+                    }
                 } else if active {
                     let was = p.agent.as_ref().map(|a| a.state);
                     // the turn's work goes on after an answered prompt: its start stays
@@ -510,6 +518,16 @@ fn ensure(p: &mut Pane, app: Option<String>, now_ms: u64) {
 }
 
 /// Quiet ≥ `quiet_ms` since the last output: read the screen tail.
+/// Blocked from the screen: `detail` = what it asks when a key answers it ([`fingerprint::asks`]).
+fn asks(p: &mut Pane) {
+    let tail = p.tail.clone();
+    if let Some(a) = p.agent.as_mut() {
+        if let Some(q) = fingerprint::asks(&a.app, &tail) {
+            a.detail = Some(q.to_owned());
+        }
+    }
+}
+
 fn quiet(p: &mut Pane, rule: std::borrow::Cow<'_, ProgramRule>, quiet_ms: u64, min_work_ms: u64, now_ms: u64) {
     let Some(last) = p.last_output_ms else { return };
     if now_ms.saturating_sub(last) < quiet_ms {
@@ -519,9 +537,8 @@ fn quiet(p: &mut Pane, rule: std::borrow::Cow<'_, ProgramRule>, quiet_ms: u64, m
     let sampled = p.tail_quiet == Some(last);
     let fp_ready = fingerprint::on(&app, &rule) && fingerprint::ready(&app, &p.tail);
     match screen_match(&rule, &p.tail) {
-        Some(AgentState::Blocked) => {
-            p.speak(AgentState::Blocked, AgentSource::Screen, now_ms);
-        }
+        Some(AgentState::Blocked) if p.speak(AgentState::Blocked, AgentSource::Screen, now_ms) => asks(p),
+        Some(AgentState::Blocked) => {}
         Some(AgentState::Idle) if state == AgentState::Working => {
             let worked = p.work_start.map_or(0, |s| last.saturating_sub(s));
             let to = if worked >= min_work_ms { AgentState::Done } else { AgentState::Idle };

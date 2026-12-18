@@ -173,3 +173,59 @@ async fn claude_start_prompt_without_hooks_falls_back_after_the_wait() {
     assert_eq!(std::fs::read_to_string(&log).unwrap().matches("prompt len=").count(), 1);
     let _: Json = c.call_raw("agents.stop", json_to_mp(&json!({"session": id}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
 }
+
+/// Claude Code's "trust this folder?" dialog comes before any hook, and its default is "No, exit": a
+/// start prompt typed into it after `start_ready_ms` (its paste ends in Enter) used to answer it No and
+/// the agent exited before starting (the projects app on a real machine). Now the session reads blocked
+/// with `detail` "trust folder", the prompt waits for the human, and `agents.approve` id `trust` answers
+/// Yes; the prompt follows the SessionStart that comes then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn claude_trust_dialog_blocks_the_start_prompt_until_approved() {
+    logcap::install();
+    // the dialog reads blocked once the screen is quiet (quiet_ms 4 s, then a sample): well inside the
+    // default start_ready_ms (30 s); 8 s here, so the timeout comes while it waits for the human
+    let env = claude_env(|c| {
+        c.daemon.agent_sessions.start_ready_ms = 8_000;
+        c.daemon.agent_sessions.start_confirm_ms = 1_000;
+    })
+    .await;
+    // the fake as `claude`: the detection table knows Claude Code by its program name, and only a
+    // recognised agent's screen is watched (the dialog is read from the screen: no hook runs before it)
+    let (fake, _) = fakes().clone();
+    let bin = env.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(&fake, bin.join("claude")).unwrap();
+    std::env::set_var("MMUX_CLAUDE_BIN", bin.join("claude"));
+    let log = env.dir.path().join("fake.log");
+    let mut c = env.client().await;
+    let r = c.call_raw("agents.start", json_to_mp(&json!({"harness": "claude", "prompt": "fix the bug", "env": fake_env(&log, &[("FAKE_TRUST", "1")])}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+    let id = r["id"].as_str().unwrap().to_owned();
+    wait_log(&log, "trust dialog").await;
+    // blocked, and says on what
+    let end = tokio::time::Instant::now() + T;
+    loop {
+        let s = c.call_raw("agents.sessions.get", json_to_mp(&json!({"session": id}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+        if s["state"] == "blocked" && s["detail"] == "trust folder" {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < end, "never blocked on the trust dialog: {s}\n{}", std::fs::read_to_string(&log).unwrap_or_default());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // well past start_ready_ms: nothing typed into the dialog (its Enter would have answered No)
+    logcap::wait_for(T.as_secs(), "waiting for the human", |e| e.message.contains("waiting for the human") && e.field("session") == Some(id.as_str())).await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let l = std::fs::read_to_string(&log).unwrap();
+    assert!(!l.contains("trust no") && !l.contains("prompt len="), "typed into the dialog: {l}");
+    assert!(daemon(&prompts(&mut c, &id).await).is_empty());
+    // the human trusts it (the projects page's button): Yes, SessionStart, then the prompt
+    let _: Json = c.call_raw("agents.approve", json_to_mp(&json!({"session": id, "id": "trust"}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+    let l = wait_log(&log, "prompt len=11 text=fix the bug").await;
+    assert!(l.contains("trust yes"), "{l}");
+    let hook_at = l.find("hook SessionStart").expect("SessionStart after the trust");
+    assert!(l.find("trust yes").unwrap() < hook_at && hook_at < l.find("prompt len=11").unwrap(), "{l}");
+    let p = wait_prompts(&mut c, &id, "a prompt from the hook", |p| hook(p) >= 1).await;
+    assert_eq!(daemon(&p), ["hook"], "typed once, after SessionStart: {p:?}");
+    let s = c.call_raw("agents.sessions.get", json_to_mp(&json!({"session": id}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+    assert!(s.get("detail").is_none() || s["detail"].is_null(), "not blocked any more: {s}");
+    let _: Json = c.call_raw("agents.stop", json_to_mp(&json!({"session": id}))).await.unwrap().map(|v| mp_to_json(&v)).unwrap();
+}

@@ -248,6 +248,10 @@ pub struct AgentSession {
     pub controller: Option<Controller>,
     pub mode: Mode,
     pub state: AgentState,
+    /// While `state` is blocked: what it waits for, when known (`permission: Bash`; `trust folder`, which
+    /// `agents.approve` id `trust` answers). Absent otherwise and from older daemons.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exited: Option<Exited>,
     pub tags: BTreeMap<String, String>,

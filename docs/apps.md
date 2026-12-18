@@ -861,7 +861,12 @@ of projects and their dirs) and how to reach the project tools with `mmux tool`.
 
 Session handle: `events({since})`, `send`, `approve(id)`, `deny(id)`, `interrupt`, `stop`, `resume`,
 `tag({set, remove})`, `tools.add/remove`, `waitFor(state | predicate, {timeout})`, `waitDone`,
-`detach`, `refresh`. In Rust the same names are snake_case: `events(since)` returns an iterator,
+`detach`, `refresh`. A blocked session's record carries `detail` (what it waits for, when known). Claude
+Code's first-run "trust this folder?" dialog (a new dir, before any hook) reads blocked with `detail`
+`trust folder`: the start prompt waits for it (typed into the dialog, its Enter would answer No and
+the agent would exit), and `approve("trust")` answers Yes (`deny("trust")`: Esc, it exits). Trusting a
+folder is the person's call: show it to them (`apps/projects` puts it in its "Needs you" inbox).
+In Rust the same names are snake_case: `events(since)` returns an iterator,
 `sessions_watch_with(filter, cb)` runs a callback, and `tools_add` / `tools_remove` manage tools.
 Filters: a bare tag key is this app's own (`bead` → `<app>/bead`), a key with `/` is sent as is,
 and `rawTags` holds a user's bare keys.

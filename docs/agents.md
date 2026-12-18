@@ -56,7 +56,8 @@ count by script name (`node …/claude` is `claude`), a trailing `.exe` is
 dropped (npm's `claude-code/bin/claude.exe`), and a launcher in front
 (`npx …` / `npm exec`, a Python or Node wrapper, `sh -c 'claude; exec $SHELL'`)
 counts by the first matching program it started in its process group. Built-in screen patterns
-are generic only, all ignoring case: `(y/n)`, `[Y/n]`, `Do you want to`, `Press Enter`, and `Allow `
+are generic only, all ignoring case: `(y/n)`, `[Y/n]`, `Do you want to`, `Press Enter`, `Enter to confirm`
+(the select dialogs, e.g. Claude Code's "trust this folder?" before its first prompt), and `Allow `
 at the start of a line (so prose that says "allow" isn't a prompt; a dialog frame such as Gemini
 CLI's `│ Allow execution of [Shell]? │` doesn't count as the line's start or end).
 
