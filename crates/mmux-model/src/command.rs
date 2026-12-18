@@ -203,9 +203,11 @@ pub enum AgentsCmd {
     Focus(String),
     /// f62: `agents filter <all|needs|working|done|…>`: the Agents tab's state filter.
     Filter(String),
-    /// `agents attach <session> [--workspace W] [--background]`: show a managed session's pane as a
-    /// tab in W (default: the first workspace showing its machine), focused unless `background`.
-    Attach { session: String, workspace: Option<String>, background: bool },
+    /// `agents attach <session> [--workspace W] [--background] [--split right|down|left|up]`: show a
+    /// managed session's pane as a tab in W (default: the first workspace showing its machine), focused
+    /// unless `background`; `--split`: beside the focused pane in its tab instead (an app page that
+    /// started the agent keeps it in view).
+    Attach { session: String, workspace: Option<String>, background: bool, split: Option<crate::layout::SplitDir> },
     /// GH #28: `agents select +n|-n|<key>`: the sidebar footer's Agents list selection (j/k, ↑/↓).
     Select(String),
     /// GH #28: `agents enter [<key>]`: open the selected (or the given) footer row: focus its pane, or attach
@@ -1204,17 +1206,26 @@ pub fn parse_tokens(toks: &[String]) -> Result<Command, CommandError> {
             ["enter", key] => Command::Agents(AgentsCmd::Enter(Some(key.to_owned()))), // GH #28
             ["filter", f] => Command::Agents(AgentsCmd::Filter(f.to_owned())),
             ["attach", sid, ref opts @ ..] => {
-                let (mut workspace, mut background, mut it) = (None, false, opts.iter());
+                let (mut workspace, mut background, mut split, mut it) = (None, false, None, opts.iter());
                 while let Some(o) = it.next() {
                     match *o {
                         "--background" => background = true,
+                        "--split" => {
+                            split = Some(match it.next().copied() {
+                                Some("right") => crate::layout::SplitDir::Right,
+                                Some("down") => crate::layout::SplitDir::Down,
+                                Some("left") => crate::layout::SplitDir::Left,
+                                Some("up") => crate::layout::SplitDir::Up,
+                                _ => return cerr("agents attach: --split right|down|left|up"),
+                            })
+                        }
                         "--workspace" => workspace = Some(it.next().ok_or_else(|| CommandError { message: "agents attach: --workspace <index>".into() })?.to_string()),
-                        x => return cerr(format!("agents attach: unknown option `{x}` (want --workspace <index> or --background)")),
+                        x => return cerr(format!("agents attach: unknown option `{x}` (want --workspace <index>, --background or --split <dir>)")),
                     }
                 }
-                Command::Agents(AgentsCmd::Attach { session: sid.to_owned(), workspace, background })
+                Command::Agents(AgentsCmd::Attach { session: sid.to_owned(), workspace, background, split })
             }
-            _ => return cerr("usage: agents open|next | agents alerts on|off|toggle | agents release|tag|untag <session> … | agents tagfilter <k=v>|clear | agents focus <key> | agents filter <state> | agents attach <session> [--workspace W] [--background] | agents select +n|-n|<key> | agents enter [<key>]"), // f52: + release/tag/untag/tagfilter; GH #28: + select/enter
+            _ => return cerr("usage: agents open|next | agents alerts on|off|toggle | agents release|tag|untag <session> … | agents tagfilter <k=v>|clear | agents focus <key> | agents filter <state> | agents attach <session> [--workspace W] [--background] [--split <dir>] | agents select +n|-n|<key> | agents enter [<key>]"), // f52: + release/tag/untag/tagfilter; GH #28: + select/enter
         },
         "apps" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["open"] => Command::Apps(AppsCmd::Open),
@@ -1563,13 +1574,21 @@ impl fmt::Display for Command {
             Agents(AgentsCmd::Select(t)) => write!(f, "agents select {}", quote(t)),
             Agents(AgentsCmd::Enter(None)) => f.write_str("agents enter"),
             Agents(AgentsCmd::Enter(Some(k))) => write!(f, "agents enter {}", quote(k)),
-            Agents(AgentsCmd::Attach { session, workspace, background }) => {
+            Agents(AgentsCmd::Attach { session, workspace, background, split }) => {
                 write!(f, "agents attach {}", quote(session))?;
                 if let Some(w) = workspace {
                     write!(f, " --workspace {}", quote(w))?;
                 }
                 if *background {
                     f.write_str(" --background")?;
+                }
+                if let Some(d) = split {
+                    f.write_str(match d {
+                        crate::layout::SplitDir::Right => " --split right",
+                        crate::layout::SplitDir::Down => " --split down",
+                        crate::layout::SplitDir::Left => " --split left",
+                        crate::layout::SplitDir::Up => " --split up",
+                    })?;
                 }
                 Ok(())
             }
@@ -2073,7 +2092,7 @@ static REGISTRY: &[BuiltinSpec] = &[
     spec!("plugin", "plugin <id>.<cmd> [args] · plugin action <n> [--values <json>] · plugin reload", Other, "Run a plugin command; the active plugin view's actions", ["plugin todo.add milk"], [arg!("command", String), arg!("args", String, optrest), arg!("--values", String, opt)]),
     spec!("inspector", "inspector toggle|picker|next|prev|pin|close|follow · inspector tab <n> · inspector open <kind> <host>:<uri> · inspector select hunk:<id>|file:<path>|next|prev · inspector layout unified|split|toggle", Inspector, "Inspector tabs and the Changes diff", ["inspector toggle", "inspector picker", "inspector next", "inspector prev", "inspector pin", "inspector close", "inspector follow", "inspector open page forge:~/src/mmux/docs/design.html", "inspector select next", "inspector select file:src/main.rs", "inspector layout split"], [arg!("op", ["toggle", "picker", "next", "prev", "pin", "close", "follow", "tab", "open", "select", "layout"]), arg!("kind", String, opt), arg!("target", Ref, opt)]),
     spec!("relay", "relay open|config · relay kill-bridge <id>", Inspector, "The relay: its inspector tab, bridges and relay.toml", ["relay open", "relay config"], [arg!("op", ["open", "config", "kill-bridge"]), arg!("id", String, opt)]),
-    spec!("agents", "agents open|next · agents alerts on|off|toggle · agents focus <key> · agents filter <state> · agents attach <session> [--workspace W] [--background] · agents select +n|-n|<key> · agents enter [<key>]", Inspector, "Coding agents on every machine: the Agents tab, the next that needs you, notifications, showing a managed session's pane, the sidebar's Agents list", ["agents open", "agents next", "agents alerts on", "agents alerts off", "agents alerts toggle", "agents select +1", "agents enter"], [arg!("op", ["open", "next", "alerts", "release", "tag", "untag", "tagfilter", "focus", "filter", "attach", "select", "enter"]), arg!("arg", String, optrest)]), // GH #28: + select/enter
+    spec!("agents", "agents open|next · agents alerts on|off|toggle · agents focus <key> · agents filter <state> · agents attach <session> [--workspace W] [--background] [--split <dir>] · agents select +n|-n|<key> · agents enter [<key>]", Inspector, "Coding agents on every machine: the Agents tab, the next that needs you, notifications, showing a managed session's pane, the sidebar's Agents list", ["agents open", "agents next", "agents alerts on", "agents alerts off", "agents alerts toggle", "agents select +1", "agents enter"], [arg!("op", ["open", "next", "alerts", "release", "tag", "untag", "tagfilter", "focus", "filter", "attach", "select", "enter"]), arg!("arg", String, optrest)]), // GH #28: + select/enter
     spec!("apps", "apps open · apps restart [<app>[/<role>@<node>]] · apps rollback|rm <app> · apps logs [<app>[/<role>@<node>]] · apps panel [<app>[/<panel>]] · apps consent approve|cancel|toggle <node>:<grant> · apps select +n|-n|<target> · apps toggle <app> · apps enter · apps ask rm|rollback [<app>] · apps cancel · apps back", Inspector, "Fleet apps: the Apps tab (select, expand, inline confirm), restart, roll back, remove, instance logs, panels, the consent sheet", ["apps open", "apps select +1"], [arg!("op", ["open", "restart", "rollback", "rm", "logs", "panel", "consent", "select", "toggle", "enter", "ask", "cancel", "back"]), arg!("target", String, optrest)]), // f43: + tab ops
     spec!("paste", "paste image · paste clipboard-bridge on|off", Panes, "Paste the clipboard's image or files into the pane, on its machine; the xclip/wl-paste bridge", ["paste image", "paste clipboard-bridge on", "paste clipboard-bridge off"], [arg!("op", ["image", "clipboard-bridge"]), arg!("on", ["on", "off"], opt)]),
     spec!("press", "press <keys>", Other, "Press keys in mmux as if typed (`<C-s>h`): runs their binding", ["press '<C-s>h'"], [arg!("keys", String, rest)], hidden),

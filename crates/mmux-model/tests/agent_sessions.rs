@@ -204,3 +204,30 @@ fn a_jobs_attached_tab_closes_when_its_session_ends() {
     assert_eq!(s.workspaces["2"].tabs.iter().map(|t| t.id).collect::<Vec<_>>(), vec![old_tabs[0]]);
     assert!(fx.iter().any(|e| matches!(e, Effect::PaneFocused { pane } if *pane == theirs)), "{fx:?}");
 }
+
+/// `agents attach --split right`: an app page that started an agent shows it beside itself, in the same
+/// tab (the projects page), not in a tab of its own; the session's layout arriving again (a reconnect)
+/// leaves that tab be and makes no second one.
+#[test]
+fn attach_split_puts_the_agent_beside_the_focused_pane_in_its_tab() {
+    let mut s = state();
+    let page = PaneRef::new(ATLAS, PaneId::from_u128(1));
+    show(&mut s, ATLAS, 10, page);
+    let sid = "as-01JFXA0000000000000000SPT1";
+    let agent = PaneRef::new(FORGE, PaneId::from_u128(401));
+    reduce(&mut s, Intent::AgentSessions { host_id: FORGE, sessions: vec![rec(sid, 401, Mode::Auto, Some("projects"), &[])] });
+    let tabs = |s: &AppState| s.workspaces.values().map(|w| w.tabs.len()).sum::<usize>();
+    let before = tabs(&s);
+    reduce(&mut s, Intent::Command { text: format!("agents attach {sid} --split right") });
+    show(&mut s, FORGE, 13, agent);
+    assert_eq!(tabs(&s), before, "no tab of its own");
+    let t = s.tab().expect("tab");
+    assert_eq!(t.layout.leaves(), vec![page, agent], "the agent to the right of the page");
+    assert_eq!(s.focused_pane(), Some(agent));
+    // the same layout again: nothing moves, no second tab
+    show(&mut s, FORGE, 13, agent);
+    assert_eq!(tabs(&s), before);
+    assert_eq!(s.tab().unwrap().layout.leaves(), vec![page, agent]);
+    // parse/print round trip
+    assert_eq!(mmux_model::command::parse(&format!("agents attach {sid} --split down")).unwrap().to_string(), format!("agents attach {sid} --split down"));
+}

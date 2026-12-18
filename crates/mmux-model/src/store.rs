@@ -970,6 +970,17 @@ pub struct NativeStatus {
     pub warned: bool,
 }
 
+/// `agents attach` waiting for the session's layout: where it goes (`AppState::pending_attach`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingAttach {
+    /// The workspace for a tab of its own.
+    pub ws: String,
+    /// No focus change.
+    pub background: bool,
+    /// `--split`: beside this pane, in its tab, instead of a tab of its own.
+    pub beside: Option<(PaneRef, SplitDir)>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppState {
     pub windows: Vec<Window>,
@@ -1076,7 +1087,7 @@ pub struct AppState {
     pub synced_tabs: BTreeMap<u64, (HostId, SessionId)>,
     /// `agents attach`: a pane on its way (its session is being attached) → (workspace, background).
     #[serde(skip)]
-    pub pending_attach: BTreeMap<PaneRef, (String, bool)>,
+    pub pending_attach: BTreeMap<PaneRef, PendingAttach>,
     /// The relay tab / status item / toasts (docs/relay.html).
     #[serde(default, skip_serializing_if = "crate::relay::RelayModel::is_empty")]
     pub relay: crate::relay::RelayModel,
@@ -2133,7 +2144,7 @@ impl AppState {
         };
         self.foot_sel = Some(r.key.clone());
         let c = match r.attach {
-            Some(sid) => Command::Agents(AgentsCmd::Attach { session: sid, workspace: None, background: false }),
+            Some(sid) => Command::Agents(AgentsCmd::Attach { session: sid, workspace: None, background: false, split: None }),
             None => Command::Agents(AgentsCmd::Focus(r.key)),
         };
         fx.extend(self.run_inner(c));
@@ -2360,11 +2371,29 @@ impl AppState {
         }
         // `agents attach`: the workspace it asked for, and no focus change in the background
         let target = node.leaves().into_iter().find_map(|p| self.pending_attach.remove(&p));
-        if found {
-            if let Some((_, false)) = target {
+        // its panes are already in a tab (one `--split` put them beside other panes): leave that tab be
+        let shown = !found && node.leaves().iter().all(|p| self.all_panes().contains(p));
+        // `--split`: into the asking pane's tab, beside it
+        let beside = target.as_ref().and_then(|t| t.beside).filter(|_| !found && !shown);
+        let split_into = beside.and_then(|(b, d)| self.workspaces.iter().find_map(|(k, w)| w.tabs.iter().position(|t| t.layout.contains(b)).map(|i| (k.clone(), i, b, d))));
+        if found || shown {
+            if target.as_ref().is_some_and(|t| !t.background) {
+                self.set_focus_pane(focus, fx);
+            }
+        } else if let Some((ws, i, b, d)) = split_into {
+            let background = target.as_ref().is_some_and(|t| t.background);
+            let w = self.workspaces.get_mut(&ws).expect("ws");
+            w.tabs[i].layout.split_with(b, node, d);
+            w.tabs[i].layout.normalize();
+            if !background {
+                w.active_tab = i;
+                if ws != self.ws_index() {
+                    fx.extend(self.run_inner(Command::Workspace(ws)));
+                }
                 self.set_focus_pane(focus, fx);
             }
         } else {
+            let target = target.map(|t| (t.ws, t.background));
             let id = self.alloc();
             let (ws, background) = target.unwrap_or_else(|| (self.ws_index(), false));
             self.ensure_ws(&ws);
@@ -5921,7 +5950,7 @@ impl AppState {
                 fx.push(Effect::AppUi { action: "quit".into() })
             }
             Command::Session(SessionCmd::Open(name)) => self.session_open(&name, fx),
-            Command::Agents(AgentsCmd::Attach { session, workspace, background }) => self.agents_attach(&session, workspace, background, fx),
+            Command::Agents(AgentsCmd::Attach { session, workspace, background, split }) => self.agents_attach(&session, workspace, background, split, fx),
             Command::Agents(AgentsCmd::Focus(key)) => {
                 if let Some(p) = self.agents.alert_clicked(&key) {
                     self.set_focus_pane(p, fx);
@@ -6083,7 +6112,7 @@ impl AppState {
     /// `agents attach`: the agent's pane as a tab in `workspace` (default: the first workspace showing
     /// its machine, else the current one). The session holding the pane is attached; when its layout
     /// arrives, `session_layout_loaded` puts it there (`pending_attach`), focused unless `background`.
-    fn agents_attach(&mut self, sid: &str, workspace: Option<String>, background: bool, fx: &mut Vec<Effect>) {
+    fn agents_attach(&mut self, sid: &str, workspace: Option<String>, background: bool, split: Option<SplitDir>, fx: &mut Vec<Effect>) {
         let Some((host, rec)) = self.agents.sessions.find(sid).map(|(h, s)| (h, s.clone())) else {
             return self.toast(format!("agents attach: no agent session `{sid}`"), "error");
         };
@@ -6105,7 +6134,9 @@ impl AppState {
             wss.sort_by_key(|w| ws_order(&w.index));
             wss.iter().find(|w| w.tabs.iter().any(|t| t.layout.leaves().iter().any(|l| l.host_id == host && !l.is_web()))).map(|w| w.index.clone()).unwrap_or_else(|| self.ws_index())
         });
-        self.pending_attach.insert(p, (ws, background));
+        // --split: beside the focused pane (in its tab), when there is one
+        let beside = split.and_then(|d| self.focused_pane().map(|f| (f, d)));
+        self.pending_attach.insert(p, PendingAttach { ws, background, beside });
         fx.push(Effect::SessionAttach { host_id: host, name: format!("pane:{}", rec.pane) });
     }
 

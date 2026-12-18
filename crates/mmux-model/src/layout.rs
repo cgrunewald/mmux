@@ -549,7 +549,11 @@ impl LayoutNode {
     }
 
     /// Insert `new` next to `target`. Returns false if target isn't in the tree.
-    pub fn split_pane(&mut self, target: PaneRef, new: PaneRef, sd: SplitDir) -> bool {
+    pub fn split_pane(&mut self, target: PaneRef, new: PaneRef, sd: SplitDir) -> bool { self.split_with(target, LayoutNode::leaf(new), sd) }
+
+    /// Insert the subtree `new` next to `target` (`agents attach --split`: an agent session's whole
+    /// layout beside the pane that asked). Returns false if target isn't in the tree.
+    pub fn split_with(&mut self, target: PaneRef, new: LayoutNode, sd: SplitDir) -> bool {
         let Some(path) = self.path_to(target) else { return false };
         let axis = sd.axis();
         if let Some((&idx, parent_path)) = path.split_last() {
@@ -559,14 +563,14 @@ impl LayoutNode {
                     ratios[idx] = half;
                     let at = if sd.after() { idx + 1 } else { idx };
                     ratios.insert(at, half);
-                    children.insert(at, LayoutNode::leaf(new));
+                    children.insert(at, new);
                     return true;
                 }
             }
         }
         let node = self.node_at_mut(&path).expect("path valid");
-        let old = std::mem::replace(node, LayoutNode::leaf(new));
-        let kids = if sd.after() { vec![old, LayoutNode::leaf(new)] } else { vec![LayoutNode::leaf(new), old] };
+        let old = std::mem::replace(node, new.clone());
+        let kids = if sd.after() { vec![old, new] } else { vec![new, old] };
         *node = LayoutNode::split(axis, kids);
         true
     }
