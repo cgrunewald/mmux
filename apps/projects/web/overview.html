@@ -62,11 +62,11 @@
   }
 
   /* machines */
-  .fleet { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; align-items: start; }
-  .mach { border: 1px solid var(--hair); border-radius: var(--r); padding: 10px 12px; display: grid; gap: 7px; background: var(--row); }
+  .fleet { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 8px; align-items: start; }
+  .mach { border: 1px solid var(--hair); border-radius: var(--r); padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; background: var(--row); }
   .mach.off { background: transparent; border-style: dashed; }
   .mach.off .mname { color: var(--muted); }
-  .mhead { display: flex; align-items: center; gap: 8px; }
+  .mhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .mname { font-weight: 600; }
   .mhead .switch { margin-left: auto; }
   .slots { display: inline-flex; gap: 3px; }

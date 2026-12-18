@@ -154,7 +154,7 @@ select { padding-right: 22px; }
 .md u { text-decoration-color: var(--faint); text-underline-offset: 2px; }
 
 /* ---------------------------------------------------------------- inbox ("needs you") */
-.inbox { display: grid; gap: 8px; }
+.inbox { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .ask {
   position: relative; padding: 10px 12px 10px 14px; border-radius: var(--r); background: var(--row); border: 1px solid var(--hair);
   --fade: color-mix(in srgb, var(--fg) 4.5%, var(--bg));
@@ -164,7 +164,7 @@ select { padding-right: 22px; }
 .ask .ptitle { font-family: var(--serif); font-weight: 600; font-size: 13.5px; }
 .ask .card-err { margin-top: 8px; font-size: 12px; color: var(--bad); }
 .ask .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-.reply { margin-top: 8px; display: grid; gap: 6px; }
+.reply { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .reply .row { justify-content: flex-end; }
 
 /* ---------------------------------------------------------------- timeline */
@@ -188,8 +188,8 @@ select { padding-right: 22px; }
 .compose .row { justify-content: space-between; flex-wrap: wrap; row-gap: 6px; }
 
 /* ---------------------------------------------------------------- todos */
-.todos { display: grid; gap: 1px; }
-.todo { display: grid; grid-template-columns: 18px 1fr auto; gap: 0 8px; align-items: start; padding: 5px 6px; border-radius: 6px; }
+.todos { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
+.todo { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 0 8px; align-items: start; padding: 5px 6px; border-radius: 6px; }
 .todo:hover { background: var(--row); }
 .todo input { margin: 3px 0 0; accent-color: var(--ok); width: 14px; height: 14px; }
 .todo .text { line-height: 1.45; }
@@ -203,8 +203,8 @@ select { padding-right: 22px; }
 .ghost { color: var(--muted); border: 1px dashed var(--rule); background: transparent; width: 100%; text-align: left; padding: 5px 8px; margin-top: 4px; }
 
 /* ---------------------------------------------------------------- agents */
-.agents { display: grid; gap: 8px; }
-.agent { display: grid; grid-template-columns: 28px 1fr auto; gap: 2px 10px; align-items: center; padding: 10px 12px; border-radius: var(--r); border: 1px solid var(--hair); background: var(--row); }
+.agents { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.agent { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 10px 12px; border-radius: var(--r); border: 1px solid var(--hair); background: var(--row); }
 .agent .glyph {
   grid-row: span 2; width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; font: 700 12px var(--mono);
   background: color-mix(in srgb, var(--fg) 9%, var(--bg)); color: var(--fg); position: relative;
@@ -213,12 +213,12 @@ select { padding-right: 22px; }
 .agent .line { font-size: 12.5px; }
 .agent .last { grid-column: 2 / 4; font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .agent.waiting { border-color: color-mix(in srgb, var(--warn) 50%, var(--hair)); background: color-mix(in srgb, var(--warn) 7%, var(--row)); }
-.start { display: grid; gap: 6px; padding: 10px; border-radius: var(--r); border: 1px dashed var(--rule); }
+.start { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px; border-radius: var(--r); border: 1px dashed var(--rule); }
 .start textarea { border: none; background: transparent; padding: 0; resize: none; outline: none; }
 .start:focus-within { border-style: solid; border-color: color-mix(in srgb, var(--accent) 60%, var(--rule)); }
 
 /* ---------------------------------------------------------------- details (definition list, click to edit) */
-dl.details { display: grid; grid-template-columns: auto 1fr; gap: 2px 14px; margin: 0; font-size: 12.5px; }
+dl.details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 14px; margin: 0; font-size: 12.5px; }
 dl.details dt { color: var(--muted); padding: 4px 0; }
 dl.details dd { margin: 0; padding: 2px 6px; border-radius: 5px; min-height: 24px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
 dl.details dd.edit { cursor: text; }
@@ -261,3 +261,9 @@ h1.ptitle { font-size: 25px; line-height: 1.15; padding: 1px 4px; margin: 0 -4px
 .pill .x:hover { color: var(--fg); }
 select.add { max-width: 150px; font-size: 11.5px; padding: 1px 20px 1px 7px; border-radius: 10px; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--rule)); background: transparent; }
 .ask.gone { opacity: .45; transition: opacity .2s; }
+
+/* very narrow (a page beside an agent and a terminal): tighter margins, every track shrinks (grids above) */
+@media (max-width: 300px) {
+  body { padding-left: 12px; padding-right: 12px; }
+  .agent { padding: 8px; gap: 2px 8px; }
+}
