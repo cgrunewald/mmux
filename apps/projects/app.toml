@@ -42,13 +42,13 @@ description = "Set the project's one-line current status (`summary`) and/or its 
 [talk]
 "desk -> hub" = ["topic:projects.desk.*"]
 "hub -> mac"  = ["topic:projects.changed"]
-"mac -> hub"  = ["topic:projects.list", "topic:projects.get", "topic:projects.markdown", "topic:projects.create", "topic:projects.update", "topic:projects.delete", "topic:projects.todo", "topic:projects.journal", "topic:projects.machine.set", "topic:projects.agent.start", "topic:projects.agent.result", "topic:projects.summary"]
+"mac -> hub"  = ["topic:projects.list", "topic:projects.get", "topic:projects.markdown", "topic:projects.create", "topic:projects.update", "topic:projects.delete", "topic:projects.todo", "topic:projects.journal", "topic:projects.machine.set", "topic:projects.agent.start", "topic:projects.agent.result", "topic:projects.agent.answer", "topic:projects.answer", "topic:projects.summary"]
 
 [network]
 needs = ["request"]
 
 [ui]
-status = { role = "hub", command = "projects.summary", every = "10s" }   # "2 working · 5 projects · 2 machines · 3 agents"
+status = { role = "hub", command = "projects.summary", every = "10s" }   # "1 needs you · 2 agents working · 5 projects · 2 machines"
 
 [[ui.panel]]
 id    = "overview"

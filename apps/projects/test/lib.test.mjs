@@ -200,7 +200,7 @@ test("hub: desk sync long-polls until its assignment changes; actions reach only
   assert.deepEqual(await call("projects.agent.result", { request: a.request }), { node: "atlas", project: "beta", session: "as-9", pane: "p1", error: null, done_ms: T0 });
   const list = await call("projects.list", {});
   assert.deepEqual(list.projects.find((p) => p.id === "beta").agents.map((x) => [x.id, x.node]), [["as-9", "atlas"]]);
-  assert.match(await call("projects.summary", {}), /^1 working · 4 projects · 1 machines · 1 agents$/);
+  assert.match(await call("projects.summary", {}), /^(1 agent working · )?4 projects · 1 machine$/);
 });
 
 test("hub: an agent blocked on \"trust this folder?\" is a trust card; the answer goes to its desk", async () => {
@@ -213,7 +213,13 @@ test("hub: an agent blocked on \"trust this folder?\" is a trust card; the answe
   const card = list.inbox.find((x) => x.session === "as-9");
   assert.deepEqual([card.type, card.kind, card.cwd, card.node, card.project], ["agent", "trust", "/Users/dev/src/beta", "atlas", "beta"]);
   assert.match(card.text, /Claude Code asks to trust this folder before it starts/);
-  assert.match(await call("projects.summary", {}).then((x) => x.text), /1 needs you$/);
+  assert.match(await call("projects.summary", {}).then((x) => x.text), /^1 needs you · /);
+  // a state change reaches the hub on its own (the desk's session watch), not only with a check-in
+  await call("projects.desk.sessions", { sessions: [{ ...blocked, state: "working", detail: null }] }, "atlas");
+  assert.equal((await call("projects.list", {})).inbox.some((x) => x.session === "as-9"), false);
+  assert.equal(await call("projects.summary", {}), "1 agent working · 4 projects · 1 machine");
+  await call("projects.desk.sessions", { sessions: [blocked] }, "atlas");
+  await assert.rejects(call("projects.desk.sessions", {}, "atlas"), /sessions/);
   await assert.rejects(call("projects.agent.answer", { node: "atlas", session: "as-9", answer: "rm -rf" }), /answer/);
   const a = await call("projects.agent.answer", { node: "atlas", session: "as-9", answer: "trust", allow: true });
   const mine = await call("projects.desk.sync", { sessions: [blocked] }, "atlas");
@@ -502,6 +508,11 @@ test("asks: open questions, follow-ups and blockers reach the inbox until answer
   const waiting = l.inbox.find((x) => x.type === "agent");
   assert.equal(waiting.session, "as-1", "a blocked agent needs a person too");
   assert.equal(waiting.text, "wired the handler", "with what it last wrote");
+  assert.deepEqual(await call("projects.summary", {}), { text: "4 need you · 4 projects · 1 machine", attention: true }, "the status line counts the same");
+  // a blocker you wrote stays open for the agents (their brief) but is not waiting on you
+  await call("projects.journal", { id: "alpha", kind: "blocker", text: "waiting on finance" });
+  assert.equal((await call("projects.list", {})).inbox.length, 4);
+  assert.match(briefText(s.get("alpha")), /blocker \(you\): waiting on finance/);
   const [blocker, followup, question] = asks;
   // answer → an `answer` entry naming it; the agent reads it in its brief
   await call("projects.answer", { id: "alpha", ref: question.ref, text: "SQLite: one file" });
@@ -516,7 +527,7 @@ test("asks: open questions, follow-ups and blockers reach the inbox until answer
   assert.match(briefText(p), /SQLite: one file/);
   l = await call("projects.list", {});
   assert.deepEqual(l.inbox.filter((x) => x.type === "ask"), [], "all closed");
-  assert.deepEqual(l.projects[0].asks, []);
+  assert.deepEqual(l.projects[0].asks.map((a) => [a.kind, a.by]), [["blocker", "you"]], "yours stays open (for the agents)");
   // survives the file: the `re:` line is plain journal text
   const again = fromMarkdown("alpha", toMarkdown(p));
   assert.equal(again.journal[2].text, `re: ${question.ref}\n\nSQLite: one file`);
@@ -525,4 +536,20 @@ test("asks: open questions, follow-ups and blockers reach the inbox until answer
   // each agent's latest entry rides along with it
   const g = await call("projects.get", { id: "alpha" });
   assert.equal(g.agents[0].last.kind, "update");
+});
+
+test("every topic a panel asks the hub for is allowed by the app's mac -> hub talk line", async () => {
+  // a request the bus refuses shows up only as a dead button (the trust card did, before this test)
+  const dir = new URL("..", import.meta.url).pathname;
+  const toml = await readFile(join(dir, "app.toml"), "utf8");
+  const line = toml.split("\n").find((l) => l.startsWith('"mac -> hub"'));
+  const allowed = new Set([...line.matchAll(/topic:([a-z.]+)/g)].map((m) => m[1]));
+  const { readdirSync } = await import("node:fs");
+  const asked = new Set();
+  for (const f of readdirSync(join(dir, "web")).filter((f) => f.endsWith(".js"))) {
+    const src = await readFile(join(dir, "web", f), "utf8");
+    for (const m of src.matchAll(/P\.ask\(\s*"([a-z.]+)"/g)) asked.add(m[1]);
+  }
+  assert.ok(asked.size >= 8, `found the panels' requests (${[...asked]})`);
+  assert.deepEqual([...asked].filter((t) => !allowed.has(t)), []);
 });

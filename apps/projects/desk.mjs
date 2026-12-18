@@ -151,13 +151,28 @@ function scanNow() {
 void (async () => {
   for (;;) {
     try {
-      for await (const _ of app.agents.sessions.watch({})) if (enabled && projects.length) scanNow().catch(() => {});
+      for await (const _ of app.agents.sessions.watch({})) if (enabled && projects.length) scanNow().then(report, () => {});
     } catch (e) {
       console.log(`session watch: ${e.message}`);
     }
     await app.sleep("2s");
   }
 })();
+
+/** What the hub last heard of this machine's sessions; a change goes to it at once (a blocked agent
+ *  is a card on the page within a second, not after the check-in's long wait). */
+let reported = "";
+async function report(sessions) {
+  if (!sessions) return;
+  const s = JSON.stringify(sessions);
+  if (s === reported) return;
+  try {
+    await app.request(hub, "projects.desk.sessions", { sessions }, { timeout: 10_000 });
+    reported = s;
+  } catch {
+    // the check-in carries them
+  }
+}
 
 /** Sessions on this node: forget ended ones, adopt hand-started ones, re-take our own after a restart. */
 async function scan() {
@@ -295,6 +310,7 @@ app.loop(async () => {
     }
     throw e;
   }
+  if (sessions) reported = JSON.stringify(sessions);
   if (hubDown) console.log("hub reachable");
   hubDown = null;
   if (r.version !== version) {

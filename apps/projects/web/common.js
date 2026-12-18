@@ -310,9 +310,15 @@
    */
   P.askCard = function (it, opts) {
     opts = opts || {};
-    var err = opts.error || function () {};
     var done = opts.done || function () {};
     var c = el("article", "ask k-" + it.kind);
+    // a failed answer says so on the card that was clicked (the page's banner may be scrolled away)
+    var err = function (e) {
+      var m = c.querySelector(".card-err") || c.appendChild(el("div", "card-err"));
+      m.setAttribute("role", "alert");
+      m.textContent = "Didn't go through: " + P.why(e);
+      if (opts.error) opts.error(e);
+    };
     c.tabIndex = -1;
     var h = c.appendChild(el("div", "head"));
     h.appendChild(P.kind(it.kind));
@@ -553,7 +559,8 @@
         var w = where.appendChild(el("span", "pill"));
         w.appendChild(el("span", "dot on"));
         w.appendChild(el("span", null, d.node));
-        if (d.dir || d.error) w.appendChild(el("span", "mono muted", d.dir ? P.path(d.dir) : "no dir: " + d.error));
+        // a long path gives way first, from its start: the folder's own name stays in view
+        if (d.dir || d.error) w.appendChild(el("span", "mono muted tailpath")).appendChild(el("span", null, d.dir ? P.path(d.dir) : "no dir: " + d.error)).dir = "ltr";
         w.title = d.dir ? d.dir : d.error || "";
       });
     } else where.appendChild(el("span", "hint", "Not on any machine. Point a machine at it (Projects → Machines) to work on it."));
@@ -566,7 +573,8 @@
     var asks = (p.journal || []).filter(function (e) { return P.ASKS.indexOf(e.kind) >= 0; });
     var closed = {};
     (p.journal || []).forEach(function (e) { var r = P.replyTo(e); if (r) closed[r] = true; });
-    var open = asks.filter(function (e) { return !closed[P.stamp(e.at)]; });
+    // open asks waiting on you (your own stay open for the agents, in the journal; not here: hub inboxOf)
+    var open = asks.filter(function (e) { return !closed[P.stamp(e.at)] && e.by !== "you"; });
     var waiting = (p.agents || []).filter(function (a) { return a.state === "blocked" && (a.mode !== "human" || a.detail === "trust folder"); });
     if (open.length || waiting.length) {
       var nh = main.appendChild(el("h2", "sec", "Needs you "));

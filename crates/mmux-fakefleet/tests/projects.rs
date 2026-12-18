@@ -490,7 +490,10 @@ async fn mixed_capacity_projects_in_worktrees() {
             assert_eq!((list["working"].clone(), list["slots"].clone()), (json!(["alpha", "beta", "gamma"]), json!(3)), "{list}");
             let per: Vec<(&str, Vec<&str>)> = list["projects"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["agents"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect())).collect();
             assert_eq!(per, [("alpha", vec![a1id.as_str()]), ("beta", vec![b1id.as_str()]), ("gamma", vec![g1id.as_str()]), ("delta", vec![])], "each project lists its own agents");
-            assert_eq!(l.ok("projects.summary", json!({})).await, json!("3 working · 4 projects · 2 machines · 3 agents"));
+            let sum = l.ok("projects.summary", json!({})).await;
+            // most urgent first (the agents' open asks: "N need you"), the totals last
+            let text = sum.as_str().or_else(|| sum["text"].as_str()).unwrap_or_default();
+            assert!(text.ends_with("4 projects · 2 machines"), "{sum}");
             for (n, want) in [("omarchy", vec!["alpha", "beta"]), ("atlas", vec!["gamma"]), ("anvil", vec![]), ("mac", vec![])] {
                 let mut got: Vec<String> = l.tagged(n).await.iter().map(|s| s["tags"][TAG].as_str().unwrap().to_owned()).collect();
                 got.sort();

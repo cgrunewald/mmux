@@ -520,6 +520,14 @@ export function machinesFrom(saved) {
   return out;
 }
 
+/** A desk's reported agent sessions, kept to what the pages show; true when they changed. */
+function takeSessions(mm, list) {
+  const ss = list.slice(0, 64).map((s) => ({ id: String(s.id ?? ""), harness: String(s.harness ?? ""), state: String(s.state ?? ""), detail: typeof s.detail === "string" ? s.detail.slice(0, 80) : null, cwd: typeof s.cwd === "string" ? s.cwd.slice(0, 512) : "", mode: String(s.mode ?? ""), pane: String(s.pane ?? ""), started_by: String(s.started_by ?? ""), project: s.project ?? null }));
+  const changed = JSON.stringify(ss) !== JSON.stringify(mm.sessions);
+  mm.sessions = ss;
+  return changed;
+}
+
 /**
  * The hub's handlers over a `Store`: `{topic → (msg) => reply}`.
  *   machines: `{node → {enabled, projects, capacity, dirs, seen, sessions}}`, kept in `state`
@@ -606,6 +614,19 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
     await saveState({ machines: Object.fromEntries(Object.entries(machines).map(([n, m]) => [n, { enabled: m.enabled, projects: [...m.projects], capacity: m.capacity ?? null }])) });
   };
 
+  /**
+   * What needs you, across projects (the overview's and the page's "Needs you", the status line's count):
+   * agents waiting (blocked: a permission prompt, a question in their pane, Claude's "trust this folder?")
+   * first, then open asks newest first. Your own asks stay open for the agents but are not waiting on you.
+   */
+  const inboxOf = (rows) =>
+    rows
+      .flatMap((r) => [
+        ...r.asks.filter((a) => a.by !== "you").map((a) => ({ type: "ask", project: r.id, title: r.title, ...a })),
+        ...r.agents.filter((a) => a.state === "blocked" && (a.mode !== "human" || a.detail === "trust folder")).map((a) => ({ type: "agent", project: r.id, title: r.title, at: a.updated_ms ?? r.updated ?? 0, kind: a.detail === "trust folder" ? "trust" : "waiting", detail: a.detail ?? null, cwd: a.cwd ?? "", by: [a.node, a.harness, a.id].filter(Boolean).join(" · "), session: a.id, node: a.node, pane: a.pane ?? null, text: a.detail === "trust folder" ? `${a.harness === "claude" ? "Claude Code" : a.harness} asks to trust this folder before it starts` : a.last?.text ?? "" })),
+      ])
+      .sort((a, b) => (a.type === b.type ? (b.at ?? 0) - (a.at ?? 0) : a.type === "agent" ? -1 : 1));
+
   const h = {
     // ---------------------------------------------------------------- panels (from mac)
     async "projects.list"() {
@@ -617,12 +638,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
         for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
         return 0;
       });
-      // what needs a person: agents waiting (blocked: a permission prompt or a question in their
-      // pane) first, then open asks across projects, newest first
-      const inbox = rows.flatMap((r) => [
-        ...r.asks.map((a) => ({ type: "ask", project: r.id, title: r.title, ...a })),
-        ...r.agents.filter((a) => a.state === "blocked" && (a.mode !== "human" || a.detail === "trust folder")).map((a) => ({ type: "agent", project: r.id, title: r.title, at: a.updated_ms ?? r.updated ?? 0, kind: a.detail === "trust folder" ? "trust" : "waiting", detail: a.detail ?? null, cwd: a.cwd ?? "", by: [a.node, a.harness, a.id].filter(Boolean).join(" · "), session: a.id, node: a.node, pane: a.pane ?? null, text: a.detail === "trust folder" ? `${a.harness === "claude" ? "Claude Code" : a.harness} asks to trust this folder before it starts` : a.last?.text ?? "" })),
-      ]).sort((a, b) => (a.type === b.type ? (b.at ?? 0) - (a.at ?? 0) : a.type === "agent" ? -1 : 1));
+      const inbox = inboxOf(rows);
       return { projects: rows, inbox, machines: Object.keys(machines).sort().map(machineRow), working: working(), slots: slots(), now: now() };
     },
     async "projects.get"(m) {
@@ -779,13 +795,17 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       return r;
     },
     async "projects.summary"() {
-      const w = working();
+      // most urgent first (the sidebar cuts it short): who needs you, what's running, then the totals
+      const n = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
       const enabled = Object.values(machines).filter((x) => x.enabled).length;
       const agents = Object.values(machines).filter((x) => x.enabled && alive(x)).flatMap((x) => live(x.sessions));
-      const need = agents.filter((s) => s.state === "blocked").length;
-      let t = `${w.length} working · ${store.all().length} projects · ${enabled} machines`;
-      if (agents.length) t += ` · ${agents.length} agents`;
-      if (need) t += ` · ${need} need${need === 1 ? "s" : ""} you`;
+      const need = inboxOf(store.all().map(fullRow)).length;
+      const busy = agents.filter((s) => s.state === "working").length;
+      const parts = [];
+      if (need) parts.push(`${need} need${need === 1 ? "s" : ""} you`);
+      if (busy) parts.push(`${n(busy, "agent")} working`);
+      parts.push(n(store.all().length, "project"), n(enabled, "machine"));
+      const t = parts.join(" · ");
       return need ? { text: t, attention: true } : t;
     },
 
@@ -801,9 +821,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       let news = mm.seen === 0 || !alive(mm);
       mm.seen = now();
       if (Array.isArray(d.sessions)) {
-        const ss = d.sessions.slice(0, 64).map((s) => ({ id: String(s.id ?? ""), harness: String(s.harness ?? ""), state: String(s.state ?? ""), detail: typeof s.detail === "string" ? s.detail.slice(0, 80) : null, cwd: typeof s.cwd === "string" ? s.cwd.slice(0, 512) : "", mode: String(s.mode ?? ""), pane: String(s.pane ?? ""), started_by: String(s.started_by ?? ""), project: s.project ?? null }));
-        if (JSON.stringify(ss) !== JSON.stringify(mm.sessions)) news = true;
-        mm.sessions = ss;
+        if (takeSessions(mm, d.sessions)) news = true;
       }
       if (d.hooks && typeof d.hooks === "object") {
         const h = { claude: d.hooks.claude === true, codex: d.hooks.codex === true };
@@ -862,6 +880,14 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
         mm.seen = now();
       }
       return reply();
+    },
+    /** A desk's agent sessions changed (one blocked, one ended): shown at once, not at its next check-in. */
+    async "projects.desk.sessions"(m) {
+      const mm = machine(m.from);
+      mm.seen = now();
+      if (!Array.isArray(m.data?.sessions)) throw bad("`sessions` is required");
+      if (takeSessions(mm, m.data.sessions)) touch();
+      return { ok: true };
     },
     async "projects.desk.brief"(m) {
       const d = m.data ?? {};
