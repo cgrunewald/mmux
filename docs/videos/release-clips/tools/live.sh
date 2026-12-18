@@ -255,7 +255,7 @@ hold() { sleep "$1"; }
 start_rec() {
   # inside the GUI login session: started straight from ssh, screencapture waits forever for a consent
   # it can't show (sudo passes the INT from stop_rec on to it)
-  echo "$PW" | sudo -S -p '' launchctl asuser "$(id -u)" sudo -u "$(id -un)" screencapture -v -V 120 -x "$OUT/take.mov" >"$T/rec.log" 2>&1 & REC=$!
+  echo "$PW" | sudo -S -p '' launchctl asuser "$(id -u)" sudo -u "$(id -un)" screencapture -v -V $([[ $REAL == 1 ]] && echo 300 || echo 120) -x "$OUT/take.mov" >"$T/rec.log" 2>&1 & REC=$!
   sleep 1.2; T0=$(perl -MTime::HiRes=time -e 'printf "%.3f",time'); : > "$OUT/beats.tsv"; beat start
 }
 stop_rec() { beat end; kill -INT "$REC" 2>/dev/null; wait "$REC" 2>/dev/null || true; REC=; }
@@ -321,9 +321,10 @@ take_projects() {
   hold 3
   beat "Mac: turn devbox-7 on for projects, point it at Checkout v2"
   web_click; click_text "Use devbox-7 for projects"; wait_text "Pick a project"; hold 1.6
-  click_text "Checkout v2"; wait_text "Start agent on"; hold 2.5
+  click_text "Checkout v2"; wait_text "Start agent"; hold 2.5
   beat "Mac: start an agent there; it gets the project's brief and tools"
-  click_text "Start agent on"; hold 1.5
+  click_text "Start agent"; hold 1.5
+  if [[ $REAL == 1 ]]; then take_projects_real; return; fi
   beat "devbox-7: the agent (a scripted stand-in for Claude Code) calls the project's tools"
   hold 7
   beat "Mac: back to the project's tab: its update, a todo done, a follow-up"
@@ -342,6 +343,37 @@ take_projects() {
   wait_text "Machines"; hold 5
   stop_rec
   log "checkout.md: $(sed -n '/## Journal/,$p' "$T/projects-data/checkout.md" | head -20)"
+}
+# REAL=1: real Claude Code on the host's devbox-7 (tools/real-fleet.sh). Its first run in a folder asks to trust
+# it: answered on the page's card. The work itself takes a minute or two: one beat marked "(sped up)", which
+# live-cut.py plays at 8x. Done when its card on the page goes from Working back to Idle.
+# on the page itself (left of the agent's pane beside it): the web pane's rect from ctl find
+page_has() {
+  local r; r=$(ctl find 'id:webpane:*' | osascript -l JavaScript -e 'function run(a){var d=JSON.parse(a[0]);d=(d.result||d)[0].rect;return [d.x,d.x+d.w].map(Math.round).join(" ")}' "$(cat)") || return 1
+  ctl shot "$T/w.png" --scale 2 >/dev/null
+  "$FIND" "$T/w.png" "$1" | osascript -l JavaScript -e 'function run(a){var d=JSON.parse(a[0]).filter(function(b){return b.x/2>=+a[1]&&(b.x+b.w)/2<=+a[2]});return d.length?"y":""}' "$(cat)" $r
+}
+wait_long() { local i; for i in $(seq 1 $(($2 * 2))); do [[ -n "$(box "$1")" ]] && return 0; sleep 0.5; done; echo "never saw '$1' in $2 s"; cp "$T/w.png" "$OUT/never-saw.png"; return 1; }
+take_projects_real() {
+  local i
+  for i in $(seq 1 60); do [[ -n "$(page_has "Trust folder")" || -n "$(page_has Working)" ]] && break; sleep 0.5; done
+  if [[ -n "$(page_has "Trust folder")" ]]; then
+    beat "devbox-7: Claude Code asks to trust the folder; the page asks you"
+    hold 3; click_text "Trust folder"; hold 1.5
+  fi
+  beat "devbox-7: Claude Code (real) reads the brief, fixes the failing test, journals (sped up)"
+  # its card on the page: Working while it runs (one turn), Idle when the turn is over
+  for i in $(seq 1 240); do [[ -n "$(page_has Working)" ]] && break; sleep 0.5; done
+  for i in $(seq 1 600); do [[ -z "$(page_has Working)" && -n "$(page_has Idle)" ]] && break; sleep 0.5; done
+  beat "Mac: the page: its status, the todo done, the journal entry"
+  hold 4
+  # down the page to the todos and the journal: the wheel, over the page (it is narrow beside the agent)
+  for i in 1 2 3 4 5 6; do ctl --os scroll $((WEB_X + 120)) 420 0 -120 >/dev/null; sleep 0.12; done
+  hold 5
+  beat "Mac: the overview: devbox-7 and atlas each on a project"
+  ctl run "open app:projects/overview --split down"; echo
+  wait_text "Machines"; hold 5
+  stop_rec
 }
 take_$APPNAME
 ctl shot "$OUT/02-end.png" --scale 2 >/dev/null

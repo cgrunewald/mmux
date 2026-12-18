@@ -7,8 +7,10 @@ The take dir holds take.mov (a screencapture of the guest's whole 3200x1800 scre
 (seconds from the first beat, label). The Signal edition's Splice project supplies the opening and
 end scenes, the background and the score (read from the project and Splice's media cache, never
 written). A film without a Splice project (CARDS) draws its opening and end cards here in the same layout
-and borrows another film's background and score. The mmux window is cut out of the screen as it is: no retiming, no retouching. Each beat
-gets a caption under the window naming the machine it happens on.
+and borrows another film's background and score. The mmux window is cut out of the screen as it is: no retouching,
+and no retiming but one kind: a beat whose caption ends in "(sped up)" (a real agent working for a minute or two)
+plays faster (up to SPEED x, about SPAN_S s on screen) until the next beat, and its caption says so. Each beat gets a caption under the window naming
+the machine it happens on.
 """
 import json, os, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
@@ -88,6 +90,39 @@ def beats(take):
     return steps, end
 
 
+SPEED = 8      # at most; a short span is sped up less, to about SPAN_S on screen
+SPAN_S = 6.0
+
+
+def retime(take, steps, end, ss, tmp):
+    """The "(sped up)" spans played at SPEED x: a retimed copy of the take (from `ss`) and the beats moved to
+    match; (None, steps, end) when there are none."""
+    marks = [(t, steps[i + 1][0] if i + 1 < len(steps) else end) for i, (t, s) in enumerate(steps) if s.endswith("(sped up)")]
+    if not marks:
+        return None, steps, end
+    marks = [(a, b, round(min(SPEED, max(1.0, (b - a) / SPAN_S)), 1)) for a, b in marks]
+
+    def at(t):  # take time -> retimed time
+        return t - sum(min(max(t - a, 0), b - a) * (1 - 1 / k) for a, b, k in marks)
+
+    cuts, t = [], 0.0
+    for a, b, k in marks:
+        cuts += [(t, a, 1), (a, b, k)]
+        t = b
+    cuts.append((t, end + 1.0, 1))
+    cuts = [c for c in cuts if c[1] > c[0]]
+    f = [f"[0]fps={FPS},trim=start={ss},setpts=PTS-STARTPTS,split={len(cuts)}" + "".join(f"[s{i}]" for i in range(len(cuts)))]
+    for i, (a, b, k) in enumerate(cuts):
+        f.append(f"[s{i}]trim={a:.3f}:{b:.3f},setpts=(PTS-STARTPTS)/{k},fps={FPS}[c{i}]")
+    f.append("".join(f"[c{i}]" for i in range(len(cuts))) + f"concat=n={len(cuts)}:v=1:a=0[v]")
+    out = tmp / "retimed.mov"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(take / "take.mov"), "-filter_complex", ";".join(f), "-map", "[v]",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-pix_fmt", "yuv420p", str(out)], check=True)
+    k_at = {a: k for a, _, k in marks}
+    steps = [(at(t), s.replace("(sped up)", f"({k_at[t]:g}x)") if t in k_at else s) for t, s in steps]
+    return out, steps, at(end)
+
+
 def svg_png(svg, path, tmp):
     src = tmp / (path.stem + ".svg")
     src.write_text(svg)
@@ -113,9 +148,14 @@ def main():
     name, take, out = a[0], Path(a[1]), Path(a[2])
     framed = name == "skins"
     steps, end = (SKINS, 27.4) if framed else beats(take)
+    tmp = Path(tempfile.mkdtemp(prefix=f"cut-{name}-"))
+    movie = take / "take.mov" if not framed else None
+    if not framed:
+        retimed, steps, end = retime(take, steps, end, ss, tmp)
+        if retimed:
+            movie, ss = retimed, 0.0
     L = round(end + 0.6, 2)
     total = OPEN + L + OUTRO
-    tmp = Path(tempfile.mkdtemp(prefix=f"cut-{name}-"))
     src = assets(name, tmp)
     cards = src.pop("cards", False)
 
@@ -137,7 +177,7 @@ def main():
            *(["-loop", "1", "-framerate", str(FPS), "-t", f"{OPEN}", "-i", str(src["open"]),
               "-loop", "1", "-framerate", str(FPS), "-t", f"{OUTRO}", "-i", str(src["outro"])] if cards
              else ["-i", str(src["open"]), "-i", str(src["outro"])]),
-           *(["-t", f"{L}", "-i", str(src["framed"])] if framed else ["-t", f"{ss + L}", "-i", str(take / "take.mov")]),
+           *(["-t", f"{L}", "-i", str(src["framed"])] if framed else ["-t", f"{ss + L}", "-i", str(movie)]),
            "-loop", "1", "-framerate", str(FPS), "-t", f"{L}", "-i", str(tmp / "mask.png"),
            "-loop", "1", "-framerate", str(FPS), "-t", f"{total}", "-i", str(tmp / "shadow.png")]
     for p, t0, t1 in labels:
@@ -178,7 +218,15 @@ def main():
            "-r", str(FPS), "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", f"{total:.3f}", str(out)]
     subprocess.run(cmd, check=True)
-    print(f"{out}: {total:.1f} s, {len(steps)} beats, {L:.1f} s of {src['framed'] if framed else take / 'take.mov'}")
+    if not framed:  # captions for the page's <track>: the beats, as shown (retimed)
+        ts = lambda x: f"{int(x // 3600):02d}:{int(x % 3600 // 60):02d}:{x % 60:06.3f}"
+        cues = [(0.0, OPEN, "[Music]")]
+        for (t, text), (_, t0, t1) in zip(steps, labels):
+            who, _, what = text.partition(": ")
+            cues.append((t0, t1 - 0.1, f"{who.lower() if who.lower() in NODE else who} · {what}"))
+        cues.append((OPEN + L, total, "[Music]"))
+        out.with_suffix(".vtt").write_text("WEBVTT\n\n" + "\n\n".join(f"{ts(a)} --> {ts(b)}\n{c}" for a, b, c in cues) + "\n")
+    print(f"{out}: {total:.1f} s, {len(steps)} beats, {L:.1f} s of {src['framed'] if framed else movie}")
 
 
 if __name__ == "__main__":
