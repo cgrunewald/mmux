@@ -122,7 +122,7 @@
     return e;
   };
 
-  var KINDS = { update: "Update", followup: "Follow-up", question: "Question", blocker: "Blocker", decision: "Decision", finding: "Finding", note: "Note", status: "Status", answer: "Answer", resolved: "Resolved", waiting: "Waiting for you" };
+  var KINDS = { update: "Update", followup: "Follow-up", question: "Question", blocker: "Blocker", decision: "Decision", finding: "Finding", note: "Note", status: "Status", answer: "Answer", resolved: "Resolved", waiting: "Waiting for you", trust: "Trust folder?" };
   P.kind = function (k) { return el("span", "kind k-" + k, KINDS[k] || k); };
   P.ASKS = ["question", "followup", "blocker"];
   P.STATUSES = ["idea", "planned", "active", "paused", "blocked", "done", "dropped"];
@@ -323,6 +323,32 @@
     }
     h.appendChild(P.whoEl(it.by));
     h.appendChild(P.when(it.at));
+    if (it.type === "agent" && it.kind === "trust") {
+      // Claude Code's first run in a folder: nothing starts until a person decides (never answered for you)
+      var tw = P.who(it.by);
+      var tb = c.appendChild(el("div"));
+      tb.appendChild(document.createTextNode((tw.name === "claude" ? "Claude Code" : tw.name) + " on " + tw.node + " asks to trust "));
+      tb.appendChild(el("span", "mono", P.path(it.cwd) || "its folder"));
+      tb.appendChild(document.createTextNode(" before it starts."));
+      c.appendChild(el("div", "hint", "Trusted, it can read, edit and run files there. Its task waits until you decide."));
+      var ta = c.appendChild(el("div", "acts"));
+      var yes = ta.appendChild(el("button", "primary", "Trust folder"));
+      var see = ta.appendChild(el("button", "quiet", "Show agent"));
+      var no = ta.appendChild(el("button", "quiet", "Don't trust"));
+      no.title = "The agent exits";
+      var decide = function (allow) {
+        [yes, no].forEach(function (b) { b.disabled = true; });
+        yes.textContent = allow ? "Trusting…" : yes.textContent;
+        P.ask("projects.agent.answer", { node: it.node || tw.node, session: it.session, answer: "trust", allow: allow }).then(function () {
+          c.classList.add("gone");
+          done();
+        }, function (e) { [yes, no].forEach(function (b) { b.disabled = false; }); yes.textContent = "Trust folder"; err(e); });
+      };
+      yes.addEventListener("click", function () { decide(true); });
+      no.addEventListener("click", function () { decide(false); });
+      see.addEventListener("click", function () { P.showAgent(it.session).catch(err); });
+      return c;
+    }
     if (it.type === "agent") {
       var w = P.who(it.by);
       c.appendChild(el("div", null, w.name + " on " + w.node + " is waiting for you: a permission prompt or a question in its pane."));
@@ -379,6 +405,7 @@
   P.agentState = function (a) {
     if (a.mode === "human") return { cls: "human", text: "You have it" };
     if (a.state === "working") return { cls: "working", text: "Working" };
+    if (a.state === "blocked" && a.detail === "trust folder") return { cls: "waiting", text: "Asks to trust this folder" };
     if (a.state === "blocked") return { cls: "waiting", text: "Waiting for you" };
     if (a.state === "idle" || a.state === "done") return { cls: "idle", text: "Idle" };
     return { cls: "", text: a.state || "—" };
@@ -544,7 +571,7 @@
       var nh = main.appendChild(el("h2", "sec", "Needs you "));
       nh.appendChild(el("span", "n", String(open.length + waiting.length)));
       var ib = main.appendChild(el("div", "inbox"));
-      waiting.forEach(function (a) { ib.appendChild(P.askCard({ type: "agent", project: p.id, title: p.title, kind: "waiting", by: [a.node, a.harness, a.id].join(" · "), session: a.id, at: a.updated_ms, text: a.last ? a.last.text : "" }, { error: err })); });
+      waiting.forEach(function (a) { ib.appendChild(P.askCard({ type: "agent", project: p.id, title: p.title, kind: a.detail === "trust folder" ? "trust" : "waiting", detail: a.detail, cwd: a.cwd, node: a.node, by: [a.node, a.harness, a.id].join(" · "), session: a.id, at: a.updated_ms, text: a.last ? a.last.text : "" }, { done: function () { changed(true); }, error: err })); });
       open.forEach(function (e) { ib.appendChild(P.askCard({ type: "ask", project: p.id, title: p.title, kind: e.kind, by: e.by, at: e.at, ref: P.stamp(e.at), text: e.text }, { done: function () { changed(true); }, error: err })); });
     }
 

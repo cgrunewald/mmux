@@ -621,7 +621,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       // pane) first, then open asks across projects, newest first
       const inbox = rows.flatMap((r) => [
         ...r.asks.map((a) => ({ type: "ask", project: r.id, title: r.title, ...a })),
-        ...r.agents.filter((a) => a.state === "blocked" && a.mode !== "human").map((a) => ({ type: "agent", project: r.id, title: r.title, at: a.updated_ms ?? r.updated ?? 0, kind: "waiting", by: [a.node, a.harness, a.id].filter(Boolean).join(" · "), session: a.id, node: a.node, pane: a.pane ?? null, text: a.last?.text ?? "" })),
+        ...r.agents.filter((a) => a.state === "blocked" && a.mode !== "human").map((a) => ({ type: "agent", project: r.id, title: r.title, at: a.updated_ms ?? r.updated ?? 0, kind: a.detail === "trust folder" ? "trust" : "waiting", detail: a.detail ?? null, cwd: a.cwd ?? "", by: [a.node, a.harness, a.id].filter(Boolean).join(" · "), session: a.id, node: a.node, pane: a.pane ?? null, text: a.detail === "trust folder" ? `${a.harness === "claude" ? "Claude Code" : a.harness} asks to trust this folder before it starts` : a.last?.text ?? "" })),
       ]).sort((a, b) => (a.type === b.type ? (b.at ?? 0) - (a.at ?? 0) : a.type === "agent" ? -1 : 1));
       return { projects: rows, inbox, machines: Object.keys(machines).sort().map(machineRow), working: working(), slots: slots(), now: now() };
     },
@@ -758,6 +758,21 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       wake(node);
       return { request: a.id, node, project };
     },
+    /** A person answers what an agent waits for (`{node, session, answer: "trust", allow}`): queued for
+     *  that machine's desk like a start → `{request}`; poll `projects.agent.result`. */
+    async "projects.agent.answer"(m) {
+      const d = m.data ?? {};
+      const node = d.node;
+      if (typeof node !== "string" || !machines[node]) throw fail("not_found", `no desk on ${node}`, "no_desk");
+      if (typeof d.session !== "string" || !d.session) throw bad("`session` is required");
+      if (d.answer !== "trust") throw bad("`answer` must be \"trust\" (the only question a page answers)");
+      const a = { id: `a${++seq}-${now().toString(36)}`, kind: "answer", session: d.session, answer: d.answer, allow: d.allow !== false };
+      actions.set(node, [...(actions.get(node) ?? []), a]);
+      results.set(a.id, { node, pending: true });
+      while (results.size > 200) results.delete(results.keys().next().value);
+      wake(node);
+      return { request: a.id, node };
+    },
     async "projects.agent.result"(m) {
       const r = results.get(String(m.data?.request ?? ""));
       if (!r) throw fail("not_found", "no such request", "no_request");
@@ -786,7 +801,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       let news = mm.seen === 0 || !alive(mm);
       mm.seen = now();
       if (Array.isArray(d.sessions)) {
-        const ss = d.sessions.slice(0, 64).map((s) => ({ id: String(s.id ?? ""), harness: String(s.harness ?? ""), state: String(s.state ?? ""), mode: String(s.mode ?? ""), pane: String(s.pane ?? ""), started_by: String(s.started_by ?? ""), project: s.project ?? null }));
+        const ss = d.sessions.slice(0, 64).map((s) => ({ id: String(s.id ?? ""), harness: String(s.harness ?? ""), state: String(s.state ?? ""), detail: typeof s.detail === "string" ? s.detail.slice(0, 80) : null, cwd: typeof s.cwd === "string" ? s.cwd.slice(0, 512) : "", mode: String(s.mode ?? ""), pane: String(s.pane ?? ""), started_by: String(s.started_by ?? ""), project: s.project ?? null }));
         if (JSON.stringify(ss) !== JSON.stringify(mm.sessions)) news = true;
         mm.sessions = ss;
       }
@@ -1080,7 +1095,7 @@ export function hookStatus(env, read, home) {
 
 /** A session record → the row a desk reports. `project` is our tag (`projects/project`). */
 export function sessionReport(r, app = "projects") {
-  return { id: r.id, harness: r.harness, state: r.state, mode: r.mode, pane: r.pane, started_by: r.started_by?.kind ?? "", project: r.tags?.[`${app}/project`] ?? null, exited: !!r.exited };
+  return { id: r.id, harness: r.harness, state: r.state, detail: r.state === "blocked" ? r.detail ?? null : null, cwd: r.cwd ?? "", mode: r.mode, pane: r.pane, started_by: r.started_by?.kind ?? "", project: r.tags?.[`${app}/project`] ?? null, exited: !!r.exited };
 }
 
 /**

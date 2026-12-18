@@ -203,6 +203,27 @@ test("hub: desk sync long-polls until its assignment changes; actions reach only
   assert.match(await call("projects.summary", {}), /^1 working · 4 projects · 1 machines · 1 agents$/);
 });
 
+test("hub: an agent blocked on \"trust this folder?\" is a trust card; the answer goes to its desk", async () => {
+  const { call } = await hubFixture();
+  await call("projects.desk.sync", { sessions: [] }, "atlas");
+  await call("projects.machine.set", { node: "atlas", enabled: true, project: "beta" });
+  const blocked = { id: "as-9", harness: "claude", state: "blocked", detail: "trust folder", cwd: "/Users/dev/src/beta", mode: "auto", started_by: "app", project: "beta" };
+  await call("projects.desk.sync", { sessions: [blocked] }, "atlas");
+  const list = await call("projects.list", {});
+  const card = list.inbox.find((x) => x.session === "as-9");
+  assert.deepEqual([card.type, card.kind, card.cwd, card.node, card.project], ["agent", "trust", "/Users/dev/src/beta", "atlas", "beta"]);
+  assert.match(card.text, /Claude Code asks to trust this folder before it starts/);
+  assert.match(await call("projects.summary", {}).then((x) => x.text), /1 needs you$/);
+  await assert.rejects(call("projects.agent.answer", { node: "atlas", session: "as-9", answer: "rm -rf" }), /answer/);
+  const a = await call("projects.agent.answer", { node: "atlas", session: "as-9", answer: "trust", allow: true });
+  const mine = await call("projects.desk.sync", { sessions: [blocked] }, "atlas");
+  assert.deepEqual(mine.actions.map((x) => [x.id, x.kind, x.session, x.answer, x.allow]), [[a.request, "answer", "as-9", "trust", true]]);
+  // answered: the agent works, the card is gone
+  await call("projects.desk.sync", { results: [{ id: a.request, session: "as-9" }], sessions: [{ ...blocked, state: "working", detail: null }] }, "atlas");
+  assert.equal((await call("projects.list", {})).inbox.some((x) => x.session === "as-9"), false);
+  assert.equal((await call("projects.agent.result", { request: a.request })).error, null);
+});
+
 test("hub: a desk not heard from is offline; its project is not being worked on", async () => {
   const { hub, call, tick } = await hubFixture();
   await call("projects.machine.set", { node: "omarchy", enabled: true, project: "alpha" });

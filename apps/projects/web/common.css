@@ -125,7 +125,7 @@ select { padding-right: 22px; }
 .kind { font: 600 10px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--kc, var(--muted)); white-space: nowrap; }
 .k-update { --kc: var(--k-update); } .k-followup { --kc: var(--k-followup); } .k-question { --kc: var(--k-question); }
 .k-blocker { --kc: var(--k-blocker); } .k-decision { --kc: var(--k-decision); } .k-finding { --kc: var(--k-finding); }
-.k-answer, .k-resolved { --kc: var(--k-answer); } .k-note, .k-status { --kc: var(--k-note); } .k-waiting { --kc: var(--warn); }
+.k-answer, .k-resolved { --kc: var(--k-answer); } .k-note, .k-status { --kc: var(--k-note); } .k-waiting, .k-trust { --kc: var(--warn); }
 .empty { color: var(--muted); font-size: 12px; padding: 10px 0; }
 .empty b { color: var(--fg); font-weight: 600; }
 #error { color: var(--bad); margin: 8px 0; font-size: 12px; padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--bad) 8%, transparent); }

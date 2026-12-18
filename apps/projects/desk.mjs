@@ -255,6 +255,21 @@ async function start(a) {
   }
 }
 
+/** Answer what an agent of this machine waits for (`projects.agent.answer`): today Claude Code's
+ *  "trust this folder?" (`trust`), which a person decides on the page. */
+async function answer(a) {
+  try {
+    const s = app.agents.session(a.session);
+    if (a.allow) await s.approve(a.answer);
+    else await s.deny(a.answer);
+    console.log(`${a.allow ? "approved" : "denied"} ${a.answer} for agent session ${a.session}`);
+    return { id: a.id, session: a.session };
+  } catch (e) {
+    console.log(`answer ${a.answer} for ${a.session} failed: ${e.message}`);
+    return { id: a.id, error: e.message };
+  }
+}
+
 const dirsReport = () => projects.map((p) => ({ id: p.id, dir: dirs.get(p.id)?.dir ?? null, error: dirs.get(p.id)?.error ?? null }));
 
 app.loop(async () => {
@@ -295,6 +310,6 @@ app.loop(async () => {
     await setContext();
     if (enabled && projects.length) scanNow().catch(() => {}); // sessions already running here join their project
   }
-  for (const a of r.actions ?? []) results.push(await start(a));
+  for (const a of r.actions ?? []) results.push(await (a.kind === "answer" ? answer(a) : start(a)));
   if (results.length) return; // report at once (the new dirs go with the next check-in, at once too)
 });
