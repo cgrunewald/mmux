@@ -4061,7 +4061,7 @@ impl AppState {
             self.set_focus_pane(p, fx);
             return true;
         }
-        let pane = self.all_panes().into_iter().find(|p| self.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name.as_str()));
+        let pane = self.all_panes().into_iter().find(|p| self.pane_session(*p).as_deref() == Some(name.as_str()));
         if let Some(p) = pane {
             self.set_focus_pane(p, fx);
             self.inspector_follow(fx);
@@ -4085,7 +4085,7 @@ impl AppState {
     fn focused_row_key(&self) -> Option<(String, PaneRef)> {
         let p = self.focused_pane()?;
         if !p.is_web() {
-            return self.panes.get(&p)?.session_name.clone().map(|n| (n, p));
+            return self.pane_session(p).map(|n| (n, p));
         }
         let owner = self.tab().and_then(|t| self.tab_owner(t)).filter(|(h, sid, _)| self.sessions.iter().any(|s| s.host_id == *h && s.id == *sid));
         Some((owner.map(|o| o.2).unwrap_or_else(|| format!("{WEB_HOST_NAME}/{}", p.pane_id)), p))
@@ -4193,7 +4193,7 @@ impl AppState {
 
     /// Ask for a session name; ⏎ runs `command <text>` (`tab rename` also names the view).
     fn rename_session_prompt(&mut self, command: &str) {
-        let cur = self.focused_info().and_then(|i| i.session_name.clone());
+        let cur = self.focused_pane().and_then(|p| self.pane_session(p));
         match cur {
             Some(n) => self.open_prompt("Rename session", command, &format!("New name for {n}")),
             // GH #3: a web pane (its sidebar row's double click lands here) has no session
@@ -4670,7 +4670,7 @@ impl AppState {
                 None => groups.push((s.name.clone(), vec![s])),
             }
         }
-        let focused_session = self.focused_info().and_then(|i| i.session_name.clone());
+        let focused_session = self.focused_pane().and_then(|p| self.pane_session(p));
         let web = self.web_pane_rows();
         let theme = &self.active.theme;
         let host_rank: Vec<HostId> = self.hosts_in_order().into_iter().map(|h| h.id).collect();
@@ -4687,8 +4687,8 @@ impl AppState {
                     }
                 }
                 let mut extra: Vec<HostId> = Vec::new();
-                for (p, i) in &self.panes {
-                    if i.session_name.as_deref() == Some(&name) && !hosts.contains(&p.host_id) && !extra.contains(&p.host_id) {
+                for p in self.panes.keys() {
+                    if self.pane_session(*p).as_deref() == Some(&name) && !hosts.contains(&p.host_id) && !extra.contains(&p.host_id) {
                         extra.push(p.host_id);
                     }
                 }
@@ -6113,7 +6113,7 @@ impl AppState {
     /// view (a row can hold several), so every view stays reachable without a tab bar — else (M11)
     /// switch to its workspace and attach (its layout, or a fresh shell in the session).
     fn session_open(&mut self, name: &str, fx: &mut Vec<Effect>) {
-        let mine: Vec<PaneRef> = self.all_panes().into_iter().filter(|p| self.panes.get(p).and_then(|i| i.session_name.as_deref()) == Some(name)).collect();
+        let mine: Vec<PaneRef> = self.all_panes().into_iter().filter(|p| self.pane_session(*p).as_deref() == Some(name)).collect();
         if mine.is_empty() {
             // GH #3: a web pane's sidebar row (`sidebar.session:web/<id>`)
             if let Some(p) = self.web_row_pane(name) {

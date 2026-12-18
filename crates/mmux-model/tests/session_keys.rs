@@ -325,3 +325,34 @@ fn pane_hints_number_the_panes_and_a_number_focuses_one() {
     run(&mut s, "focus pane hints");
     assert_eq!(s.engine.mode, "main");
 }
+
+/// A pane that reports only its session id (a remote daemon's panes do; the name comes from the host's
+/// session list): the sidebar row (`session open`), `session select`, `tab prev` and the row's active mark
+/// all find it. Before, they matched the pane's own `session_name` only, so after an agent attached in a
+/// second tab no row, key or command led back to the first (the projects film).
+#[test]
+fn rows_find_panes_that_know_only_their_session_id() {
+    let mut s = AppState::new();
+    reduce(&mut s, Intent::Viewport { window: 1, w: 1440.0, h: 900.0, cell_w: 8.0, cell_h: 17.0 });
+    reduce(&mut s, Intent::HostUpdate { host_id: MBP, name: "mbp".into(), state: ConnState::Connected, local: true, latency_ms: Some(1) });
+    let by_id = |s: &mut AppState, t: PaneRef, name: &str| {
+        let id = SessionId::new();
+        reduce(s, Intent::SessionUpdate { session: SessionInfo { host_id: MBP, id, name: name.into(), status: Status::Idle, ..Default::default() } });
+        reduce(s, Intent::PaneUpdate { pane: t, info: PaneInfo { session_id: Some(id), ..Default::default() } });
+    };
+    let main = spawn(&mut s, "split right", 7);
+    by_id(&mut s, main, "main");
+    let agent = spawn(&mut s, "tab new", 8);
+    by_id(&mut s, agent, "app:projects");
+    assert_eq!(s.focused_pane(), Some(agent));
+    let active = |s: &AppState| group_rows(s, "1").into_iter().filter(|r| r.active).map(|r| r.name).collect::<Vec<_>>();
+    assert_eq!(active(&s), vec!["app:projects".to_owned()], "the focused pane's row is marked");
+
+    run(&mut s, "session open main");
+    assert_eq!(s.focused_pane(), Some(main), "the sidebar row leads back");
+    assert_eq!(active(&s), vec!["main".to_owned()]);
+    run(&mut s, "session select 2");
+    assert_eq!(s.focused_pane(), Some(agent));
+    run(&mut s, "tab prev");
+    assert_eq!(s.focused_pane(), Some(main), "tab prev steps back");
+}
