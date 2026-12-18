@@ -391,18 +391,34 @@
                 "billing",
                 "q1"
               ],
-              "summary": "migration written; waiting on Sam about webhook retries",
+              "summary": "webhooks on the queue, idempotent; dead-letter queue next",
               "todos": {
-                "open": 2,
-                "done": 1
+                "open": 3,
+                "done": 2
               },
-              "entries": 4,
+              "entries": 8,
               "last": {
-                "at": 1767232560000,
-                "kind": "status",
+                "at": 1767232620000,
+                "kind": "update",
                 "by": "atlas · claude · as-01MA2",
-                "text": "status → active: migration written; waiting on Sam"
+                "text": "Moved the webhook handlers onto the `jobs` queue.\n\n- `POST /webhooks/stripe` now enqueues and answers **202** in ~4 ms (was 180 ms)\n- every handler is idempotent on `event.id` (unique index below)\n- a failed job retries 5× with backoff, then stays `failed` for the dead-letter que"
               },
+              "asks": [
+                {
+                  "at": 1767232260000,
+                  "ref": "2026-01-01 01:51:00 UTC",
+                  "kind": "followup",
+                  "by": "atlas · claude · as-01MA2",
+                  "text": "Sam: do Stripe webhooks retry on 5xx for us, or did we turn that off?\n\n- if they retry: idempotency keys are enough, and the dead-letter queue can wait\n- if not: we need the dead-letter queue **before** cutting the old path"
+                },
+                {
+                  "at": 1767231540000,
+                  "ref": "2026-01-01 01:39:00 UTC",
+                  "kind": "question",
+                  "by": "atlas · claude · as-01MA2",
+                  "text": "Keep the old `/v1/hooks` path until the replay command works, or cut it now? Cutting it removes ~400 lines and one cron, but Stripe's in-flight retries to it would 404 for up to 3 days."
+                }
+              ],
               "updated": 1767229200000,
               "working": true,
               "machines": [
@@ -424,7 +440,12 @@
                   "pane": "p1",
                   "started_by": "app",
                   "project": "payments",
-                  "node": "atlas"
+                  "node": "atlas",
+                  "last": {
+                    "at": 1767232620000,
+                    "kind": "update",
+                    "text": "Moved the webhook handlers onto the `jobs` queue.\n\n- `POST /webhooks/stripe` now enqueues and answers **202** in ~4 ms (was 180 ms)\n- every handler is idempotent on `event.id` (unique index below)\n- a failed job retries 5× with backoff, then stays `failed` for the dead-letter queue\n\n```sql\ncreate unique index webhook_events_event_id on webhook_events (event_id);\n```\n\nTests: 48 passed, 0 failed. The old `/v1/hooks` path still runs alongside (see my question)."
+                  }
                 },
                 {
                   "id": "as-01MA9",
@@ -434,7 +455,8 @@
                   "pane": "p4",
                   "started_by": "detected",
                   "project": "payments",
-                  "node": "atlas"
+                  "node": "atlas",
+                  "last": null
                 }
               ]
             },
@@ -448,18 +470,27 @@
               "owner": "",
               "repo": "~/src/search",
               "tags": [],
-              "summary": "evaluating BM25 vs. embeddings on the golden set",
+              "summary": "embeddings win on long queries; part numbers need exact match",
               "todos": {
                 "open": 1,
-                "done": 1
+                "done": 2
               },
-              "entries": 1,
+              "entries": 2,
               "last": {
-                "at": 1767231600000,
-                "kind": "finding",
+                "at": 1767232440000,
+                "kind": "blocker",
                 "by": "forge · claude · as-01MB7",
-                "text": "Embeddings win on long queries (+11% nDCG), lose on part numbers."
+                "text": "12 of the 300 golden queries have no judged results, so their nDCG is 0 whatever we do. Can someone judge them, or should I drop them from the set?"
               },
+              "asks": [
+                {
+                  "at": 1767232440000,
+                  "ref": "2026-01-01 01:54:00 UTC",
+                  "kind": "blocker",
+                  "by": "forge · claude · as-01MB7",
+                  "text": "12 of the 300 golden queries have no judged results, so their nDCG is 0 whatever we do. Can someone judge them, or should I drop them from the set?"
+                }
+              ],
               "updated": 1767229200000,
               "working": true,
               "machines": [
@@ -481,7 +512,12 @@
                   "pane": "p2",
                   "started_by": "app",
                   "project": "search",
-                  "node": "forge"
+                  "node": "forge",
+                  "last": {
+                    "at": 1767232440000,
+                    "kind": "blocker",
+                    "text": "12 of the 300 golden queries have no judged results, so their nDCG is 0 whatever we do. Can someone judge them, or should I drop them from the set?"
+                  }
                 }
               ]
             },
@@ -507,6 +543,15 @@
                 "by": "forge · codex · as-01M9Z",
                 "text": "The finance team hasn't decided the column set."
               },
+              "asks": [
+                {
+                  "at": 1767139200000,
+                  "ref": "2025-12-31 00:00:00 UTC",
+                  "kind": "blocker",
+                  "by": "forge · codex · as-01M9Z",
+                  "text": "The finance team hasn't decided the column set."
+                }
+              ],
               "updated": 1767229200000,
               "working": true,
               "machines": [
@@ -528,7 +573,8 @@
                   "pane": "p3",
                   "started_by": "detected",
                   "project": "billing-export",
-                  "node": "forge"
+                  "node": "forge",
+                  "last": null
                 }
               ]
             },
@@ -551,6 +597,7 @@
               },
               "entries": 0,
               "last": null,
+              "asks": [],
               "updated": 1767229200000,
               "working": false,
               "machines": [],
@@ -574,11 +621,66 @@
               },
               "entries": 0,
               "last": null,
+              "asks": [],
               "updated": 1767229200000,
               "working": false,
               "machines": [],
               "dirs": [],
               "agents": []
+            }
+          ],
+          "inbox": [
+            {
+              "type": "agent",
+              "project": "search",
+              "title": "Search relevance",
+              "at": 1767229200000,
+              "kind": "waiting",
+              "by": "forge · claude · as-01MB7",
+              "session": "as-01MB7",
+              "node": "forge",
+              "pane": "p2",
+              "text": "12 of the 300 golden queries have no judged results, so their nDCG is 0 whatever we do. Can someone judge them, or should I drop them from the set?"
+            },
+            {
+              "type": "ask",
+              "project": "search",
+              "title": "Search relevance",
+              "at": 1767232440000,
+              "ref": "2026-01-01 01:54:00 UTC",
+              "kind": "blocker",
+              "by": "forge · claude · as-01MB7",
+              "text": "12 of the 300 golden queries have no judged results, so their nDCG is 0 whatever we do. Can someone judge them, or should I drop them from the set?"
+            },
+            {
+              "type": "ask",
+              "project": "payments",
+              "title": "Payments revamp",
+              "at": 1767232260000,
+              "ref": "2026-01-01 01:51:00 UTC",
+              "kind": "followup",
+              "by": "atlas · claude · as-01MA2",
+              "text": "Sam: do Stripe webhooks retry on 5xx for us, or did we turn that off?\n\n- if they retry: idempotency keys are enough, and the dead-letter queue can wait\n- if not: we need the dead-letter queue **before** cutting the old path"
+            },
+            {
+              "type": "ask",
+              "project": "payments",
+              "title": "Payments revamp",
+              "at": 1767231540000,
+              "ref": "2026-01-01 01:39:00 UTC",
+              "kind": "question",
+              "by": "atlas · claude · as-01MA2",
+              "text": "Keep the old `/v1/hooks` path until the replay command works, or cut it now? Cutting it removes ~400 lines and one cron, but Stripe's in-flight retries to it would 404 for up to 3 days."
+            },
+            {
+              "type": "ask",
+              "project": "billing-export",
+              "title": "Billing CSV export",
+              "at": 1767139200000,
+              "ref": "2025-12-31 00:00:00 UTC",
+              "kind": "blocker",
+              "by": "forge · codex · as-01M9Z",
+              "text": "The finance team hasn't decided the column set."
             }
           ],
           "machines": [
@@ -728,7 +830,7 @@
             "billing",
             "q1"
           ],
-          "body": "Why: the old pipeline drops events under load.\n\n## Plan\n\n1. Move webhooks onto the queue\n2. Idempotency keys on every handler\n3. Dead-letter queue + a replay command\n\n> Keep the old path until the replay works.",
+          "body": "Why: the old pipeline drops events under load (~0.4% of Stripe webhooks at peak).\n\n## Plan\n\n1. Move webhooks onto the queue\n2. Idempotency keys on every handler\n3. Dead-letter queue + a replay command\n\n## Done when\n\n- zero dropped events in a 24 h soak at 3× peak\n- `bin/replay` can re-run any hour of events\n\n> Keep the old path until the replay works.",
           "todos": [
             {
               "id": "t1",
@@ -738,35 +840,71 @@
             },
             {
               "id": "t2",
+              "text": "Idempotency key on every webhook handler",
+              "done": true,
+              "by": "atlas · claude · as-01MA2"
+            },
+            {
+              "id": "t3",
               "text": "Ask Sam whether webhooks retry on 5xx",
               "done": false,
               "by": "atlas · claude · as-01MA2"
             },
             {
-              "id": "t3",
-              "text": "Replay command for the dead-letter queue",
+              "id": "t4",
+              "text": "Dead-letter queue + replay command",
+              "done": false,
+              "by": "you"
+            },
+            {
+              "id": "t5",
+              "text": "24 h soak at 3× peak",
               "done": false,
               "by": "you"
             }
           ],
           "journal": [
             {
+              "at": 1767232620000,
+              "kind": "update",
+              "by": "atlas · claude · as-01MA2",
+              "text": "Moved the webhook handlers onto the `jobs` queue.\n\n- `POST /webhooks/stripe` now enqueues and answers **202** in ~4 ms (was 180 ms)\n- every handler is idempotent on `event.id` (unique index below)\n- a failed job retries 5× with backoff, then stays `failed` for the dead-letter queue\n\n```sql\ncreate unique index webhook_events_event_id on webhook_events (event_id);\n```\n\nTests: 48 passed, 0 failed. The old `/v1/hooks` path still runs alongside (see my question)."
+            },
+            {
               "at": 1767232560000,
               "kind": "status",
               "by": "atlas · claude · as-01MA2",
-              "text": "status → active: migration written; waiting on Sam"
+              "text": "status → active: webhooks on the queue, idempotent; dead-letter queue next"
             },
             {
               "at": 1767232260000,
               "kind": "followup",
               "by": "atlas · claude · as-01MA2",
-              "text": "Sam: do webhooks retry on 5xx?\n\n- if yes: idempotency keys are enough\n- if no: we need the dead-letter queue first"
+              "text": "Sam: do Stripe webhooks retry on 5xx for us, or did we turn that off?\n\n- if they retry: idempotency keys are enough, and the dead-letter queue can wait\n- if not: we need the dead-letter queue **before** cutting the old path"
             },
             {
-              "at": 1767231000000,
+              "at": 1767231540000,
+              "kind": "question",
+              "by": "atlas · claude · as-01MA2",
+              "text": "Keep the old `/v1/hooks` path until the replay command works, or cut it now? Cutting it removes ~400 lines and one cron, but Stripe's in-flight retries to it would 404 for up to 3 days."
+            },
+            {
+              "at": 1767230400000,
+              "kind": "answer",
+              "by": "you",
+              "text": "re: 2026-01-01 01:08:00 UTC\n\nThe jobs table. No new infra this quarter."
+            },
+            {
+              "at": 1767229680000,
+              "kind": "question",
+              "by": "atlas · claude · as-01MA2",
+              "text": "Queue on Redis streams, or the existing `jobs` table? Redis is faster; the table needs no new infra and we already back it up."
+            },
+            {
+              "at": 1767229320000,
               "kind": "decision",
               "by": "atlas · claude · as-01MA2",
-              "text": "Use the existing `jobs` table for the queue instead of adding Redis."
+              "text": "Handlers return 202 as soon as the event is stored; work happens on the queue."
             },
             {
               "at": 1767225600000,
@@ -783,15 +921,31 @@
           "start": "2026-12-01",
           "due": "2027-01-15",
           "repo": "~/src/payments",
-          "summary": "migration written; waiting on Sam about webhook retries",
+          "summary": "webhooks on the queue, idempotent; dead-letter queue next",
           "owner": "",
-          "entries": 4,
+          "entries": 8,
           "last": {
-            "at": 1767232560000,
-            "kind": "status",
+            "at": 1767232620000,
+            "kind": "update",
             "by": "atlas · claude · as-01MA2",
-            "text": "status → active: migration written; waiting on Sam"
+            "text": "Moved the webhook handlers onto the `jobs` queue.\n\n- `POST /webhooks/stripe` now enqueues and answers **202** in ~4 ms (was 180 ms)\n- every handler is idempotent on `event.id` (unique index below)\n- a failed job retries 5× with backoff, then stays `failed` for the dead-letter que"
           },
+          "asks": [
+            {
+              "at": 1767232260000,
+              "ref": "2026-01-01 01:51:00 UTC",
+              "kind": "followup",
+              "by": "atlas · claude · as-01MA2",
+              "text": "Sam: do Stripe webhooks retry on 5xx for us, or did we turn that off?\n\n- if they retry: idempotency keys are enough, and the dead-letter queue can wait\n- if not: we need the dead-letter queue **before** cutting the old path"
+            },
+            {
+              "at": 1767231540000,
+              "ref": "2026-01-01 01:39:00 UTC",
+              "kind": "question",
+              "by": "atlas · claude · as-01MA2",
+              "text": "Keep the old `/v1/hooks` path until the replay command works, or cut it now? Cutting it removes ~400 lines and one cron, but Stripe's in-flight retries to it would 404 for up to 3 days."
+            }
+          ],
           "working": true,
           "machines": [
             "atlas"
@@ -812,7 +966,12 @@
               "pane": "p1",
               "started_by": "app",
               "project": "payments",
-              "node": "atlas"
+              "node": "atlas",
+              "last": {
+                "at": 1767232620000,
+                "kind": "update",
+                "text": "Moved the webhook handlers onto the `jobs` queue.\n\n- `POST /webhooks/stripe` now enqueues and answers **202** in ~4 ms (was 180 ms)\n- every handler is idempotent on `event.id` (unique index below)\n- a failed job retries 5× with backoff, then stays `failed` for the dead-letter queue\n\n```sql\ncreate unique index webhook_events_event_id on webhook_events (event_id);\n```\n\nTests: 48 passed, 0 failed. The old `/v1/hooks` path still runs alongside (see my question)."
+              }
             },
             {
               "id": "as-01MA9",
@@ -822,7 +981,8 @@
               "pane": "p4",
               "started_by": "detected",
               "project": "payments",
-              "node": "atlas"
+              "node": "atlas",
+              "last": null
             }
           ]
         },

@@ -9,7 +9,7 @@ page of the project the workspace's focused terminal is in.
 
 | ![overview](img/overview.png) | ![project page](img/project.png) |
 |---|---|
-| The overview: projects, where they are worked on, the machines | A workspace's page: the project its terminal is in |
+| The overview: what needs you, every project at a glance, the machines and their slots | A workspace's page: the project its terminal is in, its agents, todos, brief and journal |
 
 (Screenshots from `test/preview` with sample data.)
 
@@ -18,10 +18,12 @@ machine, and the agents there keep that project's page up to date.
 
 ```text
  Projects panel (overview)          Project panel (a pane in workspace "payments")
- ├─ every project: status, which    └─ the project whose dir the focused terminal is in (else
- │  machines and dirs, last journal    the machine's only project, else its projects to pick):
- │  line, open todos                   metadata, "Now:" line, agents (Show / Start agent),
- └─ every machine: on/off, slots,      todos, notes (markdown), journal (newest first)
+ ├─ needs you: open questions,      └─ the project whose dir the focused terminal is in (else
+ │  follow-ups, blockers; agents       the machine's only project, else its projects to pick):
+ │  waiting (answer / resolve / todo)  status line, needs you, agents (live; Show / Start agent),
+ ├─ every project: state, who's on     journal (threaded answers), todos, brief, details
+ │  it, last event, progress, due      (everything edits in place)
+ └─ every machine: on/off, slots,
     its projects (add / remove), its agents
 
  hub (one machine)  <dir>/<id>.md per project · .machines.json (which machine is on what)
@@ -35,6 +37,30 @@ machine, and the agents there keep that project's page up to date.
    └─ start context per dir (agents.context.set {text, cwd}): what a new agent there is told
  agent ── project_journal / project_todo / project_status / project_brief ──► desk ──► hub ──► <id>.md
 ```
+
+## Needs you
+
+An agent's `question`, `followup` or `blocker` entry is open until someone answers it. Open ones
+lead the overview ("Needs you") and the project's page, with three actions:
+
+- **Answer / Reply:** your text becomes an `answer` entry in the journal.
+- **Resolve:** a `resolved` entry, no text.
+- **Make a todo:** the ask becomes a todo, and a `resolved` entry says which.
+
+An answer names the entry it closes on its first line, so it is plain journal text in the file:
+
+```markdown
+### 2026-12-17 14:22:10 UTC · answer · you
+
+re: 2026-12-17 14:03:05 UTC
+
+The jobs table. No new infra this quarter.
+```
+
+Agents see answers in their brief (`project_brief`, and the start context): "answer (you) to
+question "Postgres or SQLite?": SQLite". Asks still open are listed as waiting for a person, so
+agents don't ask again. An agent blocked in its pane (a permission prompt, a question) is listed too:
+**Show agent** opens its pane beside the page (`agents attach <session> --split right`).
 
 ## The rules
 
@@ -102,12 +128,13 @@ The files live on the hub machine in `[config] dir`. The default is the app's st
 
 ## Agents
 
-- **Agents the desk starts.** Use **Start agent on <machine>** on a project page. The machine's desk
+- **Agents the desk starts.** Use **Start agent** on a project page (in a workspace on the machine). The machine's desk
   starts an interactive Claude Code session (or Codex, with `harness`) in the project's dir there
   (its worktree, or its `repo`; with worktrees on but no worktree made, it refuses to start). The
   session has the MCP tools and a first prompt naming them. Your optional ask is added to the
-  prompt; with no ask, the agent picks the next todo. The page then opens the session's pane in your
-  workspace. You can type into it at any time: the desk never sends anything else.
+  prompt; with no ask, the agent picks the next todo. The page then opens the session's pane beside
+  itself, in the same tab (`agents attach --split right`). You can type into it at any time: the
+  desk never sends anything else.
 - **Agents you start yourself.** Run `claude` in a project's dir on an enabled machine (`cd` into
   its worktree; the workspace page and the overview show the dirs). The desk adopts the session: it
   gives the session the project's tools and tags it with the project. These sessions

@@ -41,56 +41,69 @@
 
   function set(d) { return P.ask("projects.machine.set", d).then(function () { load(true); }, function (e) { fail(e); load(true); }); }
 
-  function head(list, m, node) {
+  function head(list, m, node, here) {
     where.textContent = "";
     if (ctx && ctx.workspace) where.appendChild(el("span", null, "Workspace " + (ctx.workspace.name || ctx.workspace.index || ctx.workspace.id)));
-    where.appendChild(el("span", null, "·"));
-    var b = where.appendChild(el("span"));
-    b.appendChild(el("strong", null, m ? m.node : node));
+    where.appendChild(el("span", "sep", "/"));
+    var b = where.appendChild(el("span", "mach"));
+    b.appendChild(el("span", "dot " + (m && m.online ? "on" : "away")));
+    b.appendChild(document.createTextNode(m ? m.node : node));
     if (!m || !m.enabled) return;
-    var cap = where.appendChild(el("span", null, P.capacityLine(m)));
-    cap.title = P.capacityHint(m);
-    // the machine's projects: chips (× takes one off), and "add" while a slot is free
-    var box = where.appendChild(el("span", "row chips"));
-    P.machineChips(box, list, m, set);
+    where.appendChild(P.slots(m));
+    // the machine's projects: the one shown, the others (click: show it), × takes one off, + adds
+    var mine = where.appendChild(el("span", "mine"));
+    P.machineChips(mine, list, m, set);
+    Array.prototype.forEach.call(mine.querySelectorAll(".pill.pj"), function (c, i) {
+      var id = m.projects[i];
+      var t = c.firstChild;
+      var cur = !!here && here.id === id;
+      c.setAttribute("aria-current", String(cur));
+      if (cur) return;
+      t.style.cursor = "pointer";
+      t.title = "Show its page";
+      t.addEventListener("click", function () { chosen = id; load(true); });
+    });
   }
 
   /** The machine's projects to choose from (the terminal is in none of their dirs), plus "add". */
   function choose(list, m) {
     var free = m.free > 0;
-    page.appendChild(el("h1", null, m.projects.length ? m.node + " works on " + m.projects.length + " projects" : "What should " + m.node + " work on?"));
-    page.appendChild(el("p", "muted", m.projects.length
+    var intro = page.appendChild(el("div", "intro"));
+    intro.appendChild(el("h1", null, m.projects.length ? m.node + " works on " + m.projects.length + " projects" : "What should " + m.node + " work on?"));
+    intro.appendChild(el("p", null, m.projects.length
       ? "Each has its own dir on " + m.node + ". This terminal is in none of them: cd into one to work on it (agents started there get its brief and tools), or pick one to see its page."
-      : "A machine works on as many projects at once as it has slots. Its agents get the project's brief and write their updates, follow-ups and todos into it."));
+      : "Point this machine at a project. Agents working here get the project's brief and tools, and write their updates, follow-ups and todos back into it."));
     var box = page.appendChild(el("div", "pick"));
     m.projects.forEach(function (id) {
       var p = list.projects.filter(function (x) { return x.id === id; })[0];
       var d = m.dirs[id] || {};
       var b = box.appendChild(el("button"));
-      var t = b.appendChild(el("span", "grow"));
-      t.appendChild(el("strong", null, p ? p.title : id));
-      t.appendChild(el("div", "small muted mono", d.dir ? "cd " + d.dir : d.error ? "no dir: " + d.error : "no dir yet"));
-      if (p) b.appendChild(el("span", "chip " + p.status, p.status));
+      b.appendChild(el("span", "t", p ? p.title : id));
+      b.appendChild(el("span", "s mono", d.dir ? "cd " + P.path(d.dir) : d.error ? "no dir: " + d.error : "no dir yet"));
+      var r = b.appendChild(el("span", "r"));
+      if (p) r.appendChild(P.statusEl(p.status));
       b.addEventListener("click", function () { chosen = id; load(true); });
     });
     if (!free) {
-      if (m.projects.length) page.appendChild(el("p", "small muted", "All " + m.slots + " of " + m.node + "'s slots are taken. " + P.capacityHint(m)));
+      if (m.projects.length) page.appendChild(el("p", "hint", "All " + m.slots + " of " + m.node + "'s slots are taken. " + P.capacityHint(m)));
       return;
     }
-    page.appendChild(el("h2", null, m.projects.length ? "Add a project (" + m.free + " slot" + (m.free === 1 ? "" : "s") + " free)" : "Pick a project"));
+    page.appendChild(el("h2", "sec", m.projects.length ? "Add a project (" + m.free + " slot" + (m.free === 1 ? "" : "s") + " free)" : "Pick a project"));
     var add = page.appendChild(el("div", "pick"));
     list.projects.filter(function (p) { return m.projects.indexOf(p.id) < 0 && p.status !== "done" && p.status !== "dropped"; }).forEach(function (p) {
       var b = add.appendChild(el("button"));
-      b.appendChild(el("span", "grow", p.title));
-      b.appendChild(el("span", "chip " + p.status, p.status));
-      b.appendChild(el("span", "chip " + p.priority, p.priority));
-      if (p.machines.length) b.appendChild(el("span", "small muted", "also on " + p.machines.join(", ")));
+      b.appendChild(el("span", "t", p.title));
+      b.appendChild(el("span", "s", p.summary || (p.machines.length ? "also on " + p.machines.join(", ") : "not on a machine")));
+      var r = b.appendChild(el("span", "r"));
+      if (p.priority === "p0" || p.priority === "p1") r.appendChild(P.prioEl(p.priority));
+      r.appendChild(P.statusEl(p.status));
       b.addEventListener("click", function () { set({ node: m.node, add: p.id }); });
     });
-    var f = page.appendChild(el("form", "row card"));
-    var t = f.appendChild(el("input", "grow"));
+    var f = page.appendChild(el("form", "newone"));
+    var t = f.appendChild(el("input"));
     t.type = "text";
     t.placeholder = "Or a new project: its title";
+    t.setAttribute("aria-label", "New project title");
     f.appendChild(el("button", "primary", "Create and work on it"));
     f.addEventListener("submit", function (ev) {
       ev.preventDefault();
@@ -104,6 +117,7 @@
     var node = ctx && ctx.pane ? ctx.pane.node : null;
     return P.ask("projects.list", {}).then(function (list) {
       ok();
+      P.clock(list.now);
       if (!force && P.editing(page)) return;
       page.textContent = "";
       if (!node) {
@@ -112,26 +126,23 @@
         return;
       }
       var m = machineOf(list, node);
-      head(list, m, node);
+      var here = m && m.enabled ? projectHere(m) : null;
+      head(list, m, node, here);
       if (!m) {
         page.appendChild(el("p", "empty", node + " has no projects desk yet: the app's desk runs on every machine once it is installed there (mmux apps status projects)."));
         return;
       }
       if (!m.enabled) {
-        var c = page.appendChild(el("div", "card"));
-        c.appendChild(el("p", null, m.node + " isn't a project machine. Turn it on to point this workspace at a project: its agents then work on that project and write to it."));
+        var c = page.appendChild(el("div", "intro"));
+        c.appendChild(el("h1", null, m.node + " isn't working on projects"));
+        c.appendChild(el("p", null, "Turn it on to point this workspace at a project. Agents on " + m.node + " then get the project's brief and tools, and write their updates, follow-ups and todos into it; you answer them here."));
         var b = c.appendChild(el("button", "primary", "Use " + m.node + " for projects"));
         b.addEventListener("click", function () { set({ node: m.node, enabled: true }); });
         return;
       }
-      var here = projectHere(m);
       if (!here) return choose(list, m);
       return P.ask("projects.get", { id: here.id }).then(function (p) {
         if (!force && P.editing(page)) return;
-        if (here.how === "chosen") {
-          var back = page.appendChild(el("button", "link", "← " + m.node + "'s projects"));
-          back.addEventListener("click", function () { chosen = null; load(true); });
-        }
         var box = page.appendChild(el("div"));
         P.drawProject(box, p, { node: m.node, onChanged: function () { load(true); }, error: fail });
         document.title = p.title;

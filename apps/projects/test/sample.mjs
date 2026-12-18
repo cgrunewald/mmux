@@ -3,7 +3,7 @@
 // slot (payments, in its repo), `on[1]` with 3 slots and worktrees (search and billing-export, a
 // worktree each; one slot free). Used by
 // test/preview/mock.js (a browser) and crates/mmux-ffi/fixtures/apps-real.mjs (the app's UI tests).
-import { makeHub } from "../lib.mjs";
+import { makeHub, stamp } from "../lib.mjs";
 
 const H = 3600e3;
 const mem = new Map();
@@ -19,19 +19,31 @@ const store = {
 function seed(now, a, b) {
   mem.clear();
   const P = (id, o) => mem.set(id, { id, tags: [], body: "", todos: [], journal: [], created: now - 90 * 24 * H, updated: now - H, ...o });
+  const A = `${a} · claude · as-01MA2`, B = `${b} · claude · as-01MB7`;
+  const q1 = now - 52 * 60e3;
   P("payments", {
     title: "Payments revamp", status: "active", priority: "p0", start: "2026-12-01", due: "2027-01-15", repo: "~/src/payments", tags: ["billing", "q1"],
-    summary: "migration written; waiting on Sam about webhook retries",
-    body: "Why: the old pipeline drops events under load.\n\n## Plan\n\n1. Move webhooks onto the queue\n2. Idempotency keys on every handler\n3. Dead-letter queue + a replay command\n\n> Keep the old path until the replay works.",
-    todos: [{ id: "t1", text: "Write the migration", done: true, by: `${a} · claude · as-01MA2` }, { id: "t2", text: "Ask Sam whether webhooks retry on 5xx", done: false, by: `${a} · claude · as-01MA2` }, { id: "t3", text: "Replay command for the dead-letter queue", done: false, by: "you" }],
+    summary: "webhooks on the queue, idempotent; dead-letter queue next",
+    body: "Why: the old pipeline drops events under load (~0.4% of Stripe webhooks at peak).\n\n## Plan\n\n1. Move webhooks onto the queue\n2. Idempotency keys on every handler\n3. Dead-letter queue + a replay command\n\n## Done when\n\n- zero dropped events in a 24 h soak at 3× peak\n- `bin/replay` can re-run any hour of events\n\n> Keep the old path until the replay works.",
+    todos: [
+      { id: "t1", text: "Write the migration", done: true, by: A },
+      { id: "t2", text: "Idempotency key on every webhook handler", done: true, by: A },
+      { id: "t3", text: "Ask Sam whether webhooks retry on 5xx", done: false, by: A },
+      { id: "t4", text: "Dead-letter queue + replay command", done: false, by: "you" },
+      { id: "t5", text: "24 h soak at 3× peak", done: false, by: "you" },
+    ],
     journal: [
-      { at: now - 4 * 60e3, kind: "status", by: `${a} · claude · as-01MA2`, text: "status → active: migration written; waiting on Sam" },
-      { at: now - 9 * 60e3, kind: "followup", by: `${a} · claude · as-01MA2`, text: "Sam: do webhooks retry on 5xx?\n\n- if yes: idempotency keys are enough\n- if no: we need the dead-letter queue first" },
-      { at: now - 30 * 60e3, kind: "decision", by: `${a} · claude · as-01MA2`, text: "Use the existing `jobs` table for the queue instead of adding Redis." },
+      { at: now - 3 * 60e3, kind: "update", by: A, text: "Moved the webhook handlers onto the `jobs` queue.\n\n- `POST /webhooks/stripe` now enqueues and answers **202** in ~4 ms (was 180 ms)\n- every handler is idempotent on `event.id` (unique index below)\n- a failed job retries 5× with backoff, then stays `failed` for the dead-letter queue\n\n```sql\ncreate unique index webhook_events_event_id on webhook_events (event_id);\n```\n\nTests: 48 passed, 0 failed. The old `/v1/hooks` path still runs alongside (see my question)." },
+      { at: now - 4 * 60e3, kind: "status", by: A, text: "status → active: webhooks on the queue, idempotent; dead-letter queue next" },
+      { at: now - 9 * 60e3, kind: "followup", by: A, text: "Sam: do Stripe webhooks retry on 5xx for us, or did we turn that off?\n\n- if they retry: idempotency keys are enough, and the dead-letter queue can wait\n- if not: we need the dead-letter queue **before** cutting the old path" },
+      { at: now - 21 * 60e3, kind: "question", by: A, text: "Keep the old `/v1/hooks` path until the replay command works, or cut it now? Cutting it removes ~400 lines and one cron, but Stripe's in-flight retries to it would 404 for up to 3 days." },
+      { at: now - 40 * 60e3, kind: "answer", by: "you", text: `re: ${stamp(q1)}\n\nThe jobs table. No new infra this quarter.` },
+      { at: q1, kind: "question", by: A, text: "Queue on Redis streams, or the existing `jobs` table? Redis is faster; the table needs no new infra and we already back it up." },
+      { at: now - 58 * 60e3, kind: "decision", by: A, text: "Handlers return 202 as soon as the event is stored; work happens on the queue." },
       { at: now - 2 * H, kind: "note", by: "you", text: "Talked to finance: the **January** close is the deadline." },
     ],
   });
-  P("search", { title: "Search relevance", status: "active", priority: "p1", due: "2027-02-01", repo: "~/src/search", summary: "evaluating BM25 vs. embeddings on the golden set", todos: [{ id: "t1", text: "Build the golden set", done: true }, { id: "t2", text: "Run the eval", done: false }], journal: [{ at: now - 20 * 60e3, kind: "finding", by: `${b} · claude · as-01MB7`, text: "Embeddings win on long queries (+11% nDCG), lose on part numbers." }] });
+  P("search", { title: "Search relevance", status: "active", priority: "p1", due: "2027-02-01", repo: "~/src/search", summary: "embeddings win on long queries; part numbers need exact match", todos: [{ id: "t1", text: "Build the golden set", done: true, by: B }, { id: "t2", text: "Run the eval", done: true, by: B }, { id: "t3", text: "Hybrid ranker: BM25 for part numbers", done: false, by: B }], journal: [{ at: now - 6 * 60e3, kind: "blocker", by: B, text: "12 of the 300 golden queries have no judged results, so their nDCG is 0 whatever we do. Can someone judge them, or should I drop them from the set?" }, { at: now - 20 * 60e3, kind: "finding", by: B, text: "Embeddings win on long queries (**+11% nDCG@10**), lose on part numbers (−23%).\n\nA hybrid (BM25 when the query looks like a part number) gets both." }] });
   P("onboarding", { title: "Onboarding emails", status: "planned", priority: "p2", tags: ["growth"], todos: [{ id: "t1", text: "Draft the 3-email sequence", done: false }] });
   P("billing-export", { title: "Billing CSV export", status: "blocked", priority: "p1", repo: "~/src/billing", summary: "blocked on the finance schema", journal: [{ at: now - 26 * H, kind: "blocker", by: `${b} · codex · as-01M9Z`, text: "The finance team hasn't decided the column set." }] });
   P("old-dashboard", { title: "Retire the old dashboard", status: "done", priority: "p3" });

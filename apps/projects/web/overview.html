@@ -5,56 +5,135 @@
 <title>Projects</title>
 <link rel="stylesheet" href="common.css">
 <style>
-  #summary { color: var(--muted); font-variant-numeric: tabular-nums; }
-  header .tools { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
-  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  th { text-align: left; font-size: 11px; font-weight: 600; color: var(--muted); padding: 4px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
-  td { padding: 6px 8px; border-bottom: 1px solid var(--rule); vertical-align: top; }
-  tr.p { cursor: pointer; }
-  tr.p.sel td { background: var(--row); }
-  @media (hover: hover) and (pointer: fine) { tr.p:hover td { background: var(--row); } }
-  td.t { width: 100%; }
-  td.t .last { font-size: 11px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  td.nw { white-space: nowrap; }
-  .machines td { vertical-align: middle; }
-  #new { display: none; }
-  #new.open { display: flex; }
-  td .dir { max-width: 22em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
-  td .hint { cursor: help; }
-  #detail { margin-top: 12px; border-top: 2px solid var(--rule); padding-top: 12px; }
-  .filters { display: flex; gap: 6px; align-items: center; }
-  @media (max-width: 520px) { .wide { display: none; } }
+  body.overview { padding-top: 16px; }
+  .top { display: flex; align-items: flex-end; gap: 10px 16px; flex-wrap: wrap; margin-bottom: 6px; }
+  .top h1 { font-size: 24px; }
+  #summary { margin-top: 3px; color: var(--muted); }
+  #summary b { color: var(--fg); font-weight: 600; }
+  #summary .need { color: var(--warn); font-weight: 600; }
+  .top .tools { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .newp { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; margin: 10px 0 4px; }
+  .newp .wide { grid-column: 1 / -1; }
+  .newp .row { justify-content: flex-end; }
+  @media (max-width: 520px) { .newp { grid-template-columns: 1fr; } }
+
+  .layout { display: block; }
+  @media (min-width: 1100px) {
+    body.detail .layout { display: grid; grid-template-columns: minmax(420px, 1fr) minmax(520px, 1.2fr); gap: 28px; align-items: start; }
+    body.detail #detail { position: sticky; top: 0; max-height: 100vh; overflow: auto; padding: 0 4px 30px 26px; border-left: 1px solid var(--rule); }
+    body.detail .back { display: none; }
+  }
+  @media (max-width: 1099px) { body.detail #list { display: none; } }
+  .back { margin: 4px 0 10px -4px; }
+
+  /* projects */
+  .plist { display: grid; }
+  .prow {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 18px; padding: 11px 10px 11px 14px; margin: 0 -10px 0 -14px;
+    border-radius: var(--r); cursor: pointer; position: relative; outline: none; border-top: 1px solid var(--hair);
+  }
+  .prow:first-child { border-top-color: transparent; }
+  .prow::before { content: ""; position: absolute; left: 2px; top: 13px; width: 3px; height: 16px; border-radius: 2px; background: var(--s, var(--faint)); }
+  .prow:hover, .prow:focus-visible { background: var(--row); }
+  .prow:hover + .prow, .prow:focus-visible + .prow { border-top-color: transparent; }
+  .prow:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent); }
+  .prow.sel { background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+  .prow.sel + .prow { border-top-color: transparent; }
+  .prow.quiet .title { color: var(--muted); }
+  .ptop { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .ptop .title { font-size: 15.5px; line-height: 1.3; }
+  .psum { color: color-mix(in srgb, var(--fg) 86%, var(--bg)); margin-top: 1px; }
+  .plast { display: flex; align-items: baseline; gap: 7px; font-size: 12px; color: var(--muted); margin-top: 3px; min-width: 0; }
+  .plast .txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .plast .dot { align-self: center; }
+  .pside { display: grid; grid-template-columns: auto; justify-items: end; align-content: start; gap: 6px; min-width: 132px; }
+  .pside .prog { display: flex; align-items: center; gap: 7px; width: 132px; }
+  .pside .prog .bar { flex: 1; }
+  .pside .prog .mono { color: var(--muted); font-size: 11px; }
+  .pside .on { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+  .asks { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
+  .pmain { min-width: 0; }
+  @media (max-width: 560px) {
+    .prow { grid-template-columns: minmax(0, 1fr); }
+    .pside { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 6px 12px; }
+    .pside > .row { gap: 8px; }
+    .pside .prog { width: 96px; }
+    .pside .on { justify-content: flex-start; }
+  }
+
+  /* machines */
+  .fleet { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; align-items: start; }
+  .mach { border: 1px solid var(--hair); border-radius: var(--r); padding: 10px 12px; display: grid; gap: 7px; background: var(--row); }
+  .mach.off { background: transparent; border-style: dashed; }
+  .mach.off .mname { color: var(--muted); }
+  .mhead { display: flex; align-items: center; gap: 8px; }
+  .mname { font-weight: 600; }
+  .mhead .switch { margin-left: auto; }
+  .slots { display: inline-flex; gap: 3px; }
+  .slots i { width: 9px; height: 9px; border-radius: 2px; box-shadow: inset 0 0 0 1.5px var(--ctl); }
+  .slots i.full { background: var(--ok); box-shadow: none; }
+  .mach .chips { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+  .pill.pj { color: var(--fg); padding-right: 2px; }
+  .pill.pj.bad { color: var(--bad); }
+  .pill .x { border: none; background: none; padding: 0 5px; line-height: 16px; font-size: 13px; color: var(--faint); border-radius: 8px; }
+  .pill .x:hover { color: var(--fg); }
+  select.add { max-width: 150px; font-size: 11.5px; padding: 1px 20px 1px 7px; border-radius: 10px; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--rule)); background: transparent; }
+  .switch { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; font-size: 11px; color: var(--muted); border-radius: 12px; }
+  .switch i { width: 26px; height: 15px; border-radius: 8px; background: var(--ctl); position: relative; transition: background .15s; }
+  .switch i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--bg); transition: left .15s; box-shadow: 0 1px 1px rgba(0,0,0,.25); }
+  .switch[aria-checked="true"] i { background: var(--ok); }
+  .switch[aria-checked="true"] i::after { left: 13px; }
+  .mfoot { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .mfoot .warnish { color: var(--warn); }
+
+  .allclear { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; padding: 8px 0 2px; }
+  .allclear::before { content: "✓"; color: var(--ok); font-weight: 700; }
+  .keys { margin-top: 26px; font-size: 11px; color: var(--faint); display: flex; gap: 12px; flex-wrap: wrap; }
+  .keys span { display: inline-flex; gap: 5px; align-items: center; }
 </style>
 </head>
-<body>
-<header>
-  <h1>Projects</h1>
-  <span id="summary" aria-live="polite">Loading…</span>
+<body class="overview">
+<header class="top">
+  <div>
+    <h1>Projects</h1>
+    <div id="summary" class="mono" aria-live="polite">Loading…</div>
+  </div>
   <div class="tools">
-    <span class="filters"><label class="small muted" for="show">Show</label>
-      <select id="show"><option value="open">open</option><option value="all">all</option><option value="working">being worked on</option></select></span>
+    <div class="seg" id="show" role="group" aria-label="Show">
+      <button data-v="open" aria-pressed="true">Open</button><button data-v="working" aria-pressed="false">On a machine</button><button data-v="all" aria-pressed="false">All</button>
+    </div>
     <button id="add" class="primary">New project</button>
   </div>
 </header>
-<form id="new" class="row card" autocomplete="off">
-  <input id="new-title" class="grow" type="text" placeholder="Project title" aria-label="Project title" required>
-  <select id="new-prio" aria-label="Priority"><option>p0</option><option>p1</option><option selected>p2</option><option>p3</option></select>
-  <input id="new-repo" type="text" placeholder="repo (e.g. ~/src/app)" aria-label="Repository path">
-  <button class="primary">Create</button>
-  <button type="button" id="new-cancel">Cancel</button>
+<form id="new" class="newp card" autocomplete="off" hidden>
+  <input id="new-title" type="text" placeholder="Project title" aria-label="Project title" required>
+  <select id="new-prio" aria-label="Priority"><option value="p0">P0</option><option value="p1">P1</option><option value="p2" selected>P2</option><option value="p3">P3</option></select>
+  <input id="new-repo" type="text" placeholder="Repo, e.g. ~/src/app" aria-label="Repository path">
+  <textarea id="new-brief" class="wide" rows="2" placeholder="The brief: why, the plan, what done looks like (markdown, optional). Agents read it first."></textarea>
+  <div class="row wide"><button type="button" id="new-cancel" class="quiet">Cancel</button><button class="primary">Create project</button></div>
 </form>
 <p id="error" role="alert" hidden></p>
-<h2>Projects <span class="n" id="count"></span></h2>
-<table>
-  <thead><tr><th>Project</th><th>Status</th><th class="wide">Due</th><th>Machine</th><th class="wide">Todos</th></tr></thead>
-  <tbody id="projects"></tbody>
-</table>
-<h2>Machines <span class="n small" style="text-transform:none;letter-spacing:0">each works on as many projects as it has slots (Settings, per machine)</span></h2>
-<table class="machines">
-  <thead><tr><th></th><th>Machine</th><th>Projects</th><th>Capacity</th><th>Working on</th><th class="wide">Agents</th></tr></thead>
-  <tbody id="machines"></tbody>
-</table>
-<section id="detail" hidden></section>
+<div class="layout">
+  <main id="list">
+    <section id="needs">
+      <h2 class="sec">Needs you <span class="n" id="needs-n"></span></h2>
+      <div class="inbox" id="inbox"></div>
+    </section>
+    <section>
+      <h2 class="sec">Projects <span class="n" id="count"></span></h2>
+      <div id="projects" class="plist" role="list"></div>
+    </section>
+    <section>
+      <h2 class="sec">Machines <span class="n" id="mcount"></span></h2>
+      <div id="machines" class="fleet"></div>
+    </section>
+    <div class="keys" aria-hidden="true"><span><b class="kbd">j</b><b class="kbd">k</b> move</span><span><b class="kbd">↩</b> open</span><span><b class="kbd">esc</b> close</span><span><b class="kbd">n</b> new project</span></div>
+  </main>
+  <aside id="detail" hidden aria-label="Project">
+    <button class="quiet back" id="back">← All projects</button>
+    <div id="dbody"></div>
+  </aside>
+</div>
 <script src="common.js"></script>
 <script src="overview.js"></script>
 </body>
