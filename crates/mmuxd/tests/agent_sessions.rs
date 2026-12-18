@@ -352,6 +352,32 @@ async fn detected_sessions_tags_filters_and_restart() {
     assert_eq!(exited["tags"], json!({"team": "blue", "demo/k": "2"}));
 }
 
+/// The terminal's own replies (focus in/out once the agent asks for focus reports, a cursor position
+/// report, a colour reply) are not a person typing: the session stays the app's. Showing an agent's
+/// pane (it gains focus: `CSI I`) used to take it over, so the app could no longer answer it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_reports_are_not_a_human_takeover() {
+    let mut s = setup().await;
+    let host = socket(&s.env, APP, "host");
+    let rec = app_ok(&host, "agents.start", json!({"harness": "generic", "args": agent_argv(&[])})).await;
+    let (id, pane) = (rec["id"].as_str().unwrap().to_owned(), rec["pane"].as_str().unwrap().to_owned());
+    let mut human = s.env.client().await;
+    let att = human.ok::<m::PaneAttach>(&PaneAttachParams { pane: pane.parse().unwrap(), resume_seq: None }).await;
+    human.credit(att.channel, human.window).await.unwrap();
+    for b in [&b"\x1b[I"[..], b"\x1b[O\x1b[I", b"\x1b[24;80R", b"\x1b]11;rgb:1e1e/2020/2a2a\x07"] {
+        human.input(att.channel, b).await.unwrap();
+    }
+    // a marker the agent echoes, so every report above has reached the daemon
+    app_ok(&host, "agents.send", json!({"session": id, "text": "after the reports"})).await;
+    let r = user_ok(&mut s.c, "agents.sessions.get", json!({"session": id})).await;
+    assert_eq!(r["mode"], "auto", "{r}");
+    let k = kinds(&events(&mut s.c, &id, 0).await);
+    assert!(!k.iter().any(|k| k == "human_input" || k == "mode:human"), "{k:?}");
+    // a real key still is
+    human.input(att.channel, b"x").await.unwrap();
+    wait_for("mode human", async || (user_ok(&mut s.c, "agents.sessions.get", json!({"session": id})).await["mode"] == "human").then_some(())).await;
+}
+
 /// Human keystroke → human_input + mode human; app send → Busy human_has_control; the user
 /// releases → app send works; yield = continue keeps app control.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

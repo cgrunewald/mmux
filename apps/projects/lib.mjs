@@ -621,7 +621,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
       // pane) first, then open asks across projects, newest first
       const inbox = rows.flatMap((r) => [
         ...r.asks.map((a) => ({ type: "ask", project: r.id, title: r.title, ...a })),
-        ...r.agents.filter((a) => a.state === "blocked" && a.mode !== "human").map((a) => ({ type: "agent", project: r.id, title: r.title, at: a.updated_ms ?? r.updated ?? 0, kind: a.detail === "trust folder" ? "trust" : "waiting", detail: a.detail ?? null, cwd: a.cwd ?? "", by: [a.node, a.harness, a.id].filter(Boolean).join(" · "), session: a.id, node: a.node, pane: a.pane ?? null, text: a.detail === "trust folder" ? `${a.harness === "claude" ? "Claude Code" : a.harness} asks to trust this folder before it starts` : a.last?.text ?? "" })),
+        ...r.agents.filter((a) => a.state === "blocked" && (a.mode !== "human" || a.detail === "trust folder")).map((a) => ({ type: "agent", project: r.id, title: r.title, at: a.updated_ms ?? r.updated ?? 0, kind: a.detail === "trust folder" ? "trust" : "waiting", detail: a.detail ?? null, cwd: a.cwd ?? "", by: [a.node, a.harness, a.id].filter(Boolean).join(" · "), session: a.id, node: a.node, pane: a.pane ?? null, text: a.detail === "trust folder" ? `${a.harness === "claude" ? "Claude Code" : a.harness} asks to trust this folder before it starts` : a.last?.text ?? "" })),
       ]).sort((a, b) => (a.type === b.type ? (b.at ?? 0) - (a.at ?? 0) : a.type === "agent" ? -1 : 1));
       return { projects: rows, inbox, machines: Object.keys(machines).sort().map(machineRow), working: working(), slots: slots(), now: now() };
     },

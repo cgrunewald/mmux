@@ -761,6 +761,75 @@ impl Daemon {
     }
 }
 
+/// `bytes` (one INPUT frame) are only what a terminal sends by itself: focus in / out (`CSI I`, `CSI O`,
+/// once a program asks for focus reports), a cursor position report (`CSI r;c R`), device attributes
+/// (`CSI ? … c`, `CSI > … c`), a mode report (`CSI ? … $ y`), a keyboard-protocol reply (`CSI ? n u`)
+/// and OSC replies (colours: `OSC 10/11;… BEL|ST`). Not a person typing: no human input, no takeover.
+pub fn terminal_reports_only(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != 0x1b || i + 1 >= bytes.len() {
+            return false;
+        }
+        match bytes[i + 1] {
+            b'[' => {
+                // CSI params… final
+                let mut j = i + 2;
+                while j < bytes.len() && matches!(bytes[j], b'0'..=b'9' | b';' | b'?' | b'>' | b'$' | b':') {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return false;
+                }
+                let params = &bytes[i + 2..j];
+                let ok = match bytes[j] {
+                    b'I' | b'O' => params.is_empty(),
+                    b'R' => !params.is_empty() && params.contains(&b';') && params.iter().all(|c| c.is_ascii_digit() || *c == b';'),
+                    b'c' => params.first().is_some_and(|c| *c == b'?' || *c == b'>'),
+                    b'y' => params.first() == Some(&b'?') && params.last() == Some(&b'$'),
+                    b'u' => params.first() == Some(&b'?'),
+                    _ => false,
+                };
+                if !ok {
+                    return false;
+                }
+                i = j + 1;
+            }
+            b']' => {
+                // OSC … BEL | ST, only replies that carry a colour (10/11/12, 4;n)
+                let body_end = (i + 2..bytes.len()).find(|&k| bytes[k] == 0x07 || (bytes[k] == 0x1b && bytes.get(k + 1) == Some(&b'\\')));
+                let Some(e) = body_end else { return false };
+                let body = &bytes[i + 2..e];
+                if !(body.starts_with(b"10;") || body.starts_with(b"11;") || body.starts_with(b"12;") || body.starts_with(b"4;")) || !body.windows(4).any(|w| w == b"rgb:") {
+                    return false;
+                }
+                i = if bytes[e] == 0x07 { e + 1 } else { e + 2 };
+            }
+            _ => return false,
+        }
+    }
+    !bytes.is_empty()
+}
+
+#[cfg(test)]
+mod terminal_reports {
+    use super::terminal_reports_only as only;
+
+    #[test]
+    fn what_a_terminal_sends_by_itself_is_not_typing() {
+        for b in [&b"\x1b[I"[..], b"\x1b[O", b"\x1b[I\x1b[O", b"\x1b[12;40R", b"\x1b[?62;22c", b"\x1b[>1;10;0c", b"\x1b[?2026;2$y", b"\x1b[?0u", b"\x1b]11;rgb:1e1e/2020/2a2a\x07", b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\", b"\x1b[I\x1b]11;rgb:0/0/0\x07"] {
+            assert!(only(b), "{:?}", String::from_utf8_lossy(b));
+        }
+    }
+
+    #[test]
+    fn keys_and_text_are_typing() {
+        for b in [&b"a"[..], b"\r", b"\x1b", b"\x1b[B", b"\x1b[A", b"\x1b[I1", b"1\x1b[I", b"\x1b[200~hi\x1b[201~", b"\x1b[1;5A", b"\x1b]52;c;aGk=\x07", b"\x1b[12R", b"\x1b[", b""] {
+            assert!(!only(b), "{:?}", String::from_utf8_lossy(b));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mmux_proto::agents::ProgramRule;

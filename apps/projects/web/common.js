@@ -403,9 +403,10 @@
   var GLYPH = { claude: "Cl", codex: "Cx", gemini: "Ge", aider: "Ai" };
   /** {cls, text}: what an agent session is doing, in words. */
   P.agentState = function (a) {
+    // a question that blocks its start shows whoever holds the session (showing its pane takes it)
+    if (a.state === "blocked" && a.detail === "trust folder") return { cls: "waiting", text: "Asks to trust this folder" };
     if (a.mode === "human") return { cls: "human", text: "You have it" };
     if (a.state === "working") return { cls: "working", text: "Working" };
-    if (a.state === "blocked" && a.detail === "trust folder") return { cls: "waiting", text: "Asks to trust this folder" };
     if (a.state === "blocked") return { cls: "waiting", text: "Waiting for you" };
     if (a.state === "idle" || a.state === "done") return { cls: "idle", text: "Idle" };
     return { cls: "", text: a.state || "—" };
@@ -566,7 +567,7 @@
     var closed = {};
     (p.journal || []).forEach(function (e) { var r = P.replyTo(e); if (r) closed[r] = true; });
     var open = asks.filter(function (e) { return !closed[P.stamp(e.at)]; });
-    var waiting = (p.agents || []).filter(function (a) { return a.state === "blocked" && a.mode !== "human"; });
+    var waiting = (p.agents || []).filter(function (a) { return a.state === "blocked" && (a.mode !== "human" || a.detail === "trust folder"); });
     if (open.length || waiting.length) {
       var nh = main.appendChild(el("h2", "sec", "Needs you "));
       nh.appendChild(el("span", "n", String(open.length + waiting.length)));

@@ -260,6 +260,9 @@ enum Note {
     Record(Box<SessionChange>),
 }
 
+/// Between the two keys that answer "trust this folder?" (move to Yes, then Enter).
+const TRUST_KEY_GAP_MS: u64 = 250;
+
 /// How long a start prompt waits for the human while the agent is blocked before its first prompt.
 const START_BLOCKED_WAIT_MS: u64 = 60 * 60 * 1000;
 
@@ -1218,17 +1221,27 @@ pub async fn call(d: &Arc<Daemon>, caller: &Caller, method: &str, p: Json) -> Re
             let by = if caller.app().is_some() { ResolvedBy::App } else { ResolvedBy::Human };
             let decision = if allow { "allow" } else { "deny" };
             let id = p.id.clone();
+            let resolved = Some(EventKind::PermissionResolved { id: p.id.clone(), decision: decision.into(), by });
+            let unsupported = |a: &dyn Harness| fleet_error(ErrorCode::InvalidParams, why::NOT_SUPPORTED, format!("harness {} has no {decision} key", a.name()));
+            if allow && id == crate::agents::fingerprint::TRUST_ID {
+                // "trust this folder?" (before the first prompt): down to Yes, a beat, Enter
+                let keys = { let g = ss.lock(d); g.recs.get(&p.session).map(|r| adapter_of(r)).map(|a| a.trust().ok_or_else(|| unsupported(&*a))) };
+                let (to_yes, confirm) = keys.ok_or_else(|| not_found(&p.session))??;
+                ss.write(d, &p.session, caller, |_| Ok(to_yes), None)?;
+                tokio::time::sleep(std::time::Duration::from_millis(TRUST_KEY_GAP_MS)).await;
+                ss.write(d, &p.session, caller, |_| Ok(confirm), resolved)?;
+                return Ok(json!({}));
+            }
             ss.write(
                 d,
                 &p.session,
                 caller,
                 |r| {
                     let a = adapter_of(r);
-                    let trust = id == crate::agents::fingerprint::TRUST_ID; // "trust this folder?" (before the first prompt)
-                    let b = match (allow, trust) { (true, true) => a.trust(), (true, false) => a.approve(&id), (false, _) => a.deny(&id) };
-                    b.ok_or_else(|| fleet_error(ErrorCode::InvalidParams, why::NOT_SUPPORTED, format!("harness {} has no {decision} key", a.name())))
+                    let b = if allow { a.approve(&id) } else { a.deny(&id) };
+                    b.ok_or_else(|| unsupported(&*a))
                 },
-                Some(EventKind::PermissionResolved { id: p.id.clone(), decision: decision.into(), by }),
+                resolved,
             )?;
             Ok(json!({}))
         }

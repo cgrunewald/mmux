@@ -341,7 +341,9 @@ where
                         tokio::time::sleep(Duration::from_millis(10)).await;
                         accepted = h.try_input(f.payload.clone());
                     }
-                    if accepted {
+                    if accepted && !crate::agents::terminal_reports_only(&f.payload) {
+                        // (focus in/out, cursor / attribute / colour replies: the terminal answering the
+                        // program, not a person; Claude Code turns focus reporting on)
                         daemon.agents_on_input(h.id, &f.payload); // typed / pasted: done → idle
                         daemon.agent_sessions_human_input(h.id); // f49: a human typed: human_input + mode human (§17.6)
                     } else {
