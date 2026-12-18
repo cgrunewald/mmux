@@ -66,15 +66,25 @@ if [[ $APPNAME == projects ]]; then
   j4=$(enc <<<'{"summary":"Apple Pay done; Google Pay next"}')
   STEPS="sleep:1500,mcp:project_brief,sleep:2200,mcp:project_journal:$j1,sleep:2200,mcp:project_todo:$j2,sleep:2200,mcp:project_journal:$j3,sleep:1500,mcp:project_status:$j4,msg:Apple Pay is in; Google Pay is next."
 fi
+# REAL=1 (projects): the four machines are this film's host Mac (tools/real-fleet.sh up there first), reached
+# over ssh with ~/.mmux-film/vm_key; their agents are real Claude Code sessions. HOST_BASE = real-fleet's base.
+REAL=${REAL:-0}; HOST=${REAL_HOST:-192.168.64.1}; HOST_USER=${REAL_USER:-}
 log "daemons"
-for n in mac "${NODES[@]}"; do daemon "$n"; done
+if [[ $REAL == 1 ]]; then daemon mac; else for n in mac "${NODES[@]}"; do daemon "$n"; done; fi
 
 mkdir -p "$T/cfg" "$T/keys"
 {
   printf '[ctl]\nos_input = true\n\n'
   for n in "${NODES[@]}"; do
-    printf '[hosts.%s]\nconnect = "%s"\n[connectors.%s]\nkind = "command"\nstream = "%s daemon bridge --socket %s"\nexec = "HOME=%s sh -c {cmd}"\n\n' \
-      "$n" "$n" "$n" "'$MMUX'" "'$T/$n/d.sock'" "'$T/$n/home'"
+    if [[ $REAL == 1 ]]; then
+      # exec (bootstrap, uploads) is refused by the key's forced command: the daemons already run there
+      ssh_="ssh -i $HOME/.mmux-film/vm_key -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15 $HOST_USER@$HOST"
+      printf '[hosts.%s]\nconnect = "%s"\n[connectors.%s]\nkind = "command"\nstream = "%s bridge %s"\nexec = "%s exec {cmd}"\n\n' \
+        "$n" "$n" "$n" "$ssh_" "$n" "$ssh_"
+    else
+      printf '[hosts.%s]\nconnect = "%s"\n[connectors.%s]\nkind = "command"\nstream = "%s daemon bridge --socket %s"\nexec = "HOME=%s sh -c {cmd}"\n\n' \
+        "$n" "$n" "$n" "'$MMUX'" "'$T/$n/d.sock'" "'$T/$n/home'"
+    fi
   done
 } > "$T/cfg/config.toml"
 
@@ -99,7 +109,11 @@ ctl shot "$OUT/00-hosts.png" --scale 2 >/dev/null
 log "enroll"
 # Sonar's film enrolls devbox-7 on camera
 ENROLL=(atlas omarchy beads-hub devbox-7); [[ $APPNAME == sonar ]] && ENROLL=(atlas omarchy beads-hub)
-printf '%s\n' "{\"cmd\":\"apps.fleet.enroll\",\"args\":{\"hosts\":[$(printf '"%s",' "${ENROLL[@]}" | sed 's/,$//')]}}" | ctl call; echo
+# a machine whose link has just come up can refuse for a moment: enrolling again is harmless
+for try in 1 2 3 4 5 6 7 8 9 10; do
+  r=$(printf '%s\n' "{\"cmd\":\"apps.fleet.enroll\",\"args\":{\"hosts\":[$(printf '"%s",' "${ENROLL[@]}" | sed 's/,$//')]}}" | ctl call) && break
+  log "enroll try $try: $(echo "$r" | head -c 300)"; sleep 2
+done; echo "$r" | head -c 600; echo
 printf '%s\n' '{"cmd":"apps.fleet.label","args":{"host":"beads-hub","labels":["always-on","projects-hub"]}}' | ctl call; echo
 
 log "install $APPNAME"
@@ -124,7 +138,7 @@ click_text() { local p r; p=$(at "$1"); [[ -n "$p" ]] || { echo "no '$1' on scre
 human() { local s=$1 i c r; for ((i=0;i<${#s};i+=3)); do c=${s:i:3}; r=$(ctl --os keys "$c") || { echo "keys '$c' failed: $r"; return 1; }; done; }
 
 # every machine's shell says where it is
-for n in mac "${NODES[@]}"; do printf 'PROMPT="%%F{244}%s%%f %%F{39}%%1~%%f %%# "\ncd %s\n' "$n" "$APPDIR" > "$T/$n/home/.zshrc"; done
+for n in mac "${NODES[@]}"; do [[ -d $T/$n/home ]] || continue; printf 'PROMPT="%%F{244}%s%%f %%F{39}%%1~%%f %%# "\ncd %s\n' "$n" "$APPDIR" > "$T/$n/home/.zshrc"; done
 # Parcel: each machine's outbox (the drop role's state dir) as $OUT, a renders folder in devbox-7's home
 outbox() { local d; for _ in $(seq 1 60); do d=$(find "$T/$1/home" -type d -name outbox -path '*parcel*' 2>/dev/null | head -1); [[ -n "$d" ]] && { echo "$d"; return; }; sleep 0.5; done; echo "no outbox on $1" >&2; return 1; }
 if [[ $APPNAME == parcel ]]; then
@@ -170,6 +184,13 @@ seed_parcel() {
 # ---- Projects: five project files on the hub (atlas works on Search relevance); Checkout v2's repo on
 # devbox-7, where its terminal opens. devbox-7 is not a project machine yet: the film turns it on.
 seed_projects() {
+  if [[ $REAL == 1 ]]; then   # the files are on the host (real-fleet's base, seeded there): point the hub at them
+    on mac env MMUX_CTL="$SOCK" mmux apps config projects "dir=$HOST_BASE/projects-data"; echo
+    for _ in $(seq 1 120); do
+      on mac env MMUX_CTL="$SOCK" mmux apps logs projects/hub 2>/dev/null | grep -q "projects in $HOST_BASE/projects-data" && return 0; sleep 0.5
+    done
+    echo "the hub never loaded the seed"; on mac env MMUX_CTL="$SOCK" mmux apps logs projects/hub 2>&1 | tail -20; return 1
+  fi
   local repo="$T/devbox-7/home/src/checkout"
   mkdir -p "$repo/src"; printf '# checkout\n' > "$repo/README.md"; printf 'export const pay = () => {};\n' > "$repo/src/pay.js"   # no git in the VM: one slot works in the repo dir
   sed -i '' "s|^cd .*|cd $repo|" "$T/devbox-7/home/.zshrc"
@@ -201,6 +222,13 @@ if [[ $MODE == probe ]]; then
   ctl --os click $P >/dev/null; sleep 0.5; ctl --os keys 'xy'; sleep 1
   ctl shot "$OUT/p2.png" --scale 2 >/dev/null; log "ocr2: $("$FIND" "$OUT/p2.png" xy | head -c 300)"
   log "done (probe)"; exit 0
+fi
+# hold: keep the app up for driving by hand (MMUX_CTL=<T>/ctl.sock; T is in /tmp/film-current) until
+# /tmp/film-current/release appears or 45 min pass
+if [[ $MODE == hold ]]; then
+  ln -sfn "$T" /tmp/film-current; log "holding: $T (touch $T/release to stop)"
+  for _ in $(seq 1 2700); do [[ -e $T/release ]] && break; sleep 1; done
+  log "done (hold)"; exit 0
 fi
 [[ $MODE == take ]] || { log "done (up)"; exit 0; }
 
