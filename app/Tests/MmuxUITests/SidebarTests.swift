@@ -18,6 +18,16 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(row.id, "sidebar.session:hero")
     }
 
+    /// An app's own session (the agents it started) reads as `<app> agents`, never as its `app:` key.
+    func testAppSessionReadsAsItsAgents() {
+        var row = shell
+        row.name = "app:projects"
+        XCTAssertEqual(row.sidebarTitle(soleSessionOf: nil), "projects agents")
+        XCTAssertEqual(row.sidebarTitle(soleSessionOf: "app:projects"), "projects agents")
+        row.name = "app:beads-fleet/worker"
+        XCTAssertEqual(row.sidebarTitle(soleSessionOf: nil), "beads-fleet agents")
+    }
+
     func testDenseSidebarExposesOnlyVisibleFrames() throws {
         let root = RootView(windowId: 1, frame: CGRect(origin: .zero, size: PreviewScene.size))
         root.offscreen = true

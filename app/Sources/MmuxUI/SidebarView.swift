@@ -19,7 +19,15 @@ extension SessionRowModel {
     /// (◆ + the health word in the meaning colour when the app needs the user). Click = focus the pane (core).
     var isWebPane: Bool { id.hasPrefix("sidebar.session:web/") }
 
+    /// An app's own session (`app:<app>[/<role>]`: the agents it started) reads as `<app> agents`, not its key.
+    static func displayName(_ name: String) -> String {
+        guard name.hasPrefix("app:") else { return name }
+        let app = name.dropFirst(4).split(separator: "/").first.map(String.init) ?? ""
+        return app.isEmpty ? name : "\(app) agents"
+    }
+
     func sidebarTitle(soleSessionOf workspace: String?) -> String {
+        if name.hasPrefix("app:") { return Self.displayName(name) }
         guard name == workspace, let host = host_dots.first?.name, !host.isEmpty else { return name }
         return host == name ? "@\(host)" : host
     }
@@ -256,7 +264,8 @@ public final class SidebarView: ChromeView {
                     // no pane on this Mac: opening it attaches the session
                     x = Draw.text("↗", x: x, midY: mid2, font: sf, color: t["muted"]) + 5
                 }
-                if let s = r.session, !s.isEmpty {
+                // the app's own session is said by its app chip (`· projects`): not `app:projects` as well
+                if let s = r.session, !s.isEmpty, !(s.hasPrefix("app:") && r.app_chip?.isEmpty == false) {
                     x = Draw.text(s, x: x, midY: mid2, font: sf, color: t["muted"], maxWidth: max(0, min(right - x, 110)))
                 }
                 if let mname = r.machine ?? r.host, !mname.isEmpty, x + 12 < right {

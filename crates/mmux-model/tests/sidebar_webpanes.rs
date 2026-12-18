@@ -424,3 +424,34 @@ fn terminal_and_web_headers_line_up_in_a_split() {
         assert!(p.header_mid > p.header_rect.y && p.header_mid <= p.header_rect.y + p.header_rect.h + 2.0);
     }
 }
+
+/// An app's agent attached into the tab (its session `app:<app>`, focused when it arrives) doesn't take
+/// the tab's panels from the person's own session: they stay nested under `api`. The app's status text
+/// is the same for each of its panels: the first of them shows it, the next ones only their title.
+#[test]
+fn an_app_agent_in_the_tab_does_not_take_its_panels_and_the_status_shows_once() {
+    let (mut s, _) = state();
+    run(&mut s, "open app:factory/board");
+    run(&mut s, "open app:factory/log --split down");
+    reduce(&mut s, Intent::AppStatusText { app: "factory".into(), text: Some("2 need you".into()) });
+    // the agent's pane: split off, in the app's own session, and the focused pane
+    let (agent, _) = spawn(&mut s, "split right", 9);
+    join(&mut s, agent, "app:factory");
+    run(&mut s, &format!("focus pane mbp/{}", agent.pane_id));
+    let rows = group_rows(&s, "1");
+    let nest: Vec<(String, Vec<String>)> = rows.iter().map(|r| (r.name.clone(), r.panels.iter().map(|p| p.name.clone()).collect())).collect();
+    assert_eq!(
+        nest,
+        vec![("api".to_string(), vec!["Factory".to_string(), "Factory log".to_string()]), ("app:factory".to_string(), vec![])],
+        "{rows:#?}"
+    );
+    let api = &rows[0];
+    let details: Vec<&str> = api.panels.iter().map(|p| p.detail.as_str()).collect();
+    assert_eq!(details, vec!["2 need you", ""], "the app's status once, not on every panel");
+    // a split from a panel still joins the person's session, not the agent's
+    let w = web_leaves(&s);
+    run(&mut s, &format!("focus pane web/{}", w[0].pane_id));
+    let (_, session) = spawn(&mut s, "split right", 10);
+    assert_eq!(session.as_deref(), Some("api"));
+    // with only the agent's terminal in a tab, it owns it (better than a row of their own)
+}

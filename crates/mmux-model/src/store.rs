@@ -2728,11 +2728,15 @@ impl AppState {
     /// GH #27: the session that owns tab `t`: its last focused terminal's ([`Tab::terminals_by_focus`]; a
     /// terminal whose session isn't known yet, e.g. one just spawned, is skipped). None for a tab without
     /// terminals (only web panes) or none of whose terminals has a session yet.
+    /// An app's own session (`app:<app>…`, an agent it started and a workspace shows) owns a tab only when no
+    /// terminal of the person's own sessions is in it: focusing the agent doesn't take the tab's panels.
     pub fn tab_owner(&self, t: &Tab) -> Option<(HostId, SessionId, String)> {
-        t.terminals_by_focus().find_map(|p| {
+        let owners = t.terminals_by_focus().filter_map(|p| {
             let sid = self.panes.get(&p)?.session_id?;
             Some((p.host_id, sid, self.pane_session(p)?))
-        })
+        });
+        let (apps, own): (Vec<_>, Vec<_>) = owners.partition(|o| o.2.starts_with("app:"));
+        own.into_iter().next().or_else(|| apps.into_iter().next())
     }
 
     /// GH #27: host and session for a pane split off the focused pane (`split`, `pane new`). A focused web
@@ -4743,7 +4747,14 @@ impl AppState {
                 };
                 let agents = ss.iter().find_map(|s| self.agents.session_badge((s.host_id, s.id)));
                 // GH #27: its panels (web panes in its tabs); a focused one makes the session the active row
-                let panels = web.under(&name);
+                // the app's status text is the same on each of its panels: the first one shows it
+                let mut panels = web.under(&name);
+                let mut shown: BTreeSet<String> = BTreeSet::new();
+                for p in &mut panels {
+                    if p.attention.is_none() && !shown.insert(p.app.clone().unwrap_or_default()) {
+                        p.detail.clear();
+                    }
+                }
                 SessionRow {
                     agents,
                     id: format!("sidebar.session:{name}"),
