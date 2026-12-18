@@ -939,7 +939,7 @@ export const TOOL_DECLS = [
   },
   {
     name: "project_journal",
-    description: "Write to the project's journal (shown to the people running the project). Use it for anything worth keeping: progress updates, follow-ups, decisions, questions, blockers, findings. `kind` is a short word you choose (update, followup, decision, question, blocker, finding, …); `text` is markdown.",
+    description: "Write to the project's journal (shown to the people running the project). Use it for anything worth keeping: progress updates, follow-ups, decisions, questions, blockers, findings. `kind` is a short word you choose (update, followup, decision, question, blocker, finding, …); `text` is markdown. Something a person must decide or answer goes in its own `question` (or `blocker`) entry: those reach them as \"needs you\"; inside an update nobody is asked.",
     input: { type: "object", properties: { text: { type: "string" }, kind: { type: "string" } }, required: ["text"] },
   },
   {
@@ -958,7 +958,7 @@ export const TOOL_DECLS = [
 export function startPrompt(project, ask) {
   const lines = [
     `You are working on the project "${project.title}" (${project.id}) on this machine.`,
-    "Keep the project informed through the mmux project tools: project_brief (read it first), project_journal (updates, follow-ups, decisions, questions: anything worth keeping), project_todo (add / finish todos) and project_status (one-line status).",
+    "Keep the project informed through the mmux project tools: project_brief (read it first), project_journal (updates, follow-ups, decisions: anything worth keeping; a question for a person as its own \"question\" entry, so they are asked), project_todo (add / finish todos) and project_status (one-line status).",
   ];
   if (ask && ask.trim()) lines.push("", ask.trim());
   else lines.push("", "Read the brief, pick the most useful next step from the open todos, do it, and journal what you did.");
