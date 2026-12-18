@@ -464,3 +464,44 @@ test("working dirs: a git worktree per project (made once, reused, never overwri
   assert.deepEqual(await workDir({ id: "alpha", repo: join(tmp, "plain") }, one, realIo), { id: "alpha", dir: join(tmp, "plain") });
   assert.deepEqual(await workDir({ id: "alpha", repo: "" }, one, realIo), { id: "alpha", dir: null });
 });
+
+test("asks: open questions, follow-ups and blockers reach the inbox until answered, resolved or made a todo", async () => {
+  const { s, call } = await hubFixture();
+  await call("projects.machine.set", { node: "omarchy", enabled: true, project: "alpha" });
+  await call("projects.desk.sync", { sessions: [{ id: "as-1", harness: "claude", state: "blocked", mode: "auto", pane: "p1", started_by: "app", project: "alpha" }] }, "omarchy");
+  const w = (kind, text) => call("projects.desk.journal", { project: "alpha", kind, text, session: "as-1", harness: "claude" }, "omarchy");
+  await w("question", "Postgres or SQLite?");
+  await w("followup", "Ask Sam about retries\n\nhe owns the webhooks");
+  await w("blocker", "CI has no database");
+  await w("update", "wired the handler");
+  let l = await call("projects.list", {});
+  const asks = l.inbox.filter((x) => x.type === "ask");
+  assert.deepEqual(asks.map((x) => x.kind), ["blocker", "followup", "question"], "newest first");
+  assert.ok(asks.every((x) => x.project === "alpha" && x.title && x.ref && x.by === "omarchy · claude · as-1"));
+  const waiting = l.inbox.find((x) => x.type === "agent");
+  assert.equal(waiting.session, "as-1", "a blocked agent needs a person too");
+  assert.equal(waiting.text, "wired the handler", "with what it last wrote");
+  const [blocker, followup, question] = asks;
+  // answer → an `answer` entry naming it; the agent reads it in its brief
+  await call("projects.answer", { id: "alpha", ref: question.ref, text: "SQLite: one file" });
+  // resolve → a `resolved` entry; make todo → a todo + a resolved entry
+  await call("projects.answer", { id: "alpha", ref: blocker.ref, resolve: true });
+  await call("projects.answer", { id: "alpha", ref: followup.ref, todo: true });
+  const p = s.get("alpha");
+  assert.equal(p.journal[2].kind, "answer");
+  assert.equal(p.journal[2].text, `re: ${question.ref}\n\nSQLite: one file`);
+  assert.equal(p.journal[0].text, `re: ${followup.ref}\n\n→ todo t1`);
+  assert.deepEqual(p.todos.map((t) => [t.text, t.by]), [["Ask Sam about retries", "you"]]);
+  assert.match(briefText(p), /SQLite: one file/);
+  l = await call("projects.list", {});
+  assert.deepEqual(l.inbox.filter((x) => x.type === "ask"), [], "all closed");
+  assert.deepEqual(l.projects[0].asks, []);
+  // survives the file: the `re:` line is plain journal text
+  const again = fromMarkdown("alpha", toMarkdown(p));
+  assert.equal(again.journal[2].text, `re: ${question.ref}\n\nSQLite: one file`);
+  await assert.rejects(call("projects.answer", { id: "alpha", ref: "2001-01-01 00:00:00 UTC", text: "x" }), /no journal entry/);
+  await assert.rejects(call("projects.answer", { id: "alpha", ref: question.ref }), /text/);
+  // each agent's latest entry rides along with it
+  const g = await call("projects.get", { id: "alpha" });
+  assert.equal(g.agents[0].last.kind, "update");
+});

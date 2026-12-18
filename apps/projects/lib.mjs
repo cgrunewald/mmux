@@ -362,8 +362,13 @@ export class Store {
 
 // ------------------------------------------------------------------ edits shared by people and agents
 
-/** Add a journal entry (newest first). */
+/**
+ * Add a journal entry (newest first). Its stamp (whole seconds) is unique in the project: an entry
+ * in the same second as the newest goes one second later, so `re: <stamp>` names exactly one.
+ */
 export function addEntry(p, { kind, text, by, at }) {
+  const prev = p.journal[0]?.at;
+  if (Number.isFinite(prev) && Math.floor(at / 1000) <= Math.floor(prev / 1000)) at = (Math.floor(prev / 1000) + 1) * 1000;
   p.journal.unshift({ at, kind, by, text });
 }
 
@@ -402,6 +407,37 @@ export function editTodos(p, d, by) {
   return out;
 }
 
+// ------------------------------------------------------------------ asks: what needs a person
+
+/** Entry kinds that ask a person something; open until an entry answers or resolves them. */
+export const ASK_KINDS = ["question", "followup", "blocker"];
+/** An answer / resolution names the entry it closes on its first line: `re: <stamp of that entry>`. */
+const RE_RE = /^re: (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC)\s*(?:\n|$)/;
+
+/** The stamp an answer entry refers to (`re: <stamp>` first line), else null. */
+export function replyTo(e) {
+  return typeof e?.text === "string" ? RE_RE.exec(e.text)?.[1] ?? null : null;
+}
+
+/** An answer entry's text without its `re:` line. */
+export const replyText = (e) => String(e?.text ?? "").replace(RE_RE, "").replace(/^\s+/, "");
+
+/**
+ * The journal's open asks (newest first): questions, follow-ups and blockers no later entry
+ * answers or resolves. → entries (as in the journal).
+ */
+export function openAsks(journal) {
+  const closed = new Set((journal ?? []).map(replyTo).filter(Boolean));
+  return (journal ?? []).filter((e) => ASK_KINDS.includes(e.kind) && !closed.has(stamp(e.at)));
+}
+
+/** The entry a session (`by` ends with its id) wrote last, or null. */
+export function lastBy(journal, session) {
+  if (!session) return null;
+  const e = (journal ?? []).find((x) => typeof x.by === "string" && (x.by === session || x.by.endsWith(` · ${session}`)));
+  return e ? { at: e.at, kind: e.kind, text: e.text.slice(0, 600) } : null;
+}
+
 /** The short row the overview lists. */
 export function projectRow(p) {
   const open = p.todos.filter((t) => !t.done).length;
@@ -411,6 +447,7 @@ export function projectRow(p) {
     owner: p.owner ?? "", repo: p.repo ?? "", tags: p.tags ?? [], summary: p.summary ?? "",
     todos: { open, done: p.todos.length - open }, entries: p.journal.length,
     last: last ? { at: last.at, kind: last.kind, by: last.by, text: last.text.slice(0, 280) } : null,
+    asks: openAsks(p.journal).map((e) => ({ at: e.at, ref: stamp(e.at), kind: e.kind, by: e.by, text: e.text.slice(0, 1200) })),
     updated: p.updated ?? null,
   };
 }
@@ -423,8 +460,18 @@ export function briefText(p, { entries = 8 } = {}) {
   if (p.body) out.push("", p.body);
   const open = p.todos.filter((t) => !t.done);
   out.push("", "## Open todos", ...(open.length ? open.map((t) => `- [${t.id}] ${t.text}`) : ["(none)"]));
+  const first = (t) => String(t ?? "").split("\n").find((l) => l.trim())?.trim().slice(0, 200) ?? "";
+  const asks = openAsks(p.journal);
+  if (asks.length) out.push("", "## Waiting for a person (don't ask again; carry on with something else)", ...asks.slice(0, 8).map((e) => `- ${e.kind} (${e.by}): ${first(e.text)}`));
   const recent = p.journal.slice(0, entries);
-  if (recent.length) out.push("", "## Recent journal (newest first)", ...recent.map((e) => `- ${stamp(e.at)} ${e.kind} (${e.by}): ${e.text.split("\n")[0].slice(0, 200)}`));
+  const line = (e) => {
+    const ref = replyTo(e);
+    if (!ref) return `- ${stamp(e.at)} ${e.kind} (${e.by}): ${first(e.text)}`;
+    const q = p.journal.find((x) => stamp(x.at) === ref && !replyTo(x));
+    const what = q ? `${q.kind} "${first(q.text)}"` : `the entry at ${ref}`;
+    return `- ${stamp(e.at)} ${e.kind} (${e.by}) to ${what}: ${first(replyText(e)) || "(resolved)"}`;
+  };
+  if (recent.length) out.push("", "## Recent journal (newest first)", ...recent.map(line));
   return out.join("\n");
 }
 
@@ -527,7 +574,7 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
 
   const fullRow = (p) => {
     const nodes = workingOn(p.id);
-    const agents = nodes.flatMap((n) => live(machines[n].sessions).filter((s) => s.project === p.id).map((s) => ({ ...s, node: n })));
+    const agents = nodes.flatMap((n) => live(machines[n].sessions).filter((s) => s.project === p.id).map((s) => ({ ...s, node: n, last: lastBy(p.journal, s.id) })));
     const dirs = nodes.map((n) => ({ node: n, dir: machines[n].dirs[p.id]?.dir ?? null, error: machines[n].dirs[p.id]?.error ?? null }));
     return { ...projectRow(p), working: nodes.length > 0, machines: nodes, dirs, agents };
   };
@@ -570,11 +617,44 @@ export function makeHub({ store, state = { machines: {} }, saveState = async () 
         for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
         return 0;
       });
-      return { projects: rows, machines: Object.keys(machines).sort().map(machineRow), working: working(), slots: slots(), now: now() };
+      // what needs a person: agents waiting (blocked: a permission prompt or a question in their
+      // pane) first, then open asks across projects, newest first
+      const inbox = rows.flatMap((r) => [
+        ...r.asks.map((a) => ({ type: "ask", project: r.id, title: r.title, ...a })),
+        ...r.agents.filter((a) => a.state === "blocked" && a.mode !== "human").map((a) => ({ type: "agent", project: r.id, title: r.title, at: a.updated_ms ?? r.updated ?? 0, kind: "waiting", by: [a.node, a.harness, a.id].filter(Boolean).join(" · "), session: a.id, node: a.node, pane: a.pane ?? null, text: a.last?.text ?? "" })),
+      ]).sort((a, b) => (a.type === b.type ? (b.at ?? 0) - (a.at ?? 0) : a.type === "agent" ? -1 : 1));
+      return { projects: rows, inbox, machines: Object.keys(machines).sort().map(machineRow), working: working(), slots: slots(), now: now() };
     },
     async "projects.get"(m) {
       const p = store.get(needId(m.data));
       return { ...p, ...fullRow(p), body: p.body, todos: p.todos, journal: p.journal.slice(0, Number(m.data?.entries) || 200) };
+    },
+    /**
+     * A person answers an open ask (`ref`: its stamp, or `at`): `text` → an `answer` entry; else
+     * `resolve` → a `resolved` entry; `todo: true` also adds the ask (or `text`) as a todo. The
+     * agents read it in the journal (their brief).
+     */
+    async "projects.answer"(m) {
+      const d = m.data ?? {};
+      const id = needId(d);
+      const ref = typeof d.ref === "string" ? d.ref : Number.isFinite(d.at) ? stamp(d.at) : null;
+      if (!ref) throw bad("`ref` (the entry's stamp) or `at` is required");
+      const text = typeof d.text === "string" && d.text.trim() ? cleanText(d.text) : "";
+      if (!text && d.resolve !== true && d.todo !== true) throw bad("`text`, `resolve` or `todo` is required");
+      let out = null;
+      await store.change(id, (p) => {
+        const e = p.journal.find((x) => stamp(x.at) === ref && ASK_KINDS.includes(x.kind)) ?? p.journal.find((x) => stamp(x.at) === ref && !replyTo(x));
+        if (!e) throw fail("not_found", `no journal entry at ${ref} in ${id}`, "no_entry");
+        let note = text;
+        if (d.todo === true) {
+          const t = editTodos(p, { add: text || e.text.split("\n").find((l) => l.trim()) || e.text }, "you");
+          note = `${text ? `${text}\n\n` : ""}→ todo ${t.added.join(", ")}`;
+        }
+        addEntry(p, { kind: text ? "answer" : "resolved", text: `re: ${ref}${note ? `\n\n${note}` : ""}`, by: "you", at: now() });
+        out = { ok: true, ref };
+      });
+      changedProject(id);
+      return out;
     },
     async "projects.markdown"(m) {
       return { id: needId(m.data), markdown: toMarkdown(store.get(needId(m.data))) };
