@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Cut a live take (tools/live.sh) into a field-series film with no narration.
 
-  python3 live-cut.py <pinboard|sonar|parcel> <take dir> <out.mp4> [--ss 1.0]
+  python3 live-cut.py <pinboard|sonar|parcel|projects> <take dir> <out.mp4> [--ss 1.0]
 
 The take dir holds take.mov (a screencapture of the guest's whole 3200x1800 screen) and beats.tsv
 (seconds from the first beat, label). The Signal edition's Splice project supplies the opening and
 end scenes, the background and the score (read from the project and Splice's media cache, never
-written). The mmux window is cut out of the screen as it is: no retiming, no retouching. Each beat
+written). A film without a Splice project (CARDS) draws its opening and end cards here in the same layout
+and borrows another film's background and score. The mmux window is cut out of the screen as it is: no retiming, no retouching. Each beat
 gets a caption under the window naming the machine it happens on.
 """
 import json, os, sqlite3, subprocess, sys, tempfile
@@ -27,7 +28,36 @@ RADIUS = 12
 NODE = {"mac": "#3d9bff", "atlas": "#e8833a", "omarchy": "#7cc04a", "beads-hub": "#e0559b", "devbox-7": "#a98bff"}
 
 
-def assets(name):
+# films without a Splice project of their own: their title cards, and whose background + score they borrow
+CARDS = {
+    "projects": {"app": "PROJECTS", "color": "#7cc04a", "n": "05", "borrow": "sonar",
+                 "open": "Where is each project at?", "outro": "The agents keep it current."},
+}
+
+
+def card_svg(c, headline, foot):
+    """An opening / end card (transparent, 1920x1080) in the Signal projects' layout."""
+    cx = W // 2
+    dashes = "".join(f'<rect x="{cx - 82 + i * 58}" y="642" width="48" height="5" rx="2" fill="{col}"/>' for i, col in enumerate(["#3d9bff", "#e8833a", "#7cc04a"]))
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" width="{W}" height="{H}">
+  <text x="{cx}" y="447" text-anchor="middle" font-family="Geist Mono" font-size="26" font-weight="500" fill="{c['color']}" letter-spacing="1">mmux      /      {escape(c['app'])}</text>
+  <text x="{cx}" y="580" text-anchor="middle" font-family="Geist" font-size="84" font-weight="600" fill="#f2f1ee" letter-spacing="-1.5">{escape(headline)}</text>
+  {dashes}
+  <text x="{cx}" y="733" text-anchor="middle" font-family="Geist Mono" font-size="24" fill="#e8e6e3" letter-spacing="2">{escape(foot)}</text>
+  <text x="{cx}" y="1017" text-anchor="middle" font-family="Geist Mono" font-size="19" fill="#8b8f98">Local test fleet    ·    Sample data</text>
+</svg>"""
+
+
+def assets(name, tmp=None):
+    if name in CARDS:
+        c = CARDS[name]
+        out = assets(c["borrow"])
+        for k, head, foot in (("open", c["open"], f"FIELD SERIES     /     {c['n']}"), ("outro", c["outro"], "github.com/cgrunewald/mmux")):
+            png = tmp / f"{k}-card.png"
+            svg_png(card_svg(c, head, foot), png, tmp)
+            out[k] = png
+        out["cards"] = True
+        return out
     db = sqlite3.connect(f"file:{SIGNAL / f'mmux-{name}-signal.splice'}?mode=ro", uri=True)
     project = json.loads(db.execute("select project from versions order by id desc limit 1").fetchone()[0])
     by = {m["name"]: CACHE / f"{m['hash']}.{m['ext']}" for m in project["media"]}
@@ -81,12 +111,13 @@ def main():
     if "--ss" in a:
         i = a.index("--ss"); ss = float(a[i + 1]); del a[i:i + 2]
     name, take, out = a[0], Path(a[1]), Path(a[2])
-    src = assets(name)
     framed = name == "skins"
     steps, end = (SKINS, 27.4) if framed else beats(take)
     L = round(end + 0.6, 2)
     total = OPEN + L + OUTRO
     tmp = Path(tempfile.mkdtemp(prefix=f"cut-{name}-"))
+    src = assets(name, tmp)
+    cards = src.pop("cards", False)
 
     svg_png(f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIN_W}" height="{WIN_H}">
   <rect width="{WIN_W}" height="{WIN_H}" fill="black"/>
@@ -103,8 +134,10 @@ def main():
         labels.append((p, OPEN + t, OPEN + nxt))
 
     inp = ["-loop", "1", "-framerate", str(FPS), "-t", f"{total}", "-i", str(src["bg"]),
-           "-i", str(src["open"]), "-i", str(src["outro"]),
-           *(["-t", f"{L}", "-i", str(src["framed"])] if framed else ["-ss", f"{ss}", "-t", f"{L}", "-i", str(take / "take.mov")]),
+           *(["-loop", "1", "-framerate", str(FPS), "-t", f"{OPEN}", "-i", str(src["open"]),
+              "-loop", "1", "-framerate", str(FPS), "-t", f"{OUTRO}", "-i", str(src["outro"])] if cards
+             else ["-i", str(src["open"]), "-i", str(src["outro"])]),
+           *(["-t", f"{L}", "-i", str(src["framed"])] if framed else ["-t", f"{ss + L}", "-i", str(take / "take.mov")]),
            "-loop", "1", "-framerate", str(FPS), "-t", f"{L}", "-i", str(tmp / "mask.png"),
            "-loop", "1", "-framerate", str(FPS), "-t", f"{total}", "-i", str(tmp / "shadow.png")]
     for p, t0, t1 in labels:
@@ -118,15 +151,18 @@ def main():
         win = [f"[3]scale={W}:{H},fps={FPS},format=rgba,{fades}", "[4]nullsink", "[5]nullsink", "[bg]null[b0]"]
         at, label_y = (0, 0), H - 104
     else:  # the window cut out of the screen, rounded, on a shadow
-        win = [f"[3]crop={cw}:{ch}:{cx}:{cy},scale={WIN_W}:{WIN_H}:flags=lanczos,fps={FPS},format=rgba[w]",
+        # screencapture writes a frame only when the screen changes: constant rate first (repeats fill the
+        # gaps), then skip `ss`, so a still screen right after the start is not an empty window
+        win = [f"[3]fps={FPS},trim=start={ss},setpts=PTS-STARTPTS,crop={cw}:{ch}:{cx}:{cy},scale={WIN_W}:{WIN_H}:flags=lanczos,format=rgba[w]",
                "[4]format=gray[m]", f"[w][m]alphamerge,{fades}",
                f"[5]format=rgba,fade=in:st={OPEN}:d=0.35:alpha=1,fade=out:st={OPEN + L - 0.35:.3f}:d=0.35:alpha=1[sh]",
                "[bg][sh]overlay=0:0[b0]"]
         at, label_y = (WIN_X, WIN_Y), WIN_Y + WIN_H + 14
     f = [f"[0]scale={W}:{H},format=rgba[bg]", *win,
          f"[b0][win]overlay={at[0]}:{at[1]}:eof_action=pass[b1]",
-         "[b1][1]overlay=0:0:eof_action=pass[b2]",
-         f"[2]setpts=PTS+{OPEN + L}/TB[ou]",
+         f"[1]{'format=rgba,fade=in:st=0.15:d=0.45:alpha=1,fade=out:st=' + f'{OPEN - 0.45:.2f}' + ':d=0.4:alpha=1,' if cards else ''}null[op]",
+         "[b1][op]overlay=0:0:eof_action=pass[b2]",
+         f"[2]{'format=rgba,fade=in:st=0:d=0.45:alpha=1,' if cards else ''}setpts=PTS+{OPEN + L}/TB[ou]",
          "[b2][ou]overlay=0:0:eof_action=pass[v0]"]
     last = "v0"
     for i, (p, t0, t1) in enumerate(labels):

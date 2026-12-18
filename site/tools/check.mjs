@@ -65,7 +65,7 @@ try {
     await shot("offline");
     await page.click("#simulate");
     assert.match(await page.innerText("#network-note"), /resumed/);
-    for (const name of ["sonar", "parcel", "pinboard"]) {
+    for (const name of ["sonar", "parcel", "projects", "pinboard"]) {
       await page.click('[data-app="' + name + '"]');
       await page.evaluate(() => document.querySelector("#app-film img").decode());
       assert.equal(await page.getAttribute("#app-film", "data-film"), name);
@@ -90,7 +90,7 @@ try {
     await page.close();
   }
   // one at a time: a simple local server stalls four parallel video streams
-  for (const name of ["skins", "pinboard", "sonar", "parcel"]) {
+  for (const name of ["skins", "pinboard", "sonar", "parcel", "projects"]) {
     {
       const page = await browser.newPage();
       await page.goto(root);
@@ -100,7 +100,7 @@ try {
         const v = document.querySelector("video");
         return [v.videoWidth, v.videoHeight, Math.round(v.duration)];
       });
-      assert.deepEqual(info, [1920, 1080, { skins: 34, pinboard: 35, sonar: 40, parcel: 30 }[name]]);
+      assert.deepEqual(info, [1920, 1080, { skins: 34, pinboard: 35, sonar: 40, parcel: 30, projects: 51 }[name]]);
       console.log(name, "played to end");
       await page.close();
     }

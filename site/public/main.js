@@ -39,14 +39,24 @@ const apps = {
     "inbox",
     "Parcel in an mmux pane showing a render from devbox-7 and its content ID, beside the shell that sent it",
   ],
+  projects: [
+    "Projects",
+    "Point a workspace at a project. Agents started there get its brief and write their updates, follow-ups and todos back into it.",
+    "Agent tools · Start context · Live settings",
+    "project",
+    "A project page in an mmux pane: the update, follow-up and todos an agent on devbox-7 just wrote into it",
+  ],
 };
+// where each app lives in the repository
+const appDir = (key) => (key === "projects" ? "apps/" : "examples/apps/") + key;
 const films = {
   skins: "Three ways to work",
   pinboard: "A note from a remote agent",
   sonar: "A pulse across the mesh",
   parcel: "The journey of a render",
+  projects: "Agents keep the project current",
 };
-const lengths = { skins: "0:34", pinboard: "0:35", sonar: "0:40", parcel: "0:30" };
+const lengths = { skins: "0:34", pinboard: "0:35", sonar: "0:40", parcel: "0:30", projects: "0:51" };
 const viewer = $("#viewer"),
   guide = $("#guide"),
   reduce = matchMedia("(prefers-reduced-motion: reduce)");
@@ -209,8 +219,8 @@ function setup(isApp) {
   $("#guide code").textContent =
     "git clone https://github.com/cgrunewald/mmux\ncd mmux\n" +
     (isApp
-    ? "mmux apps install ./examples/apps/" +
-      key +
+    ? "mmux apps install ./" +
+      appDir(key) +
       "\nmmux app 'open app:" +
       key +
       "/" +
@@ -225,8 +235,8 @@ function setup(isApp) {
       "\nmmux herdr use " +
       key);
   $("#next").textContent = isApp
-    ? "Review role placement and permissions before approving. See examples/apps/" +
-      key +
+    ? "Review role placement and permissions before approving. See " +
+      appDir(key) +
       "/README.md for usage."
     : "For matching native colors, merge terminal.toml from the skin directory into your theme settings. Return to the default window with mmux herdr use off.";
   guide.showModal();

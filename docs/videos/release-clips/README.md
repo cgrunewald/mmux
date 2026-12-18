@@ -1,6 +1,6 @@
 # mmux field series
 
-Four short films. The current cuts are the live edition below. The first edition used the v0.5.1 Mac build and the example bundles at `d650df8`. Each had five beats, an opening, an end card, English captions, a local synthetic voice and a five-part score. Each saved Splice project embeds the takes it uses, generated scenes, score and narration. The website serves fast-start copies of the exports with selectable caption tracks.
+Five short films. The current cuts are the live edition below. The first edition used the v0.5.1 Mac build and the example bundles at `d650df8`. Each had five beats, an opening, an end card, English captions, a local synthetic voice and a five-part score. Each saved Splice project embeds the takes it uses, generated scenes, score and narration. The website serves fast-start copies of the exports with selectable caption tracks.
 
 | Film | How it was made | Watch | Run notes |
 | --- | --- | --- | --- |
@@ -8,6 +8,7 @@ Four short films. The current cuts are the live edition below. The first edition
 | [Sonar](mmux-sonar/scenario.md) | devbox-7 joins, its probe reports, a sweep | [40 s](../../../site/public/media/sonar.mp4) | [Checks](mmux-sonar/runs/2026-12-12-local.md) |
 | [Parcel](mmux-parcel/scenario.md) | A render from devbox-7 lands in the inbox with a matching digest | [30 s](../../../site/public/media/parcel.mp4) | [Checks](mmux-parcel/runs/2026-12-12-local.md) |
 | [Three skins](mmux-skins/scenario.md) | Atlas, Proof and Orbit in the native Mac renderer | [34 s](../../../site/public/media/skins.mp4) | [Checks](mmux-skins/runs/2026-12-12-local.md) |
+| Projects | devbox-7 is turned on for a project; an agent started there journals into it; the overview | [51 s](../../../site/public/media/projects.mp4) | Live edition, below |
 
 ## Live edition · 15 December 2026
 
@@ -23,6 +24,9 @@ The website's films have no narration. Pinboard, Sonar and Parcel were reshot as
 | Sonar | Four probes report to the station on beads-hub. The Mac enrolls devbox-7 and installs again. devbox-7's probe appears on the map, then sweeps. |
 | Parcel | devbox-7 copies a PNG into Parcel's outbox. The Mac opens the new proof and its content ID. `shasum` on devbox-7 prints the same digest. |
 | Skins | The Signal edition's framed recording without its voice and captions. |
+| Projects (17 December) | The project page beside a devbox-7 shell turns devbox-7 on for projects and points it at Checkout v2. An agent started from the page (fake-claude, a scripted stand-in for Claude Code, named so in the captions) reads the brief and calls the project tools: an update, a todo done and one added, a follow-up, a status. Back on the project's tab they are all on the page; the overview shows atlas and devbox-7 each on a project. |
+
+Projects has no Splice project: `live-cut.py` draws its opening and end cards (`CARDS`, Field series 05) and borrows Sonar's background and score. Its take needs `tools/bin/fake-claude` (copy `target/debug/fake-claude` there) and seeds the hub with `tools/live-assets/projects-seed.mjs`. A fresh VM also needs SIP off (for the TCC grants), Node 22.18+ in `~/node`, and the one-time Screen Recording and Finder automation prompts allowed (see the run's `never-saw.png` / `zz-exit.png` when a beat stalls).
 
 Rebuild:
 

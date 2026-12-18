@@ -747,6 +747,8 @@ static MCP_CALLS: Mutex<Option<mpsc::Sender<McpCall>>> = Mutex::new(None); // f5
 /// `__<tool>`) on the first MCP server, wait ≤ 15 s for its result (logged by the server thread).
 fn mcp_step(arg: &str) { // f53
     let (tool, args) = arg.split_once(':').map_or((arg, json!({})), |(t, a)| (t, serde_json::from_str(&pct_decode(a)).unwrap_or(json!({})))); // f53; %XX: commas / spaces inside the JSON
+    let shown: String = args.to_string().chars().take(60).collect();
+    out(&format!("⏺ {tool}({shown})\n")); // the call on screen, as Claude draws its tool use
     let end = Instant::now() + Duration::from_secs(10); // f53: the bridge may still be connecting
     let tx = loop { // f53
         if let Some(tx) = MCP_CALLS.lock().unwrap().clone() { break Some(tx) } // f53

@@ -2,7 +2,7 @@
 # Guest only (scripts/vm-run.sh). The real mmux app, on screen, as the controller of a local test fleet:
 # one `mmux daemon serve` per machine (mac is the app's own daemon; the others sit behind command
 # connectors, as ssh hosts would). The app under test is installed for real and its panel opens in a pane.
-#   scripts/vm-run.sh 'bash docs/videos/release-clips/tools/live.sh <pinboard|sonar|parcel> [up|take]'
+#   scripts/vm-run.sh 'bash docs/videos/release-clips/tools/live.sh <pinboard|sonar|parcel|projects> [up|take]'
 #   up:   bring the fleet up, install, open the panel, screenshot (a check run)
 #   take: up, then the film's timed beats with a frame capture loop (docs/img/raw/live-<app>/)
 set -Eeuo pipefail
@@ -14,6 +14,8 @@ CTL=$APP/Contents/MacOS/mmux-ctl
 MMUX=$APP/Contents/Resources/bin/mmux
 PW=${VM_PASSWORD:-lume}
 NODES=(atlas omarchy beads-hub devbox-7)
+APPDIR=$ROOT/examples/apps/$APPNAME; [[ $APPNAME == projects ]] && APPDIR=$ROOT/apps/projects
+TOOLS=$ROOT/docs/videos/release-clips/tools
 T=$(mktemp -d /tmp/film.XXXX); SOCK=$T/ctl.sock
 OUT=$ROOT/docs/img/raw/live-$APPNAME; rm -rf "$OUT"; mkdir -p "$OUT"
 BASE_PATH="$HOME/node/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -21,7 +23,8 @@ PIDS=(); APPPID=; OLDHOST=$(hostname)
 log() { echo "[$(date +%T)] $*"; }
 REC=
 cleanup() {
-  [[ -n "$REC" ]] && { kill -INT "$REC" 2>/dev/null; wait "$REC" 2>/dev/null || true; }
+  set +eE; trap - ERR
+  if [[ -n "$REC" ]]; then kill -INT "$REC" 2>/dev/null; wait "$REC" 2>/dev/null; fi
   [[ -S "$SOCK" ]] && MMUX_CTL="$SOCK" "$CTL" shot "$OUT/zz-exit.png" --scale 2 >/dev/null 2>&1 || true
   [[ -n "$APPPID" ]] && kill "$APPPID" 2>/dev/null || true
   for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
@@ -45,12 +48,24 @@ echo "$PW" | sudo -S -p '' hostname mac
 pkill -f "$APP/Contents/MacOS/mmux" 2>/dev/null || true
 
 daemon() {  # <name>: its own HOME, node on PATH for app services
+  local extra=(); [[ $APPNAME == projects && $1 == devbox-7 ]] && extra=("MMUX_CLAUDE_BIN=$TOOLS/bin/fake-claude" "FAKE_LOG=$T/fake-claude.log" "FAKE_SCRIPT=$STEPS")
   local d="$T/$1"; mkdir -p "$d/home/.local/bin"; ln -sf "$MMUX" "$d/home/.local/bin/mmuxd"; ln -sf "$MMUX" "$d/home/.local/bin/mmux"
-  env -i HOME="$d/home" PATH="$d/home/.local/bin:$BASE_PATH" TMPDIR="$T" "$MMUX" daemon serve --socket "$d/d.sock" >"$d/mmuxd.log" 2>&1 &
+  env -i HOME="$d/home" PATH="$d/home/.local/bin:$BASE_PATH" TMPDIR="$T" ${extra[@]+"${extra[@]}"} "$MMUX" daemon serve --socket "$d/d.sock" >"$d/mmuxd.log" 2>&1 &
   PIDS+=($!)
   for _ in $(seq 1 200); do [[ -S "$d/d.sock" ]] && return 0; sleep 0.1; done
   echo "daemon $1 did not start: $(cat "$d/mmuxd.log")"; exit 1
 }
+# projects: the agent a desk starts is fake-claude (tools/bin, a scripted stand-in for Claude Code:
+# it calls the project tools over MCP as the steps say, and draws each call)
+STEPS=
+if [[ $APPNAME == projects ]]; then
+  enc() { sed 's/%/%25/g; s/,/%2C/g; s/ /%20/g'; }
+  j1=$(enc <<<'{"kind":"update","text":"Apple Pay button wired to the payments API; tested in Safari and on an iPhone."}')
+  j2=$(enc <<<'{"done":"t2","add":["Google Pay button"]}')
+  j3=$(enc <<<'{"kind":"followup","text":"Maya: Apple Pay above the card form, or below it?"}')
+  j4=$(enc <<<'{"summary":"Apple Pay done; Google Pay next"}')
+  STEPS="sleep:1500,mcp:project_brief,sleep:2200,mcp:project_journal:$j1,sleep:2200,mcp:project_todo:$j2,sleep:2200,mcp:project_journal:$j3,sleep:1500,mcp:project_status:$j4,msg:Apple Pay is in; Google Pay is next."
+fi
 log "daemons"
 for n in mac "${NODES[@]}"; do daemon "$n"; done
 
@@ -85,16 +100,17 @@ log "enroll"
 # Sonar's film enrolls devbox-7 on camera
 ENROLL=(atlas omarchy beads-hub devbox-7); [[ $APPNAME == sonar ]] && ENROLL=(atlas omarchy beads-hub)
 printf '%s\n' "{\"cmd\":\"apps.fleet.enroll\",\"args\":{\"hosts\":[$(printf '"%s",' "${ENROLL[@]}" | sed 's/,$//')]}}" | ctl call; echo
-printf '%s\n' '{"cmd":"apps.fleet.label","args":{"host":"beads-hub","labels":["always-on"]}}' | ctl call; echo
+printf '%s\n' '{"cmd":"apps.fleet.label","args":{"host":"beads-hub","labels":["always-on","projects-hub"]}}' | ctl call; echo
 
 log "install $APPNAME"
-ctl apps install "$ROOT/examples/apps/$APPNAME" --yes; echo
-for _ in $(seq 1 120); do
+# ctl gives up waiting after 30 s; a bigger app is still installing then: wait for it to run
+ctl apps install "$APPDIR" --yes || log "install still going after ctl's 30 s"; echo
+for _ in $(seq 1 240); do
   a=$(ctl apps || true); grep -q '"running"' <<<"$a" && break; sleep 0.5
 done
 echo "$a" | head -c 2000; echo
 
-case $APPNAME in pinboard) panel=canvas;; sonar) panel=map;; parcel) panel=inbox;; esac
+case $APPNAME in pinboard) panel=canvas;; sonar) panel=map;; parcel) panel=inbox;; projects) panel=project;; esac
 FIND=$ROOT/docs/videos/release-clips/tools/bin/find
 # on <node> <cmd…>: run a command as that machine (its HOME, so the app's state dir is that node's)
 on() { local n=$1; shift; env -i HOME="$T/$n/home" PATH="$T/$n/home/.local/bin:$BASE_PATH" TMPDIR="$T" "$@"; }
@@ -103,12 +119,12 @@ PAGE=${PAGE:-1}   # 1: OCR matches only inside the web pane (x >= WEB_X); 0: any
 WEB_X=0
 match() { ctl shot "$T/w.png" --scale 2 >/dev/null; "$FIND" "$T/w.png" "$1" | osascript -l JavaScript -e 'function run(a){var d=JSON.parse(a[0]).filter(function(b){return b.x/2>=+a[1]});if(!d.length)return "";var b=d[0];return [b.x/2,b.y/2,(b.x+b.w)/2,(b.y+b.h)/2].map(Math.round).join(" ")}' "$(cat)" "$([[ $PAGE == 1 ]] && echo "$WEB_X" || echo 0)"; }
 at() { local b; b=($(match "$1")); [[ ${#b[@]} == 4 ]] && echo "$(((b[0] + b[2]) / 2)) $(((b[1] + b[3]) / 2))"; }
-click_text() { local p; p=$(at "$1"); [[ -n "$p" ]] || { echo "no '$1' on screen"; return 1; }; ctl --os click $p >/dev/null; }
+click_text() { local p r; p=$(at "$1"); [[ -n "$p" ]] || { echo "no '$1' on screen"; return 1; }; r=$(ctl --os click $p) || { echo "click on '$1' at $p failed: $r"; return 1; }; }
 # type like a person: one key at a time
 human() { local s=$1 i c r; for ((i=0;i<${#s};i+=3)); do c=${s:i:3}; r=$(ctl --os keys "$c") || { echo "keys '$c' failed: $r"; return 1; }; done; }
 
 # every machine's shell says where it is
-for n in mac "${NODES[@]}"; do printf 'PROMPT="%%F{244}%s%%f %%F{39}%%1~%%f %%# "\ncd %s\n' "$n" "$ROOT/examples/apps/$APPNAME" > "$T/$n/home/.zshrc"; done
+for n in mac "${NODES[@]}"; do printf 'PROMPT="%%F{244}%s%%f %%F{39}%%1~%%f %%# "\ncd %s\n' "$n" "$APPDIR" > "$T/$n/home/.zshrc"; done
 # Parcel: each machine's outbox (the drop role's state dir) as $OUT, a renders folder in devbox-7's home
 outbox() { local d; for _ in $(seq 1 60); do d=$(find "$T/$1/home" -type d -name outbox -path '*parcel*' 2>/dev/null | head -1); [[ -n "$d" ]] && { echo "$d"; return; }; sleep 0.5; done; echo "no outbox on $1" >&2; return 1; }
 if [[ $APPNAME == parcel ]]; then
@@ -129,6 +145,8 @@ seed_pinboard() {
 }
 
 LEFT=devbox-7; [[ $APPNAME == sonar ]] && LEFT=mac
+# the (first) web pane's left edge: OCR matches right of it are the page's
+web_x() { WEB_X=$(ctl find 'id:webpane:*' | osascript -l JavaScript -e 'function run(a){var d=JSON.parse(a[0]);d=d.result||d;return String(Math.round(d[0].rect.x))}' "$(cat)"); }
 layout() {  # a terminal on $LEFT (left), the app's panel (right)
   if [[ $LEFT == mac ]]; then ctl run "pane new"; else ctl run "pane new --host $LEFT"; fi; echo
   sleep 1.5
@@ -138,7 +156,7 @@ layout() {  # a terminal on $LEFT (left), the app's panel (right)
   WEB_PANE=$(ctl state --path focused_pane | tr -d '"')
   ctl run "resize left ${GROW:-22}" >/dev/null
   sleep 0.5
-  WEB_X=$(ctl find 'id:webpane:*' | osascript -l JavaScript -e 'function run(a){var d=JSON.parse(a[0]);d=d.result||d;return String(Math.round(d[0].rect.x))}' "$(cat)")
+  web_x
   log "panes: term=$TERM_PANE web=$WEB_PANE (page from x=$WEB_X)"
 }
 
@@ -149,7 +167,21 @@ seed_parcel() {
   for _ in $(seq 1 60); do [[ $(ls "$(outbox atlas)" "$(outbox omarchy)" | grep -c '\.sent$' || true) -ge 2 ]] && return 0; sleep 0.5; done
   echo "seed proofs not sent"; ls -la "$(outbox atlas)" "$(outbox omarchy)"; return 1
 }
+# ---- Projects: five project files on the hub (atlas works on Search relevance); Checkout v2's repo on
+# devbox-7, where its terminal opens. devbox-7 is not a project machine yet: the film turns it on.
+seed_projects() {
+  local repo="$T/devbox-7/home/src/checkout"
+  mkdir -p "$repo/src"; printf '# checkout\n' > "$repo/README.md"; printf 'export const pay = () => {};\n' > "$repo/src/pay.js"   # no git in the VM: one slot works in the repo dir
+  sed -i '' "s|^cd .*|cd $repo|" "$T/devbox-7/home/.zshrc"
+  on mac node "$TOOLS/live-assets/projects-seed.mjs" "$T/projects-data" "$repo"
+  on mac env MMUX_CTL="$SOCK" mmux apps config projects "dir=$T/projects-data"; echo
+  for _ in $(seq 1 120); do
+    on mac env MMUX_CTL="$SOCK" mmux apps logs projects/hub 2>/dev/null | grep -q "5 projects in $T/projects-data" && return 0; sleep 0.5
+  done
+  echo "the hub never loaded the seed"; on mac env MMUX_CTL="$SOCK" mmux apps logs projects/hub 2>&1 | tail -20; return 1
+}
 [[ $APPNAME == pinboard ]] && { log "seed"; seed_pinboard; }
+[[ $APPNAME == projects ]] && { log "seed"; seed_projects; }
 [[ $APPNAME == parcel ]] && { log "seed"; seed_parcel; }
 layout
 sleep 4
@@ -187,12 +219,14 @@ checkbox_of() {
     return Math.round(k.x/2+159*z/81)+" "+Math.round((k.y+k.h/2)/2)+" "+z}' \
     "$("$FIND" "$T/w.png")" "$WEB_X" "$1"
 }
-wait_text() { local i; for i in $(seq 1 60); do [[ -n "$(box "$1")" ]] && return 0; sleep 0.25; done; echo "never saw '$1'"; return 1; }
+wait_text() { local i; for i in $(seq 1 60); do [[ -n "$(box "$1")" ]] && return 0; sleep 0.25; done; echo "never saw '$1'"; cp "$T/w.png" "$OUT/never-saw.png"; return 1; }
 T0=
 beat() { echo "$(osascript -l JavaScript -e "($(perl -MTime::HiRes=time -e 'printf "%.3f",time')-$T0).toFixed(2)")	$*" >> "$OUT/beats.tsv"; log "beat: $*"; }
 hold() { sleep "$1"; }
 start_rec() {
-  screencapture -v -V 120 -x "$OUT/take.mov" >"$T/rec.log" 2>&1 & REC=$!
+  # inside the GUI login session: started straight from ssh, screencapture waits forever for a consent
+  # it can't show (sudo passes the INT from stop_rec on to it)
+  echo "$PW" | sudo -S -p '' launchctl asuser "$(id -u)" sudo -u "$(id -un)" screencapture -v -V 120 -x "$OUT/take.mov" >"$T/rec.log" 2>&1 & REC=$!
   sleep 1.2; T0=$(perl -MTime::HiRes=time -e 'printf "%.3f",time'); : > "$OUT/beats.tsv"; beat start
 }
 stop_rec() { beat end; kill -INT "$REC" 2>/dev/null; wait "$REC" 2>/dev/null || true; REC=; }
@@ -251,6 +285,34 @@ take_parcel() {
   term_click
   human 'shasum -a 256 $OUT/hero*'; hold 0.4; ctl --os keys '<CR>' >/dev/null; hold 5
   stop_rec
+}
+take_projects() {
+  start_rec; hold 2.5
+  beat "Mac: this workspace's project page follows devbox-7's terminal"
+  hold 3
+  beat "Mac: turn devbox-7 on for projects, point it at Checkout v2"
+  web_click; click_text "Use devbox-7 for projects"; wait_text "Pick a project"; hold 1.6
+  click_text "Checkout v2"; wait_text "Start agent on"; hold 2.5
+  beat "Mac: start an agent there; it gets the project's brief and tools"
+  click_text "Start agent on"; hold 1.5
+  beat "devbox-7: the agent (a scripted stand-in for Claude Code) calls the project's tools"
+  hold 7
+  beat "Mac: back to the project's tab: its update, a todo done, a follow-up"
+  ctl --os click --el 'sidebar.session:main' >/dev/null; hold 1.2
+  if ! ctl find 'id:webpane:*' | grep -q rect; then
+    log "the click left no web pane on screen (state in state-after-attach.json)"; ctl state > "$OUT/state-after-attach.json"; return 1
+  fi
+  web_x; log "page from x=$WEB_X"
+  wait_text "Google Pay next"; hold 2.5
+  # down to the journal: click on the page's plain text (the notes), then Page Down
+  click_text "old checkout drops"; hold 0.4
+  ctl --os keys '<PageDown>' >/dev/null; hold 1
+  wait_text "card form, or"; hold 4
+  beat "Mac: the overview: atlas and devbox-7 each on a project"
+  ctl run "open app:projects/overview --split down"; echo
+  wait_text "Machines"; hold 5
+  stop_rec
+  log "checkout.md: $(sed -n '/## Journal/,$p' "$T/projects-data/checkout.md" | head -20)"
 }
 take_$APPNAME
 ctl shot "$OUT/02-end.png" --scale 2 >/dev/null
