@@ -78,7 +78,7 @@ try {
     await shot("details");
     await page.click(".hero .light");
     await shot("download");
-    assert.match(await page.getAttribute("#download .button", "href"), /0\.6\.6\.dmg$/);
+    assert.match(await page.getAttribute("#download .button", "href"), /0\.6\.7\.dmg$/);
     // films play inline, in place of the still
     await page.click("#app-film");
     await page.waitForFunction(() => document.querySelector(".app-preview video")?.currentTime > 0.1);
