@@ -253,7 +253,8 @@ async fn ready_wait_counts_from_hello_and_sdk_log_lines_reach_app_logs() {
         match at("hello").filter(|h| *h < started + READY_WAIT_MS) {
             Some(hello) => {
                 println!("late (restart {restarts}): hello at +{} ms, running at +{} ms after the spawn", hello - started, late - started);
-                assert!(hello >= started + HELLO_DELAY_MS, "hello at +{} ms, the service waits {HELLO_DELAY_MS} ms: {sup:?}", hello - started);
+                // `started` is stamped after the spawn returns: the child's own 1.5 s can begin a few ms before it (#33: +1499)
+                assert!(hello + 50 >= started + HELLO_DELAY_MS, "hello at +{} ms, the service waits {HELLO_DELAY_MS} ms: {sup:?}", hello - started);
                 assert!(late + 50 >= hello + READY_WAIT_MS, "running {} ms after hello (ready_wait {READY_WAIT_MS} ms counts from hello): {sup:?}", late.saturating_sub(hello));
                 assert!(st[0].since_ms + 50 >= hello + READY_WAIT_MS, "running since {} < hello {hello} + {READY_WAIT_MS}", st[0].since_ms);
                 // the SDK log line: in the same ring as stdout/stderr, warn on the err stream, after the hello

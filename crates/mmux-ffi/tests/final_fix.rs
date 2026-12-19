@@ -679,11 +679,10 @@ fn r2_n13_new_panes_have_a_cwd_and_n16_reload_answers() {
     let h = fixture();
     ok(&h, "keys", json!({"keys": "<C-s>\\"}));
     let p = ok(&h, "state", json!({"path": "focused_pane"}));
-    let cwd = h
-        .core
-        .with_state(|s| s.focused_info().map(|i| i.cwd.clone()))
-        .unwrap_or_default();
-    assert!(!cwd.is_empty(), "new pane {p} has a cwd");
+    // the new pane's cwd comes with its first pane update from the host, not with the split (#33: on a busy
+    // runner it wasn't there yet): wait for it, with the load cap
+    let cwd = || h.core.with_state(|s| s.focused_info().map(|i| i.cwd.clone())).unwrap_or_default();
+    until(&format!("new pane {p} has a cwd"), mmux_testkit::CAP, || !cwd().is_empty());
     ok(&h, "run", json!({"command": "reload-config"}));
     until("reload toast", T, || {
         view(&h)["toasts"].as_array().unwrap().iter().any(|t| {

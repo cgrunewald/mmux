@@ -239,14 +239,22 @@ fn files_of(dir: &Path) -> Result<Vec<String>> {
 }
 
 /// A raw protocol client on `sock`.
+/// A daemon that stops answering fails the test with the call it stopped on, not a silent hang until the
+/// runner's timeout (#33: `traces::mac_closed` sat 15 min with no trail). The load cap, like every other wait.
+const RPC_CAP: Duration = Duration::from_secs(60);
+
 async fn client(sock: &Path) -> Result<TestClient> {
-    let mut c = TestClient::connect(sock).await?;
-    c.hello().await.map_err(|e| anyhow!("hello: {}", e.message))?;
+    let mut c = tokio::time::timeout(RPC_CAP, TestClient::connect(sock)).await.map_err(|_| anyhow!("connect {}: no answer in {RPC_CAP:?}", sock.display()))??;
+    tokio::time::timeout(RPC_CAP, c.hello()).await.map_err(|_| anyhow!("hello {}: no answer in {RPC_CAP:?}", sock.display()))?.map_err(|e| anyhow!("hello: {}", e.message))?;
     Ok(c)
 }
 
 async fn call<M: mmux_proto::methods::Method>(c: &mut TestClient, p: &M::Params) -> Result<M::Result> {
-    c.call::<M>(p).await.map_err(|e| anyhow!("{}: {e}", M::NAME))?.map_err(|e| anyhow!("{}: {:?} {}", M::NAME, e.code, e.message))
+    tokio::time::timeout(RPC_CAP, c.call::<M>(p))
+        .await
+        .map_err(|_| anyhow!("{}: the daemon didn't answer in {RPC_CAP:?}", M::NAME))?
+        .map_err(|e| anyhow!("{}: {e}", M::NAME))?
+        .map_err(|e| anyhow!("{}: {:?} {}", M::NAME, e.code, e.message))
 }
 
 /// Link session timers for loopback: quick redials, resume window of a minute; a silent link is
