@@ -38,7 +38,8 @@ final class SidebarTests: XCTestCase {
             row.workspace = vm.sidebar.workspaces[0].id
             return row
         }
-        vm.windows[0].sidebar_scroll = SidebarScrollModel(offset: 267, footer_top: 290, host_offset: 0)
+        // GH #34: the header is 22 pt: this offset ends the 20th row on the footer
+        vm.windows[0].sidebar_scroll = SidebarScrollModel(offset: 262, footer_top: 290, host_offset: 0)
         root.apply(vm)
         _ = try XCTUnwrap(Snapshot.render(root.sidebar, scale: 1))
         let rows = root.sidebar.elements.filter { $0.0.hasPrefix("sidebar.session:") }
@@ -105,6 +106,73 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(p2.minY, p1.maxY)
         XCTAssertEqual(p1.height, SidebarView.panelH)
         XCTAssertEqual(SidebarView.panelH, 20, "core's metrics::SIDEBAR_PANEL_H")
+    }
+
+    /// GH #34: headers read as section labels apart from their sessions: 3 one-session workspaces and one with two
+    /// sessions and a panel. Ids and hit rects keep their place in the list; each group is its header, then its rows
+    /// (no gap), then `groupGap`; a rail in the workspace colour runs from the header to the group's last row; a
+    /// session's sole dot in the workspace colour isn't repeated, another colour is.
+    func testWorkspaceGroupsReadAsGroups() throws {
+        let root = RootView(windowId: 1, frame: CGRect(origin: .zero, size: PreviewScene.size))
+        root.offscreen = true
+        var (vm, _) = PreviewScene.make(state: "default", theme: "graphite", metrics: root.renderer.metrics)
+        let colors = ["#14abeb", "#e8a23c", "#4cc38a", "#c678dd"]
+        vm.sidebar.workspaces = (0..<4).map { i in
+            WorkspaceRowModel(id: "sidebar.ws:\(i + 2)", index: "\(i + 2)", name: "devbox-\(i + 2) · factory", active: i == 0,
+                              panes: 1, color: colors[i], binding: nil)
+        }
+        func session(_ ws: Int, _ name: String, dot: String) -> SessionRowModel {
+            var r = shell
+            r.id = "sidebar.session:\(name)"
+            r.name = name
+            r.workspace = "sidebar.ws:\(ws)"
+            r.host_dots = [Dot(name: name, color: dot)]
+            return r
+        }
+        var big = session(5, "devbox-5", dot: colors[3])
+        var panel = shell
+        panel.id = "sidebar.session:web/P1"
+        panel.name = "Factory"
+        panel.glyph = "●"
+        panel.host_dots = []
+        big.panels = [panel]
+        vm.sidebar.sessions = [session(2, "devbox-2", dot: colors[0]), session(3, "devbox-3", dot: colors[1]),
+                               session(4, "devbox-4", dot: colors[2]), big, session(5, "other", dot: "#ff0000")]
+        vm.windows[0].sidebar_scroll = nil
+        root.apply(vm)
+        let rep = try XCTUnwrap(Snapshot.render(root.sidebar, scale: 1))
+        let els = Dictionary(root.sidebar.elements.map { ($0.0, $0.1) }, uniquingKeysWith: { a, _ in a })
+        func px(_ x: CGFloat, _ y: CGFloat) -> NSColor { rep.colorAt(x: Int(x), y: Int(y))!.usingColorSpace(.sRGB)! }
+        func near(_ a: NSColor, _ hex: String, alpha: CGFloat) -> Bool {
+            let side = UITheme(BuiltinThemes.model("graphite"))["side"]
+            let want = UITheme.over(CSSColor.parse(hex).withAlphaComponent(alpha), side).usingColorSpace(.sRGB)!
+            return abs(a.redComponent - want.redComponent) < 0.06 && abs(a.greenComponent - want.greenComponent) < 0.06
+                && abs(a.blueComponent - want.blueComponent) < 0.06
+        }
+        var prevEnd: CGFloat?
+        for (i, (ws, last)) in [(2, "devbox-2"), (3, "devbox-3"), (4, "devbox-4"), (5, "other")].enumerated() {
+            let head = try XCTUnwrap(els["sidebar.ws:\(ws)"])
+            XCTAssertEqual(head.height, SidebarView.wsHeadH)
+            XCTAssertEqual(SidebarView.wsHeadH, 22, "core's metrics::SIDEBAR_WS_HEAD_H")
+            XCTAssertEqual(SidebarView.groupGap, 12, "core's metrics::SIDEBAR_GROUP_GAP")
+            let first = try XCTUnwrap(els["sidebar.session:devbox-\(ws)"])
+            XCTAssertEqual(first.minY, head.maxY, "a header's rows follow it with no gap")
+            if let e = prevEnd { XCTAssertEqual(head.minY, e + SidebarView.groupGap, "groups are apart") }
+            let end = ws == 5 ? try XCTUnwrap(els["sidebar.session:other"]).maxY : first.maxY
+            prevEnd = end
+            // the rail: the workspace colour at x 4 beside the header and beside the group's last row
+            XCTAssertTrue(near(px(4, head.midY), colors[i], alpha: 0.7), "rail beside header \(ws)")
+            XCTAssertTrue(near(px(4, end - 4), colors[i], alpha: 0.7), "rail beside \(last)")
+        }
+        // the panel nests in the last group, under its session
+        let p1 = try XCTUnwrap(els["sidebar.session:web/P1"])
+        XCTAssertEqual(p1.minY, try XCTUnwrap(els["sidebar.session:devbox-5"]).maxY)
+        // dots: devbox-2's dot is its workspace's colour (not drawn); "other"'s red dot is drawn
+        let d2 = try XCTUnwrap(els["sidebar.session:devbox-2"]), other = try XCTUnwrap(els["sidebar.session:other"])
+        XCTAssertFalse(near(px(d2.maxX - 11.5, d2.midY), colors[0], alpha: 1), "no repeated dot")
+        XCTAssertTrue(near(px(other.maxX - 11.5, other.midY), "#ff0000", alpha: 1), "another colour keeps its dot")
+        XCTAssertEqual(SidebarView.rowDots([Dot(name: "a", color: "#14ABEB")], workspaceColor: "#14abeb"), [])
+        XCTAssertEqual(SidebarView.rowDots([Dot(name: "a", color: "#14abeb"), Dot(name: "b", color: "#14abeb")], workspaceColor: "#14abeb").count, 2)
     }
 
     func testEachSecondaryLabelReservesSecondLine() {

@@ -27,6 +27,10 @@ pub mod metrics {
     /// Terminal grid padding inside a pane (mock: 14pt sides, 6pt under the header).
     pub const PANE_PAD_X: f64 = 14.0;
     pub const PANE_PAD_TOP: f64 = 6.0;
+    /// GH #34: a workspace header of the sidebar (a section label; Swift `SidebarView.wsHeadH`) and the gap after each
+    /// workspace's rows (`SidebarView.groupGap`).
+    pub const SIDEBAR_WS_HEAD_H: f64 = 22.0;
+    pub const SIDEBAR_GROUP_GAP: f64 = 12.0;
     /// GH #27: one app panel line nested under its session's sidebar row (Swift `SidebarView.panelH`).
     pub const SIDEBAR_PANEL_H: f64 = 20.0;
     /// GH #28: the sidebar footer's tab strip (`Agents ◆1 ●3 · Hosts 11`; Swift `SidebarView.footTabsH`).
@@ -526,7 +530,7 @@ impl SidebarView {
         let mut y = 0.0_f64;
         let mut reveal = 0.0;
         for group in &self.groups {
-            y += 27.0;
+            y += metrics::SIDEBAR_WS_HEAD_H;
             let mut end = y;
             for (i, row) in group.sessions.iter().enumerate() {
                 let detail = !row.detail.is_empty() || row.branch.as_deref().is_some_and(|b| !b.is_empty())
@@ -540,7 +544,7 @@ impl SidebarView {
             if group.index == workspace {
                 reveal = (end - visible).max(0.0);
             }
-            y += 6.0;
+            y += metrics::SIDEBAR_GROUP_GAP;
         }
         let max_offset = (y - visible).max(0.0);
         let host_max = (footer - pinned).max(0.0);

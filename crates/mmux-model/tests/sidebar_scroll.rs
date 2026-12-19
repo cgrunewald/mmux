@@ -22,13 +22,13 @@ fn many_hosts_can_scroll_independently_and_workspace_switch_reveals_selection() 
     assert_eq!(vm.sidebar.groups.len(), 10);
     let mut layout = vm.windows[0].sidebar_scroll;
     assert_eq!(layout.footer_top, 290.0);
-    // Header + single line + gap = 57 points. Last session ends 6 pts before the bottom.
-    assert_eq!(layout.max_offset, 330.0);
-    assert_eq!(layout.offset, 324.0);
+    // GH #34: header + single line + gap = 22 + 24 + 12 = 58 points. Last session ends 12 pts before the bottom.
+    assert_eq!(layout.max_offset, 340.0);
+    assert_eq!(layout.offset, 328.0);
     layout.wheel(120.0, 2.0, false);
-    assert_eq!(layout.offset, 276.0);
+    assert_eq!(layout.offset, 280.0);
     layout.wheel(120.0, 0.5, true);
-    assert_eq!(layout.offset, 275.5);
+    assert_eq!(layout.offset, 279.5);
     layout.wheel(120.0, -1000.0, true);
     assert_eq!(layout.offset, layout.max_offset);
     layout.wheel(330.0, -1000.0, true);
@@ -41,6 +41,6 @@ fn many_hosts_can_scroll_independently_and_workspace_switch_reveals_selection() 
     reduce(&mut state, Intent::Command { text: "workspace 1".into() });
     reduce(&mut state, Intent::Command { text: "workspace 10".into() });
     let restored = state.view().windows[0].sidebar_scroll;
-    assert_eq!(restored.offset, 324.0);
+    assert_eq!(restored.offset, 328.0);
     assert_eq!(restored.host_offset, layout.host_max);
 }

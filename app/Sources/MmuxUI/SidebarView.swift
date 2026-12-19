@@ -49,7 +49,12 @@ public final class SidebarView: ChromeView {
     }
 
     static let lightsH: CGFloat = 44
-    static let wsHeadH: CGFloat = 27
+    /// GH #34: a workspace header (a section label) and the gap between workspaces (core: `metrics::SIDEBAR_WS_HEAD_H`,
+    /// `SIDEBAR_GROUP_GAP`): tight to its own rows, apart from the next group.
+    static let wsHeadH: CGFloat = 22
+    static let groupGap: CGFloat = 12
+    /// GH #34: session rows sit this far right of the header column (glyph, title, nested panels).
+    static let rowIndent: CGFloat = 6
     static let rowH: CGFloat = 42
     /// GH #27: one nested app panel line under its session's row (core `metrics::SIDEBAR_PANEL_H`).
     static let panelH: CGFloat = 20
@@ -109,18 +114,23 @@ public final class SidebarView: ChromeView {
                 y += 30
             }
         } else {
-            for ws in m.workspaces {
+            for (wi, ws) in m.workspaces.enumerated() {
+                // GH #34: the header is a section label (index chip in the workspace colour, the name in small caps),
+                // a hairline above every group but the first, and a rail in the workspace colour down the group
+                let groupTop = y
                 let head = CGRect(x: 8, y: y, width: bounds.width - 16, height: SidebarView.wsHeadH)
-                if ws.name == ws.index {
-                    // unnamed: the number once ("Workspace 1"), not "1  1"
-                    Draw.text("Workspace \(ws.index)", x: 16, midY: head.midY, font: UITheme.sans(12, .semibold),
-                              color: ws.active ? t["fg"] : t["muted"], maxWidth: right - 16 - 40)
-                } else {
-                    Draw.text(ws.index, x: 16, midY: head.midY, font: UITheme.mono(11, .medium), color: t["muted"])
-                    Draw.text(ws.name, x: 36, midY: head.midY, font: UITheme.sans(12, .semibold),
-                              color: ws.active ? t["fg"] : t["muted"], maxWidth: right - 36 - 40)
-                }
-                if let c = ws.color { Draw.dot(CSSColor.parse(c), center: CGPoint(x: right - 3.5, y: head.midY), d: 7) }
+                if wi > 0 { Draw.fill(CGRect(x: 16, y: (head.minY - Self.groupGap / 2).rounded(), width: right - 16, height: 1), t["line"]) }
+                let wc = ws.color.map { CSSColor.parse($0) }
+                let ink = ws.active ? t["fg"] : t["muted"]
+                let idxF = UITheme.mono(10.5, .semibold)
+                let chip = CGRect(x: 12, y: (head.midY - 8).rounded(), width: max(18, Draw.width(ws.index, idxF) + 8), height: 16)
+                Draw.fill(chip, (wc ?? t["muted"]).withAlphaComponent(Self.chipAlpha(ws.color)), radius: 4)
+                // the index in full ink on any chip (muted on a tinted chip can fall below AA); the name carries active/inactive
+                Draw.text(ws.index, x: chip.midX - Draw.width(ws.index, idxF) / 2, midY: head.midY, font: idxF, color: t["fg"])
+                // unnamed: "WORKSPACE" beside its number, not "1  1" or "WORKSPACE 1" beside a 1
+                let label = (ws.name == ws.index ? "Workspace" : ws.name).uppercased()
+                Draw.text(label, x: chip.maxX + 8, midY: head.midY, font: UITheme.sans(10.5, .semibold), color: ink,
+                          maxWidth: right - chip.maxX - 8, kern: 0.8)
                 els.append((ws.id, head))
                 y += SidebarView.wsHeadH
                 let rows = m.sessions.filter { $0.workspace == ws.id || ($0.workspace == nil && ws.active) }
@@ -131,7 +141,7 @@ public final class SidebarView: ChromeView {
                     let block = CGRect(x: rr.minX, y: rr.minY, width: rr.width, height: rr.height + CGFloat(panels.count) * Self.panelH)
                     // a web pane row doesn't count: a workspace's one session still reads as its machine
                     let sole = rows.filter { !$0.isWebPane }.count == 1 ? ws.name : nil
-                    drawSession(r, in: rr, title: r.sidebarTitle(soleSessionOf: sole), selection: block)
+                    drawSession(r, in: rr, title: r.sidebarTitle(soleSessionOf: sole), selection: block, workspaceColor: ws.color)
                     els.append((r.id, rr))
                     els += agentEls; agentEls = []
                     y += rr.height
@@ -142,7 +152,10 @@ public final class SidebarView: ChromeView {
                         y += pr.height
                     }
                 }
-                y += 6
+                if let wc, y - groupTop > 8 {
+                    Draw.fill(CGRect(x: 3, y: groupTop + 4, width: 2, height: y - groupTop - 4), wc.withAlphaComponent(0.7), radius: 1)
+                }
+                y += Self.groupGap
             }
         }
 
@@ -315,12 +328,21 @@ public final class SidebarView: ChromeView {
     /// GH #27: an app panel nested under its session's row: one quiet indented line, a small health glyph,
     /// the panel title (full colour while it is the focused pane) and the app's status text (attention first,
     /// in the meaning colour). Click = focus that mount (its own id `sidebar.session:web/<pane>`).
+    /// GH #34: how strongly a workspace header's index chip is tinted: its colour, or `muted` when it has none.
+    static func chipAlpha(_ color: CSS?) -> CGFloat { color == nil ? 0.14 : 0.24 }
+
+    /// GH #34: the machine dots a session row draws: none when its one dot is the workspace's own colour (the rail says it).
+    static func rowDots(_ dots: [Dot], workspaceColor: String?) -> [Dot] {
+        guard dots.count == 1, let w = workspaceColor, dots[0].color.caseInsensitiveCompare(w) == .orderedSame else { return dots }
+        return []
+    }
+
     func drawPanel(_ p: SessionRowModel, in pr: CGRect) {
         let t = theme
         let mid = pr.midY
         let gc = p.status_color.map { t.color($0) } ?? t["muted"]
-        Draw.text(p.glyph, x: 37, midY: mid, font: UITheme.sans(8), color: gc)
-        let tx: CGFloat = 48
+        Draw.text(p.glyph, x: 37 + Self.rowIndent, midY: mid, font: UITheme.sans(8), color: gc)
+        let tx: CGFloat = 48 + Self.rowIndent
         let right = pr.maxX - 8
         let end = Draw.text(p.name, x: tx, midY: mid, font: UITheme.sans(12), color: p.active ? t["fg"] : t["muted"], maxWidth: right - tx)
         let mf = UITheme.mono(10.5)
@@ -333,7 +355,8 @@ public final class SidebarView: ChromeView {
         }
     }
 
-    func drawSession(_ r: SessionRowModel, in rr: CGRect, title: String, selection: CGRect? = nil) {
+    /// `workspaceColor`: the group's colour (GH #34): a sole host dot of that colour isn't repeated on the row.
+    func drawSession(_ r: SessionRowModel, in rr: CGRect, title: String, selection: CGRect? = nil, workspaceColor: String? = nil) {
         let t = theme
         if r.active { Draw.fill(selection ?? rr, t["sel"], radius: 6) }
         let mid = rr.midY
@@ -343,16 +366,17 @@ public final class SidebarView: ChromeView {
             // GH #29: the prefix is pending: the key that selects the row, in place of the status glyph
             let kf = UITheme.mono(10.5, .semibold)
             let kw = max(15, Draw.width(k, kf) + 8)
-            let kr = CGRect(x: (19.5 - kw / 2).rounded(), y: (mid - 8).rounded(), width: kw, height: 16)
+            let kr = CGRect(x: (19.5 + Self.rowIndent - kw / 2).rounded(), y: (mid - 8).rounded(), width: kw, height: 16)
             Draw.fill(kr, t["fg"], radius: 4)
             Draw.text(k, x: kr.midX - Draw.width(k, kf) / 2, midY: mid, font: kf, color: t["side"])
         } else {
             let gf = UITheme.sans(10)
             let gw = Draw.width(r.glyph, gf)
-            Draw.text(r.glyph, x: 19.5 - gw / 2, midY: mid, font: gf, color: gc)
+            Draw.text(r.glyph, x: 19.5 + Self.rowIndent - gw / 2, midY: mid, font: gf, color: gc)
         }
-        let tx: CGFloat = 36
-        let dotsW = CGFloat(r.host_dots.count) * 10 - 3
+        let tx: CGFloat = 36 + Self.rowIndent
+        let dots = Self.rowDots(r.host_dots, workspaceColor: workspaceColor)
+        let dotsW = dots.isEmpty ? -8 : CGFloat(dots.count) * 10 - 3
         let nameW = rr.maxX - 8 - dotsW - 8 - tx
         Draw.text(title, x: tx, midY: r.hasSecondLine ? mid - 8 : mid, font: UITheme.sans(13, .medium), color: t["fg"], maxWidth: nameW)
         // agents badge (`◆1 ●2`): right of the second line, left of the machine dots; the branch yields to it
@@ -381,7 +405,7 @@ public final class SidebarView: ChromeView {
             Draw.text(sub, x: tx, midY: mid + 8.5, font: mf, color: t["muted"], maxWidth: maxW)
         }
         var dx = rr.maxX - 8 - dotsW
-        for d in r.host_dots {
+        for d in dots {
             Draw.dot(CSSColor.parse(d.color), center: CGPoint(x: dx + 3.5, y: mid))
             dx += 10
         }

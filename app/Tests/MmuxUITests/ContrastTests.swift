@@ -70,6 +70,25 @@ final class ContrastTests: XCTestCase {
         XCTAssertLessThan(UITheme.contrast(CSSColor.parse("#0594a3"), Self.surfaces(p)[2].1), 4.5)
     }
 
+    /// GH #34: a sidebar workspace header: its index on the chip tinted with the workspace colour (any machine colour,
+    /// or none; always `fg`) and its name on the sidebar (`fg` active, `muted` not) are AA in every theme.
+    func testWorkspaceHeaderChipAndLabelAreAA() {
+        var fails: [String] = []
+        for name in BuiltinThemes.names {
+            let m = BuiltinThemes.model(name), t = UITheme(m)
+            let side = Self.surfaces(t)[2].1
+            let chips: [(String, NSColor)] = [("none", UITheme.over(t["muted"].withAlphaComponent(SidebarView.chipAlpha(nil)), side))]
+                + m.machine.map { hex in (hex, UITheme.over(CSSColor.parse(hex).withAlphaComponent(SidebarView.chipAlpha(hex)), side)) }
+            for ink in ["fg", "muted"] {
+                if UITheme.contrast(t[ink], side) < 4.5 { fails.append("\(name): \(ink) label on side") }
+                for (c, bg) in chips where ink == "fg" && UITheme.contrast(t[ink], bg) < 4.5 {
+                    fails.append("\(name): \(ink) index on \(c) chip: \(String(format: "%.2f", UITheme.contrast(t[ink], bg))):1")
+                }
+            }
+        }
+        XCTAssert(fails.isEmpty, fails.joined(separator: "\n"))
+    }
+
     /// `faint` named by core or an app is text: it draws as `muted`. `decor` is the only way to the grey.
     func testFaintTokenDrawsMuted() {
         for name in BuiltinThemes.names {

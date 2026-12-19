@@ -17,10 +17,10 @@ public enum Draw {
     /// Draws one line of text with its baseline vertically centred on `midY`. Returns the end x.
     @discardableResult
     public static func text(_ s: String, x: CGFloat, midY: CGFloat, font: NSFont, color: NSColor,
-                            maxWidth: CGFloat = .greatestFiniteMagnitude) -> CGFloat {
+                            maxWidth: CGFloat = .greatestFiniteMagnitude, kern: CGFloat = 0) -> CGFloat {
         // no room: draw nothing (a 0-wide rect makes NSString wrap one glyph per line over its neighbours)
         guard !s.isEmpty, maxWidth >= 4 else { return x }
-        let a = attrs(font, color)
+        let a = attrs(font, color, kern: kern)
         let size = (s as NSString).size(withAttributes: a)
         let w = min(size.width, maxWidth)
         let h = font.ascender - font.descender
